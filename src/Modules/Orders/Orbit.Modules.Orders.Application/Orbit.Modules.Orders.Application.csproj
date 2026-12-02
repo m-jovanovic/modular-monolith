@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Common\Orbit.Common.Application\Orbit.Common.Application.csproj" />
+    <ProjectReference Include="..\..\Catalog\Orbit.Modules.Catalog.PublicApi\Orbit.Modules.Catalog.PublicApi.csproj" />
+    <ProjectReference Include="..\..\Inventory\Orbit.Modules.Inventory.IntegrationEvents\Orbit.Modules.Inventory.IntegrationEvents.csproj" />
+    <ProjectReference Include="..\..\Shipments\Orbit.Modules.Shipments.IntegrationEvents\Orbit.Modules.Shipments.IntegrationEvents.csproj" />
+    <ProjectReference Include="..\..\Users\Orbit.Modules.Users.IntegrationEvents\Orbit.Modules.Users.IntegrationEvents.csproj" />
+    <ProjectReference Include="..\Orbit.Modules.Orders.Domain\Orbit.Modules.Orders.Domain.csproj" />
+    <ProjectReference Include="..\Orbit.Modules.Orders.IntegrationEvents\Orbit.Modules.Orders.IntegrationEvents.csproj" />
+  </ItemGroup>
+</Project>

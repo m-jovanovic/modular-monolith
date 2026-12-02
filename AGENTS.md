@@ -1,17 +1,67 @@
-# Equipment Library
+# Orbit — Agentic Modular Monolith Playbook
 
-Start with the [project charter](docs/charter.md) and the [wire and HTTP contracts](reference/contracts/README.md). Keep a change in its owning module, exercise its real public entry point, and commit one reviewable behavior at a time.
+Orbit is a production-grade **.NET 11 Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. Coding conventions, Clean Architecture layering, functional `Result<T>` handling, CQRS separation, and Outbox/Inbox messaging follow the Evently modular monolith standard.
 
-| Owner | Data and public seam | Example to follow |
-| --- | --- | --- |
-| Catalog | `catalog` owns descriptive models and categories. Lending can call `ICatalogLookup` during enrollment. | [Publish an item](src/Modules/Catalog/Implementation/Items/CreateItem.cs) |
-| Lending | `lending` owns copies, availability, holds, loans and the outgoing facts. Other modules consume versioned integration events. | [Place a hold](src/Modules/Lending/EquipmentLibrary.Lending/Holds/PlaceHold.cs) |
-| PickupDesk | `pickup_desk` owns durable receipts, staff preparation and a queue that can lag behind Lending. | [Read the queue](src/Modules/PickupDesk/PickupDesk/Features/ListPickups.cs) |
+## 1. Golden Architectural Rules (Non-Negotiable)
 
-Use the SDK in `global.json` and central versions in `Directory.Packages.props`. The API composition root wires module registrations. Module implementations reach peers through contract projects. Run SQL using the owning module's data source and role. Domain invariants shared by concurrent requests need a database-backed proof.
+1. **Strict Module Isolation**: Each module under `src/Modules/<Module>/` is an independent Bounded Context (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`, and optional `PublicApi`). Never reference another module's `Domain`, `Application`, `Presentation`, or `Infrastructure` projects.
+2. **Schema-per-Module in PostgreSQL**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`). **Zero tables are permitted in `public`.** Every Dapper SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
+3. **CQRS Persistence Split**:
+   - **Commands (Writes)**: Rich DDD aggregates persisted through the module's EF Core `DbContext` (`UseSnakeCaseNamingConvention()`, `xmin` concurrency tokens, `FOR UPDATE` row locks for contended resources).
+   - **Queries (Reads)**: Fast projections using `Dapper` via `IDbConnectionFactory` strictly against the module's own schema.
+4. **In-Memory Topic Pub/Sub + Outbox/Inbox**:
+   - Modules communicate asynchronously by raising `IDomainEvent` on aggregates -> persisted atomically to `<schema>.outbox_messages` via `InsertOutboxMessagesInterceptor` -> published to `IEventBus` (`Orbit.Common.EventBus`, backed by topic-routed `System.Threading.Channels` queues — **never broadcast fan-out**) -> consumed idempotently via `AddIdempotentIntegrationEventHandler<TEvent, THandler, TDbContext>("<module>.<topic>")` backed by `<schema>.inbox_message_consumers`.
+   - Synchronous cross-module calls (`*.PublicApi`) are reserved strictly for immediate read-only validation/snapshotting when eventual consistency is insufficient (e.g., `ICatalogPublicApi` during order placement).
+5. **Result Pattern Over Exceptions**: Expected domain and validation failures return `Result` / `Result<T>` (`Error.Problem`, `Error.NotFound`, `Error.Conflict`, `ValidationError`) mapped to RFC 9457 `ProblemDetails` via `ApiResults.Problem`. Reserve exceptions for unexpected infrastructure faults.
+6. **Zero-Warning Build & Guardrails**: `TreatWarningsAsErrors=true` and `SonarAnalyzer.CSharp` are active across the entire solution. Never weaken `Orbit.ArchitectureTests` to make a failing change pass.
 
-Scope local verification to the module first. For example, run `./scripts/verify.sh tests/Modules/PickupDesk/EquipmentLibrary.PickupDesk.Tests.csproj`. PostgreSQL integration tests use Docker or a disposable database provisioned from `EQLIB_TEST_PG_ADMIN`. Then run `./scripts/verify.sh` and `./scripts/check-analyzers.sh`.
+## 2. Module Ownership & Schema Map
 
-Return the changed files, commands and observed outputs, including a failing case that your change addresses. For a public contract change, include old and new payload examples and name the producers and consumers affected.
+| Module | Schema | Responsibility | Published Seams | Subscribed Topics |
+| :--- | :--- | :--- | :--- | :--- |
+| **Users** | `users` | Accounts, PBKDF2 credentials, JWT issuance, Roles & RBAC `IPermissionService`. | `Users.IntegrationEvents` | — |
+| **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` (`ICatalogPublicApi`) | — |
+| **Inventory** | `inventory` | Warehouse stock, `FOR UPDATE` order stock reservations, movements, low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
+| **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.IntegrationEvents` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
+| **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.IntegrationEvents` | `order-stock-reserved`, `order-cancelled` |
 
-The [Catalog](docs/modules/catalog.md), [Lending](docs/modules/lending.md) and [PickupDesk](docs/modules/pickupdesk.md) cards document the actual use cases and invariants. For a change spanning modules, start with the [reservation trace](docs/tour/trace-a-hold.md) and [dependency rules](docs/architecture/dependency-rules.md). For an agent exercise, use the [frozen task prompts and independent grader](tests/AI/README.md).
+## 3. Software Factory Skills Routing
+
+Activate the matching skill in `.agents/skills/` before executing multi-step tasks:
+
+| Task / Goal | Skill to Read First |
+| :--- | :--- |
+| Adapt or re-target this repo to a **new business domain** or modularize an **existing codebase** | `.agents/skills/domain-adaptation/SKILL.md` |
+| Scaffold a **new module** end-to-end (projects, schema, DbContext, migrations, tests) | `.agents/skills/scaffold-module/SKILL.md` |
+| Implement a **Command, Query, Domain behavior, or Minimal API Endpoint** | `.agents/skills/add-vertical-slice/SKILL.md` |
+| Wire **Integration Events** over the Channels Pub/Sub Bus or expose a `PublicApi` | `.agents/skills/cross-module-messaging/SKILL.md` |
+| Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | `.agents/skills/configure-auth-idp/SKILL.md` |
+| Add/modify **EF Core entities, migrations, or Dapper SQL** under schema rules | `.agents/skills/database-migrations/SKILL.md` |
+| Run quality gates, diagnose **ArchitectureTest** failures, or verify concurrency | `.agents/skills/verify-architecture/SKILL.md` |
+| Add or update views in the **React + TailwindCSS** operations UI (`src/Web`) | `.agents/skills/frontend-feature/SKILL.md` |
+
+## 4. Verification Commands
+
+Run fast inner-loop checks (Build + 49 Architecture/Schema tests + Unit tests in ~5s):
+
+```powershell
+# PowerShell (Windows / Cross-platform)
+./scripts/verify.ps1 -Fast -SkipWeb
+
+# Bash (Linux / macOS / CI)
+./scripts/verify.sh --fast --skip-web
+```
+
+Run the full quality gate (including Testcontainers PostgreSQL 17 integration tests and React + TailwindCSS production build):
+
+```powershell
+./scripts/verify.ps1
+# or: ./scripts/verify.sh
+```
+
+Run the complete containerized stack (`postgres`, `api` from `src/Api/Dockerfile`, `web`, `aspire-dashboard`):
+
+```sh
+cp .env.example .env
+docker compose up -d --build
+```

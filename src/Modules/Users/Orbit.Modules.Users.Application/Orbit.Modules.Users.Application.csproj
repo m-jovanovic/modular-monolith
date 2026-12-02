@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Common\Orbit.Common.Application\Orbit.Common.Application.csproj" />
+    <ProjectReference Include="..\Orbit.Modules.Users.Domain\Orbit.Modules.Users.Domain.csproj" />
+    <ProjectReference Include="..\Orbit.Modules.Users.IntegrationEvents\Orbit.Modules.Users.IntegrationEvents.csproj" />
+  </ItemGroup>
+</Project>

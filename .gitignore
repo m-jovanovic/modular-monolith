@@ -1,10 +1,30 @@
+# .NET build outputs
 [Bb]in/
 [Oo]bj/
 TestResults/
+artifacts/
+coverage/
+
+# IDEs & OS
 .vs/
+.vscode/
 .idea/
 *.user
 *.suo
 .DS_Store
+Thumbs.db
 
+# Environment variables (keep .env.example tracked)
+.env
+.env.local
+.env.*.local
+
+# Frontend (React / Vite)
+node_modules/
+src/Web/dist/
+src/Web/.vite/
+*.tsbuildinfo
+
+# Misc
 __pycache__/
+*.log

@@ -1,0 +1,376 @@
+export interface AuthSession {
+  accessToken: string;
+  userId: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  roles: string[];
+  permissions: string[];
+}
+
+export interface DemoPersona {
+  label: string;
+  role: string;
+  email: string;
+  password: string;
+  firstName: string;
+  lastName: string;
+  summary: string;
+}
+
+export interface Category {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  productCount: number;
+  createdAtUtc: string;
+}
+
+export interface Product {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  sku: string;
+  name: string;
+  description: string;
+  unitPrice: number;
+  currency: string;
+  weightGrams: number;
+  initialStockQuantity: number;
+  reorderThreshold: number;
+  status: 'Draft' | 'Active' | 'Discontinued';
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
+export interface PagedList<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface StockItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantityOnHand: number;
+  quantityReserved: number;
+  availableQuantity: number;
+  reorderThreshold: number;
+  isLowStock: boolean;
+  isDiscontinued: boolean;
+  updatedAtUtc: string;
+}
+
+export interface StockMovement {
+  id: string;
+  productId: string;
+  sku: string;
+  movementType: string;
+  quantityDelta: number;
+  reference: string;
+  occurredAtUtc: string;
+}
+
+export interface OrderItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface Order {
+  id: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  shippingStreet: string;
+  shippingCity: string;
+  shippingCountry: string;
+  shippingPostalCode: string;
+  currency: string;
+  totalAmount: number;
+  status: 'PendingStock' | 'Confirmed' | 'Shipped' | 'Delivered' | 'StockRejected' | 'Cancelled';
+  carrier?: string | null;
+  trackingCode?: string | null;
+  rejectionReason?: string | null;
+  cancellationReason?: string | null;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+  items: OrderItem[];
+}
+
+export interface OrdersOverview {
+  totalOrders: number;
+  pendingStockCount: number;
+  confirmedCount: number;
+  shippedCount: number;
+  deliveredCount: number;
+  rejectedOrCancelledCount: number;
+  confirmedRevenue: number;
+}
+
+export interface ShipmentItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+}
+
+export interface Shipment {
+  id: string;
+  shipmentNumber: string;
+  orderId: string;
+  orderNumber: string;
+  recipientName: string;
+  shippingStreet: string;
+  shippingCity: string;
+  shippingCountry: string;
+  shippingPostalCode: string;
+  status: 'Pending' | 'Picking' | 'Packed' | 'Dispatched' | 'Delivered' | 'Cancelled';
+  carrier?: string | null;
+  trackingCode?: string | null;
+  createdAtUtc: string;
+  dispatchedAtUtc?: string | null;
+  deliveredAtUtc?: string | null;
+  items: ShipmentItem[];
+}
+
+export interface TopicSubscriptionTelemetry {
+  topicName: string;
+  eventTypeName: string;
+  subscriptionName: string;
+  handlerTypeName: string;
+  pendingMessages: number;
+  deliveredCount: number;
+  retriedCount: number;
+  deadLetteredCount: number;
+}
+
+export interface DeadLetterItem {
+  id: string;
+  eventId: string;
+  topicName: string;
+  subscriptionName: string;
+  errorMessage: string;
+  attempts: number;
+  failedAtUtc: string;
+}
+
+export interface ArchitectureSnapshot {
+  service: string;
+  databaseEngine: string;
+  messagingTransport: string;
+  modules: { moduleName: string; schemaName: string; dbContext: string }[];
+  eventBus: {
+    totalPublished: number;
+    totalDelivered: number;
+    totalRetried: number;
+    totalDeadLettered: number;
+    activeInFlight: number;
+    subscriptions: TopicSubscriptionTelemetry[];
+    deadLetters: DeadLetterItem[];
+  };
+}
+
+export interface ReadinessReport {
+  status: string;
+  totalDurationMs: number;
+  checks: { name: string; status: string; durationMs: number; error?: string | null }[];
+}
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...((options.headers as Record<string, string>) || {})
+  };
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers
+  });
+
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const problem = await response.json();
+      if (problem?.errors && Array.isArray(problem.errors)) {
+        message = problem.errors.map((e: { description?: string }) => e.description).join(' ');
+      } else if (problem?.detail) {
+        message = problem.detail;
+      } else if (problem?.title) {
+        message = problem.title;
+      }
+    } catch {
+      // Fallback to HTTP status message
+    }
+    throw new Error(message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export const api = {
+  getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
+  getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
+  getReadiness: () => request<ReadinessReport>('/ready'),
+  replayDeadLetter: (id: string, token: string) =>
+    request<void>(`/api/system/event-bus/dead-letters/${id}/replay`, { method: 'POST' }, token),
+
+  login: (email: string, password: string) =>
+    request<AuthSession>('/api/users/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    }),
+
+  register: (email: string, password: string, firstName: string, lastName: string) =>
+    request<{ userId: string }>('/api/users/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, firstName, lastName })
+    }),
+
+  getCategories: () => request<Category[]>('/api/catalog/categories'),
+  createCategory: (payload: { slug: string; name: string; description: string }, token: string) =>
+    request<{ categoryId: string }>(
+      '/api/catalog/categories',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token
+    ),
+
+  getProducts: (params?: { search?: string; status?: string; categoryId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.categoryId) qs.set('categoryId', params.categoryId);
+    qs.set('pageSize', '50');
+    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`);
+  },
+
+  createProduct: (
+    payload: {
+      categoryId: string;
+      sku: string;
+      name: string;
+      description: string;
+      unitPrice: number;
+      currency: string;
+      weightGrams: number;
+      initialStockQuantity: number;
+      reorderThreshold: number;
+      publishImmediately: boolean;
+    },
+    token: string
+  ) =>
+    request<{ productId: string }>(
+      '/api/catalog/products',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token
+    ),
+
+  publishProduct: (id: string, token: string) =>
+    request<void>(`/api/catalog/products/${id}/publish`, { method: 'POST' }, token),
+
+  updateProductPrice: (id: string, unitPrice: number, token: string) =>
+    request<void>(
+      `/api/catalog/products/${id}/price`,
+      { method: 'PUT', body: JSON.stringify({ unitPrice }) },
+      token
+    ),
+
+  discontinueProduct: (id: string, token: string) =>
+    request<void>(`/api/catalog/products/${id}/discontinue`, { method: 'POST' }, token),
+
+  getStock: (lowStockOnly = false) =>
+    request<StockItem[]>(`/api/inventory/stock?lowStockOnly=${lowStockOnly}`),
+
+  restock: (productId: string, quantity: number, reference: string, token: string) =>
+    request<void>(
+      `/api/inventory/stock/${productId}/restock`,
+      { method: 'POST', body: JSON.stringify({ quantity, reference }) },
+      token
+    ),
+
+  getMovements: (token: string) =>
+    request<StockMovement[]>('/api/inventory/movements?limit=40', {}, token),
+
+  getOrders: (token: string, status?: string) => {
+    const qs = new URLSearchParams({ pageSize: '50' });
+    if (status) qs.set('status', status);
+    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, {}, token);
+  },
+
+  getOrderById: (id: string, token: string) => request<Order>(`/api/orders/${id}`, {}, token),
+
+  getOrdersOverview: (token: string) =>
+    request<OrdersOverview>('/api/orders/overview', {}, token),
+
+  placeOrder: (
+    payload: {
+      recipientName: string;
+      shippingStreet: string;
+      shippingCity: string;
+      shippingCountry: string;
+      shippingPostalCode: string;
+      items: { productId: string; quantity: number }[];
+    },
+    token: string
+  ) =>
+    request<{ orderId: string }>(
+      '/api/orders',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token
+    ),
+
+  cancelOrder: (id: string, reason: string, token: string) =>
+    request<void>(
+      `/api/orders/${id}/cancel`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+      token
+    ),
+
+  getShipments: (token: string, status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<Shipment[]>(`/api/shipments${qs}`, {}, token);
+  },
+
+  startPicking: (id: string, token: string) =>
+    request<void>(`/api/shipments/${id}/start-picking`, { method: 'POST' }, token),
+
+  packShipment: (id: string, token: string) =>
+    request<void>(`/api/shipments/${id}/pack`, { method: 'POST' }, token),
+
+  dispatchShipment: (id: string, carrier: string, trackingCode: string, token: string) =>
+    request<void>(
+      `/api/shipments/${id}/dispatch`,
+      { method: 'POST', body: JSON.stringify({ carrier, trackingCode: trackingCode || null }) },
+      token
+    ),
+
+  deliverShipment: (id: string, token: string) =>
+    request<void>(`/api/shipments/${id}/deliver`, { method: 'POST' }, token)
+};

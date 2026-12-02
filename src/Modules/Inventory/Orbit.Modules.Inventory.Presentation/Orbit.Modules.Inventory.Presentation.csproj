@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Common\Orbit.Common.Presentation\Orbit.Common.Presentation.csproj" />
+    <ProjectReference Include="..\Orbit.Modules.Inventory.Application\Orbit.Modules.Inventory.Application.csproj" />
+  </ItemGroup>
+</Project>

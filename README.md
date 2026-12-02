@@ -1,62 +1,134 @@
-# Modular Monolith Architecture in .NET 11
+# Orbit — Modular Monolith Architecture & Agentic Software Factory (.NET 11)
 
-A community library has one cordless drill left. Two members reserve it at the same time. Run this reference to see one member get the hold, the other receive a conflict, and a librarian prepare exactly one pickup. The API, messaging workers and staff queue run in one ASP.NET Core process. PostgreSQL gives each business module its own schema and credentials.
+**Orbit** is a production-grade **.NET 11 Modular Monolith** baseline and **AI Software Factory** designed around the coding standards, Clean Architecture module boundaries, and DDD patterns of **Evently**.
 
-![Catalog, Lending and PickupDesk and their owned schemas](docs/diagrams/module-map.svg)
+It pairs a rich B2B Commerce & Fulfillment domain (**Users**, **Catalog**, **Inventory**, **Orders**, **Shipments**) with:
+- **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime)
+- **Custom Topic-Routed `System.Threading.Channels` Service Bus** (`Orbit.Common.EventBus`) paired with per-module **Transactional Outbox & Idempotent Inbox**
+- **End-to-End OpenTelemetry + Local Aspire Dashboard** (`Traces` propagated across HTTP → Outbox `trace_parent` → Channels Pub/Sub → Inbox → `Npgsql`, plus `Metrics` and `Structured Logs` streaming to `http://localhost:18888` in both Docker and local `dotnet run`)
+- **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for drop-in Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak with Just-In-Time user provisioning)
+- **CQRS Persistence Split** (EF Core 11 + `snake_case` + `xmin` / `FOR UPDATE` locks on writes; Dapper on schema-scoped reads)
+- **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with 1-click persona switching, live EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
+- **Software Factory `AGENTS.md` + `.agents/skills/*`** allowing AI coding agents to extend this system—or re-target the entire baseline to any business domain—deterministically
 
-## Run the library
+---
 
-With Docker Compose and Python 3 installed, run these commands from the root of a fresh clone.
+## Architecture at a Glance
 
-```sh
-docker compose up -d --build --wait
-python3 tests/Journeys/borrow_a_drill.py
+```mermaid
+flowchart TB
+    Web["React 19 + TailwindCSS v4 Console (src/Web)"] --> Api["Orbit.Api Host (src/Api)"]
+
+    subgraph Monolith["Single Deployable Process (.NET 11)"]
+        Api --> Users["Users Module (users)"]
+        Api --> Catalog["Catalog Module (catalog)"]
+        Api --> Inventory["Inventory Module (inventory)"]
+        Api --> Orders["Orders Module (orders)"]
+        Api --> Shipments["Shipments Module (shipments)"]
+
+        Orders -. "Sync Read: ICatalogPublicApi" .-> Catalog
+
+        Users -- "Outbox" --> Bus["Orbit.Common.EventBus (System.Threading.Channels Topic Router)"]
+        Catalog -- "Outbox" --> Bus
+        Inventory -- "Outbox" --> Bus
+        Orders -- "Outbox" --> Bus
+        Shipments -- "Outbox" --> Bus
+
+        Bus -- "Topic Subscriptions (Inbox)" --> Inventory
+        Bus -- "Topic Subscriptions (Inbox)" --> Orders
+        Bus -- "Topic Subscriptions (Inbox)" --> Shipments
+    end
+
+    Users --> PG[("PostgreSQL 18\n5 Isolated Schemas\n0 Public Tables")]
+    Catalog --> PG
+    Inventory --> PG
+    Orders --> PG
+    Shipments --> PG
 ```
 
-The walkthrough creates a catalog item and a uniquely barcoded copy, sends **two concurrent HTTP reservation requests**, then exercises staff preparation, collection, renewal, return and cancellation. It prints the winning hold ID. Run it again to create another copy. The API listens on http://127.0.0.1:5284. Open `/openapi/v1.json` to inspect its routes. If that port is occupied, set `LIBRARY_HTTP_PORT` when starting Compose and pass the corresponding `--base` to the walkthrough. Run `docker compose down` to stop the stack and keep its data.
+---
 
-## Explore the use cases
+## Quickstart (Docker Compose)
 
-[Browse every use case by module, HTTP route and permission](docs/use-cases.md).
+1. Copy `.env.example` to `.env` (or customize ports/secrets):
+   ```sh
+   cp .env.example .env
+   ```
+2. Build and launch the complete stack (`postgres`, `api` from [src/Api/Dockerfile](src/Api/Dockerfile), `web`, and `aspire-dashboard` for OpenTelemetry):
+   ```sh
+   docker compose up -d --build
+   ```
+3. Open the endpoints:
+   - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
+   - **API Scalar / OpenAPI Docs**: `http://localhost:5000/scalar/v1` (`http://localhost:5000/openapi/v1.json`)
+   - **Liveness & Per-Schema Readiness**: `http://localhost:5000/health` · `http://localhost:5000/ready`
+   - **Live Architecture & EventBus Telemetry**: `http://localhost:5000/api/system/architecture`
+   - **OpenTelemetry Traces, Logs & Metrics (Aspire Dashboard)**: `http://localhost:18888`
 
-| Module | What you can do | Code and API guide |
-| --- | --- | --- |
-| Catalog | Publish and edit equipment descriptions, search the catalog, archive and restore items, create categories, classify equipment and browse a category. | [Catalog guide](docs/modules/catalog.md) · [Use cases](src/Modules/Catalog/Implementation/) |
-| Lending | Enroll physical copies, check availability, reserve the last copy, cancel or collect a hold, list a member's holds and loans, renew or return a loan, expire a pickup window, repair or withdraw damaged equipment, and inspect circulation history or overdue loans. | [Lending guide](docs/modules/lending.md) · [Use cases](src/Modules/Lending/EquipmentLibrary.Lending/) |
-| PickupDesk | Browse and filter the queue, claim or release preparation, report and resolve an issue, mark a pickup ready, review staff workload, inspect closed pickups and recover a quarantined event. | [PickupDesk guide](docs/modules/pickupdesk.md) · [Use cases](src/Modules/PickupDesk/PickupDesk/Features/) |
+### Seeded Demo Personas (Development)
 
-```sh
-# Public catalog
-curl --fail http://127.0.0.1:5284/api/catalog/items
+The React UI includes a 1-click **Persona Switcher** in the header (backed by real `POST /api/users/login` JWT issuance and RBAC permissions):
 
-# Librarian's work queue in the local demo
-curl --fail -H 'Authorization: Bearer demo-staff' http://127.0.0.1:5284/api/pickup-desk/queue
+| Persona | Role | Email | Password |
+| :--- | :--- | :--- | :--- |
+| **Platform Admin** | `Admin` | `admin@orbit.io` | `Orbit!Admin123` |
+| **Catalog Manager** | `CatalogManager` | `catalog@orbit.io` | `Orbit!Catalog123` |
+| **Warehouse Operator** | `WarehouseOperator` | `warehouse@orbit.io` | `Orbit!Warehouse123` |
+| **B2B Buyer** | `Customer` | `buyer@orbit.io` | `Orbit!Buyer123` |
+
+---
+
+## Domain Modules & Event Choreography
+
+| Module | PostgreSQL Schema | Core Aggregates | Cross-Module Interactions |
+| :--- | :--- | :--- | :--- |
+| **Users** | `users` | `User`, `Role`, `Permission` | Issues JWTs, implements `IPermissionService`, publishes `UserRegisteredIntegrationEvent` & `UserProfileUpdatedIntegrationEvent`. |
+| **Catalog** | `catalog` | `Category`, `Product` | Exposes `ICatalogPublicApi` for active SKU/price snapshotting; publishes `ProductPublishedIntegrationEvent`, `ProductPriceUpdatedIntegrationEvent`, `ProductDiscontinuedIntegrationEvent`. |
+| **Inventory** | `inventory` | `StockItem`, `StockReservation`, `StockMovement` | Subscribes to Catalog, Orders, and Shipments events; executes deadlock-free `SELECT *, xmin ... FOR UPDATE` stock reservations; publishes `OrderStockReservedIntegrationEvent`, `OrderStockRejectedIntegrationEvent`, `LowStockDetectedIntegrationEvent`. |
+| **Orders** | `orders` | `Customer`, `Order`, `OrderItem` | Maintains local `Customer` projection; validates SKUs via `ICatalogPublicApi`; confirms orders on `OrderStockReserved` or compensates to `StockRejected` on `OrderStockRejected`. |
+| **Shipments** | `shipments` | `Shipment`, `ShipmentItem` | Automatically creates warehouse pick-lists on `OrderStockReserved`; cancels pending shipments on `OrderCancelled`; publishes `ShipmentDispatchedIntegrationEvent` & `ShipmentDeliveredIntegrationEvent`. |
+
+---
+
+## Local Development & Quality Gates
+
+Install the **.NET 11 SDK** ([global.json](global.json)), **Node.js 22+**, and **Docker**.
+
+```powershell
+# Fast inner-loop gate (~5s, zero Docker needed: Build + 49 Architecture/Schema tests + Unit tests)
+./scripts/verify.ps1 -Fast -SkipWeb
+
+# Full verification gate (adds Testcontainers PostgreSQL 17 saga/concurrency tests + React UI build)
+./scripts/verify.ps1
 ```
 
-The development profile supplies two member identities (`demo-borrower-a` and `demo-borrower-b`), general staff (`demo-staff`), and pickup staff (`demo-pickup`). Production uses JWT bearer authentication with a configured HTTPS authority and audience. The compose recipe binds both host ports to loopback and uses development-only credentials.
-
-## Follow a reservation through the source
-
-1. The [host](src/Api/Program.cs) composes the modules. Lending uses the [public Catalog lookup](src/Modules/Catalog/Contracts/) when enrolling a copy.
-2. [PlaceHoldCommandHandler](src/Modules/Lending/Application/Holds/PlaceHold/PlaceHoldCommand.cs) takes the authenticated borrower and a copy ID. Its [PostgreSQL adapter](src/Modules/Lending/EquipmentLibrary.Lending/Holds/PostgresHoldReservationStore.cs) claims the copy and commits the hold and outgoing event together.
-3. The [outbox relay](src/Modules/Lending/Delivery/) delivers the original message to the [PickupDesk inbox](src/Modules/PickupDesk/PickupDesk/Inbox/). The consumer records its result and receipt in one transaction. A later terminal state wins over a delayed placement.
-4. The [cancellation and collection commands](src/Modules/Lending/Application/Holds/CloseHold/CloseHoldCommands.cs) close the winning hold. The [loan renewal command](src/Modules/Lending/Application/Loans/RenewLoan/RenewLoanCommand.cs) checks the borrower's eligibility against the locked loan.
-5. The [HTTP journey](tests/Journeys/borrow_a_drill.py) checks the losing response, private borrower access, the staff queue and the copy's return to circulation.
-
-Read the [delivery and recovery guide](docs/operations/messaging.md) for a real crash experiment, queue diagnostics and audited redrive. Follow the [illustrated walkthrough](docs/tour/trace-a-hold.md) for the complete path.
-
-## Develop and test
-
-Install the SDK in [global.json](global.json). For an SDK inner loop, start the database and migrations with `docker compose up --build -d postgres migrate`, then run `dotnet run --project src/Api --launch-profile EquipmentLibrary`. Use the containerized API or the SDK host on port 5284 one at a time. The liveness endpoint is `/health`. Each module checks its required tables and columns through its own runtime role. During a partial database upgrade, `/ready` returns 503 and `/health` continues to return 200.
+On Linux/macOS:
 
 ```sh
+./scripts/verify.sh --fast --skip-web
 ./scripts/verify.sh
-./scripts/check-analyzers.sh
-./scripts/verify.sh tests/Modules/Lending/EquipmentLibrary.Lending.Tests.csproj
 ```
 
-Module tests use disposable PostgreSQL databases. The [architecture checks](tests/Architecture/) enforce project and compiled dependencies. [AGENTS.md](AGENTS.md) maps a feature to its owner, public contract and verification commands. The [charter](docs/charter.md) and [contributing guide](CONTRIBUTING.md) explain the project scope.
+---
 
-Milan Jovanović's Evently course informed the coding conventions. Kamil Grzybek's work influenced the use of domain language, diagrams, decision records and architecture tests. [Modular Monolith Architecture course](https://milanjovanovic.tech/modular-monolith-architecture) · [Modular Monolith with DDD](https://github.com/kgrzybek/modular-monolith-with-ddd)
+## Agentic Software Factory (`AGENTS.md` + `.agents/skills/`)
 
-The [source-linked learning guide](docs/README.md) connects the decisions, diagrams, concurrency proof, restart exercise and measured AI changes.
+This repository is structured as a reusable **Software Factory** for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Copilot):
+
+- **[AGENTS.md](AGENTS.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) defines non-negotiable architectural invariants and routes agents to specialized skills.
+- **[.agents/skills/](.agents/skills/)**:
+  - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
+  - `scaffold-module` — Scaffold a new module end-to-end via `./scripts/new-module.ps1` / `./scripts/new-module.sh`.
+  - `add-vertical-slice` — Implement DDD aggregates, EF Core commands, Dapper queries, and Minimal API endpoints.
+  - `cross-module-messaging` — Wire Outbox -> `System.Threading.Channels` Topic Pub/Sub -> Idempotent Inbox flows.
+  - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
+  - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and EF Core migrations.
+  - `verify-architecture` — Run quality gates and diagnose architecture/schema test failures.
+  - `frontend-feature` — Extend the React + TailwindCSS console.
+
+## Deep-Dive Documentation
+
+- [Architecture & Schema Ownership](docs/architecture-overview.md)
+- [Custom `System.Threading.Channels` Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
+- [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)
+- [Contributing Guide](CONTRIBUTING.md)

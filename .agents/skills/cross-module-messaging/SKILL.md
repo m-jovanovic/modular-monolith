@@ -1,0 +1,51 @@
+---
+name: cross-module-messaging
+description: >-
+  Wires asynchronous Integration Events across modules using the Transactional Outbox,
+  the System.Threading.Channels topic-based publish-subscribe service bus (Orbit.Common.EventBus),
+  and idempotent Transactional Inbox handlers—or exposes a synchronous PublicApi when strictly
+  required. Use this skill whenever two or more modules need to collaborate.
+---
+
+# Cross-Module Messaging & Contracts
+
+## Architecture Overview
+
+`Orbit.Common.EventBus` implements **topic-routed publish-subscribe** over bounded `System.Threading.Channels`:
+- Each `IntegrationEvent` CLR type maps to a kebab-case topic (e.g., `OrderStockReservedIntegrationEvent` -> `order-stock-reserved`) in a lock-free `FrozenDictionary`.
+- Each subscriber registration gets its **own isolated bounded `Channel`** and consumer loop. Events are **never** broadcast to unsubscribed modules, and a slow/failing subscriber never blocks or re-invokes healthy sibling subscribers.
+
+## Procedure A: Publish & Subscribe an Asynchronous Integration Event (Default)
+
+1. **Define the Contract (`Orbit.Modules.<Producer>.IntegrationEvents`)**:
+   - Create an immutable `public sealed record <Fact>IntegrationEvent(Guid Id, DateTime OccurredOnUtc, ...) : IntegrationEvent(Id, OccurredOnUtc);` (must end with `IntegrationEvent`).
+   - Include sufficient immutable snapshot data (Event-Carried State Transfer) so consumers do not need synchronous callbacks.
+
+2. **Publish from Producer's Outbox (`Orbit.Modules.<Producer>.Application`)**:
+   - Raise `<Fact>DomainEvent` inside the producer aggregate before `SaveChangesAsync`. (`InsertOutboxMessagesInterceptor` atomically writes `<producer_schema>.outbox_messages` and pulses `OutboxWakeupSignal`.)
+   - Implement `internal sealed class <Fact>DomainEventHandler(IEventBus eventBus) : DomainEventHandler<<Fact>DomainEvent>` calling `await eventBus.PublishAsync(new <Fact>IntegrationEvent(domainEvent.Id, domainEvent.OccurredOnUtc, ...), cancellationToken);`.
+
+3. **Subscribe in Consumer Module(s)**:
+   - Add a `ProjectReference` from `Orbit.Modules.<Consumer>.Application` (and `.Infrastructure` if needed for registration) **only** to `Orbit.Modules.<Producer>.IntegrationEvents`.
+   - In `Orbit.Modules.<Consumer>.Application`, create `public sealed class <Fact>IntegrationEventHandler(ICommandHandler<...> handler) : IntegrationEventHandler<<Fact>IntegrationEvent>` delegating to an internal command. Throw `OrbitException` if `result.IsFailure` so the EventBus retry/dead-letter policy engages.
+   - In `Orbit.Modules.<Consumer>.Infrastructure/<Consumer>Module.cs`, register the idempotent Inbox subscription:
+     ```csharp
+     services.AddIdempotentIntegrationEventHandler<
+         <Fact>IntegrationEvent,
+         <Fact>IntegrationEventHandler,
+         <Consumer>DbContext>("<consumer_schema>.<kebab-topic-name>");
+     ```
+   - `IdempotentIntegrationEventHandler` wraps execution in a transaction recording `(<consumer_schema>.inbox_messages, <consumer_schema>.inbox_message_consumers)` so retries never double-apply side effects.
+
+## Procedure B: Expose a Synchronous `PublicApi` (Exception Only)
+
+Use **only** when a caller must synchronously validate or snapshot read-only state during an HTTP request (e.g., `Orders` checking active SKU prices via `ICatalogPublicApi`):
+
+1. Define `I<Producer>PublicApi` and immutable snapshot records in `Orbit.Modules.<Producer>.PublicApi`.
+2. Implement `internal sealed class <Producer>PublicApi` inside `Orbit.Modules.<Producer>.Infrastructure` using `.AsNoTracking()` queries and register it in `Add<Producer>Module`.
+3. Reference `Orbit.Modules.<Producer>.PublicApi` from `Orbit.Modules.<Consumer>.Application`. Never expose domain entities or mutation methods on `PublicApi`.
+
+## Validation
+
+1. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj` to confirm contract-only dependencies and acyclic project graph.
+2. Add an end-to-end test in `tests/Orbit.IntegrationTests` calling `await factory.WaitForAsyncProcessingAsync()` (which automatically verifies 0 unprocessed outbox rows and 0 EventBus dead-letters).

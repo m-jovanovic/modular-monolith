@@ -1,0 +1,54 @@
+---
+name: domain-adaptation
+description: >-
+  Adapts or re-targets the Orbit Modular Monolith baseline to a brand-new business domain
+  (greenfield) or guides modularizing an existing codebase (brownfield) using Bounded Contexts,
+  PostgreSQL schema-per-module isolation, and Channels topic pub/sub messaging. Use this skill
+  when asked to turn this repository into another product, replace the sample commerce modules,
+  or apply this architecture to an external codebase.
+---
+
+# Domain Adaptation & Software Factory Bootstrap
+
+Use this runbook to transform this repository into a production modular monolith for any target business domain—or to transplant its building blocks into an existing .NET codebase.
+
+## Workflow A: Re-Targeting This Baseline to a New Greenfield Domain
+
+1. **Map Bounded Contexts & Schemas**:
+   - Complete the domain decomposition matrix in [bounded-context-blueprint.md](./references/bounded-context-blueprint.md) before writing code.
+   - Identify **3 to 7 cohesive modules**, each owning a distinct PostgreSQL schema, aggregate roots, and business decisions.
+   - Decide whether to retain the built-in `Users` module (`users` schema: PBKDF2 auth, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
+
+2. **Preserve Core Infrastructure (Do Not Rewrite)**:
+   - Keep `src/Common/*` (`Domain`, `Application`, `Presentation`, `EventBus`, `Infrastructure`), `docker-compose.yml`, `.env.example`, `Directory.Build.props`, `Directory.Packages.props`, and `tests/Orbit.ArchitectureTests` intact.
+   - If renaming the root namespace prefix from `Orbit` to `<Product>`:
+     1. Rename project folders, `.csproj` files, and `Orbit.slnx` -> `<Product>.slnx`.
+     2. Replace `Orbit.` namespace declarations across `src/`, `tests/`, `scripts/`, and `src/Api/Dockerfile`.
+     3. Update `.slnx` filename lookup in `ModuleDescriptorCatalog.FindRepositoryRoot()` inside `tests/Orbit.ArchitectureTests`.
+
+3. **Remove Sample Commerce Modules**:
+   - Delete `src/Modules/Catalog`, `src/Modules/Inventory`, `src/Modules/Orders`, and `src/Modules/Shipments` (keep `src/Modules/Users` if using built-in auth/RBAC).
+   - Remove their `<Folder>` entries from `.slnx`, `ProjectReference`s and `Add*Module` calls from `src/Api`, `COPY` lines from `src/Api/Dockerfile`, and demo seeding from `SystemAndMigrationExtensions.cs`.
+
+4. **Scaffold & Implement Target Modules**:
+   - For each new Bounded Context, follow `../scaffold-module/SKILL.md` (`./scripts/new-module.ps1` or `./scripts/new-module.sh`).
+   - Implement aggregates, commands, queries, and endpoints per `../add-vertical-slice/SKILL.md`.
+   - Connect cross-module workflows asynchronously over `IEventBus` per `../cross-module-messaging/SKILL.md`.
+
+5. **Adapt Frontend & Documentation**:
+   - Update `src/Web/src/api.ts` and `src/Web/src/App.tsx` per `../frontend-feature/SKILL.md`.
+   - Update the Module Ownership table in root `AGENTS.md` and `README.md`.
+
+6. **Validate**:
+   - Execute `./scripts/verify.ps1` (or `./scripts/verify.sh`) and confirm **0 warnings**, **100% ArchitectureTests green**, and **PostgreSQL IntegrationTests green**.
+
+---
+
+## Workflow B: Applying to an Existing (Brownfield) Codebase
+
+1. **Transplant `Common` Building Blocks**:
+   - Copy `Common.Domain`, `Common.Application`, `Common.Presentation`, `Common.EventBus`, and `Common.Infrastructure` into `src/Common/`.
+2. **Introduce `ArchitectureTests` First**:
+   - Add `ArchitectureTests` with `SchemaPerModuleTests` and `ModuleIsolationTests` covering newly extracted modules from day one so legacy coupling cannot creep in.
+3. **Strangle One Bounded Context at a Time**:
+   - Carve out one cohesive module with its own `DbContext` (`modelBuilder.HasDefaultSchema("<module_schema>")`), migrate its tables out of `public` into `<module_schema>`, replace cross-table SQL joins with `IntegrationEvent` projections or narrow `PublicApi` lookups, and lock the boundary in `ArchitectureTests`.

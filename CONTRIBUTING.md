@@ -1,7 +1,25 @@
-# Contributing
+# Contributing to Orbit
 
-Start with the [project charter](docs/charter.md) and the public contracts. For a change to a module, identify the user-visible behavior, the responsible module and the test that proves it. For a change to an integration event, include a compatibility example for an existing consumer.
+## Prerequisites
 
-Keep a pull request focused on one change. Include the commands you ran and the result you observed. Explain the trade-off when introducing a dependency or changing who owns data. A decision that changes more than one module should identify the affected consumers so they can be reviewed together.
+- **.NET 11 SDK** (`11.0.100`+, pinned via [global.json](global.json))
+- **Node.js 22+** and **npm**
+- **Docker** (for `docker-compose.yml` and `Testcontainers.PostgreSql` integration tests)
 
-Project discussions cover software architecture, implementation, teaching examples and reproducible bugs. Credit sources and identify the terms of any third-party material you propose to include. The maintainer is [Milan Jovanović](https://github.com/m-jovanovic).
+## Workflow
+
+1. Read [AGENTS.md](AGENTS.md) and keep every change scoped to its owning module (`src/Modules/<Module>/`).
+2. Run the fast verification gate during inner-loop iteration:
+   ```powershell
+   ./scripts/verify.ps1 -Fast -SkipWeb
+   # or: ./scripts/verify.sh --fast --skip-web
+   ```
+3. Before opening a pull request, run the full quality gate:
+   ```powershell
+   ./scripts/verify.ps1
+   # or: ./scripts/verify.sh
+   ```
+4. Ensure:
+   - `dotnet build Orbit.slnx` finishes with **0 warnings and 0 errors**.
+   - `Orbit.ArchitectureTests` confirms strict module boundaries, acyclic project references, `snake_case` schema ownership, and zero `public` or cross-schema SQL queries.
+   - Contended domain invariants include a PostgreSQL integration test in `Orbit.IntegrationTests`.
