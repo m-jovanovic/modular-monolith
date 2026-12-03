@@ -13,33 +13,37 @@ on:
 
 permissions:
   contents: read
-  id-token: write # Enables npm Trusted Publishing (OIDC provenance without long-lived secrets)
+  id-token: write # Mints short-lived OIDC token for npm Trusted Publishing + SLSA provenance
 
 jobs:
   publish:
-    name: Publish create-modular-monolith
+    name: Publish create-modular-monolith (OIDC Trusted Publishing)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
+      # NOTE: Intentionally omit `registry-url` so actions/setup-node does NOT write a
+      # placeholder _authToken into .npmrc (which would override OIDC Trusted Publishing).
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
+
+      - name: Ensure npm >= 11.5.1 for native OIDC Trusted Publishing
+        run: npm install -g npm@latest
 
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
 
-      - name: Verify CLI Tests
+      - name: Verify CLI Test Suite
         working-directory: cli/create-modular-monolith
         run: npm test
 
-      - name: Publish to npm Registry with Provenance
+      - name: Publish to npm via OIDC Trusted Publishing (Zero Secrets)
         working-directory: cli/create-modular-monolith
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ""
         run: |
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then
             npm publish --access public --dry-run
