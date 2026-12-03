@@ -10,6 +10,7 @@ namespace Orbit.Common.EventBus;
 
 internal sealed class ChannelSubscriptionHostedService(
     TopicSubscriptionRegistry registry,
+    IEventBusTransport transport,
     ChannelEventBus eventBus,
     IServiceScopeFactory scopeFactory,
     IOptions<EventBusOptions> options,
@@ -19,77 +20,81 @@ internal sealed class ChannelSubscriptionHostedService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        ImmutableArray<SubscriptionChannel> subscriptions = registry.EnsureFrozen(_options.ChannelCapacity);
+        ImmutableArray<SubscriptionMetricsEntry> subscriptions = registry.EnsureFrozen();
 
         if (subscriptions.IsEmpty)
         {
-            logger.LogInformation("Orbit Channel EventBus started with 0 registered topic subscriptions.");
+            logger.LogInformation("Orbit EventBus ({Transport}) started with 0 registered topic subscriptions.", transport.Name);
             return;
         }
 
         logger.LogInformation(
-            "Orbit Channel EventBus started with {SubscriptionCount} dedicated subscription channels across {TopicCount} topics.",
+            "Orbit EventBus ({Transport}) started with {SubscriptionCount} dedicated subscriptions across {TopicCount} topics.",
+            transport.Name,
             subscriptions.Length,
-            subscriptions.Select(s => s.TopicName).Distinct(StringComparer.Ordinal).Count());
+            subscriptions.Select(s => s.Descriptor.TopicName).Distinct(StringComparer.Ordinal).Count());
 
-        Task[] consumerLoops = subscriptions
-            .Select(subscription => ConsumeSubscriptionLoopAsync(subscription, stoppingToken))
-            .ToArray();
+        TopicSubscriptionDescriptor[] descriptors = subscriptions.Select(s => s.Descriptor).ToArray();
 
-        await Task.WhenAll(consumerLoops);
-    }
-
-    private async Task ConsumeSubscriptionLoopAsync(
-        SubscriptionChannel subscription,
-        CancellationToken stoppingToken)
-    {
-        await foreach (IntegrationEventEnvelope envelope in subscription.Channel.Reader.ReadAllAsync(stoppingToken))
-        {
-            eventBus.EnterInFlight();
-            try
+        await transport.RunConsumersAsync(
+            descriptors,
+            async (descriptor, packet, ct) =>
             {
-                await DeliverWithRetryAsync(subscription, envelope, stoppingToken);
-            }
-            finally
-            {
-                eventBus.ExitInFlight();
-            }
-        }
+                SubscriptionMetricsEntry? metricsEntry = registry.TryGetBySubscriptionName(descriptor.SubscriptionName);
+                if (metricsEntry is null)
+                {
+                    return;
+                }
+
+                eventBus.EnterInFlight();
+                try
+                {
+                    await DeliverWithRetryAsync(metricsEntry, packet, ct);
+                }
+                finally
+                {
+                    eventBus.ExitInFlight();
+                }
+            },
+            stoppingToken);
     }
 
     private async Task DeliverWithRetryAsync(
-        SubscriptionChannel subscription,
-        IntegrationEventEnvelope envelope,
+        SubscriptionMetricsEntry subscription,
+        EventBusDeliveryPacket packet,
         CancellationToken stoppingToken)
     {
         int maxAttempts = Math.Max(1, _options.MaxDeliveryAttempts);
+        TopicSubscriptionDescriptor descriptor = subscription.Descriptor;
 
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             using Activity? activity = EventBusTelemetry.ActivitySource.StartActivity(
-                $"process {subscription.SubscriptionName}",
+                $"process {descriptor.SubscriptionName}",
                 ActivityKind.Consumer,
-                envelope.ProducerContext ?? default);
+                packet.ProducerContext ?? default);
 
-            activity?.SetTag("messaging.system", "orbit.channels");
-            activity?.SetTag("messaging.destination.name", subscription.TopicName);
-            activity?.SetTag("messaging.consumer.group.name", subscription.SubscriptionName);
-            activity?.SetTag("messaging.message.id", envelope.Event.Id.ToString());
+            activity?.SetTag("messaging.system", transport.Name);
+            activity?.SetTag("messaging.destination.name", descriptor.TopicName);
+            activity?.SetTag("messaging.consumer.group.name", descriptor.SubscriptionName);
+            activity?.SetTag("messaging.message.id", packet.MessageId.ToString());
             activity?.SetTag("messaging.delivery.attempt", attempt);
 
             try
             {
+                IIntegrationEvent integrationEvent = ChannelEventBus.ResolveIntegrationEvent(descriptor, packet);
+
                 await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
                 IIntegrationEventHandler handler =
-                    (IIntegrationEventHandler)scope.ServiceProvider.GetRequiredService(subscription.HandlerType);
+                    (IIntegrationEventHandler)scope.ServiceProvider.GetRequiredService(descriptor.HandlerType);
 
-                await handler.Handle(envelope.Event, stoppingToken);
+                await handler.Handle(integrationEvent, stoppingToken);
 
                 subscription.RecordDelivered();
                 EventBusTelemetry.DeliveredCounter.Add(
                     1,
-                    new KeyValuePair<string, object?>("topic", subscription.TopicName),
-                    new KeyValuePair<string, object?>("subscription", subscription.SubscriptionName));
+                    new KeyValuePair<string, object?>("topic", descriptor.TopicName),
+                    new KeyValuePair<string, object?>("subscription", descriptor.SubscriptionName));
 
                 return;
             }
@@ -106,15 +111,15 @@ internal sealed class ChannelSubscriptionHostedService(
                     subscription.RecordRetry();
                     EventBusTelemetry.RetriedCounter.Add(
                         1,
-                        new KeyValuePair<string, object?>("topic", subscription.TopicName),
-                        new KeyValuePair<string, object?>("subscription", subscription.SubscriptionName));
+                        new KeyValuePair<string, object?>("topic", descriptor.TopicName),
+                        new KeyValuePair<string, object?>("subscription", descriptor.SubscriptionName));
 
                     int backoffMs = _options.InitialRetryDelayMs * (1 << (attempt - 1));
                     logger.LogWarning(
                         ex,
                         "Subscription {SubscriptionName} failed processing event {EventId} on attempt {Attempt}/{MaxAttempts}. Retrying in {BackoffMs}ms.",
-                        subscription.SubscriptionName,
-                        envelope.Event.Id,
+                        descriptor.SubscriptionName,
+                        packet.MessageId,
                         attempt,
                         maxAttempts,
                         backoffMs);
@@ -126,11 +131,11 @@ internal sealed class ChannelSubscriptionHostedService(
                     logger.LogError(
                         ex,
                         "Subscription {SubscriptionName} exhausted {MaxAttempts} attempts for event {EventId}. Moving to dead-letter queue.",
-                        subscription.SubscriptionName,
-                         maxAttempts,
-                        envelope.Event.Id);
+                        descriptor.SubscriptionName,
+                        maxAttempts,
+                        packet.MessageId);
 
-                    eventBus.RecordDeadLetter(subscription, envelope, attempt, ex);
+                    eventBus.RecordDeadLetter(subscription, packet, attempt, ex);
                 }
             }
         }

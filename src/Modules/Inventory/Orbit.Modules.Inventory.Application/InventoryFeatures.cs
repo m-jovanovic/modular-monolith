@@ -124,12 +124,12 @@ internal sealed class RestockItemCommandHandler(
         }
 
         Result<StockMovement> result = item.Restock(command.Quantity, command.Reference, dateTimeProvider.UtcNow);
-        if (result.IsFailure)
+        if (result is not StockMovement restockMovement)
         {
-            return Result.Failure(result.Error);
+            return result.Error;
         }
 
-        stockRepository.InsertMovement(result.Value);
+        stockRepository.InsertMovement(restockMovement);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return Result.Success();
     }
@@ -170,12 +170,12 @@ internal sealed class AdjustStockCommandHandler(
             command.Reason,
             dateTimeProvider.UtcNow);
 
-        if (result.IsFailure)
+        if (result is not StockMovement adjustMovement)
         {
-            return Result.Failure(result.Error);
+            return result.Error;
         }
 
-        stockRepository.InsertMovement(result.Value);
+        stockRepository.InsertMovement(adjustMovement);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return Result.Success();
     }
@@ -255,12 +255,12 @@ internal sealed class ReserveOrderStockCommandHandler(
         {
             StockItem stockItem = lockedItems[line.ProductId];
             Result<StockMovement> reserveResult = stockItem.Reserve(line.Quantity, command.OrderNumber, utcNow);
-            if (reserveResult.IsFailure)
+            if (reserveResult is not StockMovement reserveMovement)
             {
-                return Result.Failure(reserveResult.Error);
+                return reserveResult.Error;
             }
 
-            stockRepository.InsertMovement(reserveResult.Value);
+            stockRepository.InsertMovement(reserveMovement);
             reservedSnapshots.Add(new ReservedLineSnapshot(
                 line.ProductId,
                 stockItem.Sku,

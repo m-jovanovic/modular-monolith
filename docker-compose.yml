@@ -60,6 +60,7 @@ services:
       Jwt__Audience: ${JWT_AUDIENCE:-orbit-web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-change-in-production!}
       Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-480}
+      EventBus__Transport: ${EVENTBUS_TRANSPORT:-Channels}
       EventBus__ChannelCapacity: ${EVENTBUS_CHANNEL_CAPACITY:-1024}
       EventBus__MaxDeliveryAttempts: ${EVENTBUS_MAX_DELIVERY_ATTEMPTS:-3}
       EventBus__InitialRetryDelayMs: ${EVENTBUS_INITIAL_RETRY_DELAY_MS:-75}
@@ -70,8 +71,32 @@ services:
       OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://aspire-dashboard:18890"
       OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
       OTEL_SERVICE_NAME: "Orbit.Api"
+    expose:
+      - "8080"
+
+  gateway:
+    image: caddy:2.9-alpine
+    container_name: orbit-gateway
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      USERS_UPSTREAM: ${USERS_UPSTREAM:-api:8080}
+      CATALOG_UPSTREAM: ${CATALOG_UPSTREAM:-api:8080}
+      INVENTORY_UPSTREAM: ${INVENTORY_UPSTREAM:-api:8080}
+      ORDERS_UPSTREAM: ${ORDERS_UPSTREAM:-api:8080}
+      SHIPMENTS_UPSTREAM: ${SHIPMENTS_UPSTREAM:-api:8080}
+      SYSTEM_UPSTREAM: ${SYSTEM_UPSTREAM:-api:8080}
+    volumes:
+      - ./infra/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
     ports:
       - "${API_PORT:-5000}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/gateway/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   web:
     build:
@@ -80,8 +105,8 @@ services:
     container_name: orbit-web
     restart: unless-stopped
     depends_on:
-      api:
-        condition: service_started
+      gateway:
+        condition: service_healthy
     ports:
       - "${WEB_PORT:-3000}:80"
 

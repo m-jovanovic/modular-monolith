@@ -84,15 +84,15 @@ internal sealed class RegisterUserCommandHandler(
             targetRole,
             dateTimeProvider.UtcNow);
 
-        if (createResult.IsFailure)
+        if (createResult is not User newUser)
         {
-            return Result.Failure<Guid>(createResult.Error);
+            return createResult.Error;
         }
 
-        userRepository.Insert(createResult.Value);
+        userRepository.Insert(newUser);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return createResult.Value.Id;
+        return newUser.Id;
     }
 }
 
@@ -146,15 +146,15 @@ internal sealed class ProvisionExternalUserCommandHandler(
             Role.Customer,
             dateTimeProvider.UtcNow);
 
-        if (created.IsFailure)
+        if (created is not User provisionedUser)
         {
-            return Result.Failure<Guid>(created.Error);
+            return created.Error;
         }
 
-        userRepository.Insert(created.Value);
+        userRepository.Insert(provisionedUser);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return created.Value.Id;
+        return provisionedUser.Id;
     }
 }
 
@@ -170,7 +170,7 @@ internal sealed class UserRegisteredDomainEventHandler(
             new GetUserQuery(domainEvent.UserId),
             cancellationToken);
 
-        if (result.IsFailure)
+        if (result is not UserResponse userResponse)
         {
             throw new OrbitException(nameof(GetUserQuery), result.Error);
         }
@@ -179,10 +179,10 @@ internal sealed class UserRegisteredDomainEventHandler(
             new UserRegisteredIntegrationEvent(
                 domainEvent.Id,
                 domainEvent.OccurredOnUtc,
-                result.Value.Id,
-                result.Value.Email,
-                result.Value.FirstName,
-                result.Value.LastName),
+                userResponse.Id,
+                userResponse.Email,
+                userResponse.FirstName,
+                userResponse.LastName),
             cancellationToken);
     }
 }
@@ -232,8 +232,8 @@ internal sealed class LoginUserCommandHandler(
             new GetUserPermissionsQuery(user.IdentityId),
             cancellationToken);
 
-        string[] permissions = permissionsResult.IsSuccess
-            ? permissionsResult.Value.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToArray()
+        string[] permissions = permissionsResult is PermissionsResponse perms
+            ? perms.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToArray()
             : [];
 
         return new AuthTokenResponse(

@@ -37,7 +37,7 @@ public sealed class DomainInvariantsTests
             5000,
             10,
             2,
-            Now).Value;
+            Now).ValueOrThrow;
 
         Assert.Equal("SRV-01", product.Sku);
         Assert.Equal(ProductStatus.Draft, product.Status);
@@ -102,7 +102,7 @@ public sealed class DomainInvariantsTests
             "94105",
             "USD",
             [new OrderLineSnapshot(Guid.NewGuid(), "SRV-1", "Blade", 2, 1000m)],
-            Now).Value;
+            Now).ValueOrThrow;
 
         Assert.Equal(2000m, order.TotalAmount);
         Assert.Equal(OrderStatus.PendingStock, order.Status);
@@ -138,5 +138,37 @@ public sealed class DomainInvariantsTests
 
         Assert.True(shipment.ConfirmDelivery(Now).IsSuccess);
         Assert.Equal(ShipmentStatus.Delivered, shipment.Status);
+    }
+
+    [Fact]
+    public void Result_CSharp15Union_SupportsExhaustiveSwitchAndIUnionContract()
+    {
+        Guid orderId = Guid.NewGuid();
+        Result<Guid> okResult = orderId;
+        Result<Guid> failResult = Error.Conflict("Orders.Duplicate", "Duplicate order.");
+
+        Assert.IsAssignableFrom<System.Runtime.CompilerServices.IUnion>(okResult);
+
+        string matchedOk = okResult switch
+        {
+            Guid id => $"ok:{id}",
+            Error err => $"err:{err.Code}"
+        };
+        string matchedErr = failResult switch
+        {
+            Guid id => $"ok:{id}",
+            Error err => $"err:{err.Code}"
+        };
+
+        Assert.Equal($"ok:{orderId}", matchedOk);
+        Assert.Equal("err:Orders.Duplicate", matchedErr);
+
+        Result unitFromGeneric = failResult;
+        string matchedUnit = unitFromGeneric switch
+        {
+            Ok => "ok",
+            Error err => err.Code
+        };
+        Assert.Equal("Orders.Duplicate", matchedUnit);
     }
 }

@@ -155,14 +155,56 @@ public sealed class ChannelEventBusPubSubTests
         }
     }
 
+    [Fact]
+    public async Task PluggableWireBrokerTransport_SerializesUtf8JsonAndReplaysDeadLetters_WithoutModuleChanges()
+    {
+        SubscriberProbeState state = new() { FlakyThrowRemaining = 2 };
+        using IHost host = BuildTestHost(
+            state,
+            includeFlakyConsumer: true,
+            maxDeliveryAttempts: 2,
+            transportMode: "WireBroker");
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            IEventBusDiagnostics diagnostics = host.Services.GetRequiredService<IEventBusDiagnostics>();
+
+            Assert.Equal("orbit.wire-broker", diagnostics.TransportName);
+
+            await bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "wire-payload-99"));
+
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
+
+            Assert.Equal(["wire-payload-99"], state.AlphaConsumerOneMessages.ToArray());
+            Assert.Equal(["wire-payload-99"], state.AlphaConsumerTwoMessages.ToArray());
+            Assert.Empty(state.BetaConsumerMessages);
+            Assert.Empty(state.FlakyRecoveredMessages);
+
+            DeadLetterItem deadLetter = Assert.Single(diagnostics.GetSnapshot().DeadLetters);
+            Assert.True(await diagnostics.ReplayDeadLetterAsync(deadLetter.Id));
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
+
+            Assert.Equal(["wire-payload-99"], state.FlakyRecoveredMessages.ToArray());
+            Assert.Empty(diagnostics.GetSnapshot().DeadLetters);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
     private static IHost BuildTestHost(
         SubscriberProbeState state,
         bool includeFlakyConsumer,
-        int maxDeliveryAttempts)
+        int maxDeliveryAttempts,
+        string transportMode = "Channels")
     {
         ConfigurationBuilder configBuilder = new();
         configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["EventBus:Transport"] = transportMode,
             ["EventBus:ChannelCapacity"] = "64",
             ["EventBus:MaxDeliveryAttempts"] = maxDeliveryAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["EventBus:InitialRetryDelayMs"] = "15"
@@ -191,7 +233,7 @@ public sealed class ChannelEventBusPubSubTests
                 }
             }));
 
-        builder.Services.AddChannelEventBus(configuration);
+        builder.Services.AddOrbitEventBus(configuration);
         return builder.Build();
     }
 

@@ -100,12 +100,12 @@ internal sealed class CustomClaimsTransformation(
                 }
             }
 
-            if (result.IsFailure)
+            if (result is not PermissionsResponse resolvedPermissions)
             {
                 return principal;
             }
 
-            permissions = result.Value;
+            permissions = resolvedPermissions;
             await cacheService.SetAsync(cacheKey, permissions, TimeSpan.FromMinutes(5));
         }
 

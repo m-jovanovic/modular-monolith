@@ -30,6 +30,10 @@ public sealed record EventBusDiagnosticsSnapshot(
 
 public interface IEventBusDiagnostics
 {
+    string TransportName => "orbit.channels";
+
+    string TransportDisplayDescription => "System.Threading.Channels Topic Pub/Sub + Transactional Outbox/Inbox";
+
     EventBusDiagnosticsSnapshot GetSnapshot();
 
     Task<bool> ReplayDeadLetterAsync(Guid deadLetterId, CancellationToken cancellationToken = default);

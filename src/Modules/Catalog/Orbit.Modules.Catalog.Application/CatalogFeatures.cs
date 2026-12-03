@@ -74,15 +74,15 @@ internal sealed class CreateCategoryCommandHandler(
             command.Description,
             dateTimeProvider.UtcNow);
 
-        if (categoryResult.IsFailure)
+        if (categoryResult is not Category category)
         {
-            return Result.Failure<Guid>(categoryResult.Error);
+            return categoryResult.Error;
         }
 
-        categoryRepository.Insert(categoryResult.Value);
+        categoryRepository.Insert(category);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return categoryResult.Value.Id;
+        return category.Id;
     }
 }
 
@@ -180,12 +180,10 @@ internal sealed class CreateProductCommandHandler(
             command.ReorderThreshold,
             now);
 
-        if (productResult.IsFailure)
+        if (productResult is not Product product)
         {
-            return Result.Failure<Guid>(productResult.Error);
+            return productResult.Error;
         }
-
-        Product product = productResult.Value;
 
         if (command.PublishImmediately)
         {

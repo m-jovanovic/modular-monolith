@@ -1,0 +1,56 @@
+# Zero-Downtime Module Extraction via the Strangler-Fig Reverse Proxy Gateway
+
+A Modular Monolith earns its keep when **95% of your domain runs with single-process velocity**, while the **5% with extreme contention or independent scaling** (for example, `Inventory` during flash-sale stock reservations) can be extracted into an independent service **without rewriting domain logic or breaking clients**.
+
+Orbit places a lightweight **Caddy 2.9 Strangler-Fig Reverse Proxy (`infra/gateway/Caddyfile`)** in front of the monolith from Day 1.
+
+---
+
+## 1. Day-1 Topology: One Monolith, Five Explicit Edge Routes
+
+All external clients and the React 19 operations UI (`src/Web`) talk exclusively to `gateway:8080` (`http://localhost:5000`), never directly to `api:8080`:
+
+| Route Prefix | Header Emitted | Upstream Env Var | Day-1 Target |
+| :--- | :--- | :--- | :--- |
+| `/api/users/*` | `X-Orbit-Module: Users` | `USERS_UPSTREAM` | `api:8080` |
+| `/api/categories/*`, `/api/products/*` | `X-Orbit-Module: Catalog` | `CATALOG_UPSTREAM` | `api:8080` |
+| `/api/inventory/*` | `X-Orbit-Module: Inventory` | `INVENTORY_UPSTREAM` | `api:8080` |
+| `/api/orders/*` | `X-Orbit-Module: Orders` | `ORDERS_UPSTREAM` | `api:8080` |
+| `/api/shipments/*` | `X-Orbit-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `api:8080` |
+| `/health`, `/ready`, `/api/system/*` | `X-Orbit-Module: System` | `SYSTEM_UPSTREAM` | `api:8080` |
+
+Inspect the live routing table at any time via `GET /gateway/routes`.
+
+---
+
+## 2. Four-Step Module Extraction Playbook (Even Across Languages!)
+
+Because Orbit already enforces:
+1. **Zero cross-module internal project/package references**,
+2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
+3. **Pluggable `IEventBusTransport` + Transactional Outbox/Inbox**, and
+4. **6 wire-compatible runtime implementations (`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, `Java 21`)**,
+
+extracting a hot module like `Inventory`—even from a `.NET 11` monolith into a standalone `Rust` service—requires **zero client changes**:
+
+### Step 1 — Switch Async Topics to an External Broker
+Implement `WireBrokerEventBusTransportBase` (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancelled`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow over RabbitMQ, Kafka, or NATS while keeping `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` unchanged.
+
+### Step 2 — Move the Module's PostgreSQL Schema
+Because `inventory.*` has zero foreign keys or SQL joins to `users`, `catalog`, `orders`, or `shipments`, replicate or dump `inventory` cleanly into its own PostgreSQL instance:
+
+```sh
+pg_dump --schema=inventory "$MONOLITH_DB_URL" | psql "$INVENTORY_DB_URL"
+```
+
+### Step 3 — Boot the Extracted Service (Same Language or Polyglot!)
+Spin up the extracted `inventory-service` container (for example, built from `runtimes/rust/Dockerfile` pointed at `$INVENTORY_DB_URL` and sharing the same `JWT_SECRET_KEY` or `AUTH_OIDC_AUTHORITY`).
+
+### Step 4 — Flip One Environment Variable on `gateway`
+Point `/api/inventory/*` to the new service at the edge proxy:
+
+```sh
+INVENTORY_UPSTREAM=inventory-service:8080 docker compose up -d gateway
+```
+
+If latency or error budgets regress, roll back in `<1 second` by restoring `INVENTORY_UPSTREAM=api:8080`.

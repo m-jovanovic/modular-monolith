@@ -99,7 +99,7 @@ internal static class MigrationAndSeedExtensions
             services.GetRequiredService<IQueryHandler<GetCategoriesQuery, IReadOnlyCollection<CategoryResponse>>>();
 
         Result<IReadOnlyCollection<CategoryResponse>> existingCategories = await getCategories.Handle(new GetCategoriesQuery());
-        if (existingCategories.IsSuccess && existingCategories.Value.Count > 0)
+        if (existingCategories is IReadOnlyCollection<CategoryResponse> cats && cats.Count > 0)
         {
             return;
         }
@@ -126,10 +126,10 @@ internal static class MigrationAndSeedExtensions
             "Industrial Edge Gateways",
             "Ruggedized telemetry gateways and DIN-rail sensor controllers."));
 
-        if (computeCat.IsSuccess)
+        if (computeCat is Guid computeCategoryId)
         {
             await createProduct.Handle(new CreateProductCommand(
-                computeCat.Value,
+                computeCategoryId,
                 "SRV-BLADE-X2",
                 "Orbit Blade Server X2 (64-Core)",
                 "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
@@ -141,7 +141,7 @@ internal static class MigrationAndSeedExtensions
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
-                computeCat.Value,
+                computeCategoryId,
                 "GPU-MOD-H200",
                 "Tensor Accelerator Module 141GB",
                 "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
@@ -153,10 +153,10 @@ internal static class MigrationAndSeedExtensions
                 PublishImmediately: true));
         }
 
-        if (networkCat.IsSuccess)
+        if (networkCat is Guid networkCategoryId)
         {
             await createProduct.Handle(new CreateProductCommand(
-                networkCat.Value,
+                networkCategoryId,
                 "SW-TOR-400G",
                 "32-Port 400GbE Top-of-Rack Switch",
                 "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
@@ -168,7 +168,7 @@ internal static class MigrationAndSeedExtensions
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
-                networkCat.Value,
+                networkCategoryId,
                 "OPT-QSFP-DD",
                 "400G QSFP-DD Optical Transceiver",
                 "Single-mode 2km optical transceiver module for data center fabrics.",
@@ -180,10 +180,10 @@ internal static class MigrationAndSeedExtensions
                 PublishImmediately: true));
         }
 
-        if (edgeCat.IsSuccess)
+        if (edgeCat is Guid edgeCategoryId)
         {
             await createProduct.Handle(new CreateProductCommand(
-                edgeCat.Value,
+                edgeCategoryId,
                 "EDG-GW-PRO",
                 "Rugged Industrial Telemetry Gateway",
                 "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
@@ -195,7 +195,7 @@ internal static class MigrationAndSeedExtensions
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
-                edgeCat.Value,
+                edgeCategoryId,
                 "EDG-NPU-MINI",
                 "Compact Vision Edge Unit (Draft)",
                 "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
@@ -292,8 +292,9 @@ internal static class SystemEndpoints
             return Results.Ok(new
             {
                 Service = "Orbit Modular Monolith",
+                Runtime = ".NET 11 (ASP.NET Core + EF Core / Dapper)",
                 DatabaseEngine = "PostgreSQL 18 (Schema-per-Module)",
-                MessagingTransport = "System.Threading.Channels Topic Pub/Sub + Transactional Outbox/Inbox",
+                MessagingTransport = eventBusDiagnostics.TransportDisplayDescription,
                 Authentication = new
                 {
                     Mode = authMode,

@@ -1,56 +1,16 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
-using System.Diagnostics;
-using System.Threading.Channels;
 using Orbit.Common.Application.EventBus;
 
 namespace Orbit.Common.EventBus;
 
-internal sealed record IntegrationEventEnvelope(
-    IIntegrationEvent Event,
-    string TopicName,
-    ActivityContext? ProducerContext,
-    DateTime PublishedAtUtc);
-
-internal sealed class SubscriptionChannel
+internal sealed class SubscriptionMetricsEntry(TopicSubscriptionDescriptor descriptor)
 {
     private long _deliveredCount;
     private long _retriedCount;
     private long _deadLetteredCount;
 
-    public SubscriptionChannel(
-        Type eventType,
-        string topicName,
-        string subscriptionName,
-        Type handlerType,
-        int capacity)
-    {
-        EventType = eventType;
-        TopicName = topicName;
-        SubscriptionName = subscriptionName;
-        HandlerType = handlerType;
-
-        Channel = System.Threading.Channels.Channel.CreateBounded<IntegrationEventEnvelope>(
-            new BoundedChannelOptions(Math.Max(16, capacity))
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
-                SingleWriter = false,
-                AllowSynchronousContinuations = false
-            });
-    }
-
-    public Type EventType { get; }
-
-    public string TopicName { get; }
-
-    public string SubscriptionName { get; }
-
-    public Type HandlerType { get; }
-
-    public Channel<IntegrationEventEnvelope> Channel { get; }
-
-    public int PendingCount => Channel.Reader.CanCount ? Channel.Reader.Count : 0;
+    public TopicSubscriptionDescriptor Descriptor { get; } = descriptor;
 
     public long DeliveredCount => Interlocked.Read(ref _deliveredCount);
 
@@ -68,9 +28,10 @@ internal sealed class SubscriptionChannel
 public sealed class TopicSubscriptionRegistry : ISubscriptionRegistrar
 {
     private readonly Lock _sync = new();
-    private readonly List<SubscriptionRegistrationDescriptor> _descriptors = [];
-    private FrozenDictionary<Type, ImmutableArray<SubscriptionChannel>>? _routes;
-    private ImmutableArray<SubscriptionChannel> _allChannels = [];
+    private readonly List<TopicSubscriptionDescriptor> _descriptors = [];
+    private FrozenDictionary<Type, ImmutableArray<SubscriptionMetricsEntry>>? _routes;
+    private FrozenDictionary<string, SubscriptionMetricsEntry>? _bySubscriptionName;
+    private ImmutableArray<SubscriptionMetricsEntry> _allEntries = [];
 
     public TopicSubscriptionRegistry(IEnumerable<IEventBusSubscriptionConfigurator>? configurators = null)
     {
@@ -109,7 +70,7 @@ public sealed class TopicSubscriptionRegistry : ISubscriptionRegistrar
             }
 
             string topicName = BuildTopicName(typeof(TIntegrationEvent));
-            _descriptors.Add(new SubscriptionRegistrationDescriptor(
+            _descriptors.Add(new TopicSubscriptionDescriptor(
                 typeof(TIntegrationEvent),
                 topicName,
                 subscriptionName,
@@ -117,51 +78,59 @@ public sealed class TopicSubscriptionRegistry : ISubscriptionRegistrar
         }
     }
 
-    internal ImmutableArray<SubscriptionChannel> EnsureFrozen(int channelCapacity)
+    internal ImmutableArray<SubscriptionMetricsEntry> EnsureFrozen()
     {
         if (_routes is not null)
         {
-            return _allChannels;
+            return _allEntries;
         }
 
         lock (_sync)
         {
             if (_routes is not null)
             {
-                return _allChannels;
+                return _allEntries;
             }
 
-            List<SubscriptionChannel> channels = _descriptors
-                .Select(d => new SubscriptionChannel(
-                    d.EventType,
-                    d.TopicName,
-                    d.SubscriptionName,
-                    d.HandlerType,
-                    channelCapacity))
+            List<SubscriptionMetricsEntry> entries = _descriptors
+                .Select(d => new SubscriptionMetricsEntry(d))
                 .ToList();
 
-            _allChannels = [.. channels];
-            _routes = channels
-                .GroupBy(c => c.EventType)
+            _allEntries = [.. entries];
+            _bySubscriptionName = entries.ToFrozenDictionary(
+                e => e.Descriptor.SubscriptionName,
+                StringComparer.OrdinalIgnoreCase);
+            _routes = entries
+                .GroupBy(e => e.Descriptor.EventType)
                 .ToFrozenDictionary(
                     g => g.Key,
                     g => g.ToImmutableArray());
 
-            return _allChannels;
+            return _allEntries;
         }
     }
 
-    internal ImmutableArray<SubscriptionChannel> GetSubscriptionsFor(Type eventType, int channelCapacity)
+    internal ImmutableArray<SubscriptionMetricsEntry> GetSubscriptionsFor(Type eventType)
     {
-        EnsureFrozen(channelCapacity);
+        EnsureFrozen();
 
-        return _routes!.TryGetValue(eventType, out ImmutableArray<SubscriptionChannel> matching)
+        return _routes!.TryGetValue(eventType, out ImmutableArray<SubscriptionMetricsEntry> matching)
             ? matching
             : [];
     }
 
-    internal static string BuildTopicName(Type eventType)
+    internal SubscriptionMetricsEntry? TryGetBySubscriptionName(string subscriptionName)
     {
+        EnsureFrozen();
+        return _bySubscriptionName!.TryGetValue(subscriptionName, out SubscriptionMetricsEntry? entry)
+            ? entry
+            : null;
+    }
+
+    public static string BuildTopicName(Type eventType)
+    {
+        ArgumentNullException.ThrowIfNull(eventType);
+
         string raw = eventType.Name;
         const string suffix = "IntegrationEvent";
         if (raw.EndsWith(suffix, StringComparison.Ordinal) && raw.Length > suffix.Length)
@@ -172,10 +141,4 @@ public sealed class TopicSubscriptionRegistry : ISubscriptionRegistrar
         return string.Concat(raw.Select((ch, i) =>
             i > 0 && char.IsUpper(ch) ? "-" + char.ToLowerInvariant(ch) : char.ToLowerInvariant(ch).ToString()));
     }
-
-    private sealed record SubscriptionRegistrationDescriptor(
-        Type EventType,
-        string TopicName,
-        string SubscriptionName,
-        Type HandlerType);
 }

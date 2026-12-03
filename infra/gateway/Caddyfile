@@ -1,0 +1,58 @@
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	# Gateway health & live Strangler-Fig route table inspection
+	handle /gateway/health {
+		header Content-Type "application/json; charset=utf-8"
+		respond `{"status":"Healthy","gateway":"Orbit Strangler-Fig Edge Proxy"}` 200
+	}
+
+	handle /gateway/routes {
+		header Content-Type "application/json; charset=utf-8"
+		respond `{"gateway":"Orbit Strangler-Fig Edge Proxy","routes":{"users":"{$USERS_UPSTREAM:api:8080}","catalog":"{$CATALOG_UPSTREAM:api:8080}","inventory":"{$INVENTORY_UPSTREAM:api:8080}","orders":"{$ORDERS_UPSTREAM:api:8080}","shipments":"{$SHIPMENTS_UPSTREAM:api:8080}","system":"{$SYSTEM_UPSTREAM:api:8080}"}}` 200
+	}
+
+	# 1. Users Bounded Context (/api/users/*)
+	@users path /api/users /api/users/*
+	handle @users {
+		header X-Orbit-Module "Users"
+		reverse_proxy {$USERS_UPSTREAM:api:8080}
+	}
+
+	# 2. Catalog Bounded Context (/api/categories/*, /api/products/*)
+	@catalog path /api/categories /api/categories/* /api/products /api/products/*
+	handle @catalog {
+		header X-Orbit-Module "Catalog"
+		reverse_proxy {$CATALOG_UPSTREAM:api:8080}
+	}
+
+	# 3. Inventory Bounded Context (/api/inventory/*)
+	@inventory path /api/inventory /api/inventory/*
+	handle @inventory {
+		header X-Orbit-Module "Inventory"
+		reverse_proxy {$INVENTORY_UPSTREAM:api:8080}
+	}
+
+	# 4. Orders Bounded Context (/api/orders/*)
+	@orders path /api/orders /api/orders/*
+	handle @orders {
+		header X-Orbit-Module "Orders"
+		reverse_proxy {$ORDERS_UPSTREAM:api:8080}
+	}
+
+	# 5. Shipments Bounded Context (/api/shipments/*)
+	@shipments path /api/shipments /api/shipments/*
+	handle @shipments {
+		header X-Orbit-Module "Shipments"
+		reverse_proxy {$SHIPMENTS_UPSTREAM:api:8080}
+	}
+
+	# System, Health, Readiness & OpenAPI (/health, /ready, /api/system/*, /openapi/*, /scalar/*)
+	handle {
+		header X-Orbit-Module "System"
+		reverse_proxy {$SYSTEM_UPSTREAM:api:8080}
+	}
+}

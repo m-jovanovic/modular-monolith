@@ -457,16 +457,16 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
                         "Kowalski"));
 
             Assert.True(jitResult.IsSuccess);
-            Assert.NotEqual(Guid.Empty, jitResult.Value.UserId);
-            Assert.Contains("orders:create", jitResult.Value.Permissions);
-            Assert.Contains("catalog:read", jitResult.Value.Permissions);
+            Assert.NotEqual(Guid.Empty, jitResult.ValueOrThrow.UserId);
+            Assert.Contains("orders:create", jitResult.ValueOrThrow.Permissions);
+            Assert.Contains("catalog:read", jitResult.ValueOrThrow.Permissions);
 
             // Calling a second time is idempotent and returns the exact same internal UserId
             Orbit.Common.Domain.Result<Orbit.Common.Application.Authorization.PermissionsResponse> repeatResult =
                 await permissionService.GetUserPermissionsAsync(externalSub);
 
             Assert.True(repeatResult.IsSuccess);
-            Assert.Equal(jitResult.Value.UserId, repeatResult.Value.UserId);
+            Assert.Equal(jitResult.ValueOrThrow.UserId, repeatResult.ValueOrThrow.UserId);
         }
 
         // Verify UserRegisteredIntegrationEvent propagated to Orders schema (orders.customers)

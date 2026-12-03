@@ -49,6 +49,7 @@ internal sealed class ValidationCommandHandlerDecorator<TCommand, TResponse>(
     ICommandHandler<TCommand, TResponse> innerHandler,
     IEnumerable<IValidator<TCommand>> validators) : ICommandHandler<TCommand, TResponse>
     where TCommand : ICommand<TResponse>
+    where TResponse : notnull
 {
     public async Task<Result<TResponse>> Handle(TCommand command, CancellationToken cancellationToken = default)
     {
@@ -132,6 +133,7 @@ internal sealed class LoggingCommandHandlerDecorator<TCommand, TResponse>(
     ICommandHandler<TCommand, TResponse> innerHandler,
     ILogger<LoggingCommandHandlerDecorator<TCommand, TResponse>> logger) : ICommandHandler<TCommand, TResponse>
     where TCommand : ICommand<TResponse>
+    where TResponse : notnull
 {
     public async Task<Result<TResponse>> Handle(TCommand command, CancellationToken cancellationToken = default)
     {
@@ -170,6 +172,7 @@ internal sealed class LoggingQueryHandlerDecorator<TQuery, TResponse>(
     IQueryHandler<TQuery, TResponse> innerHandler,
     ILogger<LoggingQueryHandlerDecorator<TQuery, TResponse>> logger) : IQueryHandler<TQuery, TResponse>
     where TQuery : IQuery<TResponse>
+    where TResponse : notnull
 {
     public async Task<Result<TResponse>> Handle(TQuery query, CancellationToken cancellationToken = default)
     {

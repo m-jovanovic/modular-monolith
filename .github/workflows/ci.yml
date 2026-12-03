@@ -3,7 +3,35 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".agents/**"
+      - "LICENSE"
+      - ".editorconfig"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".agents/**"
+      - "LICENSE"
+      - ".editorconfig"
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Verification scope ('changed' or 'all', or a single runtime name)"
+        required: false
+        default: "changed"
+        type: choice
+        options:
+          - changed
+          - all
+          - dotnet
+          - rust
+          - go
+          - typescript
+          - python
+          - java
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,8 +41,117 @@ permissions:
   contents: read
 
 jobs:
-  verify-dotnet-and-web:
-    name: Verify .NET 11 Baseline & React UI
+  # ---------------------------------------------------------------------------
+  # 1. Surgical Change Detector (~3s) — ensures we NEVER run untouched runtimes
+  # ---------------------------------------------------------------------------
+  changes:
+    name: Detect Changed Scopes
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      dotnet: ${{ steps.plan.outputs.dotnet }}
+      web: ${{ steps.plan.outputs.web }}
+      polyglot_matrix: ${{ steps.plan.outputs.polyglot_matrix }}
+      has_polyglot: ${{ steps.plan.outputs.has_polyglot }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            dotnet:
+              - 'src/Api/**'
+              - 'src/Common/**'
+              - 'src/Modules/**'
+              - 'tests/Orbit.ArchitectureTests/**'
+              - 'tests/Orbit.UnitTests/**'
+              - 'tests/Orbit.IntegrationTests/**'
+              - 'runtimes/dotnet/**'
+              - 'Orbit.slnx'
+              - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
+              - 'scripts/**'
+            web:
+              - 'src/Web/**'
+              - 'infra/gateway/**'
+            shared_conformance:
+              - 'tests/Orbit.ConformanceTests/**'
+              - 'docker-compose.yml'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'runtimes/rust/**'
+            go:
+              - 'runtimes/go/**'
+            typescript:
+              - 'runtimes/typescript/**'
+            python:
+              - 'runtimes/python/**'
+            java:
+              - 'runtimes/java/**'
+
+      - name: Compute Minimal CI Execution Plan
+        id: plan
+        env:
+          INPUT_SCOPE: ${{ inputs.scope || 'changed' }}
+          F_DOTNET: ${{ steps.filter.outputs.dotnet }}
+          F_WEB: ${{ steps.filter.outputs.web }}
+          F_SHARED: ${{ steps.filter.outputs.shared_conformance }}
+          F_RUST: ${{ steps.filter.outputs.rust }}
+          F_GO: ${{ steps.filter.outputs.go }}
+          F_TS: ${{ steps.filter.outputs.typescript }}
+          F_PY: ${{ steps.filter.outputs.python }}
+          F_JAVA: ${{ steps.filter.outputs.java }}
+        run: |
+          set -euo pipefail
+          RUN_DOTNET="false"
+          RUN_WEB="false"
+          RUNTIMES=()
+
+          if [[ "$INPUT_SCOPE" == "all" || "$F_SHARED" == "true" ]]; then
+            RUN_DOTNET="true"
+            RUN_WEB="true"
+            RUNTIMES=("rust" "go" "typescript" "python" "java")
+          elif [[ "$INPUT_SCOPE" != "changed" ]]; then
+            if [[ "$INPUT_SCOPE" == "dotnet" ]]; then
+              RUN_DOTNET="true"
+            else
+              RUNTIMES=("$INPUT_SCOPE")
+            fi
+          else
+            [[ "$F_DOTNET" == "true" ]] && RUN_DOTNET="true"
+            [[ "$F_WEB" == "true" ]] && RUN_WEB="true"
+            [[ "$F_RUST" == "true" ]] && RUNTIMES+=("rust")
+            [[ "$F_GO" == "true" ]] && RUNTIMES+=("go")
+            [[ "$F_TS" == "true" ]] && RUNTIMES+=("typescript")
+            [[ "$F_PY" == "true" ]] && RUNTIMES+=("python")
+            [[ "$F_JAVA" == "true" ]] && RUNTIMES+=("java")
+          fi
+
+          if [[ ${#RUNTIMES[@]} -eq 0 ]]; then
+            MATRIX_JSON="[]"
+            HAS_POLYGLOT="false"
+          else
+            MATRIX_JSON=$(printf '%s\n' "${RUNTIMES[@]}" | jq -R . | jq -sc .)
+            HAS_POLYGLOT="true"
+          fi
+
+          echo "dotnet=$RUN_DOTNET" >> "$GITHUB_OUTPUT"
+          echo "web=$RUN_WEB" >> "$GITHUB_OUTPUT"
+          echo "polyglot_matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
+          echo "has_polyglot=$HAS_POLYGLOT" >> "$GITHUB_OUTPUT"
+          echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, polyglot=$MATRIX_JSON"
+
+  # ---------------------------------------------------------------------------
+  # 2. .NET 11 Flagship Baseline (runs ONLY when C#/solution files change)
+  # ---------------------------------------------------------------------------
+  verify-dotnet:
+    name: Verify .NET 11 Baseline
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,23 +161,46 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Run .NET 11 Build, Architecture, Unit & Integration Gates
+        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web
+
+  # ---------------------------------------------------------------------------
+  # 3. React 19 UI + Caddy Gateway Config (runs ONLY when src/Web or gateway changes)
+  # ---------------------------------------------------------------------------
+  verify-web:
+    name: Verify React 19 Operations UI & Gateway
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
           cache-dependency-path: src/Web/package-lock.json
 
-      - name: Run Orbit .NET 11 + Web Full Verification Gate
-        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh
+      - name: Build Production Bundle & Validate Caddyfile
+        run: |
+          npm --prefix src/Web ci
+          npm --prefix src/Web run build
+          docker run --rm -v "$PWD/infra/gateway/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile
 
-  verify-polyglot-conformance:
-    name: Verify Polyglot Guardrails & Conformance (${{ matrix.runtime }})
+  # ---------------------------------------------------------------------------
+  # 4. Polyglot Runtime Gate (runs ONLY for the specific runtime(s) modified!)
+  # ---------------------------------------------------------------------------
+  verify-polyglot-runtime:
+    name: Verify ${{ matrix.runtime }} Guardrails & Conformance
+    needs: changes
+    if: needs.changes.outputs.has_polyglot == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        runtime: [rust, go, typescript, python, java]
+        runtime: ${{ fromJson(needs.changes.outputs.polyglot_matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,10 +208,38 @@ jobs:
         with:
           global-json-file: global.json
 
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.runtime == 'rust'
+        with:
+          workspaces: "runtimes/rust -> target"
+
+      - uses: actions/setup-go@v5
+        if: matrix.runtime == 'go'
+        with:
+          go-version: "1.24"
+          cache-dependency-path: runtimes/go/go.sum
+
       - uses: actions/setup-node@v4
         if: matrix.runtime == 'typescript'
         with:
           node-version: "24"
+          cache: "npm"
+          cache-dependency-path: runtimes/typescript/package-lock.json
 
-      - name: Run Static Guardrails, Unit Tests & PostgreSQL 18 Conformance Suite
+      - uses: actions/setup-python@v5
+        if: matrix.runtime == 'python'
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: runtimes/python/pyproject.toml
+
+      - uses: actions/setup-java@v4
+        if: matrix.runtime == 'java'
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "maven"
+          cache-dependency-path: runtimes/java/pom.xml
+
+      - name: Run ${{ matrix.runtime }} Guardrails, Unit Tests & Black-Box Conformance
         run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime "${{ matrix.runtime }}" --fast --skip-web --conformance

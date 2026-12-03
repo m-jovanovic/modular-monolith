@@ -207,15 +207,15 @@ internal sealed class PlaceOrderCommandHandler(
             snapshots,
             utcNow);
 
-        if (createResult.IsFailure)
+        if (createResult is not Order order)
         {
-            return Result.Failure<Guid>(createResult.Error);
+            return createResult.Error;
         }
 
-        orderRepository.Insert(createResult.Value);
+        orderRepository.Insert(order);
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        return createResult.Value.Id;
+        return order.Id;
     }
 }
 

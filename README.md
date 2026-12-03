@@ -2,7 +2,7 @@
 
 **Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory** built around the Clean Architecture boundaries, CQRS discipline, and DDD patterns of **Evently**—implemented identically across **six backend languages**:
 
-- **`.NET 11` (C# 14)** — `src/` & `tests/` *(Flagship Reference Baseline)*
+- **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Multi-crate Cargo workspace · Axum · SQLx · `tokio::sync::mpsc`)*
 - **`Go 1.24`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
 - **`TypeScript 5.8`** — `runtimes/typescript/` *(Node 24 · Hono · `pg` · `BoundedAsyncChannel`)*
@@ -11,7 +11,8 @@
 
 Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and architectural guardrails**:
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `PBKDF2-HMAC-SHA512` hashes and schemas)
-- **Topic-Routed Bounded-Channel Service Bus** (`O(1)` topic routing into per-subscriber bounded in-memory queues, paired with per-module **Transactional Outbox & Idempotent Inbox**)
+- **Strangler-Fig Module Reverse Proxy Gateway** (`infra/gateway/Caddyfile` — routes `/api/<module>/*` independently so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
+- **Pluggable Topic-Routed Bounded-Channel Service Bus** (`IEventBusTransport` defaulting to `O(1)` in-memory bounded channels per subscriber and swappable to RabbitMQ, Kafka, Azure Service Bus, or NATS via `WireBrokerEventBusTransportBase`, paired with per-module **Transactional Outbox & Idempotent Inbox**)
 - **End-to-End OpenTelemetry + Local Aspire Dashboard** (`Traces` propagated across HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL, streaming to `http://localhost:18888`)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with live runtime detection, 1-click persona switching, EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
@@ -147,6 +148,8 @@ This repository is structured as a reusable **Polyglot Software Factory** for AI
 ## Deep-Dive Documentation
 
 - [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
+- [Pluggable Event Bus: Bounded Channels to RabbitMQ, Kafka & NATS](docs/pluggable-event-bus.md)
+- [Zero-Downtime Module Extraction via Strangler-Fig Gateway](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
 - [Custom `System.Threading.Channels` Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)

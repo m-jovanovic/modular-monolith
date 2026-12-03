@@ -7,6 +7,11 @@ public sealed class EventBusOptions
 {
     public const string SectionName = "EventBus";
 
+    /// <summary>
+    /// Selects the underlying event bus transport (<c>Channels</c> default, <c>WireBroker</c>, or custom <see cref="IEventBusTransport"/>).
+    /// </summary>
+    public string Transport { get; set; } = "Channels";
+
     public int ChannelCapacity { get; set; } = 1024;
 
     public int MaxDeliveryAttempts { get; set; } = 3;

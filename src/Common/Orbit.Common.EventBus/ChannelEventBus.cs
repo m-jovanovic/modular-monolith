@@ -1,21 +1,25 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Orbit.Common.Application.EventBus;
 
 namespace Orbit.Common.EventBus;
 
 internal sealed class ChannelEventBus(
     TopicSubscriptionRegistry registry,
-    IOptions<EventBusOptions> options,
+    IEventBusTransport transport,
     ILogger<ChannelEventBus> logger) : IEventBus, IEventBusDiagnostics
 {
-    private readonly EventBusOptions _options = options.Value;
+    private static readonly JsonSerializerOptions WireJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<Guid, StoredDeadLetter> _deadLetters = new();
     private long _totalPublished;
     private int _activeInFlight;
+
+    public string TransportName => transport.Name;
+
+    public string TransportDisplayDescription => transport.DisplayDescription;
 
     public async Task PublishAsync<TIntegrationEvent>(
         TIntegrationEvent integrationEvent,
@@ -30,9 +34,7 @@ internal sealed class ChannelEventBus(
         Interlocked.Increment(ref _totalPublished);
         EventBusTelemetry.PublishedCounter.Add(1, new KeyValuePair<string, object?>("topic", topicName));
 
-        ImmutableArray<SubscriptionChannel> subscriptions =
-            registry.GetSubscriptionsFor(runtimeEventType, _options.ChannelCapacity);
-
+        ImmutableArray<SubscriptionMetricsEntry> subscriptions = registry.GetSubscriptionsFor(runtimeEventType);
         if (subscriptions.IsEmpty)
         {
             logger.LogDebug(
@@ -46,37 +48,38 @@ internal sealed class ChannelEventBus(
             $"publish {topicName}",
             ActivityKind.Producer);
 
-        activity?.SetTag("messaging.system", "orbit.channels");
+        activity?.SetTag("messaging.system", transport.Name);
         activity?.SetTag("messaging.destination.name", topicName);
         activity?.SetTag("messaging.message.id", integrationEvent.Id.ToString());
         activity?.SetTag("messaging.destination.subscription.count", subscriptions.Length);
 
-        IntegrationEventEnvelope envelope = new(
-            integrationEvent,
-            topicName,
-            activity?.Context ?? Activity.Current?.Context,
-            DateTime.UtcNow);
+        ActivityContext? producerContext = activity?.Context ?? Activity.Current?.Context;
+        DateTime publishedAtUtc = DateTime.UtcNow;
+        TopicSubscriptionDescriptor[] descriptors = subscriptions.Select(s => s.Descriptor).ToArray();
 
-        foreach (SubscriptionChannel subscription in subscriptions)
-        {
-            await subscription.Channel.Writer.WriteAsync(envelope, cancellationToken);
-        }
+        await transport.PublishAsync(
+            topicName,
+            descriptors,
+            () => CreateWireEnvelope(integrationEvent, runtimeEventType, topicName, producerContext, publishedAtUtc),
+            integrationEvent,
+            producerContext,
+            cancellationToken);
     }
 
     public EventBusDiagnosticsSnapshot GetSnapshot()
     {
-        ImmutableArray<SubscriptionChannel> channels = registry.EnsureFrozen(_options.ChannelCapacity);
+        ImmutableArray<SubscriptionMetricsEntry> entries = registry.EnsureFrozen();
 
-        TopicSubscriptionTelemetry[] subscriptions = channels
-            .Select(c => new TopicSubscriptionTelemetry(
-                c.TopicName,
-                c.EventType.Name,
-                c.SubscriptionName,
-                c.HandlerType.Name,
-                c.PendingCount,
-                c.DeliveredCount,
-                c.RetriedCount,
-                c.DeadLetteredCount))
+        TopicSubscriptionTelemetry[] subscriptions = entries
+            .Select(e => new TopicSubscriptionTelemetry(
+                e.Descriptor.TopicName,
+                e.Descriptor.EventType.Name,
+                e.Descriptor.SubscriptionName,
+                e.Descriptor.HandlerType.Name,
+                transport.GetPendingCount(e.Descriptor.SubscriptionName),
+                e.DeliveredCount,
+                e.RetriedCount,
+                e.DeadLetteredCount))
             .OrderBy(s => s.TopicName, StringComparer.Ordinal)
             .ThenBy(s => s.SubscriptionName, StringComparer.Ordinal)
             .ToArray();
@@ -103,24 +106,25 @@ internal sealed class ChannelEventBus(
             return false;
         }
 
-        await stored.TargetChannel.Channel.Writer.WriteAsync(stored.Envelope, cancellationToken);
+        await transport.ReplayAsync(stored.Subscription.Descriptor, stored.Packet, cancellationToken);
         return true;
     }
 
     public async Task<bool> WaitForIdleAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        ImmutableArray<SubscriptionChannel> channels = registry.EnsureFrozen(_options.ChannelCapacity);
+        ImmutableArray<SubscriptionMetricsEntry> entries = registry.EnsureFrozen();
         Stopwatch sw = Stopwatch.StartNew();
 
         while (sw.Elapsed < timeout)
         {
             bool anyPending = Volatile.Read(ref _activeInFlight) > 0 ||
-                              channels.Any(c => c.PendingCount > 0);
+                              entries.Any(e => transport.GetPendingCount(e.Descriptor.SubscriptionName) > 0);
 
             if (!anyPending)
             {
                 await Task.Delay(20, cancellationToken);
-                if (Volatile.Read(ref _activeInFlight) == 0 && channels.All(c => c.PendingCount == 0))
+                if (Volatile.Read(ref _activeInFlight) == 0 &&
+                    entries.All(e => transport.GetPendingCount(e.Descriptor.SubscriptionName) == 0))
                 {
                     return true;
                 }
@@ -132,37 +136,89 @@ internal sealed class ChannelEventBus(
         return false;
     }
 
+    internal static IIntegrationEvent ResolveIntegrationEvent(
+        TopicSubscriptionDescriptor subscription,
+        EventBusDeliveryPacket packet)
+    {
+        if (packet.InMemoryEvent is not null)
+        {
+            return packet.InMemoryEvent;
+        }
+
+        if (packet.WireEnvelope is not null)
+        {
+            object? deserialized = JsonSerializer.Deserialize(
+                packet.WireEnvelope.PayloadUtf8Json.Span,
+                subscription.EventType,
+                WireJsonOptions);
+
+            if (deserialized is IIntegrationEvent typed)
+            {
+                return typed;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Unable to deserialize integration event payload for subscription '{subscription.SubscriptionName}' ({subscription.EventType.FullName}).");
+    }
+
     internal void EnterInFlight() => Interlocked.Increment(ref _activeInFlight);
 
     internal void ExitInFlight() => Interlocked.Decrement(ref _activeInFlight);
 
     internal void RecordDeadLetter(
-        SubscriptionChannel subscription,
-        IntegrationEventEnvelope envelope,
+        SubscriptionMetricsEntry subscription,
+        EventBusDeliveryPacket packet,
         int attempts,
         Exception exception)
     {
         subscription.RecordDeadLetter();
         EventBusTelemetry.DeadLetteredCounter.Add(
             1,
-            new KeyValuePair<string, object?>("topic", subscription.TopicName),
-            new KeyValuePair<string, object?>("subscription", subscription.SubscriptionName));
+            new KeyValuePair<string, object?>("topic", subscription.Descriptor.TopicName),
+            new KeyValuePair<string, object?>("subscription", subscription.Descriptor.SubscriptionName));
 
         Guid id = Guid.NewGuid();
         DeadLetterItem item = new(
             id,
-            envelope.Event.Id,
-            subscription.TopicName,
-            subscription.SubscriptionName,
+            packet.MessageId,
+            subscription.Descriptor.TopicName,
+            subscription.Descriptor.SubscriptionName,
             exception.Message,
             attempts,
             DateTime.UtcNow);
 
-        _deadLetters[id] = new StoredDeadLetter(item, subscription, envelope);
+        _deadLetters[id] = new StoredDeadLetter(item, subscription, packet);
+    }
+
+    private static EventBusWireEnvelope CreateWireEnvelope(
+        IIntegrationEvent integrationEvent,
+        Type runtimeEventType,
+        string topicName,
+        ActivityContext? producerContext,
+        DateTime publishedAtUtc)
+    {
+        byte[] utf8Json = JsonSerializer.SerializeToUtf8Bytes(integrationEvent, runtimeEventType, WireJsonOptions);
+        string? traceParent = null;
+        if (producerContext is ActivityContext ctx && ctx.TraceId != default)
+        {
+            string flags = ctx.TraceFlags.HasFlag(ActivityTraceFlags.Recorded) ? "01" : "00";
+            traceParent = $"00-{ctx.TraceId}-{ctx.SpanId}-{flags}";
+        }
+        string? traceState = producerContext?.TraceState;
+
+        return new EventBusWireEnvelope(
+            integrationEvent.Id,
+            topicName,
+            runtimeEventType.FullName ?? runtimeEventType.Name,
+            utf8Json,
+            traceParent,
+            traceState,
+            publishedAtUtc);
     }
 
     private sealed record StoredDeadLetter(
         DeadLetterItem Item,
-        SubscriptionChannel TargetChannel,
-        IntegrationEventEnvelope Envelope);
+        SubscriptionMetricsEntry Subscription,
+        EventBusDeliveryPacket Packet);
 }
