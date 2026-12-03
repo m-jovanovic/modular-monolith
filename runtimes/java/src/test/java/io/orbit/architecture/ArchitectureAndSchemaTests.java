@@ -62,6 +62,10 @@ class ArchitectureAndSchemaTests {
             forbidden.add("io.orbit.modules." + other + ".infrastructure..");
         }
 
+        if (forbidden.isEmpty()) {
+            return;
+        }
+
         noClasses()
                 .that().resideInAPackage("io.orbit.modules." + module + "..")
                 .should().dependOnClassesThat().resideInAnyPackage(forbidden.toArray(String[]::new))

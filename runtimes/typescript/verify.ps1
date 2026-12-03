@@ -4,6 +4,14 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $ScriptDir
 
 try {
+    if (-not (Test-Path "node_modules")) {
+        Write-Host "==> [Orbit TypeScript] Installing npm dependencies (npm ci)..." -ForegroundColor Cyan
+        npm ci
+        if ($LASTEXITCODE -ne 0) {
+            throw "npm ci failed with exit code $LASTEXITCODE"
+        }
+    }
+
     Write-Host "==> [Orbit TypeScript] Running strict TypeScript compiler gate (zero errors/warnings)..." -ForegroundColor Cyan
     npm run lint
     if ($LASTEXITCODE -ne 0) {

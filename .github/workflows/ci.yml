@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".mcp.json"
       - "LICENSE"
       - ".editorconfig"
   pull_request:
@@ -14,6 +15,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".mcp.json"
       - "LICENSE"
       - ".editorconfig"
   workflow_dispatch:
@@ -32,6 +34,7 @@ on:
           - typescript
           - python
           - java
+          - cli
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -51,6 +54,7 @@ jobs:
     outputs:
       dotnet: ${{ steps.plan.outputs.dotnet }}
       web: ${{ steps.plan.outputs.web }}
+      cli: ${{ steps.plan.outputs.cli }}
       polyglot_matrix: ${{ steps.plan.outputs.polyglot_matrix }}
       has_polyglot: ${{ steps.plan.outputs.has_polyglot }}
     steps:
@@ -78,6 +82,8 @@ jobs:
             web:
               - 'src/Web/**'
               - 'infra/gateway/**'
+            cli:
+              - 'cli/**'
             shared_conformance:
               - 'tests/Orbit.ConformanceTests/**'
               - 'docker-compose.yml'
@@ -99,6 +105,7 @@ jobs:
           INPUT_SCOPE: ${{ inputs.scope || 'changed' }}
           F_DOTNET: ${{ steps.filter.outputs.dotnet }}
           F_WEB: ${{ steps.filter.outputs.web }}
+          F_CLI: ${{ steps.filter.outputs.cli }}
           F_SHARED: ${{ steps.filter.outputs.shared_conformance }}
           F_RUST: ${{ steps.filter.outputs.rust }}
           F_GO: ${{ steps.filter.outputs.go }}
@@ -109,21 +116,26 @@ jobs:
           set -euo pipefail
           RUN_DOTNET="false"
           RUN_WEB="false"
+          RUN_CLI="false"
           RUNTIMES=()
 
           if [[ "$INPUT_SCOPE" == "all" || "$F_SHARED" == "true" ]]; then
             RUN_DOTNET="true"
             RUN_WEB="true"
+            RUN_CLI="true"
             RUNTIMES=("rust" "go" "typescript" "python" "java")
           elif [[ "$INPUT_SCOPE" != "changed" ]]; then
             if [[ "$INPUT_SCOPE" == "dotnet" ]]; then
               RUN_DOTNET="true"
+            elif [[ "$INPUT_SCOPE" == "cli" ]]; then
+              RUN_CLI="true"
             else
               RUNTIMES=("$INPUT_SCOPE")
             fi
           else
             [[ "$F_DOTNET" == "true" ]] && RUN_DOTNET="true"
             [[ "$F_WEB" == "true" ]] && RUN_WEB="true"
+            [[ "$F_CLI" == "true" ]] && RUN_CLI="true"
             [[ "$F_RUST" == "true" ]] && RUNTIMES+=("rust")
             [[ "$F_GO" == "true" ]] && RUNTIMES+=("go")
             [[ "$F_TS" == "true" ]] && RUNTIMES+=("typescript")
@@ -141,9 +153,10 @@ jobs:
 
           echo "dotnet=$RUN_DOTNET" >> "$GITHUB_OUTPUT"
           echo "web=$RUN_WEB" >> "$GITHUB_OUTPUT"
+          echo "cli=$RUN_CLI" >> "$GITHUB_OUTPUT"
           echo "polyglot_matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
           echo "has_polyglot=$HAS_POLYGLOT" >> "$GITHUB_OUTPUT"
-          echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, polyglot=$MATRIX_JSON"
+          echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, cli=$RUN_CLI, polyglot=$MATRIX_JSON"
 
   # ---------------------------------------------------------------------------
   # 2. .NET 11 Flagship Baseline (runs ONLY when C#/solution files change)
@@ -165,10 +178,10 @@ jobs:
         run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web
 
   # ---------------------------------------------------------------------------
-  # 3. React 19 UI + Caddy Gateway Config (runs ONLY when src/Web or gateway changes)
+  # 3. React 19 UI + Traefik v3 Gateway (runs ONLY when src/Web or gateway changes)
   # ---------------------------------------------------------------------------
   verify-web:
-    name: Verify React 19 Operations UI & Gateway
+    name: Verify React 19 Operations UI & Traefik Gateway
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
@@ -182,14 +195,46 @@ jobs:
           cache: "npm"
           cache-dependency-path: src/Web/package-lock.json
 
-      - name: Build Production Bundle & Validate Caddyfile
+      - name: Build Production Bundle & Validate Traefik v3 Config
         run: |
           npm --prefix src/Web ci
           npm --prefix src/Web run build
-          docker run --rm -v "$PWD/infra/gateway/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile
+          CID=$(docker run -d --rm \
+            -v "$PWD/infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro" \
+            -v "$PWD/infra/gateway/dynamic:/etc/traefik/dynamic:ro" \
+            traefik:v3.3)
+          trap "docker stop $CID >/dev/null 2>&1 || true" EXIT
+          sleep 2
+          docker exec "$CID" traefik healthcheck --ping
 
   # ---------------------------------------------------------------------------
-  # 4. Polyglot Runtime Gate (runs ONLY for the specific runtime(s) modified!)
+  # 4. Scaffolding CLI Gate (runs ONLY when cli/** changes)
+  # ---------------------------------------------------------------------------
+  verify-cli:
+    name: Verify create-modular-monolith CLI
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run CLI Test Suite & Package Dry-Run
+        working-directory: cli/create-modular-monolith
+        run: |
+          npm test
+          npm pack --dry-run
+
+  # ---------------------------------------------------------------------------
+  # 5. Polyglot Runtime Gate (runs ONLY for the specific runtime(s) modified!)
   # ---------------------------------------------------------------------------
   verify-polyglot-runtime:
     name: Verify ${{ matrix.runtime }} Guardrails & Conformance

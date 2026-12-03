@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="./docs/assets/banner.svg" alt="Orbit — Agentic Modular Monolith Software Factory" width="100%" />
+</p>
+
 # Orbit — Polyglot Modular Monolith Architecture & Agentic Software Factory
 
-**Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory** built around the Clean Architecture boundaries, CQRS discipline, and DDD patterns of **Evently**—implemented identically across **six backend languages**:
+**Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
 - **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Multi-crate Cargo workspace · Axum · SQLx · `tokio::sync::mpsc`)*
@@ -9,14 +13,34 @@
 - **`Python 3.13`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
 - **`Java 21 LTS`** — `runtimes/java/` *(Spring Boot 3.4 · Virtual Threads · `JdbcTemplate` · `ArchUnit`)*
 
-Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and architectural guardrails**:
+---
+
+## Scaffold a Clean Single-Language Solution (`create-modular-monolith`)
+
+Want a clean repository containing **only your chosen language** promoted to the project root, pre-wired with PostgreSQL 18, Traefik v3, Grafana OpenTelemetry (`otel-lgtm`), and universal AI agent skills?
+
+```sh
+# Interactive CLI wizard
+npx create-modular-monolith@latest
+
+# Or scaffold directly in your preferred language (reference app or clean greenfield skeleton):
+npx create-modular-monolith@latest my-app --runtime rust
+npx create-modular-monolith@latest my-app --runtime dotnet --mode skeleton
+npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
+```
+
+---
+
+## Architectural Guarantees Across All 6 Languages
+
+Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and automated architectural guardrails**:
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `PBKDF2-HMAC-SHA512` hashes and schemas)
-- **Strangler-Fig Module Reverse Proxy Gateway** (`infra/gateway/Caddyfile` — routes `/api/<module>/*` independently so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
-- **Pluggable Topic-Routed Bounded-Channel Service Bus** (`IEventBusTransport` defaulting to `O(1)` in-memory bounded channels per subscriber and swappable to RabbitMQ, Kafka, Azure Service Bus, or NATS via `WireBrokerEventBusTransportBase`, paired with per-module **Transactional Outbox & Idempotent Inbox**)
-- **End-to-End OpenTelemetry + Local Aspire Dashboard** (`Traces` propagated across HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL, streaming to `http://localhost:18888`)
+- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
+- **Pluggable Topic-Routed Bounded-Channel Service Bus** (defaulting to `O(1)` in-memory bounded channels per subscriber and swappable to RabbitMQ, Kafka, Azure Service Bus, or NATS via `WireBrokerEventBusTransportBase`, paired with per-module **Transactional Outbox & Idempotent Inbox**)
+- **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with live runtime detection, 1-click persona switching, EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
-- **Unified C# Black-Box Conformance Suite** (`tests/Orbit.ConformanceTests`) + **8 Polyglot Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
+- **Unified C# Black-Box Conformance Suite** (`tests/Orbit.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
 
@@ -24,7 +48,8 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 
 ```mermaid
 flowchart TB
-    Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> Api["Orbit API Host (:5000)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
+    Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
+    GW --> Api["Orbit API Host (:8080)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
 
     subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
         Api --> Users["Users Module (users)"]
@@ -47,7 +72,7 @@ flowchart TB
     end
 
     Users & Catalog & Inventory & Orders & Shipments --> PG[("PostgreSQL 18\n5 Isolated Schemas\n0 Public Tables")]
-    Monolith -- "W3C trace_parent + OTLP" --> Aspire["Aspire OpenTelemetry Dashboard (:18888)"]
+    GW & Monolith -- "W3C trace_parent + OTLP (:4317/:4318)" --> LGTM["Grafana OpenTelemetry LGTM (:3001)\nTempo · Loki · Prometheus · Grafana MCP"]
 ```
 
 ---
@@ -58,7 +83,7 @@ flowchart TB
    ```sh
    cp .env.example .env
    ```
-2. Launch the complete stack (`postgres`, `api`, `web`, and `aspire-dashboard`) with `.NET 11` (default) **or any supported language**:
+2. Launch the complete stack (`postgres`, `otel-lgtm`, `api`, `gateway`, and `web`) with `.NET 11` (default) **or any supported language**:
    ```sh
    # .NET 11 (default)
    docker compose up -d --build
@@ -72,10 +97,9 @@ flowchart TB
    ```
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
-   - **API OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus Scalar UI at `http://localhost:5000/scalar/v1` on `.NET 11`)
-   - **Liveness & Per-Schema Readiness**: `http://localhost:5000/health` · `http://localhost:5000/ready`
+   - **Traefik v3 Edge Gateway & OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus `/ping`, `/health`, `/ready`)
    - **Live Architecture & EventBus Telemetry**: `http://localhost:5000/api/system/architecture`
-   - **OpenTelemetry Traces, Logs & Metrics (Aspire Dashboard)**: `http://localhost:18888`
+   - **Grafana OpenTelemetry UI (Tempo Traces, Loki Logs, Prometheus)**: `http://localhost:3001`
 
 ### Seeded Demo Personas (Development)
 
@@ -130,28 +154,31 @@ On Linux/macOS:
 
 ---
 
-## Agentic Software Factory (`AGENTS.md` + `.agents/skills/`)
+## Universal AI Agent Support (`AGENTS.md` + `CLAUDE.md` + `.mcp.json` + `.agents/skills/`)
 
-This repository is structured as a reusable **Polyglot Software Factory** for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Copilot):
+Orbit works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
 
-- **[AGENTS.md](AGENTS.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) defines non-negotiable architectural invariants and routes agents to specialized skills.
+- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) define non-negotiable architectural invariants.
+- **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.
 - **[.agents/skills/](.agents/skills/)**:
   - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
-  - `scaffold-module` — Scaffold a new module end-to-end via `./scripts/new-module.ps1` / `./scripts/new-module.sh` (`-Runtime dotnet|rust|go|typescript|python|java`).
+  - `scaffold-module` — Scaffold a new module end-to-end across `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`.
   - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
   - `cross-module-messaging` — Wire Outbox -> Bounded-Channel Topic Pub/Sub -> Idempotent Inbox flows.
   - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
   - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and `FOR UPDATE` locks.
   - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
+  - `observe-telemetry` — Query live Tempo traces, Loki logs, and Prometheus metrics via `mcp/grafana` or zero-auth HTTP endpoints.
   - `frontend-feature` — Extend the shared React + TailwindCSS console.
 
 ## Deep-Dive Documentation
 
+- [Field Guide & Interactive Docs (`modularmonolith.com`)](https://modularmonolith.com)
 - [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
 - [Pluggable Event Bus: Bounded Channels to RabbitMQ, Kafka & NATS](docs/pluggable-event-bus.md)
-- [Zero-Downtime Module Extraction via Strangler-Fig Gateway](docs/service-extraction-gateway.md)
+- [Zero-Downtime Module Extraction via Traefik v3 Gateway](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
-- [Custom `System.Threading.Channels` Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
+- [Bounded-Channel Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)
 - [Contributing Guide](CONTRIBUTING.md)

@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { RUNTIME_IDS, renderBanner } from "../src/banner.mjs";
+import { parseCliArgs, runCli } from "../src/cli.mjs";
+import { scaffoldProject } from "../src/scaffold.mjs";
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
+
+after(() => {
+  if (fs.existsSync(TMP_ROOT)) {
+    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+  }
+});
+
+describe("create-modular-monolith CLI", () => {
+  it("renders ASCII art banner with and without ANSI colors", () => {
+    const plain = renderBanner({ color: false });
+    assert.ok(plain.includes("MODULAR MONOLITH · SOFTWARE FACTORY"));
+    assert.ok(plain.includes("╭───◈───╮"));
+    assert.equal(plain.includes("\x1b["), false);
+
+    const colored = renderBanner({ color: true });
+    assert.ok(colored.includes("\x1b["));
+  });
+
+  it("parses CLI arguments and aliases cleanly", () => {
+    const parsed = parseCliArgs([
+      "acme-app",
+      "--runtime=ts",
+      "--skeleton",
+      "--auth",
+      "oidc",
+      "--no-ui",
+      "--no-git",
+      "--yes",
+    ]);
+    assert.equal(parsed.targetDir, "acme-app");
+    assert.equal(parsed.runtime, "ts");
+    assert.equal(parsed.mode, "skeleton");
+    assert.equal(parsed.authMode, "oidc");
+    assert.equal(parsed.includeUi, false);
+    assert.equal(parsed.initGit, false);
+    assert.equal(parsed.yes, true);
+  });
+
+  it("prints --help and --version via runCli", async () => {
+    let out = "";
+    const stream = new PassThrough();
+    stream.on("data", (chunk) => {
+      out += chunk.toString("utf8");
+    });
+
+    await runCli(["--help"], { output: stream, env: { NO_COLOR: "1" } });
+    assert.ok(out.includes("npx create-modular-monolith@latest"));
+    assert.ok(out.includes("--runtime <lang>"));
+
+    out = "";
+    await runCli(["--version"], { output: stream, env: { NO_COLOR: "1" } });
+    assert.equal(out.trim(), "1.0.0");
+  });
+
+  for (const runtime of RUNTIME_IDS) {
+    it(`scaffolds clean single-language '${runtime}' project in reference mode`, async () => {
+      const targetDir = path.join(TMP_ROOT, `ref-${runtime}`);
+      await scaffoldProject({
+        targetDir,
+        projectName: `ref-${runtime}`,
+        runtime,
+        mode: "reference",
+        authMode: "local-jwt",
+        includeUi: true,
+        initGit: false,
+        fromLocal: REPO_ROOT,
+      });
+
+      // Must NOT leak multi-runtime folder
+      assert.equal(fs.existsSync(path.join(targetDir, "runtimes")), false);
+      assert.equal(fs.existsSync(path.join(targetDir, "cli")), false);
+
+      // Must contain single-language root artifacts + Traefik v3 + Grafana LGTM + Universal Agent files
+      assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "verify.ps1")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "verify.sh")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "traefik.yml")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "dynamic", "routes.yml")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "AGENTS.md")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "CLAUDE.md")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, ".mcp.json")), true);
+      assert.equal(
+        fs.existsSync(path.join(targetDir, ".agents", "skills", "observe-telemetry", "SKILL.md")),
+        true,
+      );
+      assert.equal(fs.existsSync(path.join(targetDir, "docs", "assets", "logo.svg")), true);
+
+      const dockerfile = fs.readFileSync(path.join(targetDir, "Dockerfile"), "utf8");
+      assert.equal(
+        dockerfile.includes(`runtimes/${runtime}`),
+        false,
+        `Dockerfile for ${runtime} still contains runtimes/${runtime} path`,
+      );
+
+      const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
+      assert.ok(compose.includes("traefik:v3.3"));
+      assert.ok(compose.includes("grafana/otel-lgtm:latest"));
+      assert.equal(compose.includes("ORBIT_RUNTIME"), false);
+      assert.ok(compose.includes("web:"));
+    });
+
+    it(`scaffolds clean single-language '${runtime}' project in skeleton mode`, async () => {
+      const targetDir = path.join(TMP_ROOT, `skel-${runtime}`);
+      await scaffoldProject({
+        targetDir,
+        projectName: `skel-${runtime}`,
+        runtime,
+        mode: "skeleton",
+        authMode: "oidc",
+        includeUi: false,
+        initGit: false,
+        fromLocal: REPO_ROOT,
+      });
+
+      assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
+      const envExample = fs.readFileSync(path.join(targetDir, ".env.example"), "utf8");
+      assert.ok(envExample.includes("AUTH_MODE=Oidc"));
+      assert.ok(envExample.includes("DATABASE_SEED_DEMO_DATA=false"));
+
+      const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
+      assert.equal(compose.includes("  web:"), false);
+    });
+  }
+
+  it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", () => {
+    const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
+    execFileSync(
+      "pwsh",
+      ["-NoProfile", "-File", path.join(skelDotnet, "verify.ps1"), "-Fast", "-SkipWeb"],
+      { cwd: skelDotnet, stdio: "pipe" },
+    );
+  });
+
+  it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", () => {
+    const skelGo = path.join(TMP_ROOT, "skel-go");
+    execFileSync("pwsh", ["-NoProfile", "-File", path.join(skelGo, "verify.ps1")], {
+      cwd: skelGo,
+      stdio: "pipe",
+    });
+  });
+
+  it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", () => {
+    const skelPy = path.join(TMP_ROOT, "skel-python");
+    execFileSync("pwsh", ["-NoProfile", "-File", path.join(skelPy, "verify.ps1")], {
+      cwd: skelPy,
+      stdio: "pipe",
+    });
+  });
+});

@@ -158,10 +158,12 @@ describe("Orbit TypeScript Architecture & Schema-per-Module Guardrails", () => {
       }
     }
 
-    assert.ok(
-      ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/public-api/index.ts"),
-      "Catalog module must expose synchronous read-only PublicApi contract",
-    );
+    if (MODULES.some((m) => m.folder === "catalog")) {
+      assert.ok(
+        ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/public-api/index.ts"),
+        "Catalog module must expose synchronous read-only PublicApi contract",
+      );
+    }
   });
 
   for (const mod of MODULES) {

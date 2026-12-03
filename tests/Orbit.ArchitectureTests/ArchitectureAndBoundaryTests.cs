@@ -128,6 +128,11 @@ public sealed class ModuleIsolationTests
             })
             .ToArray();
 
+        if (forbiddenOtherModuleNamespaces.Length == 0)
+        {
+            return;
+        }
+
         Assembly[] currentAssemblies =
         [
             current.Domain,

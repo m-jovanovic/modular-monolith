@@ -1,0 +1,46 @@
+# `create-modular-monolith`
+
+```text
+    ╭───◈───╮     ▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀
+  ╭─┤ ██ ██ ├─╮   █  █ █▄▄▀ █▀▀▄  █    █
+  ╰─┤ ██ ██ ├─╯   ▀▄▄▀ █  █ █▄▄▀ ▄█▄   █
+    ╰───◈───╯     MODULAR MONOLITH · SOFTWARE FACTORY
+```
+
+Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java 21`**—promoted cleanly to your project root with **zero unused runtimes**:
+
+- **Strict Bounded Context Isolation** (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`) enforced by native compiler & AST/ArchUnit/NetArchTest guardrails
+- **PostgreSQL 18 Schema-per-Module** (`0` tables in `public`, static `<schema>.<table>` SQL scanner)
+- **Bounded-Channel Topic Pub/Sub** (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, `BoundedAsyncChannel`, `asyncio.Queue`, `LinkedBlockingQueue`) + Transactional Outbox & Idempotent Inbox
+- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/`) for zero-downtime module extraction
+- **Grafana OpenTelemetry Stack (`grafana/otel-lgtm`)** on `:3001` (`OTLP :4317/:4318`) with **Grafana MCP (`.mcp.json`)** + zero-auth HTTP query skill
+- **Universal AI Agent Compatibility** (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, and `.agents/skills/*/SKILL.md`) — works out of the box with Claude Code, Cursor, Codex, Antigravity, Windsurf, Zed, and OpenCode
+
+## Quickstart
+
+```sh
+# Interactive wizard
+npx create-modular-monolith@latest
+
+# Or non-interactive with flags
+npx create-modular-monolith@latest my-app --runtime rust
+npx create-modular-monolith@latest my-app --runtime dotnet --mode skeleton
+npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
+```
+
+Also works with `npm create modular-monolith@latest`, `pnpm create modular-monolith`, and `bun create modular-monolith`.
+
+## Options
+
+| Flag | Values | Description |
+| :--- | :--- | :--- |
+| `-r, --runtime <lang>` | `dotnet`, `rust`, `go`, `typescript`, `python`, `java` | Promotes ONLY the chosen runtime to the project root. |
+| `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 commerce modules; `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
+| `--skeleton` | — | Shorthand for `--mode skeleton`. |
+| `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `PBKDF2` + `HS256` JWT or external OIDC IdP. |
+| `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
+| `-y, --yes` | — | Skip interactive prompts and accept defaults. |
+
+## Field Guide & Architecture Docs
+
+Visit **[https://modularmonolith.com](https://modularmonolith.com)** for deep-dive guides, runtime comparisons, and architecture blueprints.

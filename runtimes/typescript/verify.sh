@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
+if [ ! -d "node_modules" ]; then
+  echo "==> [Orbit TypeScript] Installing npm dependencies (npm ci)..."
+  npm ci
+fi
+
 echo "==> [Orbit TypeScript] Running strict TypeScript compiler gate (zero errors/warnings)..."
 npm run lint
 

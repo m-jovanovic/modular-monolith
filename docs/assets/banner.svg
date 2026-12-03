@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 184" fill="none" role="img" aria-label="Orbit — Agentic Modular Monolith Software Factory">
+  <defs>
+    <linearGradient id="banner-bg" x1="0" y1="0" x2="920" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#143a35"/>
+      <stop offset="1" stop-color="#0b221f"/>
+    </linearGradient>
+    <linearGradient id="mark-bg" x1="28" y1="28" x2="148" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1e524a"/>
+      <stop offset="1" stop-color="#102d29"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="184" rx="18" fill="url(#banner-bg)"/>
+  <rect x="1" y="1" width="918" height="182" rx="17" stroke="#295c53" stroke-width="1.5" fill="none"/>
+
+  <!-- Brand Icon Mark -->
+  <g transform="translate(28, 30)">
+    <rect width="124" height="124" rx="26" fill="url(#mark-bg)" stroke="#357368" stroke-width="1.5"/>
+    <g transform="scale(1.9375)">
+      <path d="M9.3 41.2A24.5 9.8 -22 0 1 54.7 22.8" fill="none" stroke="#efcfa5" stroke-opacity="0.4" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M32 12.5L47.8 21.6L32 30.7L16.2 21.6L32 12.5Z" fill="#c6daac"/>
+      <path d="M14.9 23.9L30.6 33V51.2L14.9 42.1V23.9Z" fill="#f5f7ea"/>
+      <path d="M49.1 23.9L33.4 33V51.2L49.1 42.1V23.9Z" fill="#84b59f"/>
+      <path d="M54.7 22.8A24.5 9.8 -22 0 1 9.3 41.2" fill="none" stroke="#efcfa5" stroke-width="2.8" stroke-linecap="round"/>
+      <circle cx="48" cy="34.2" r="4.1" fill="#efcfa5" stroke="#0e2925" stroke-width="2"/>
+    </g>
+  </g>
+
+  <!-- Typography -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="178" y="52" fill="#efcfa5" font-size="13" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-weight="700" letter-spacing="1.6">NPX CREATE-MODULAR-MONOLITH@LATEST</text>
+    <text x="176" y="96" fill="#f5f7ea" font-size="40" font-weight="800" letter-spacing="-1.2">Orbit <tspan fill="#c6daac" font-weight="600">Modular Monolith</tspan></text>
+    <text x="178" y="125" fill="#bfd4cb" font-size="16" font-weight="500">One Clean Architecture · PostgreSQL 18 Schema-per-Module · Traefik v3 · Grafana OTel · Universal Agent Skills</text>
+  </g>
+
+  <!-- Language & Infra Pills -->
+  <g transform="translate(178, 139)" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">
+    <rect x="0" y="0" width="68" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="34" y="16" fill="#f5f7ea" text-anchor="middle">.NET 11</text>
+
+    <rect x="76" y="0" width="54" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="103" y="16" fill="#efcfa5" text-anchor="middle">Rust</text>
+
+    <rect x="138" y="0" width="46" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="161" y="16" fill="#a8dadc" text-anchor="middle">Go</text>
+
+    <rect x="192" y="0" width="92" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="238" y="16" fill="#c5d0e1" text-anchor="middle">TypeScript</text>
+
+    <rect x="292" y="0" width="66" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="325" y="16" fill="#c6daac" text-anchor="middle">Python</text>
+
+    <rect x="366" y="0" width="68" height="24" rx="6" fill="#1d4b44" stroke="#357368"/>
+    <text x="400" y="16" fill="#dcd3e8" text-anchor="middle">Java 21</text>
+
+    <rect x="446" y="0" width="266" height="24" rx="6" fill="#12312c" stroke="#efcfa5" stroke-opacity="0.45"/>
+    <text x="579" y="16" fill="#efcfa5" text-anchor="middle">Traefik v3 · Grafana LGTM + MCP</text>
+  </g>
+</svg>

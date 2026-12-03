@@ -17,5 +17,7 @@
 !.env.example
 docs/
 tests/
+cli/
 .agents/
+.mcp.json
 *.md

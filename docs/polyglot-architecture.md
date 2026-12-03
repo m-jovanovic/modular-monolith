@@ -17,7 +17,8 @@ Most teams assume switching languages requires inventing a new architecture. In 
 
 ```mermaid
 flowchart TB
-    Web["Shared React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> Contract["Identical 37-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:5000)"]
+    Web["Shared React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
+    GW --> Contract["Identical 37-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
     subgraph Swap["Drop-In Monolith Host (ORBIT_RUNTIME=dotnet|rust|go|typescript|python|java)"]
         Contract --> M1["Users (users)"]
@@ -29,7 +30,7 @@ flowchart TB
     end
 
     Swap --> PG[("PostgreSQL 18 (:5432)\n5 Schemas · 0 Public Tables\nSELECT *, xmin ... FOR UPDATE")]
-    Swap --> OTel["Aspire OpenTelemetry Dashboard (:18888)\nW3C trace_parent Across Outbox & Channels"]
+    GW & Swap --> OTel["Grafana OpenTelemetry LGTM (:3001 / OTLP :4317 & :4318)\nTempo Traces · Loki Logs · Prometheus Metrics · Grafana MCP"]
     Conf["Orbit.ConformanceTests (C# Black-Box Harness)"] -. "Verifies Every Container" .-> Swap
 ```
 
@@ -38,7 +39,7 @@ flowchart TB
 - **PostgreSQL 18 Schema-per-Module**: Every module owns an exclusive schema (`users`, `catalog`, `inventory`, `orders`, `shipments`) with its own `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers`, and migration history. **`public` contains zero base tables.**
 - **Cross-Runtime Cryptography & Auth**: `PBKDF2-HMAC-SHA512` (`100,000` iterations, 16-byte salt, 32-byte key, `<HEX_HASH>-<HEX_SALT>`) and `HS256` JWTs / external OIDC JIT provisioning work identically across all 6 runtimes—you can register a user or place an order in `.NET 11` and hot-swap `ORBIT_RUNTIME=rust` against the same PostgreSQL volume without re-seeding.
 - **Deterministic `FOR UPDATE` Stock Locking**: Contended multi-line reservations sort `product_id` ascending and lock `inventory.stock_items` with `FOR UPDATE` inside an all-or-nothing transaction, guaranteeing zero deadlocks and zero overselling under concurrent checkout bursts.
-- **W3C `traceparent` Propagation**: Incoming trace context is persisted into `<schema>.outbox_messages.trace_parent` and linked across background Outbox dispatch, bounded-channel routing, and idempotent Inbox execution into the local Aspire Dashboard (`http://localhost:18888`).
+- **W3C `traceparent` Propagation**: Incoming trace context starts at the Traefik v3 gateway (`Orbit.Gateway`), is persisted into `<schema>.outbox_messages.trace_parent`, and links across background Outbox dispatch, bounded-channel routing, and idempotent Inbox execution into the local Grafana OpenTelemetry LGTM stack (`http://localhost:3001`, queryable by agents via `mcp/grafana` or TraceQL/LogQL/PromQL).
 
 ---
 

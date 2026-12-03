@@ -46,7 +46,7 @@ static int ListRuntimes(string root)
     }
 
     Console.WriteLine();
-    Console.WriteLine("Boot any runtime against shared PostgreSQL 18 + Aspire OTel + React 19 UI:");
+    Console.WriteLine("Boot any runtime against shared PostgreSQL 18 + Traefik v3 + Grafana OTel + React 19 UI:");
     Console.WriteLine("  ORBIT_RUNTIME=<dotnet|rust|go|typescript|python|java> docker compose up -d --build");
     return 0;
 }

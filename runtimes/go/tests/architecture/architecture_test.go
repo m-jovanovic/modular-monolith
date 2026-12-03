@@ -129,8 +129,9 @@ func TestCleanArchitectureLayerPurityAndCompositionRootExclusivity(t *testing.T)
 	root := goRuntimeRoot(t)
 	pkgs := loadAllProductionPackages(t, root)
 
-	if len(pkgs) < 25 {
-		t.Fatalf("expected at least 25 production packages across cmd + common + 5 modules, found %d", len(pkgs))
+	expectedMin := 6 + len(allModules)*5
+	if len(pkgs) < expectedMin {
+		t.Fatalf("expected at least %d production packages across cmd + common + %d module(s), found %d", expectedMin, len(allModules), len(pkgs))
 	}
 
 	for relPkg, pkg := range pkgs {
@@ -319,7 +320,13 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 		}
 	}
 
-	if !foundInventoryForUpdate {
+	hasInventory := false
+	for _, m := range allModules {
+		if m == "inventory" {
+			hasInventory = true
+		}
+	}
+	if hasInventory && !foundInventoryForUpdate {
 		t.Errorf("expected inventory infrastructure to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
 	}
 }

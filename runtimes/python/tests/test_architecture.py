@@ -116,7 +116,8 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                 layer_file = mod_dir / f"{layer}.py"
                 self.assertTrue(layer_file.is_file(), f"Missing layer '{layer}.py' in module '{mod}'")
 
-        self.assertTrue((MODULES_DIR / "catalog" / "public_api.py").is_file())
+        if "catalog" in EXPECTED_MODULES:
+            self.assertTrue((MODULES_DIR / "catalog" / "public_api.py").is_file())
         self.assertTrue((ORBIT_DIR / "api" / "main.py").is_file())
         for common_layer in ("domain", "application", "event_bus", "infrastructure", "presentation"):
             self.assertTrue((ORBIT_DIR / "common" / f"{common_layer}.py").is_file())
@@ -160,7 +161,9 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
 
     def test_contract_seams_have_zero_internal_layer_or_framework_dependencies(self) -> None:
         seam_files = [MODULES_DIR / m / "integration_events.py" for m in EXPECTED_MODULES] + [
-            MODULES_DIR / "catalog" / "public_api.py"
+            MODULES_DIR / m / "public_api.py"
+            for m in EXPECTED_MODULES
+            if (MODULES_DIR / m / "public_api.py").is_file()
         ]
         violations: list[str] = []
         for py_file in seam_files:
@@ -330,6 +333,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
         self.assertEqual([], violations, f"SQL schema-per-module violations: {violations}")
 
     def test_inventory_stock_reservation_uses_ordered_for_update_lock_and_xmin(self) -> None:
+        if "inventory" not in EXPECTED_MODULES:
+            return
         inv_infra = (MODULES_DIR / "inventory" / "infrastructure.py").read_text(encoding="utf-8")
         self.assertIn("FROM inventory.stock_items", inv_infra)
         self.assertIn("ORDER BY product_id", inv_infra)

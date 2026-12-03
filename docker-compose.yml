@@ -19,17 +19,18 @@ services:
       timeout: 3s
       retries: 20
 
-  aspire-dashboard:
-    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
     container_name: orbit-telemetry
     restart: unless-stopped
     environment:
-      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
-      DASHBOARD__OTLP__AUTHMODE: "Unsecured"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
     ports:
-      - "${DASHBOARD_PORT:-18888}:18888"
-      - "${OTEL_GRPC_PORT:-18889}:18889"
-      - "${OTEL_HTTP_PORT:-18890}:18890"
+      - "${GRAFANA_PORT:-3001}:3000"
+      - "${OTEL_GRPC_PORT:-4317}:4317"
+      - "${OTEL_HTTP_PORT:-4318}:4318"
 
   api:
     build:
@@ -40,7 +41,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      aspire-dashboard:
+      otel-lgtm:
         condition: service_started
     environment:
       ORBIT_RUNTIME: ${ORBIT_RUNTIME:-dotnet}
@@ -67,33 +68,36 @@ services:
       Cors__AllowedOrigins__0: "http://localhost:${WEB_PORT:-3000}"
       Cors__AllowedOrigins__1: "http://127.0.0.1:${WEB_PORT:-3000}"
       Cors__AllowedOrigins__2: "http://localhost:5173"
-      OTEL_EXPORTER_OTLP_ENDPOINT: "http://aspire-dashboard:18889"
-      OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://aspire-dashboard:18890"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-lgtm:4317"
+      OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://otel-lgtm:4318"
       OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
       OTEL_SERVICE_NAME: "Orbit.Api"
     expose:
       - "8080"
 
   gateway:
-    image: caddy:2.9-alpine
+    image: traefik:v3.3
     container_name: orbit-gateway
     restart: unless-stopped
     depends_on:
       api:
         condition: service_started
+      otel-lgtm:
+        condition: service_started
     environment:
-      USERS_UPSTREAM: ${USERS_UPSTREAM:-api:8080}
-      CATALOG_UPSTREAM: ${CATALOG_UPSTREAM:-api:8080}
-      INVENTORY_UPSTREAM: ${INVENTORY_UPSTREAM:-api:8080}
-      ORDERS_UPSTREAM: ${ORDERS_UPSTREAM:-api:8080}
-      SHIPMENTS_UPSTREAM: ${SHIPMENTS_UPSTREAM:-api:8080}
-      SYSTEM_UPSTREAM: ${SYSTEM_UPSTREAM:-api:8080}
+      USERS_UPSTREAM: ${USERS_UPSTREAM:-http://api:8080}
+      CATALOG_UPSTREAM: ${CATALOG_UPSTREAM:-http://api:8080}
+      INVENTORY_UPSTREAM: ${INVENTORY_UPSTREAM:-http://api:8080}
+      ORDERS_UPSTREAM: ${ORDERS_UPSTREAM:-http://api:8080}
+      SHIPMENTS_UPSTREAM: ${SHIPMENTS_UPSTREAM:-http://api:8080}
+      SYSTEM_UPSTREAM: ${SYSTEM_UPSTREAM:-http://api:8080}
     volumes:
-      - ./infra/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./infra/gateway/dynamic:/etc/traefik/dynamic:ro
     ports:
       - "${API_PORT:-5000}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/gateway/health || exit 1"]
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 5s
       timeout: 3s
       retries: 10

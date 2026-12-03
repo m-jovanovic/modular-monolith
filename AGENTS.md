@@ -49,6 +49,7 @@ Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-
 | Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | `.agents/skills/configure-auth-idp/SKILL.md` |
 | Add/modify **PostgreSQL schemas, migrations, `FOR UPDATE` locks, or SQL queries** | `.agents/skills/database-migrations/SKILL.md` |
 | Run quality gates, **Black-Box Conformance Tests**, or diagnose boundary/SQL violations | `.agents/skills/verify-architecture/SKILL.md` |
+| Query live **Grafana OpenTelemetry (`otel-lgtm`)** traces (Tempo), logs (Loki), or metrics (Prometheus) | `.agents/skills/observe-telemetry/SKILL.md` |
 | Add or update views in the **React + TailwindCSS** operations UI (`src/Web`) | `.agents/skills/frontend-feature/SKILL.md` |
 
 ## 5. Verification & Stack Commands
