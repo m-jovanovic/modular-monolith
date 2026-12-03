@@ -4,26 +4,17 @@
       <stop offset="0" stop-color="#143a35"/>
       <stop offset="1" stop-color="#0b221f"/>
     </linearGradient>
-    <linearGradient id="mark-bg" x1="28" y1="28" x2="148" y2="156" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1e524a"/>
-      <stop offset="1" stop-color="#102d29"/>
-    </linearGradient>
   </defs>
 
   <rect width="920" height="184" rx="18" fill="url(#banner-bg)"/>
   <rect x="1" y="1" width="918" height="182" rx="17" stroke="#295c53" stroke-width="1.5" fill="none"/>
 
-  <!-- Brand Icon Mark -->
-  <g transform="translate(28, 30)">
-    <rect width="124" height="124" rx="26" fill="url(#mark-bg)" stroke="#357368" stroke-width="1.5"/>
-    <g transform="scale(1.9375)">
-      <path d="M9.3 41.2A24.5 9.8 -22 0 1 54.7 22.8" fill="none" stroke="#efcfa5" stroke-opacity="0.4" stroke-width="2.5" stroke-linecap="round"/>
-      <path d="M32 12.5L47.8 21.6L32 30.7L16.2 21.6L32 12.5Z" fill="#c6daac"/>
-      <path d="M14.9 23.9L30.6 33V51.2L14.9 42.1V23.9Z" fill="#f5f7ea"/>
-      <path d="M49.1 23.9L33.4 33V51.2L49.1 42.1V23.9Z" fill="#84b59f"/>
-      <path d="M54.7 22.8A24.5 9.8 -22 0 1 9.3 41.2" fill="none" stroke="#efcfa5" stroke-width="2.8" stroke-linecap="round"/>
-      <circle cx="48" cy="34.2" r="4.1" fill="#efcfa5" stroke="#0e2925" stroke-width="2"/>
-    </g>
+  <!-- Original mark.svg scaled crisply -->
+  <g transform="translate(28, 30) scale(3.4444)">
+    <rect width="36" height="36" rx="8" fill="#153b36" stroke="#357368" stroke-width="0.5"/>
+    <path d="M18 7L28 12.5V23.5L18 29L8 23.5V12.5L18 7Z" fill="#c6daac" stroke="#f5f7ea" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M8 12.5L18 18L28 12.5M18 18V29" stroke="#153b36" stroke-width="1.6" stroke-linejoin="round"/>
+    <circle cx="18" cy="18" r="3" fill="#efcfa5" stroke="#153b36" stroke-width="1.3"/>
   </g>
 
   <!-- Typography -->
