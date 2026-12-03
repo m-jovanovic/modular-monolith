@@ -1,0 +1,178 @@
+version: 2
+
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 5
+    assignees: [m-jovanovic]
+    groups:
+      database-libraries:
+        patterns: [Dapper, Npgsql, "Npgsql.*", "EFCore.*"]
+        update-types: [minor, patch]
+      telemetry:
+        patterns: ["OpenTelemetry*"]
+        update-types: [minor, patch]
+      validation:
+        patterns: ["FluentValidation*"]
+        update-types: [minor, patch]
+      code-analysis:
+        patterns: [SonarAnalyzer.CSharp]
+        update-types: [minor, patch]
+      test-libraries:
+        patterns: [Microsoft.NET.Test.Sdk, Microsoft.AspNetCore.Mvc.Testing, Microsoft.AspNetCore.TestHost, "xunit*", "coverlet.*", "Testcontainers*", NetArchTest.Rules]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: /src/Web
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 4
+    assignees: [m-jovanovic]
+    groups:
+      react:
+        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+        update-types: [minor, patch]
+      build-tools:
+        patterns: [vite, "@vitejs/*", typescript]
+        update-types: [minor, patch]
+      styles-and-icons:
+        patterns: [tailwindcss, "@tailwindcss/*", lucide-react]
+        update-types: [minor, patch]
+      test-tools:
+        patterns: [vitest, "@vitest/*", "@testing-library/*", jsdom]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /runtimes/typescript
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      ts-runtime-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directory: /runtimes/rust
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      rust-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /runtimes/go
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /runtimes/python
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      python-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: maven
+    directory: /runtimes/java
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      java-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories:
+      - /src/Api
+      - /src/Web
+      - /runtimes/dotnet
+      - /runtimes/rust
+      - /runtimes/go
+      - /runtimes/typescript
+      - /runtimes/python
+      - /runtimes/java
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 3
+    assignees: [m-jovanovic]
+    groups:
+      docker-images:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*dotnet/*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 2
+    assignees: [m-jovanovic]
+    groups:
+      compose-images:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 4
+    assignees: [m-jovanovic]
+    groups:
+      github-actions:
+        patterns: ["*"]
