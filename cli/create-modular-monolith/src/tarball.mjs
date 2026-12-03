@@ -27,7 +27,7 @@ export function fetchBuffer(url, maxRedirects = 5) {
       url,
       {
         headers: {
-          "User-Agent": "create-modular-monolith/1.0.0",
+          "User-Agent": "create-modular-monolith/1.0.1",
           Accept: "application/vnd.github+json, application/octet-stream, */*",
         },
       },

@@ -11,8 +11,25 @@ import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PKG_VERSION = JSON.parse(
+  fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8"),
+).version;
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
+
+function runVerifyScript(dir, extraArgs = []) {
+  if (process.platform === "win32") {
+    execFileSync("pwsh", ["-NoProfile", "-File", path.join(dir, "verify.ps1"), ...extraArgs], {
+      cwd: dir,
+      stdio: "pipe",
+    });
+  } else {
+    execFileSync("bash", [path.join(dir, "verify.sh"), ...extraArgs], {
+      cwd: dir,
+      stdio: "pipe",
+    });
+  }
+}
 
 after(() => {
   if (fs.existsSync(TMP_ROOT)) {
@@ -64,7 +81,7 @@ describe("create-modular-monolith CLI", () => {
 
     out = "";
     await runCli(["--version"], { output: stream, env: { NO_COLOR: "1" } });
-    assert.equal(out.trim(), "1.0.0");
+    assert.equal(out.trim(), PKG_VERSION);
   });
 
   for (const runtime of RUNTIME_IDS) {
@@ -139,26 +156,31 @@ describe("create-modular-monolith CLI", () => {
 
   it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", () => {
     const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
-    execFileSync(
-      "pwsh",
-      ["-NoProfile", "-File", path.join(skelDotnet, "verify.ps1"), "-Fast", "-SkipWeb"],
-      { cwd: skelDotnet, stdio: "pipe" },
-    );
+    runVerifyScript(skelDotnet, process.platform === "win32" ? ["-Fast", "-SkipWeb"] : ["--fast", "--skip-web"]);
   });
 
   it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", () => {
     const skelGo = path.join(TMP_ROOT, "skel-go");
-    execFileSync("pwsh", ["-NoProfile", "-File", path.join(skelGo, "verify.ps1")], {
-      cwd: skelGo,
-      stdio: "pipe",
-    });
+    runVerifyScript(skelGo);
   });
 
   it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", () => {
     const skelPy = path.join(TMP_ROOT, "skel-python");
-    execFileSync("pwsh", ["-NoProfile", "-File", path.join(skelPy, "verify.ps1")], {
-      cwd: skelPy,
-      stdio: "pipe",
-    });
+    const pyCmd = process.platform === "win32" ? "python" : "python3";
+    let hasPsycopg = false;
+    try {
+      execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
+      hasPsycopg = true;
+    } catch {
+      hasPsycopg = false;
+    }
+    if (hasPsycopg) {
+      runVerifyScript(skelPy);
+    } else {
+      execFileSync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
+        cwd: skelPy,
+        stdio: "pipe",
+      });
+    }
   });
 });
