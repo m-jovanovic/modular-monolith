@@ -1,5 +1,7 @@
 # .NET build outputs
 [Bb]in/
+!cli/**/bin/
+!cli/**/bin/**
 [Oo]bj/
 TestResults/
 artifacts/
