@@ -17,19 +17,17 @@ permissions:
 
 jobs:
   publish:
-    name: Publish create-modular-monolith (OIDC Trusted Publishing)
+    name: Publish create-modular-monolith
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      # NOTE: Intentionally omit `registry-url` so actions/setup-node does NOT write a
-      # placeholder _authToken into .npmrc (which would override OIDC Trusted Publishing).
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - name: Ensure npm >= 11.5.1 for native OIDC Trusted Publishing
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing & Provenance
         run: npm install -g npm@latest
 
       - uses: actions/setup-dotnet@v4
@@ -40,11 +38,14 @@ jobs:
         working-directory: cli/create-modular-monolith
         run: npm test
 
-      - name: Publish to npm via OIDC Trusted Publishing (Zero Secrets)
+      - name: Publish to npm with Provenance
         working-directory: cli/create-modular-monolith
         env:
-          NODE_AUTH_TOKEN: ""
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [[ -n "${NPM_TOKEN:-}" ]]; then
+            npm config set //registry.npmjs.org/:_authToken="${NPM_TOKEN}"
+          fi
           if [[ "${{ inputs.dry_run }}" == "true" ]]; then
             npm publish --access public --dry-run
           else
