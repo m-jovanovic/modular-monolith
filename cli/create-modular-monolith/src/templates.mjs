@@ -248,7 +248,7 @@ http:
 export function buildCiWorkflow({ runtime, includeUi }) {
   const webDir = runtime === "dotnet" ? "src/Web" : "web";
   const setupStepsByRuntime = {
-    dotnet: `      - uses: actions/setup-dotnet@v4
+    dotnet: `      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Run .NET 11 Compiler, Architecture & Unit Gates
@@ -256,20 +256,20 @@ export function buildCiWorkflow({ runtime, includeUi }) {
     rust: `      - uses: Swatinem/rust-cache@v2
       - name: Run Rust Clippy (-D warnings), Architecture & Unit Gates
         run: chmod +x ./verify.sh && ./verify.sh`,
-    go: `      - uses: actions/setup-go@v5
+    go: `      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
           cache-dependency-path: go.sum
       - name: Run Go Vet, AST Architecture/SQL Guardrails & Unit Gates
         run: chmod +x ./verify.sh && ./verify.sh`,
-    typescript: `      - uses: actions/setup-node@v4
+    typescript: `      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: "npm"
           cache-dependency-path: package-lock.json
       - name: Install Dependencies & Run Strict TS + AST Guardrail Gates
         run: npm ci && chmod +x ./verify.sh && ./verify.sh`,
-    python: `      - uses: actions/setup-python@v5
+    python: `      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install Ruff + Package & Run AST Architecture/SQL + Unit Gates
@@ -277,7 +277,7 @@ export function buildCiWorkflow({ runtime, includeUi }) {
           python -m pip install "ruff>=0.8.0,<1.0.0" .
           ruff check orbit tests
           python -B -m unittest discover -s tests -v`,
-    java: `      - uses: actions/setup-java@v4
+    java: `      - uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "21"
@@ -293,8 +293,8 @@ export function buildCiWorkflow({ runtime, includeUi }) {
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: "npm"
@@ -335,7 +335,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 ${setupStepsByRuntime[runtime]}
 ${webJob}`;
 }
