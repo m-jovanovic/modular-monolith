@@ -1,0 +1,285 @@
+package io.orbit.common.infrastructure;
+
+import io.orbit.common.eventbus.EventBusOptions;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public final class OrbitEnvironmentConfig {
+    public record DatabaseConnectionSpec(String jdbcUrl, String username, String password) {
+    }
+
+    private final DatabaseConnectionSpec database;
+    private final boolean applyMigrationsOnStartup;
+    private final boolean seedDemoData;
+    private final String authMode;
+    private final String oidcAuthority;
+    private final String oidcAudience;
+    private final boolean oidcAutoProvisionUsers;
+    private final String jwtIssuer;
+    private final String jwtAudience;
+    private final String jwtSecretKey;
+    private final int jwtExpirationMinutes;
+    private final EventBusOptions eventBusOptions;
+    private final List<String> corsAllowedOrigins;
+    private final String otelServiceName;
+    private final String otlpHttpTracesUrl;
+    private final String otlpReportedEndpoint;
+
+    public OrbitEnvironmentConfig(Map<String, String> env) {
+        String dbUrl = firstNonBlank(env, "DATABASE_URL");
+        String adoConn = firstNonBlank(env, "ConnectionStrings__Database", "ConnectionStrings:Database");
+        this.database = parseDatabaseConnection(dbUrl, adoConn);
+
+        this.applyMigrationsOnStartup = parseBool(
+                firstNonBlank(env, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
+                true);
+        this.seedDemoData = parseBool(
+                firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"),
+                true);
+
+        this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
+        this.oidcAuthority = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY");
+        this.oidcAudience = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE");
+        this.oidcAutoProvisionUsers = parseBool(
+                firstNonBlank(env, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
+                true);
+
+        this.jwtIssuer = firstNonBlankOrDefault(env, "orbit-api", "Jwt__Issuer", "JWT_ISSUER");
+        this.jwtAudience = firstNonBlankOrDefault(env, "orbit-web", "Jwt__Audience", "JWT_AUDIENCE");
+        this.jwtSecretKey = firstNonBlankOrDefault(
+                env,
+                "orbit-local-development-jwt-signing-key-change-in-production!",
+                "Jwt__SecretKey",
+                "JWT_SECRET_KEY");
+        this.jwtExpirationMinutes = parseInt(
+                firstNonBlank(env, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
+                480);
+
+        if (!isOidcMode() && jwtSecretKey.length() < 32) {
+            throw new IllegalStateException(
+                    "Jwt:SecretKey must be at least 32 characters long when Authentication:Mode is 'LocalJwt'.");
+        }
+        if (isOidcMode() && oidcAuthority.isBlank()) {
+            throw new IllegalStateException(
+                    "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");
+        }
+
+        int capacity = parseInt(firstNonBlank(env, "EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"), 1024);
+        int maxAttempts = parseInt(firstNonBlank(env, "EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"), 3);
+        int retryDelayMs = parseInt(firstNonBlank(env, "EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS"), 75);
+        this.eventBusOptions = new EventBusOptions(capacity, maxAttempts, retryDelayMs);
+
+        List<String> origins = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            String origin = firstNonBlank(env, "Cors__AllowedOrigins__" + i);
+            if (origin != null) {
+                origins.add(origin);
+            }
+        }
+        if (origins.isEmpty()) {
+            origins.add("http://localhost:3000");
+            origins.add("http://127.0.0.1:3000");
+            origins.add("http://localhost:5173");
+            origins.add("http://127.0.0.1:5173");
+        }
+        this.corsAllowedOrigins = List.copyOf(origins);
+
+        this.otelServiceName = firstNonBlankOrDefault(env, "Orbit.Api", "OTEL_SERVICE_NAME");
+        String httpEndpoint = firstNonBlank(env, "OTEL_EXPORTER_OTLP_HTTP_ENDPOINT");
+        String genericEndpoint = firstNonBlank(env, "OTEL_EXPORTER_OTLP_ENDPOINT");
+        String protocol = firstNonBlankOrDefault(env, "", "OTEL_EXPORTER_OTLP_PROTOCOL");
+
+        String chosenHttpBase = null;
+        if (httpEndpoint != null) {
+            chosenHttpBase = httpEndpoint;
+        } else if (genericEndpoint != null && !"grpc".equalsIgnoreCase(protocol)) {
+            chosenHttpBase = genericEndpoint;
+        }
+        this.otlpHttpTracesUrl = chosenHttpBase != null ? normalizeTracesUrl(chosenHttpBase) : null;
+        this.otlpReportedEndpoint = httpEndpoint != null ? httpEndpoint : genericEndpoint;
+    }
+
+    public static OrbitEnvironmentConfig fromSystemEnv() {
+        return new OrbitEnvironmentConfig(System.getenv());
+    }
+
+    public static DatabaseConnectionSpec parseDatabaseConnection(
+            String databaseUrl,
+            String connectionStringDatabase) {
+        String raw = (databaseUrl != null && !databaseUrl.isBlank()) ? databaseUrl.trim()
+                : (connectionStringDatabase != null && !connectionStringDatabase.isBlank()) ? connectionStringDatabase.trim()
+                : "postgres://orbit:orbit_dev_password@localhost:5432/orbit";
+
+        if (raw.startsWith("jdbc:postgresql://")) {
+            return new DatabaseConnectionSpec(raw, null, null);
+        }
+
+        if (raw.startsWith("postgres://") || raw.startsWith("postgresql://")) {
+            String httpNormalized = raw.startsWith("postgres://")
+                    ? "http://" + raw.substring("postgres://".length())
+                    : "http://" + raw.substring("postgresql://".length());
+            URI uri = URI.create(httpNormalized);
+            String host = uri.getHost() != null ? uri.getHost() : "localhost";
+            int port = uri.getPort() > 0 ? uri.getPort() : 5432;
+            String path = uri.getPath() != null && uri.getPath().length() > 1 ? uri.getPath().substring(1) : "orbit";
+            String query = uri.getRawQuery();
+
+            String username = null;
+            String password = null;
+            String userInfo = uri.getRawUserInfo();
+            if (userInfo != null && !userInfo.isEmpty()) {
+                int colon = userInfo.indexOf(':');
+                if (colon >= 0) {
+                    username = URLDecoder.decode(userInfo.substring(0, colon), StandardCharsets.UTF_8);
+                    password = URLDecoder.decode(userInfo.substring(colon + 1), StandardCharsets.UTF_8);
+                } else {
+                    username = URLDecoder.decode(userInfo, StandardCharsets.UTF_8);
+                }
+            }
+
+            String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + path
+                    + (query != null && !query.isBlank() ? "?" + query : "");
+            return new DatabaseConnectionSpec(jdbc, username, password);
+        }
+
+        Map<String, String> kv = new HashMap<>();
+        for (String segment : raw.split(";")) {
+            String trimmed = segment.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int eq = trimmed.indexOf('=');
+            if (eq > 0) {
+                String key = trimmed.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                String val = trimmed.substring(eq + 1).trim();
+                kv.put(key, val);
+            }
+        }
+
+        String host = kv.getOrDefault("host", kv.getOrDefault("server", "localhost"));
+        String port = kv.getOrDefault("port", "5432");
+        String db = kv.getOrDefault("database", "orbit");
+        String user = kv.getOrDefault("username", kv.getOrDefault("user id", kv.getOrDefault("userid", kv.get("uid"))));
+        String pass = kv.getOrDefault("password", kv.get("pwd"));
+        String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + db;
+        return new DatabaseConnectionSpec(jdbc, user, pass);
+    }
+
+    private static String normalizeTracesUrl(String base) {
+        String trimmed = base.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (trimmed.endsWith("/v1/traces")) {
+            return trimmed;
+        }
+        return trimmed + "/v1/traces";
+    }
+
+    private static String firstNonBlank(Map<String, String> env, String... keys) {
+        for (String key : keys) {
+            String v = env.get(key);
+            if (v != null && !v.isBlank()) {
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String firstNonBlankOrDefault(Map<String, String> env, String fallback, String... keys) {
+        String found = firstNonBlank(env, keys);
+        return found != null ? found : fallback;
+    }
+
+    private static boolean parseBool(String value, boolean fallback) {
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        return "true".equalsIgnoreCase(value) || "1".equals(value);
+    }
+
+    private static int parseInt(String value, int fallback) {
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    public DatabaseConnectionSpec database() {
+        return database;
+    }
+
+    public boolean applyMigrationsOnStartup() {
+        return applyMigrationsOnStartup;
+    }
+
+    public boolean seedDemoData() {
+        return seedDemoData;
+    }
+
+    public String authMode() {
+        return authMode;
+    }
+
+    public boolean isOidcMode() {
+        return "Oidc".equalsIgnoreCase(authMode);
+    }
+
+    public String oidcAuthority() {
+        return oidcAuthority;
+    }
+
+    public String oidcAudience() {
+        return oidcAudience;
+    }
+
+    public boolean oidcAutoProvisionUsers() {
+        return oidcAutoProvisionUsers;
+    }
+
+    public String jwtIssuer() {
+        return jwtIssuer;
+    }
+
+    public String jwtAudience() {
+        return jwtAudience;
+    }
+
+    public String jwtSecretKey() {
+        return jwtSecretKey;
+    }
+
+    public int jwtExpirationMinutes() {
+        return jwtExpirationMinutes;
+    }
+
+    public EventBusOptions eventBusOptions() {
+        return eventBusOptions;
+    }
+
+    public List<String> corsAllowedOrigins() {
+        return corsAllowedOrigins;
+    }
+
+    public String otelServiceName() {
+        return otelServiceName;
+    }
+
+    public String otlpHttpTracesUrl() {
+        return otlpHttpTracesUrl;
+    }
+
+    public String otlpReportedEndpoint() {
+        return otlpReportedEndpoint;
+    }
+}

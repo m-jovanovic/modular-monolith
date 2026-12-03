@@ -46,6 +46,20 @@ public sealed class UsersDbContext(DbContextOptions<UsersDbContext> options)
         modelBuilder.ApplyConfiguration(new RoleConfiguration());
         modelBuilder.ApplyConfiguration(new UserConfiguration());
     }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        ChangeTracker.DetectChanges();
+        foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<Role> roleEntry in ChangeTracker.Entries<Role>())
+        {
+            if (roleEntry.State == EntityState.Added)
+            {
+                roleEntry.State = EntityState.Unchanged;
+            }
+        }
+
+        return base.SaveChangesAsync(cancellationToken);
+    }
 }
 
 internal sealed class PermissionConfiguration : IEntityTypeConfiguration<Permission>

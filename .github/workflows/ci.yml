@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  verify-dotnet-and-web:
+    name: Verify .NET 11 Baseline & React UI
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,9 +26,32 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: src/Web/package-lock.json
 
-      - name: Run Orbit Full Verification Gate
+      - name: Run Orbit .NET 11 + Web Full Verification Gate
         run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh
+
+  verify-polyglot-conformance:
+    name: Verify Polyglot Guardrails & Conformance (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [rust, go, typescript, python, java]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@v4
+        if: matrix.runtime == 'typescript'
+        with:
+          node-version: "24"
+
+      - name: Run Static Guardrails, Unit Tests & PostgreSQL 18 Conformance Suite
+        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime "${{ matrix.runtime }}" --fast --skip-web --conformance

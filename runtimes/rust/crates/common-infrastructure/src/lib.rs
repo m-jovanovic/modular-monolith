@@ -1,0 +1,1098 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use orbit_common_application::{
+    with_trace_parent, CacheService, DateTimeProvider, IntegrationEvent, RecordedSpan, SpanKind,
+    SpanSink, W3cTraceContext,
+};
+use orbit_common_domain::{AppError, OrbitResult};
+use orbit_common_event_bus::TypedIntegrationEventHandler;
+use pbkdf2::pbkdf2_hmac;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::Sha512;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// 1. Clock & In-Memory TTL Cache
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct SystemDateTimeProvider;
+
+impl DateTimeProvider for SystemDateTimeProvider {
+    fn utc_now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+struct CacheEntry {
+    value: serde_json::Value,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+pub struct InMemoryCacheService {
+    entries: RwLock<HashMap<String, CacheEntry>>,
+}
+
+#[async_trait]
+impl CacheService for InMemoryCacheService {
+    async fn get_json(&self, key: &str) -> Option<serde_json::Value> {
+        let now = Instant::now();
+        if let Ok(guard) = self.entries.read() {
+            if let Some(entry) = guard.get(key) {
+                if entry.expires_at > now {
+                    return Some(entry.value.clone());
+                }
+            }
+        }
+        None
+    }
+
+    async fn set_json(&self, key: &str, value: serde_json::Value, ttl: Duration) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(
+                key.to_string(),
+                CacheEntry {
+                    value,
+                    expires_at: Instant::now() + ttl,
+                },
+            );
+        }
+    }
+
+    async fn remove(&self, key: &str) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.remove(key);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Database Connection String Parsing (URL + ADO.NET / Npgsql Key-Value)
+// ---------------------------------------------------------------------------
+
+pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Database connection string is empty.".to_string());
+    }
+
+    if trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://") {
+        return PgConnectOptions::from_str(trimmed)
+            .map_err(|e| format!("Invalid PostgreSQL URL: {e}"));
+    }
+
+    // Parse ADO.NET / Npgsql key-value connection string:
+    // Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;...
+    let mut opts = PgConnectOptions::new();
+    let mut found_any = false;
+
+    for segment in trimmed.split(';') {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = seg.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = raw_val.trim().trim_matches('"').trim_matches('\'');
+
+        match key.as_str() {
+            "host" | "server" | "data source" => {
+                opts = opts.host(val);
+                found_any = true;
+            }
+            "port" => {
+                let port: u16 = val
+                    .parse()
+                    .map_err(|e| format!("Invalid Port '{val}' in connection string: {e}"))?;
+                opts = opts.port(port);
+                found_any = true;
+            }
+            "database" | "initial catalog" => {
+                opts = opts.database(val);
+                found_any = true;
+            }
+            "username" | "user id" | "userid" | "uid" | "user" => {
+                opts = opts.username(val);
+                found_any = true;
+            }
+            "password" | "pwd" => {
+                opts = opts.password(val);
+                found_any = true;
+            }
+            "ssl mode" | "sslmode" => {
+                let mode = match val.to_ascii_lowercase().as_str() {
+                    "disable" => PgSslMode::Disable,
+                    "prefer" => PgSslMode::Prefer,
+                    "require" => PgSslMode::Require,
+                    "verifyca" | "verify-ca" => PgSslMode::VerifyCa,
+                    "verifyfull" | "verify-full" => PgSslMode::VerifyFull,
+                    _ => PgSslMode::Prefer,
+                };
+                opts = opts.ssl_mode(mode);
+            }
+            _ => {}
+        }
+    }
+
+    if !found_any {
+        return Err(
+            "Connection string is neither a postgres:// URL nor a valid Host=... key-value string."
+                .to_string(),
+        );
+    }
+
+    Ok(opts)
+}
+
+pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
+    let options = parse_pg_connect_options(connection_string)?;
+    PgPoolOptions::new()
+        .max_connections(32)
+        .acquire_timeout(Duration::from_secs(15))
+        .connect_with(options)
+        .await
+        .map_err(|e| format!("Failed to connect to PostgreSQL: {e}"))
+}
+
+pub async fn verify_zero_public_schema_tables(pool: &PgPool) -> Result<(), String> {
+    let rows = sqlx::query(
+        r#"
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_type = 'BASE TABLE'
+        ORDER BY table_name
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("Failed querying information_schema.tables: {e}"))?;
+
+    if !rows.is_empty() {
+        let names: Vec<String> = rows
+            .into_iter()
+            .map(|r| r.get::<String, _>("table_name"))
+            .collect();
+        return Err(format!(
+            "Schema isolation violation: tables found in 'public' schema: {}",
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+pub async fn check_schema_health(pool: &PgPool, schema: &str) -> Result<f64, String> {
+    let start = Instant::now();
+    let exists: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.schemata
+            WHERE schema_name = $1
+        )
+        "#,
+    )
+    .bind(schema)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let elapsed_ms = (start.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    if exists {
+        Ok(elapsed_ms)
+    } else {
+        Err(format!("Schema '{schema}' does not exist."))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Registered Module Schema Descriptor
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredModuleSchema {
+    pub module_name: String,
+    pub schema_name: String,
+    pub db_context: String,
+}
+
+// ---------------------------------------------------------------------------
+// 4.PBKDF2-HMAC-SHA512 Password Hasher & HS256 JWT Provider/Validator
+// ---------------------------------------------------------------------------
+
+const PBKDF2_SALT_SIZE: usize = 16;
+const PBKDF2_HASH_SIZE: usize = 32;
+const PBKDF2_ITERATIONS: u32 = 100_000;
+
+pub fn hash_password_pbkdf2(password: &str) -> String {
+    let mut salt = [0u8; PBKDF2_SALT_SIZE];
+    rand::thread_rng().fill_bytes(&mut salt);
+    hash_password_with_salt(password, &salt)
+}
+
+pub fn hash_password_with_salt(password: &str, salt: &[u8]) -> String {
+    let mut derived = [0u8; PBKDF2_HASH_SIZE];
+    pbkdf2_hmac::<Sha512>(password.as_bytes(), salt, PBKDF2_ITERATIONS, &mut derived);
+    format!(
+        "{}-{}",
+        hex::encode_upper(derived),
+        hex::encode_upper(salt)
+    )
+}
+
+pub fn verify_password_pbkdf2(password: &str, encoded_hash: &str) -> bool {
+    let Some((hash_hex, salt_hex)) = encoded_hash.split_once('-') else {
+        return false;
+    };
+    if salt_hex.contains('-') {
+        return false;
+    }
+    let Ok(expected_hash) = hex::decode(hash_hex) else {
+        return false;
+    };
+    let Ok(salt) = hex::decode(salt_hex) else {
+        return false;
+    };
+    if expected_hash.len() != PBKDF2_HASH_SIZE {
+        return false;
+    }
+    let mut computed = [0u8; PBKDF2_HASH_SIZE];
+    pbkdf2_hmac::<Sha512>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut computed);
+    bool::from(expected_hash.as_slice().ct_eq(&computed))
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthConfig {
+    pub mode: String,
+    pub oidc_authority: Option<String>,
+    pub oidc_audience: Option<String>,
+    pub oidc_auto_provision_users: bool,
+    pub jwt_issuer: String,
+    pub jwt_audience: String,
+    pub jwt_secret_key: String,
+    pub jwt_expiration_minutes: i64,
+}
+
+impl AuthConfig {
+    pub fn is_oidc_mode(&self) -> bool {
+        self.mode.eq_ignore_ascii_case("Oidc")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwtClaims {
+    pub sub: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbit_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub jti: String,
+    pub iss: String,
+    pub aud: serde_json::Value,
+    pub iat: usize,
+    pub exp: usize,
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+pub fn issue_hs256_jwt(
+    config: &AuthConfig,
+    user_id: Uuid,
+    identity_id: &str,
+    email: &str,
+    roles: &[String],
+) -> OrbitResult<String> {
+    let now = Utc::now().timestamp().max(0) as usize;
+    let exp = now + (config.jwt_expiration_minutes.max(1) as usize) * 60;
+    let claims = JwtClaims {
+        sub: user_id.to_string(),
+        orbit_uid: Some(user_id.to_string()),
+        nameid: Some(identity_id.to_string()),
+        email: Some(email.to_string()),
+        given_name: None,
+        family_name: None,
+        name: None,
+        jti: Uuid::new_v4().to_string(),
+        iss: config.jwt_issuer.clone(),
+        aud: serde_json::Value::String(config.jwt_audience.clone()),
+        iat: now,
+        exp,
+        roles: roles.to_vec(),
+    };
+    encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(config.jwt_secret_key.as_bytes()),
+    )
+    .map_err(|e| AppError::failure("Auth.TokenIssueFailed", e.to_string()))
+}
+
+pub fn verify_hs256_jwt(config: &AuthConfig, token: &str) -> Result<JwtClaims, String> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.leeway = 30;
+    validation.set_issuer(&[&config.jwt_issuer]);
+    validation.set_audience(&[&config.jwt_audience]);
+
+    decode::<JwtClaims>(
+        token,
+        &DecodingKey::from_secret(config.jwt_secret_key.as_bytes()),
+        &validation,
+    )
+    .map(|data| data.claims)
+    .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 5. Scoped PostgreSQL Transaction Context + Outbox + Inbox Infrastructure
+// ---------------------------------------------------------------------------
+
+pub struct SharedModuleTx {
+    pub schema: &'static str,
+    pub tx: Mutex<Option<Transaction<'static, Postgres>>>,
+    pub wrote_outbox: AtomicBool,
+}
+
+tokio::task_local! {
+    static ACTIVE_MODULE_TX: Arc<SharedModuleTx>;
+}
+
+pub fn try_active_module_tx(schema: &str) -> Option<Arc<SharedModuleTx>> {
+    ACTIVE_MODULE_TX
+        .try_with(|ctx| {
+            if ctx.schema == schema {
+                Some(Arc::clone(ctx))
+            } else {
+                None
+            }
+        })
+        .ok()
+        .flatten()
+}
+
+pub async fn run_in_module_tx<F, T>(
+    pool: &PgPool,
+    schema: &'static str,
+    wakeup: &OutboxWakeupSignal,
+    fut: F,
+) -> OrbitResult<T>
+where
+    F: Future<Output = OrbitResult<T>>,
+{
+    if try_active_module_tx(schema).is_some() {
+        return fut.await;
+    }
+
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|e| AppError::failure("Database.BeginTx", e.to_string()))?;
+    let shared = Arc::new(SharedModuleTx {
+        schema,
+        tx: Mutex::new(Some(tx)),
+        wrote_outbox: AtomicBool::new(false),
+    });
+
+    let result = ACTIVE_MODULE_TX.scope(Arc::clone(&shared), fut).await;
+    match result {
+        Ok(val) => {
+            let tx_opt = shared.tx.lock().await.take();
+            if let Some(tx) = tx_opt {
+                tx.commit()
+                    .await
+                    .map_err(|e| AppError::failure("Database.CommitTx", e.to_string()))?;
+            }
+            if shared.wrote_outbox.load(Ordering::SeqCst) {
+                wakeup.pulse();
+            }
+            Ok(val)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[derive(Clone)]
+pub struct OutboxWakeupSignal {
+    sender: mpsc::Sender<()>,
+    receiver: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+impl Default for OutboxWakeupSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OutboxWakeupSignal {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::channel(1);
+        Self {
+            sender,
+            receiver: Arc::new(Mutex::new(receiver)),
+        }
+    }
+
+    pub fn pulse(&self) {
+        let _ = self.sender.try_send(());
+    }
+
+    pub async fn wait_or_timeout(&self, fallback: Duration) {
+        let mut guard = self.receiver.lock().await;
+        let _ = tokio::time::timeout(fallback, guard.recv()).await;
+    }
+}
+
+#[derive(Default)]
+pub struct OutboxActivityTracker {
+    in_flight_batches: AtomicUsize,
+}
+
+impl OutboxActivityTracker {
+    pub fn is_busy(&self) -> bool {
+        self.in_flight_batches.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn enter_batch(&self) {
+        self.in_flight_batches.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn exit_batch(&self) {
+        self.in_flight_batches.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ModuleMessagingSql {
+    pub schema: &'static str,
+    pub context_name: &'static str,
+    pub insert_outbox: &'static str,
+    pub select_pending_outbox: &'static str,
+    pub check_outbox_consumer: &'static str,
+    pub insert_outbox_consumer: &'static str,
+    pub mark_outbox_processed: &'static str,
+    pub check_inbox_consumer: &'static str,
+    pub insert_inbox_message: &'static str,
+    pub insert_inbox_consumer: &'static str,
+}
+
+#[macro_export]
+macro_rules! define_module_messaging_sql {
+    ($schema:literal, $context_name:literal) => {
+        $crate::ModuleMessagingSql {
+            schema: $schema,
+            context_name: $context_name,
+            insert_outbox: concat!(
+                "INSERT INTO ",
+                $schema,
+                ".outbox_messages (id, type, content, trace_parent, occurred_on_utc, processed_on_utc, error) VALUES ($1, $2, $3, $4, $5, NULL, NULL)"
+            ),
+            select_pending_outbox: concat!(
+                "SELECT id, type, content, trace_parent, occurred_on_utc FROM ",
+                $schema,
+                ".outbox_messages WHERE processed_on_utc IS NULL ORDER BY occurred_on_utc ASC LIMIT 25"
+            ),
+            check_outbox_consumer: concat!(
+                "SELECT EXISTS (SELECT 1 FROM ",
+                $schema,
+                ".outbox_message_consumers WHERE outbox_message_id = $1 AND name = $2)"
+            ),
+            insert_outbox_consumer: concat!(
+                "INSERT INTO ",
+                $schema,
+                ".outbox_message_consumers (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT (outbox_message_id, name) DO NOTHING"
+            ),
+            mark_outbox_processed: concat!(
+                "UPDATE ",
+                $schema,
+                ".outbox_messages SET processed_on_utc = $2, error = $3 WHERE id = $1"
+            ),
+            check_inbox_consumer: concat!(
+                "SELECT EXISTS (SELECT 1 FROM ",
+                $schema,
+                ".inbox_message_consumers WHERE inbox_message_id = $1 AND name = $2)"
+            ),
+            insert_inbox_message: concat!(
+                "INSERT INTO ",
+                $schema,
+                ".inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING"
+            ),
+            insert_inbox_consumer: concat!(
+                "INSERT INTO ",
+                $schema,
+                ".inbox_message_consumers (inbox_message_id, name) VALUES ($1, $2)"
+            ),
+        }
+    };
+}
+
+pub async fn insert_outbox_events_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: &ModuleMessagingSql,
+    events: &[orbit_common_domain::DomainEventEnvelope],
+) -> OrbitResult<bool> {
+    if events.is_empty() {
+        return Ok(false);
+    }
+    let trace_parent = orbit_common_application::current_trace_parent();
+    for ev in events {
+        sqlx::query(sql.insert_outbox)
+            .bind(ev.id)
+            .bind(&ev.event_type)
+            .bind(&ev.content)
+            .bind(&trace_parent)
+            .bind(ev.occurred_on_utc)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Outbox.InsertFailed", e.to_string()))?;
+    }
+    Ok(true)
+}
+
+#[async_trait]
+pub trait ModuleOutboxDispatcher: Send + Sync + 'static {
+    fn handlers_for(&self, event_type: &str) -> Vec<&'static str>;
+
+    async fn dispatch(
+        &self,
+        handler_name: &str,
+        event_id: Uuid,
+        event_type: &str,
+        occurred_on_utc: DateTime<Utc>,
+        content: &serde_json::Value,
+    ) -> OrbitResult<()>;
+}
+
+pub fn spawn_module_outbox_processor(
+    pool: PgPool,
+    sql: ModuleMessagingSql,
+    wakeup: OutboxWakeupSignal,
+    tracker: Arc<OutboxActivityTracker>,
+    dispatcher: Arc<dyn ModuleOutboxDispatcher>,
+    span_sink: Option<Arc<dyn SpanSink>>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            loop {
+                match process_outbox_batch(
+                    &pool,
+                    &sql,
+                    &tracker,
+                    dispatcher.as_ref(),
+                    span_sink.as_deref(),
+                )
+                .await
+                {
+                    Ok(25) => continue,
+                    Ok(_) => break,
+                    Err(err) => {
+                        tracing::warn!(
+                            context = sql.context_name,
+                            error = %err,
+                            "Outbox poll cycle encountered an error; will retry"
+                        );
+                        break;
+                    }
+                }
+            }
+
+            wakeup.wait_or_timeout(Duration::from_secs(2)).await;
+        }
+    })
+}
+
+async fn process_outbox_batch(
+    pool: &PgPool,
+    sql: &ModuleMessagingSql,
+    tracker: &OutboxActivityTracker,
+    dispatcher: &dyn ModuleOutboxDispatcher,
+    span_sink: Option<&dyn SpanSink>,
+) -> Result<usize, String> {
+    tracker.enter_batch();
+    let result = async {
+        let rows = sqlx::query(sql.select_pending_outbox)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let count = rows.len();
+        for row in rows {
+            let id: Uuid = row.get("id");
+            let event_type: String = row.get("type");
+            let content: serde_json::Value = row.get("content");
+            let trace_parent: Option<String> = row.get("trace_parent");
+            let occurred_on_utc: DateTime<Utc> = row.get("occurred_on_utc");
+
+            let parent_ctx = trace_parent
+                .as_deref()
+                .and_then(W3cTraceContext::parse_traceparent)
+                .unwrap_or_else(W3cTraceContext::generate_root);
+            let (outbox_ctx, parent_span_id) = parent_ctx.child_span();
+            let outbox_tp = outbox_ctx.to_traceparent();
+            let start_ns = unix_time_nanos();
+
+            let mut failure: Option<String> = None;
+            let handler_names = dispatcher.handlers_for(&event_type);
+
+            for handler_name in handler_names {
+                let already_handled: bool = sqlx::query_scalar(sql.check_outbox_consumer)
+                    .bind(id)
+                    .bind(handler_name)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                if already_handled {
+                    continue;
+                }
+
+                let dispatch_res = with_trace_parent(
+                    Some(outbox_tp.clone()),
+                    dispatcher.dispatch(handler_name, id, &event_type, occurred_on_utc, &content),
+                )
+                .await;
+
+                match dispatch_res {
+                    Ok(()) => {
+                        sqlx::query(sql.insert_outbox_consumer)
+                            .bind(id)
+                            .bind(handler_name)
+                            .execute(pool)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Err(err) => {
+                        failure = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+
+            let end_ns = unix_time_nanos();
+            if let Some(sink) = span_sink {
+                sink.record_span(RecordedSpan {
+                    trace_id: outbox_ctx.trace_id,
+                    span_id: outbox_ctx.span_id,
+                    parent_span_id: Some(parent_span_id),
+                    name: format!("outbox.dispatch {}", sql.context_name),
+                    kind: SpanKind::Producer,
+                    start_time_unix_nano: start_ns,
+                    end_time_unix_nano: end_ns,
+                    status_error: failure.clone(),
+                    attributes: vec![
+                        ("messaging.outbox.context".into(), sql.context_name.into()),
+                        ("messaging.message.id".into(), id.to_string()),
+                        ("messaging.domain_event.type".into(), event_type.clone()),
+                    ],
+                });
+            }
+
+            let truncated_err = failure.map(|mut s| {
+                if s.len() > 1950 {
+                    s.truncate(1950);
+                }
+                s
+            });
+
+            sqlx::query(sql.mark_outbox_processed)
+                .bind(id)
+                .bind(Utc::now())
+                .bind(truncated_err)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        Ok(count)
+    }
+    .await;
+
+    tracker.exit_batch();
+    result
+}
+
+pub struct IdempotentInboxHandler<E, H> {
+    pool: PgPool,
+    sql: ModuleMessagingSql,
+    wakeup: OutboxWakeupSignal,
+    consumer_name: &'static str,
+    inner: Arc<H>,
+    span_sink: Option<Arc<dyn SpanSink>>,
+    _marker: std::marker::PhantomData<fn() -> E>,
+}
+
+impl<E, H> IdempotentInboxHandler<E, H> {
+    pub fn new(
+        pool: PgPool,
+        sql: ModuleMessagingSql,
+        wakeup: OutboxWakeupSignal,
+        consumer_name: &'static str,
+        inner: Arc<H>,
+        span_sink: Option<Arc<dyn SpanSink>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            sql,
+            wakeup,
+            consumer_name,
+            inner,
+            span_sink,
+            _marker: std::marker::PhantomData,
+        })
+    }
+}
+
+#[async_trait]
+impl<E, H> TypedIntegrationEventHandler<E> for IdempotentInboxHandler<E, H>
+where
+    E: IntegrationEvent,
+    H: TypedIntegrationEventHandler<E>,
+{
+    async fn handle(&self, event: E) -> Result<(), String> {
+        let parent_ctx = orbit_common_application::current_trace_parent()
+            .as_deref()
+            .and_then(W3cTraceContext::parse_traceparent)
+            .unwrap_or_else(W3cTraceContext::generate_root);
+        let (inbox_ctx, parent_span_id) = parent_ctx.child_span();
+        let inbox_tp = inbox_ctx.to_traceparent();
+        let start_ns = unix_time_nanos();
+
+        let event_id = event.event_id();
+        let occurred = event.occurred_on_utc();
+        let content_json =
+            serde_json::to_value(&event).map_err(|e| format!("Inbox serialize error: {e}"))?;
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("Inbox begin tx error: {e}"))?;
+
+        let already_consumed: bool = sqlx::query_scalar(self.sql.check_inbox_consumer)
+            .bind(event_id)
+            .bind(self.consumer_name)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| format!("Inbox consumer check error: {e}"))?;
+
+        if already_consumed {
+            let _ = tx.rollback().await;
+            if let Some(sink) = &self.span_sink {
+                sink.record_span(RecordedSpan {
+                    trace_id: inbox_ctx.trace_id,
+                    span_id: inbox_ctx.span_id,
+                    parent_span_id: Some(parent_span_id),
+                    name: format!("inbox.consume {}", self.consumer_name),
+                    kind: SpanKind::Internal,
+                    start_time_unix_nano: start_ns,
+                    end_time_unix_nano: unix_time_nanos(),
+                    status_error: None,
+                    attributes: vec![
+                        ("messaging.inbox.consumer".into(), self.consumer_name.into()),
+                        ("messaging.message.id".into(), event_id.to_string()),
+                        ("messaging.inbox.duplicate_skipped".into(), "true".into()),
+                    ],
+                });
+            }
+            return Ok(());
+        }
+
+        sqlx::query(self.sql.insert_inbox_message)
+            .bind(event_id)
+            .bind(E::EVENT_TYPE_NAME)
+            .bind(&content_json)
+            .bind(occurred)
+            .bind(Utc::now())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Inbox message insert error: {e}"))?;
+
+        sqlx::query(self.sql.insert_inbox_consumer)
+            .bind(event_id)
+            .bind(self.consumer_name)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Inbox consumer insert error: {e}"))?;
+
+        let shared = Arc::new(SharedModuleTx {
+            schema: self.sql.schema,
+            tx: Mutex::new(Some(tx)),
+            wrote_outbox: AtomicBool::new(false),
+        });
+
+        let inner = Arc::clone(&self.inner);
+        let run_res = ACTIVE_MODULE_TX
+            .scope(
+                Arc::clone(&shared),
+                with_trace_parent(Some(inbox_tp), async move { inner.handle(event).await }),
+            )
+            .await;
+
+        let end_ns = unix_time_nanos();
+        match run_res {
+            Ok(()) => {
+                if let Some(tx_to_commit) = shared.tx.lock().await.take() {
+                    tx_to_commit
+                        .commit()
+                        .await
+                        .map_err(|e| format!("Inbox commit tx error: {e}"))?;
+                }
+                if shared.wrote_outbox.load(Ordering::SeqCst) {
+                    self.wakeup.pulse();
+                }
+                if let Some(sink) = &self.span_sink {
+                    sink.record_span(RecordedSpan {
+                        trace_id: inbox_ctx.trace_id,
+                        span_id: inbox_ctx.span_id,
+                        parent_span_id: Some(parent_span_id),
+                        name: format!("inbox.consume {}", self.consumer_name),
+                        kind: SpanKind::Internal,
+                        start_time_unix_nano: start_ns,
+                        end_time_unix_nano: end_ns,
+                        status_error: None,
+                        attributes: vec![
+                            ("messaging.inbox.consumer".into(), self.consumer_name.into()),
+                            ("messaging.message.id".into(), event_id.to_string()),
+                        ],
+                    });
+                }
+                Ok(())
+            }
+            Err(err_msg) => {
+                if let Some(tx_to_rollback) = shared.tx.lock().await.take() {
+                    let _ = tx_to_rollback.rollback().await;
+                }
+                if let Some(sink) = &self.span_sink {
+                    sink.record_span(RecordedSpan {
+                        trace_id: inbox_ctx.trace_id,
+                        span_id: inbox_ctx.span_id,
+                        parent_span_id: Some(parent_span_id),
+                        name: format!("inbox.consume {}", self.consumer_name),
+                        kind: SpanKind::Internal,
+                        start_time_unix_nano: start_ns,
+                        end_time_unix_nano: end_ns,
+                        status_error: Some(err_msg.clone()),
+                        attributes: vec![
+                            ("messaging.inbox.consumer".into(), self.consumer_name.into()),
+                            ("messaging.message.id".into(), event_id.to_string()),
+                        ],
+                    });
+                }
+                Err(err_msg)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Async Non-Blocking OTLP HTTP Trace Exporter (/v1/traces JSON)
+// ---------------------------------------------------------------------------
+
+pub struct OtlpHttpExporter {
+    sender: mpsc::Sender<RecordedSpan>,
+}
+
+impl OtlpHttpExporter {
+    pub fn start(service_name: String, raw_endpoint: &str) -> Option<Arc<Self>> {
+        let trimmed = raw_endpoint.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let traces_url = if trimmed.ends_with("/v1/traces") {
+            trimmed.to_string()
+        } else {
+            format!("{}/v1/traces", trimmed.trim_end_matches('/'))
+        };
+
+        let (sender, mut receiver) = mpsc::channel::<RecordedSpan>(2048);
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .ok()?;
+
+        tokio::spawn(async move {
+            let mut batch: Vec<RecordedSpan> = Vec::with_capacity(64);
+            loop {
+                let first = receiver.recv().await;
+                let Some(span) = first else {
+                    break;
+                };
+                batch.push(span);
+                while batch.len() < 64 {
+                    match receiver.try_recv() {
+                        Ok(next_span) => batch.push(next_span),
+                        Err(_) => break,
+                    }
+                }
+                let payload = build_otlp_json_payload(&service_name, &batch);
+                batch.clear();
+                let _ = client.post(&traces_url).json(&payload).send().await;
+            }
+        });
+
+        Some(Arc::new(Self { sender }))
+    }
+}
+
+impl SpanSink for OtlpHttpExporter {
+    fn record_span(&self, span: RecordedSpan) {
+        let _ = self.sender.try_send(span);
+    }
+}
+
+fn build_otlp_json_payload(service_name: &str, spans: &[RecordedSpan]) -> serde_json::Value {
+    let otlp_spans: Vec<serde_json::Value> = spans
+        .iter()
+        .map(|s| {
+            let attrs: Vec<serde_json::Value> = s
+                .attributes
+                .iter()
+                .map(|(k, v)| {
+                    serde_json::json!({
+                        "key": k,
+                        "value": { "stringValue": v }
+                    })
+                })
+                .collect();
+
+            let status = match &s.status_error {
+                Some(msg) => serde_json::json!({ "code": 2, "message": msg }),
+                None => serde_json::json!({ "code": 1 }),
+            };
+
+            let mut obj = serde_json::json!({
+                "traceId": s.trace_id,
+                "spanId": s.span_id,
+                "name": s.name,
+                "kind": s.kind as u8,
+                "startTimeUnixNano": s.start_time_unix_nano.to_string(),
+                "endTimeUnixNano": s.end_time_unix_nano.to_string(),
+                "attributes": attrs,
+                "status": status
+            });
+            if let Some(parent) = &s.parent_span_id {
+                obj["parentSpanId"] = serde_json::Value::String(parent.clone());
+            }
+            obj
+        })
+        .collect();
+
+    serde_json::json!({
+        "resourceSpans": [{
+            "resource": {
+                "attributes": [{
+                    "key": "service.name",
+                    "value": { "stringValue": service_name }
+                }]
+            },
+            "scopeSpans": [{
+                "scope": { "name": "Orbit.Rust" },
+                "spans": otlp_spans
+            }]
+        }]
+    })
+}
+
+pub fn unix_time_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Unit Tests (PBKDF2 Cross-Runtime Test Vector + Connection Strings + JWT)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pbkdf2_hmac_sha512_matches_canonical_dotnet_test_vector() {
+        let salt = hex::decode("000102030405060708090A0B0C0D0E0F").expect("valid salt hex");
+        let encoded = hash_password_with_salt("Orbit!Admin123", &salt);
+        assert_eq!(
+            encoded,
+            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
+        );
+        assert!(verify_password_pbkdf2("Orbit!Admin123", &encoded));
+        assert!(!verify_password_pbkdf2("WrongPassword!", &encoded));
+    }
+
+    #[test]
+    fn parses_both_postgres_url_and_adonet_connection_strings() {
+        let url_opts =
+            parse_pg_connect_options("postgres://orbit:orbit_dev_password@localhost:5432/orbit")
+                .expect("valid postgres URL");
+        assert_eq!(url_opts.get_host(), "localhost");
+        assert_eq!(url_opts.get_port(), 5432);
+        assert_eq!(url_opts.get_username(), "orbit");
+        assert_eq!(url_opts.get_database(), Some("orbit"));
+
+        let ado_opts = parse_pg_connect_options(
+            "Host=postgres;Port=15431;Database=orbit;Username=orbit;Password=orbit_dev_password;Include Error Detail=true",
+        )
+        .expect("valid ADO.NET connection string");
+        assert_eq!(ado_opts.get_host(), "postgres");
+        assert_eq!(ado_opts.get_port(), 15431);
+        assert_eq!(ado_opts.get_username(), "orbit");
+        assert_eq!(ado_opts.get_database(), Some("orbit"));
+    }
+
+    #[test]
+    fn hs256_jwt_roundtrip_succeeds() {
+        let cfg = AuthConfig {
+            mode: "LocalJwt".into(),
+            oidc_authority: None,
+            oidc_audience: None,
+            oidc_auto_provision_users: true,
+            jwt_issuer: "orbit-api".into(),
+            jwt_audience: "orbit-web".into(),
+            jwt_secret_key: "orbit-local-development-jwt-signing-key-change-in-production!".into(),
+            jwt_expiration_minutes: 60,
+        };
+        let uid = Uuid::new_v4();
+        let token = issue_hs256_jwt(
+            &cfg,
+            uid,
+            &uid.to_string(),
+            "admin@orbit.io",
+            &["Admin".to_string()],
+        )
+        .expect("token issued");
+        let claims = verify_hs256_jwt(&cfg, &token).expect("token verified");
+        assert_eq!(claims.sub, uid.to_string());
+        assert_eq!(claims.email.as_deref(), Some("admin@orbit.io"));
+    }
+}
+

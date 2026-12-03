@@ -7,7 +7,11 @@ param(
     [string]$SchemaName = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$SolutionPrefix = "Orbit"
+    [string]$SolutionPrefix = "Orbit",
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java")]
+    [string]$Runtime = "dotnet"
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +19,17 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 if ([string]::IsNullOrWhiteSpace($SchemaName)) {
     $SchemaName = ($ModuleName -creplace '([a-z0-9])([A-Z])', '$1_$2').ToLowerInvariant()
+}
+
+if ($Runtime -ne "dotnet") {
+    Push-Location $RepoRoot
+    try {
+        dotnet run scripts/PolyglotCli.cs -- scaffold $ModuleName $SchemaName --runtime $Runtime
+        exit $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
 }
 
 $ModuleRoot = Join-Path $RepoRoot "src/Modules/$ModuleName"

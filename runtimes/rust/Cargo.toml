@@ -1,0 +1,102 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common-domain",
+    "crates/common-application",
+    "crates/common-event-bus",
+    "crates/common-infrastructure",
+    "crates/common-presentation",
+    "crates/modules/users/domain",
+    "crates/modules/users/integration-events",
+    "crates/modules/users/application",
+    "crates/modules/users/presentation",
+    "crates/modules/users/infrastructure",
+    "crates/modules/catalog/domain",
+    "crates/modules/catalog/integration-events",
+    "crates/modules/catalog/public-api",
+    "crates/modules/catalog/application",
+    "crates/modules/catalog/presentation",
+    "crates/modules/catalog/infrastructure",
+    "crates/modules/inventory/domain",
+    "crates/modules/inventory/integration-events",
+    "crates/modules/inventory/application",
+    "crates/modules/inventory/presentation",
+    "crates/modules/inventory/infrastructure",
+    "crates/modules/orders/domain",
+    "crates/modules/orders/integration-events",
+    "crates/modules/orders/application",
+    "crates/modules/orders/presentation",
+    "crates/modules/orders/infrastructure",
+    "crates/modules/shipments/domain",
+    "crates/modules/shipments/integration-events",
+    "crates/modules/shipments/application",
+    "crates/modules/shipments/presentation",
+    "crates/modules/shipments/infrastructure",
+    "crates/orbit-api",
+    "crates/architecture-tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "macros"] }
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+jsonwebtoken = "9"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust_decimal = { version = "1", features = ["serde", "serde-with-float"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "rust_decimal", "json", "derive"] }
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+orbit-common-domain = { path = "crates/common-domain" }
+orbit-common-application = { path = "crates/common-application" }
+orbit-common-event-bus = { path = "crates/common-event-bus" }
+orbit-common-infrastructure = { path = "crates/common-infrastructure" }
+orbit-common-presentation = { path = "crates/common-presentation" }
+
+orbit-users-domain = { path = "crates/modules/users/domain" }
+orbit-users-integration-events = { path = "crates/modules/users/integration-events" }
+orbit-users-application = { path = "crates/modules/users/application" }
+orbit-users-presentation = { path = "crates/modules/users/presentation" }
+orbit-users-infrastructure = { path = "crates/modules/users/infrastructure" }
+
+orbit-catalog-domain = { path = "crates/modules/catalog/domain" }
+orbit-catalog-integration-events = { path = "crates/modules/catalog/integration-events" }
+orbit-catalog-public-api = { path = "crates/modules/catalog/public-api" }
+orbit-catalog-application = { path = "crates/modules/catalog/application" }
+orbit-catalog-presentation = { path = "crates/modules/catalog/presentation" }
+orbit-catalog-infrastructure = { path = "crates/modules/catalog/infrastructure" }
+
+orbit-inventory-domain = { path = "crates/modules/inventory/domain" }
+orbit-inventory-integration-events = { path = "crates/modules/inventory/integration-events" }
+orbit-inventory-application = { path = "crates/modules/inventory/application" }
+orbit-inventory-presentation = { path = "crates/modules/inventory/presentation" }
+orbit-inventory-infrastructure = { path = "crates/modules/inventory/infrastructure" }
+
+orbit-orders-domain = { path = "crates/modules/orders/domain" }
+orbit-orders-integration-events = { path = "crates/modules/orders/integration-events" }
+orbit-orders-application = { path = "crates/modules/orders/application" }
+orbit-orders-presentation = { path = "crates/modules/orders/presentation" }
+orbit-orders-infrastructure = { path = "crates/modules/orders/infrastructure" }
+
+orbit-shipments-domain = { path = "crates/modules/shipments/domain" }
+orbit-shipments-integration-events = { path = "crates/modules/shipments/integration-events" }
+orbit-shipments-application = { path = "crates/modules/shipments/application" }
+orbit-shipments-presentation = { path = "crates/modules/shipments/presentation" }
+orbit-shipments-infrastructure = { path = "crates/modules/shipments/infrastructure" }

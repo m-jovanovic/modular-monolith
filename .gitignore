@@ -19,12 +19,20 @@ Thumbs.db
 .env.local
 .env.*.local
 
-# Frontend (React / Vite)
+# Frontend & Polyglot Runtimes
 node_modules/
+**/node_modules/
 src/Web/dist/
 src/Web/.vite/
+runtimes/typescript/dist/
+runtimes/rust/target/
+runtimes/java/target/
+**/__pycache__/
+**/.venv/
+**/.pytest_cache/
+**/.ruff_cache/
+*.egg-info/
 *.tsbuildinfo
 
 # Misc
-__pycache__/
 *.log

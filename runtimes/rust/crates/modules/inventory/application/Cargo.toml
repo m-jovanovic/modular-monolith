@@ -1,0 +1,18 @@
+[package]
+name = "orbit-inventory-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+orbit-catalog-integration-events.workspace = true
+orbit-common-application.workspace = true
+orbit-common-domain.workspace = true
+orbit-inventory-domain.workspace = true
+orbit-inventory-integration-events.workspace = true
+orbit-orders-integration-events.workspace = true
+orbit-shipments-integration-events.workspace = true
+serde.workspace = true
+uuid.workspace = true

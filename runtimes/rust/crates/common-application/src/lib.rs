@@ -1,0 +1,427 @@
+use std::future::Future;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use orbit_common_domain::{iso_utc, AppError, ErrorType, OrbitResult, ValidationIssue};
+use rand::RngCore;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagedList<T> {
+    pub items: Vec<T>,
+    pub page: i32,
+    pub page_size: i32,
+    pub total_count: i32,
+    pub has_next_page: bool,
+    pub has_previous_page: bool,
+}
+
+impl<T> PagedList<T> {
+    pub fn new(items: Vec<T>, page: i32, page_size: i32, total_count: i32) -> Self {
+        let has_next_page = (page as i64) * (page_size as i64) < (total_count as i64);
+        let has_previous_page = page > 1;
+        Self {
+            items,
+            page,
+            page_size,
+            total_count,
+            has_next_page,
+            has_previous_page,
+        }
+    }
+}
+
+pub trait IntegrationEvent: Serialize + DeserializeOwned + Send + Sync + 'static {
+    const EVENT_TYPE_NAME: &'static str;
+
+    fn event_id(&self) -> Uuid;
+    fn occurred_on_utc(&self) -> DateTime<Utc>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawIntegrationEvent {
+    pub id: Uuid,
+    pub event_type_name: String,
+    pub topic_name: String,
+    pub occurred_on_utc: DateTime<Utc>,
+    pub payload: serde_json::Value,
+    pub trace_parent: Option<String>,
+}
+
+pub fn build_topic_name(event_type_name: &str) -> String {
+    let suffix = "IntegrationEvent";
+    let raw = if event_type_name.ends_with(suffix) && event_type_name.len() > suffix.len() {
+        &event_type_name[..event_type_name.len() - suffix.len()]
+    } else {
+        event_type_name
+    };
+
+    let mut out = String::with_capacity(raw.len() + 8);
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx > 0 && ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+#[async_trait]
+pub trait EventBus: Send + Sync {
+    async fn publish_raw(&self, event: RawIntegrationEvent) -> OrbitResult<()>;
+}
+
+pub async fn publish_integration_event<E: IntegrationEvent>(
+    bus: &dyn EventBus,
+    event: &E,
+) -> OrbitResult<()> {
+    let payload = serde_json::to_value(event)
+        .map_err(|e| AppError::failure("EventBus.Serialize", e.to_string()))?;
+    let raw = RawIntegrationEvent {
+        id: event.event_id(),
+        event_type_name: E::EVENT_TYPE_NAME.to_string(),
+        topic_name: build_topic_name(E::EVENT_TYPE_NAME),
+        occurred_on_utc: event.occurred_on_utc(),
+        payload,
+        trace_parent: current_trace_parent(),
+    };
+    bus.publish_raw(raw).await
+}
+
+#[async_trait]
+pub trait RawIntegrationEventHandler: Send + Sync {
+    async fn handle_raw(&self, event: &RawIntegrationEvent) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicSubscriptionTelemetry {
+    pub topic_name: String,
+    pub event_type_name: String,
+    pub subscription_name: String,
+    pub handler_type_name: String,
+    pub pending_messages: usize,
+    pub delivered_count: u64,
+    pub retried_count: u64,
+    pub dead_lettered_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetterItem {
+    pub id: Uuid,
+    pub event_id: Uuid,
+    pub topic_name: String,
+    pub subscription_name: String,
+    pub error_message: String,
+    pub attempts: u32,
+    #[serde(with = "iso_utc")]
+    pub failed_at_utc: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventBusDiagnosticsSnapshot {
+    pub total_published: u64,
+    pub total_delivered: u64,
+    pub total_retried: u64,
+    pub total_dead_lettered: u64,
+    pub active_in_flight: usize,
+    pub subscriptions: Vec<TopicSubscriptionTelemetry>,
+    pub dead_letters: Vec<DeadLetterItem>,
+}
+
+#[async_trait]
+pub trait EventBusDiagnostics: Send + Sync {
+    fn get_snapshot(&self) -> EventBusDiagnosticsSnapshot;
+    async fn replay_dead_letter(&self, dead_letter_id: Uuid) -> bool;
+    async fn wait_for_idle(&self, timeout: std::time::Duration) -> bool;
+}
+
+pub trait DateTimeProvider: Send + Sync {
+    fn utc_now(&self) -> DateTime<Utc>;
+}
+
+#[async_trait]
+pub trait CacheService: Send + Sync {
+    async fn get_json(&self, key: &str) -> Option<serde_json::Value>;
+    async fn set_json(&self, key: &str, value: serde_json::Value, ttl: std::time::Duration);
+    async fn remove(&self, key: &str);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionsResponse {
+    pub user_id: Uuid,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalIdentityInfo {
+    pub identity_id: String,
+    pub email: String,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+#[async_trait]
+pub trait PermissionService: Send + Sync {
+    async fn get_user_permissions(&self, identity_id: &str) -> OrbitResult<PermissionsResponse>;
+    async fn get_or_provision_external_user(
+        &self,
+        external_identity: ExternalIdentityInfo,
+    ) -> OrbitResult<PermissionsResponse>;
+}
+
+#[async_trait]
+pub trait SpanSink: Send + Sync {
+    fn record_span(&self, span: RecordedSpan);
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedSpan {
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_span_id: Option<String>,
+    pub name: String,
+    pub kind: SpanKind,
+    pub start_time_unix_nano: u64,
+    pub end_time_unix_nano: u64,
+    pub status_error: Option<String>,
+    pub attributes: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    Internal = 1,
+    Server = 2,
+    Client = 3,
+    Producer = 4,
+    Consumer = 5,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct W3cTraceContext {
+    pub trace_id: String,
+    pub span_id: String,
+    pub flags: String,
+}
+
+impl W3cTraceContext {
+    pub fn generate_root() -> Self {
+        let mut rng = rand::thread_rng();
+        let mut trace_bytes = [0u8; 16];
+        let mut span_bytes = [0u8; 8];
+        rng.fill_bytes(&mut trace_bytes);
+        rng.fill_bytes(&mut span_bytes);
+        if trace_bytes.iter().all(|&b| b == 0) {
+            trace_bytes[15] = 1;
+        }
+        if span_bytes.iter().all(|&b| b == 0) {
+            span_bytes[7] = 1;
+        }
+        Self {
+            trace_id: encode_hex_lower(&trace_bytes),
+            span_id: encode_hex_lower(&span_bytes),
+            flags: "01".to_string(),
+        }
+    }
+
+    pub fn parse_traceparent(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let parts: Vec<&str> = trimmed.split('-').collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        if parts[0].len() != 2 || !parts[0].chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        if parts[1].len() != 32
+            || !parts[1].chars().all(|c| c.is_ascii_hexdigit())
+            || parts[1].chars().all(|c| c == '0')
+        {
+            return None;
+        }
+        if parts[2].len() != 16
+            || !parts[2].chars().all(|c| c.is_ascii_hexdigit())
+            || parts[2].chars().all(|c| c == '0')
+        {
+            return None;
+        }
+        if parts[3].len() != 2 || !parts[3].chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(Self {
+            trace_id: parts[1].to_ascii_lowercase(),
+            span_id: parts[2].to_ascii_lowercase(),
+            flags: parts[3].to_ascii_lowercase(),
+        })
+    }
+
+    pub fn child_span(&self) -> (Self, String) {
+        let mut rng = rand::thread_rng();
+        let mut span_bytes = [0u8; 8];
+        rng.fill_bytes(&mut span_bytes);
+        if span_bytes.iter().all(|&b| b == 0) {
+            span_bytes[7] = 1;
+        }
+        let parent_span_id = self.span_id.clone();
+        let child = Self {
+            trace_id: self.trace_id.clone(),
+            span_id: encode_hex_lower(&span_bytes),
+            flags: self.flags.clone(),
+        };
+        (child, parent_span_id)
+    }
+
+    pub fn to_traceparent(&self) -> String {
+        format!("00-{}-{}-{}", self.trace_id, self.span_id, self.flags)
+    }
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+tokio::task_local! {
+    static TASK_TRACE_PARENT: Option<String>;
+}
+
+pub fn current_trace_parent() -> Option<String> {
+    TASK_TRACE_PARENT
+        .try_with(|tp| tp.clone())
+        .ok()
+        .flatten()
+}
+
+pub async fn with_trace_parent<F, T>(trace_parent: Option<String>, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    TASK_TRACE_PARENT.scope(trace_parent, fut).await
+}
+
+#[derive(Default)]
+pub struct Validator {
+    issues: Vec<ValidationIssue>,
+}
+
+impl Validator {
+    pub fn new() -> Self {
+        Self { issues: Vec::new() }
+    }
+
+    pub fn check(&mut self, condition: bool, code: &str, description: &str) {
+        if !condition {
+            self.issues.push(ValidationIssue {
+                code: code.to_string(),
+                description: description.to_string(),
+                error_type: ErrorType::Validation,
+            });
+        }
+    }
+
+    pub fn not_empty(&mut self, value: &str, field: &str) {
+        self.check(
+            !value.trim().is_empty(),
+            &format!("{field}.NotEmpty"),
+            &format!("'{field}' must not be empty."),
+        );
+    }
+
+    pub fn max_len(&mut self, value: &str, max: usize, field: &str) {
+        self.check(
+            value.chars().count() <= max,
+            &format!("{field}.MaxLength"),
+            &format!("'{field}' must be at most {max} characters."),
+        );
+    }
+
+    pub fn min_len(&mut self, value: &str, min: usize, field: &str) {
+        self.check(
+            value.chars().count() >= min,
+            &format!("{field}.MinLength"),
+            &format!("'{field}' must be at least {min} characters."),
+        );
+    }
+
+    pub fn not_nil_uuid(&mut self, id: Uuid, field: &str) {
+        self.check(
+            !id.is_nil(),
+            &format!("{field}.NotEmpty"),
+            &format!("'{field}' must not be empty."),
+        );
+    }
+
+    pub fn email(&mut self, value: &str, field: &str) {
+        let trimmed = value.trim();
+        let valid = match trimmed.split_once('@') {
+            Some((local, domain)) => {
+                !local.is_empty() && !domain.is_empty() && !trimmed.contains(char::is_whitespace)
+            }
+            None => false,
+        };
+        self.check(
+            valid,
+            &format!("{field}.InvalidEmail"),
+            &format!("'{field}' is not a valid email address."),
+        );
+    }
+
+    pub fn finish(self) -> OrbitResult<()> {
+        if self.issues.is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::validation(self.issues))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_topic_name_converts_pascal_case_and_strips_suffix() {
+        assert_eq!(
+            build_topic_name("UserRegisteredIntegrationEvent"),
+            "user-registered"
+        );
+        assert_eq!(
+            build_topic_name("OrderStockReservedIntegrationEvent"),
+            "order-stock-reserved"
+        );
+        assert_eq!(
+            build_topic_name("ProductPublishedIntegrationEvent"),
+            "product-published"
+        );
+        assert_eq!(
+            build_topic_name("ShipmentDispatchedIntegrationEvent"),
+            "shipment-dispatched"
+        );
+    }
+
+    #[test]
+    fn w3c_traceparent_roundtrips_and_creates_child() {
+        let root = W3cTraceContext::generate_root();
+        let header = root.to_traceparent();
+        let parsed = W3cTraceContext::parse_traceparent(&header).expect("valid traceparent");
+        assert_eq!(parsed.trace_id, root.trace_id);
+        let (child, parent_span) = parsed.child_span();
+        assert_eq!(parent_span, root.span_id);
+        assert_eq!(child.trace_id, root.trace_id);
+        assert_ne!(child.span_id, root.span_id);
+    }
+}

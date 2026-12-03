@@ -9,26 +9,29 @@ description: >-
 
 # Verify Architecture & Quality Gates
 
-## 1. Fast Inner-Loop Gate (~5 seconds, no Docker required)
+## 1. Fast Inner-Loop Gate (~5 seconds on .NET; supports all 6 runtimes)
 
 ```powershell
-# PowerShell
+# PowerShell (.NET 11 default, or -Runtime <dotnet|rust|go|typescript|python|java|all>)
 ./scripts/verify.ps1 -Fast -SkipWeb
+./scripts/verify.ps1 -Runtime all -Fast -SkipWeb
 
 # Bash
 ./scripts/verify.sh --fast --skip-web
+./scripts/verify.sh --runtime all --fast --skip-web
 ```
 
 Runs:
-1. `dotnet build Orbit.slnx` (`TreatWarningsAsErrors=true` + `SonarAnalyzer.CSharp`)
-2. `Orbit.ArchitectureTests` (`ModuleIsolationTests`, `LayerDependencyTests`, `CodingConventionsAndDddTests`, `SchemaPerModuleTests`)
-3. `Orbit.UnitTests` (Domain invariants + `ChannelEventBusPubSubTests`)
+1. Zero-warning compiler/linter gate (`dotnet build` + `SonarAnalyzer.CSharp`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`)
+2. Module isolation, layer purity, acyclic graph, and SQL `<schema>.<table>` guardrails (`Orbit.ArchitectureTests` + `PolyglotCli.cs -- audit-sql` + native AST/ArchUnit tests)
+3. Domain invariant, `PBKDF2-HMAC-SHA512`, and Bounded-Channel Pub/Sub unit tests
 
-## 2. Full Pre-Completion Gate (Requires Docker)
+## 2. Full Pre-Completion & Black-Box Conformance Gate (Requires Docker)
 
 ```powershell
 ./scripts/verify.ps1
-# or: ./scripts/verify.sh
+./scripts/verify.ps1 -Runtime all -Conformance
+# or: ./scripts/verify.sh --runtime all --conformance
 ```
 
 Additionally runs:

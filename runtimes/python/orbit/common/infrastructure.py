@@ -1,0 +1,843 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import time
+import urllib.request
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from orbit.common.application import (
+    IntegrationEvent,
+    SpanRecord,
+    current_traceparent,
+    set_span_sink,
+    trace_span,
+)
+from orbit.common.domain import DomainEvent, Entity, utc_now
+
+logger = logging.getLogger("orbit.infrastructure")
+
+
+def _parse_bool(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_int(raw: str | None, default: int) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def parse_database_dsn(database_url: str | None, ado_connection_string: str | None) -> str:
+    if database_url and database_url.strip():
+        return database_url.strip()
+
+    if ado_connection_string and ado_connection_string.strip():
+        raw = ado_connection_string.strip()
+        if raw.startswith(("postgres://", "postgresql://")):
+            return raw
+
+        kv_map: dict[str, str] = {}
+        for part in raw.split(";"):
+            segment = part.strip()
+            if not segment or "=" not in segment:
+                continue
+            k, v = segment.split("=", 1)
+            key = k.strip().lower()
+            val = v.strip()
+            if key in ("host", "server", "data source"):
+                kv_map["host"] = val
+            elif key == "port":
+                kv_map["port"] = val
+            elif key in ("database", "initial catalog"):
+                kv_map["dbname"] = val
+            elif key in ("username", "user id", "user", "uid"):
+                kv_map["user"] = val
+            elif key in ("password", "pwd"):
+                kv_map["password"] = val
+            elif key in ("ssl mode", "sslmode"):
+                mode = val.lower()
+                if mode == "verifyca":
+                    mode = "verify-ca"
+                elif mode == "verifyfull":
+                    mode = "verify-full"
+                kv_map["sslmode"] = mode
+
+        if kv_map:
+            escaped_parts: list[str] = []
+            for k, v in kv_map.items():
+                escaped = v.replace("\\", "\\\\").replace("'", "\\'")
+                escaped_parts.append(f"{k}='{escaped}'")
+            return " ".join(escaped_parts)
+
+    return "postgresql://orbit:orbit_dev_password@localhost:5432/orbit"
+
+
+@dataclass(frozen=True)
+class OrbitSettings:
+    port: int
+    database_dsn: str
+    apply_migrations_on_startup: bool
+    seed_demo_data: bool
+    auth_mode: str
+    oidc_authority: str | None
+    oidc_audience: str | None
+    oidc_auto_provision_users: bool
+    jwt_issuer: str
+    jwt_audience: str
+    jwt_secret_key: str
+    jwt_expiration_minutes: int
+    event_bus_channel_capacity: int
+    event_bus_max_delivery_attempts: int
+    event_bus_initial_retry_delay_ms: int
+    cors_allowed_origins: list[str]
+    otel_service_name: str
+    otlp_endpoint: str | None
+    otlp_http_endpoint: str | None
+
+    @property
+    def is_oidc_mode(self) -> bool:
+        return self.auth_mode.lower() == "oidc"
+
+    @staticmethod
+    def from_env() -> OrbitSettings:
+        raw_port = os.getenv("PORT") or os.getenv("ASPNETCORE_HTTP_PORTS") or "8080"
+        if ":" in raw_port:
+            raw_port = raw_port.rsplit(":", 1)[-1]
+        port = _parse_int(raw_port.split(";")[0], 8080)
+
+        dsn = parse_database_dsn(
+            os.getenv("DATABASE_URL"),
+            os.getenv("ConnectionStrings__Database"),
+        )
+        apply_migrations = _parse_bool(
+            os.getenv("Database__ApplyMigrationsOnStartup") or os.getenv("DATABASE_APPLY_MIGRATIONS"),
+            True,
+        )
+        seed_demo = _parse_bool(
+            os.getenv("Database__SeedDemoData") or os.getenv("DATABASE_SEED_DEMO_DATA"),
+            True,
+        )
+        auth_mode = (os.getenv("Authentication__Mode") or os.getenv("AUTH_MODE") or "LocalJwt").strip()
+        oidc_authority = (
+            os.getenv("Authentication__Oidc__Authority") or os.getenv("AUTH_OIDC_AUTHORITY") or ""
+        ).strip() or None
+        oidc_audience = (
+            os.getenv("Authentication__Oidc__Audience") or os.getenv("AUTH_OIDC_AUDIENCE") or ""
+        ).strip() or None
+        oidc_auto_provision = _parse_bool(
+            os.getenv("Authentication__Oidc__AutoProvisionUsers") or os.getenv("AUTH_OIDC_AUTO_PROVISION_USERS"),
+            True,
+        )
+
+        jwt_issuer = (os.getenv("Jwt__Issuer") or os.getenv("JWT_ISSUER") or "orbit-api").strip()
+        jwt_audience = (os.getenv("Jwt__Audience") or os.getenv("JWT_AUDIENCE") or "orbit-web").strip()
+        jwt_secret = (
+            os.getenv("Jwt__SecretKey")
+            or os.getenv("JWT_SECRET_KEY")
+            or "orbit-local-development-jwt-signing-key-change-in-production!"
+        )
+        if auth_mode.lower() != "oidc" and len(jwt_secret) < 32:
+            raise ValueError("Jwt__SecretKey must be at least 32 characters in LocalJwt mode.")
+        jwt_exp = _parse_int(
+            os.getenv("Jwt__ExpirationInMinutes") or os.getenv("JWT_EXPIRATION_MINUTES"),
+            480,
+        )
+
+        bus_cap = max(16, _parse_int(os.getenv("EventBus__ChannelCapacity"), 1024))
+        bus_attempts = max(1, _parse_int(os.getenv("EventBus__MaxDeliveryAttempts"), 3))
+        bus_delay = max(1, _parse_int(os.getenv("EventBus__InitialRetryDelayMs"), 75))
+
+        cors_origins: list[str] = []
+        for idx in range(10):
+            origin = os.getenv(f"Cors__AllowedOrigins__{idx}")
+            if origin and origin.strip():
+                cors_origins.append(origin.strip())
+        if not cors_origins:
+            cors_origins = [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+            ]
+
+        otel_service = (os.getenv("OTEL_SERVICE_NAME") or "Orbit.Api").strip()
+        raw_otlp = (os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip() or None
+        raw_otlp_http = (os.getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT") or "").strip() or None
+        protocol = (os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL") or "").strip().lower()
+        resolved_http = raw_otlp_http
+        if not resolved_http and raw_otlp and protocol != "grpc":
+            resolved_http = raw_otlp
+
+        return OrbitSettings(
+            port=port,
+            database_dsn=dsn,
+            apply_migrations_on_startup=apply_migrations,
+            seed_demo_data=seed_demo,
+            auth_mode=auth_mode,
+            oidc_authority=oidc_authority,
+            oidc_audience=oidc_audience,
+            oidc_auto_provision_users=oidc_auto_provision,
+            jwt_issuer=jwt_issuer,
+            jwt_audience=jwt_audience,
+            jwt_secret_key=jwt_secret,
+            jwt_expiration_minutes=jwt_exp,
+            event_bus_channel_capacity=bus_cap,
+            event_bus_max_delivery_attempts=bus_attempts,
+            event_bus_initial_retry_delay_ms=bus_delay,
+            cors_allowed_origins=cors_origins,
+            otel_service_name=otel_service,
+            otlp_endpoint=raw_otlp_http or raw_otlp,
+            otlp_http_endpoint=resolved_http,
+        )
+
+
+# PBKDF2-HMAC-SHA512 (Cross-Runtime Compatible with .NET 11 Rfc2898DeriveBytes)
+class Pbkdf2PasswordHasher:
+    SALT_SIZE = 16
+    HASH_SIZE = 32
+    ITERATIONS = 100_000
+
+    def hash_password(self, password: str, salt: bytes | None = None) -> str:
+        salt_bytes = secrets.token_bytes(self.SALT_SIZE) if salt is None else salt
+        derived = hashlib.pbkdf2_hmac(
+            "sha512",
+            password.encode("utf-8"),
+            salt_bytes,
+            self.ITERATIONS,
+            dklen=self.HASH_SIZE,
+        )
+        return f"{derived.hex().upper()}-{salt_bytes.hex().upper()}"
+
+    def verify_password(self, password: str, password_hash: str) -> bool:
+        parts = password_hash.split("-")
+        if len(parts) != 2:
+            return False
+        try:
+            expected_hash = bytes.fromhex(parts[0])
+            salt_bytes = bytes.fromhex(parts[1])
+        except ValueError:
+            return False
+        computed_hash = hashlib.pbkdf2_hmac(
+            "sha512",
+            password.encode("utf-8"),
+            salt_bytes,
+            self.ITERATIONS,
+            dklen=self.HASH_SIZE,
+        )
+        return hmac.compare_digest(expected_hash, computed_hash)
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + padding)
+
+
+class Hs256JwtProvider:
+    def __init__(
+        self,
+        issuer: str,
+        audience: str,
+        secret_key: str,
+        expiration_minutes: int = 480,
+    ) -> None:
+        self._issuer = issuer
+        self._audience = audience
+        self._secret_bytes = secret_key.encode("utf-8")
+        self._expiration_minutes = expiration_minutes
+
+    def create_token(
+        self,
+        user_id: UUID,
+        identity_id: str,
+        email: str,
+        roles: Sequence[str],
+    ) -> str:
+        now_ts = int(time.time())
+        header = {"alg": "HS256", "typ": "JWT"}
+        payload: dict[str, Any] = {
+            "sub": str(user_id),
+            "identity_id": identity_id,
+            "email": email,
+            "roles": list(roles),
+            "jti": str(uuid4()),
+            "iss": self._issuer,
+            "aud": self._audience,
+            "iat": now_ts,
+            "exp": now_ts + self._expiration_minutes * 60,
+        }
+        h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+        sig = hmac.new(self._secret_bytes, signing_input, hashlib.sha256).digest()
+        return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+
+    def verify_token(self, token: str) -> dict[str, Any] | None:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        h_b64, p_b64, s_b64 = parts
+        try:
+            header = json.loads(_b64url_decode(h_b64).decode("utf-8"))
+            if not isinstance(header, dict) or header.get("alg") != "HS256":
+                return None
+            expected_sig = hmac.new(
+                self._secret_bytes,
+                f"{h_b64}.{p_b64}".encode("ascii"),
+                hashlib.sha256,
+            ).digest()
+            actual_sig = _b64url_decode(s_b64)
+            if not hmac.compare_digest(expected_sig, actual_sig):
+                return None
+            payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
+            if not isinstance(payload, dict):
+                return None
+        except Exception:
+            return None
+
+        if self._issuer and payload.get("iss") != self._issuer:
+            return None
+
+        if self._audience:
+            aud = payload.get("aud")
+            if isinstance(aud, str):
+                if aud != self._audience:
+                    return None
+            elif isinstance(aud, list):
+                if self._audience not in aud:
+                    return None
+            else:
+                return None
+
+        exp = payload.get("exp")
+        if not isinstance(exp, (int, float)) or time.time() >= float(exp) + 5.0:
+            return None
+
+        return payload
+
+
+class InMemoryCacheService:
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[float, Any]] = {}
+
+    async def get(self, key: str) -> Any | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, val = entry
+        if time.monotonic() >= expires_at:
+            self._entries.pop(key, None)
+            return None
+        return val
+
+    async def set(self, key: str, value: Any, ttl_seconds: int = 300) -> None:
+        self._entries[key] = (time.monotonic() + ttl_seconds, value)
+
+    async def remove(self, key: str) -> None:
+        self._entries.pop(key, None)
+
+
+# Asynchronous OTLP HTTP JSON Span Exporter
+class OtlpHttpSpanExporter:
+    def __init__(self, service_name: str, endpoint: str | None) -> None:
+        self._service_name = service_name
+        self._traces_url: str | None = None
+        if endpoint and endpoint.strip():
+            base = endpoint.strip().rstrip("/")
+            self._traces_url = base if base.endswith("/v1/traces") else f"{base}/v1/traces"
+        self._queue: asyncio.Queue[SpanRecord] = asyncio.Queue(maxsize=2048)
+        self._task: asyncio.Task[None] | None = None
+
+    def enqueue(self, span: SpanRecord) -> None:
+        if self._traces_url is None:
+            return
+        try:
+            self._queue.put_nowait(span)
+        except asyncio.QueueFull:
+            pass
+
+    async def start(self) -> None:
+        if self._traces_url is None or self._task is not None:
+            return
+        set_span_sink(self.enqueue)
+        self._task = asyncio.create_task(self._export_loop(), name="orbit-otlp-exporter")
+
+    async def stop(self) -> None:
+        set_span_sink(None)
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+
+    async def _export_loop(self) -> None:
+        while True:
+            first = await self._queue.get()
+            batch = [first]
+            while len(batch) < 64:
+                try:
+                    batch.append(self._queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            await self._flush_batch(batch)
+
+    async def _flush_batch(self, spans: list[SpanRecord]) -> None:
+        if not self._traces_url or not spans:
+            return
+        otlp_spans: list[dict[str, Any]] = []
+        for s in spans:
+            attrs: list[dict[str, Any]] = []
+            for k, v in s.attributes.items():
+                if isinstance(v, bool):
+                    attrs.append({"key": k, "value": {"boolValue": v}})
+                elif isinstance(v, int):
+                    attrs.append({"key": k, "value": {"intValue": str(v)}})
+                else:
+                    attrs.append({"key": k, "value": {"stringValue": str(v)}})
+            item: dict[str, Any] = {
+                "traceId": s.trace_id,
+                "spanId": s.span_id,
+                "name": s.name,
+                "kind": s.kind,
+                "startTimeUnixNano": str(s.start_time_unix_nano),
+                "endTimeUnixNano": str(s.end_time_unix_nano),
+                "attributes": attrs,
+                "status": {"code": 2, "message": s.status_error} if s.status_error else {"code": 1},
+            }
+            if s.parent_span_id:
+                item["parentSpanId"] = s.parent_span_id
+            otlp_spans.append(item)
+
+        payload = {
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": self._service_name}},
+                            {"key": "telemetry.sdk.language", "value": {"stringValue": "python"}},
+                        ]
+                    },
+                    "scopeSpans": [{"scope": {"name": "orbit.python"}, "spans": otlp_spans}],
+                }
+            ]
+        }
+        body = json.dumps(payload).encode("utf-8")
+        url = self._traces_url
+
+        def _post() -> None:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0):
+                pass
+
+        try:
+            await asyncio.to_thread(_post)
+        except Exception:
+            pass
+
+
+def create_async_pool(dsn: str) -> Any:
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    return AsyncConnectionPool(
+        conninfo=dsn,
+        min_size=2,
+        max_size=20,
+        open=False,
+        kwargs={"autocommit": True, "row_factory": dict_row},
+    )
+
+
+class PostgresQueryExecutor:
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(sql, params)
+            rows = await cur.fetchall()
+            return list(rows)
+
+    async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(sql, params)
+            return await cur.fetchone()
+
+    async def fetch_val(self, sql: str, params: Sequence[Any] = ()) -> Any:
+        row = await self.fetch_one(sql, params)
+        if row is None:
+            return None
+        return next(iter(row.values()))
+
+
+async def verify_zero_public_schema_tables(pool: Any) -> None:
+    sql = """
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_type = 'BASE TABLE'
+        ORDER BY table_name
+    """
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute(sql)
+        rows = await cur.fetchall()
+    if rows:
+        leaked = ", ".join(str(r["table_name"]) for r in rows)
+        raise RuntimeError(f"Schema isolation violation: tables found in 'public' schema: {leaked}")
+
+
+async def check_schemas_readiness(pool: Any, schemas: Sequence[str]) -> tuple[bool, float, list[dict[str, Any]]]:
+    overall_start = time.perf_counter()
+    checks: list[dict[str, Any]] = []
+    all_healthy = True
+    sql = "SELECT 1 AS ok FROM information_schema.schemata WHERE schema_name = %s"
+
+    for schema_name in schemas:
+        t0 = time.perf_counter()
+        err_msg: str | None = None
+        healthy = False
+        try:
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(sql, (schema_name,))
+                row = await cur.fetchone()
+                healthy = row is not None
+                if not healthy:
+                    err_msg = f"Schema '{schema_name}' does not exist."
+        except Exception as exc:
+            err_msg = str(exc)
+            healthy = False
+
+        if not healthy:
+            all_healthy = False
+        checks.append(
+            {
+                "name": f"schema:{schema_name}",
+                "status": "Healthy" if healthy else "Unhealthy",
+                "durationMs": round((time.perf_counter() - t0) * 1000.0, 2),
+                "error": err_msg,
+            }
+        )
+
+    total_ms = round((time.perf_counter() - overall_start) * 1000.0, 2)
+    return all_healthy, total_ms, checks
+
+
+class OutboxWakeupSignal:
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[bool] = asyncio.Queue(maxsize=1)
+
+    def pulse(self) -> None:
+        try:
+            self._queue.put_nowait(True)
+        except asyncio.QueueFull:
+            pass
+
+    async def wait_or_timeout(self, timeout_seconds: float = 2.0) -> None:
+        try:
+            await asyncio.wait_for(self._queue.get(), timeout=timeout_seconds)
+            self._queue.task_done()
+        except TimeoutError:
+            pass
+
+
+@dataclass(frozen=True)
+class OutboxSql:
+    insert_message: str
+    fetch_unprocessed: str
+    check_consumer: str
+    insert_consumer: str
+    mark_processed: str
+
+
+@dataclass(frozen=True)
+class InboxSql:
+    check_consumer: str
+    insert_message: str
+    insert_consumer: str
+
+
+@dataclass(frozen=True)
+class DomainEventCodec:
+    type_name: str
+    serialize: Callable[[Any], dict[str, Any]]
+    deserialize: Callable[[dict[str, Any]], DomainEvent]
+    handlers: list[tuple[str, Callable[[Any], Awaitable[None]]]]
+
+
+@dataclass
+class ActiveUnitOfWorkScope:
+    conn: Any
+    staged_ops: list[Callable[[Any], Awaitable[None]]] = field(default_factory=list)
+    tracked_entities: list[Entity] = field(default_factory=list)
+    wrote_outbox: bool = False
+
+    def stage(self, op: Callable[[Any], Awaitable[None]]) -> None:
+        self.staged_ops.append(op)
+
+    def track(self, entity: Entity) -> None:
+        if entity not in self.tracked_entities:
+            self.tracked_entities.append(entity)
+
+
+class ModuleDatabase:
+    BATCH_SIZE = 25
+    FALLBACK_POLL_SECONDS = 2.0
+
+    def __init__(
+        self,
+        pool: Any,
+        module_name: str,
+        schema_name: str,
+        db_context_name: str,
+        outbox_sql: OutboxSql,
+        inbox_sql: InboxSql,
+    ) -> None:
+        self.pool = pool
+        self.module_name = module_name
+        self.schema_name = schema_name
+        self.db_context_name = db_context_name
+        self.outbox_sql = outbox_sql
+        self.inbox_sql = inbox_sql
+        self.wakeup = OutboxWakeupSignal()
+        self._scope_var: ContextVar[ActiveUnitOfWorkScope | None] = ContextVar(
+            f"orbit_uow_{schema_name}", default=None
+        )
+        self._codecs_by_cls: dict[type[DomainEvent], DomainEventCodec] = {}
+        self._codecs_by_name: dict[str, DomainEventCodec] = {}
+        self._outbox_task: asyncio.Task[None] | None = None
+        self._in_flight_batches = 0
+
+    @property
+    def is_outbox_busy(self) -> bool:
+        return self._in_flight_batches > 0
+
+    def register_domain_event(
+        self,
+        event_cls: type[DomainEvent],
+        type_name: str,
+        serialize: Callable[[Any], dict[str, Any]],
+        deserialize: Callable[[dict[str, Any]], DomainEvent],
+        handlers: list[tuple[str, Callable[[Any], Awaitable[None]]]],
+    ) -> None:
+        codec = DomainEventCodec(
+            type_name=type_name,
+            serialize=serialize,
+            deserialize=deserialize,
+            handlers=handlers,
+        )
+        self._codecs_by_cls[event_cls] = codec
+        self._codecs_by_name[type_name] = codec
+
+    def require_scope(self) -> ActiveUnitOfWorkScope:
+        scope = self._scope_var.get()
+        if scope is None:
+            raise RuntimeError(f"No active UnitOfWork transaction scope for schema '{self.schema_name}'.")
+        return scope
+
+    @asynccontextmanager
+    async def transaction_scope(self) -> AsyncIterator[ActiveUnitOfWorkScope]:
+        existing = self._scope_var.get()
+        if existing is not None:
+            yield existing
+            return
+
+        async with self.pool.connection() as conn:
+            scope = ActiveUnitOfWorkScope(conn=conn)
+            token = self._scope_var.set(scope)
+            try:
+                async with conn.transaction():
+                    yield scope
+            finally:
+                self._scope_var.reset(token)
+
+            if scope.wrote_outbox:
+                self.wakeup.pulse()
+
+    async def save_changes(self) -> int:
+        scope = self.require_scope()
+        ops_count = len(scope.staged_ops)
+        for op in list(scope.staged_ops):
+            await op(scope.conn)
+        scope.staged_ops.clear()
+
+        trace_parent = current_traceparent()
+        domain_events: list[DomainEvent] = []
+        for entity in scope.tracked_entities:
+            if entity.domain_events:
+                domain_events.extend(entity.domain_events)
+                entity.clear_domain_events()
+
+        if domain_events:
+            async with scope.conn.cursor() as cur:
+                for ev in domain_events:
+                    codec = self._codecs_by_cls.get(type(ev))
+                    if codec is None:
+                        raise RuntimeError(f"Unregistered domain event '{type(ev).__name__}' in {self.module_name}.")
+                    payload_json = json.dumps(codec.serialize(ev))
+                    await cur.execute(
+                        self.outbox_sql.insert_message,
+                        (ev.id, codec.type_name, payload_json, trace_parent, ev.occurred_on_utc),
+                    )
+            scope.wrote_outbox = True
+
+        return ops_count + len(domain_events)
+
+    def wrap_command(self, fn: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
+        async def _wrapped(command: Any) -> Any:
+            async with self.transaction_scope():
+                return await fn(command)
+
+        return _wrapped
+
+    def wrap_inbox_handler(
+        self,
+        consumer_name: str,
+        serialize_event: Callable[[Any], dict[str, Any]],
+        inner_fn: Callable[[Any], Awaitable[None]],
+    ) -> Callable[[IntegrationEvent], Awaitable[None]]:
+        async def _handle(integration_event: IntegrationEvent) -> None:
+            async with self.transaction_scope() as scope:
+                async with scope.conn.cursor() as cur:
+                    await cur.execute(
+                        self.inbox_sql.check_consumer,
+                        (integration_event.id, consumer_name),
+                    )
+                    if await cur.fetchone() is not None:
+                        return
+
+                    content_json = json.dumps(serialize_event(integration_event))
+                    await cur.execute(
+                        self.inbox_sql.insert_message,
+                        (
+                            integration_event.id,
+                            type(integration_event).__name__,
+                            content_json,
+                            integration_event.occurred_on_utc,
+                            utc_now(),
+                        ),
+                    )
+                    await cur.execute(
+                        self.inbox_sql.insert_consumer,
+                        (integration_event.id, consumer_name),
+                    )
+
+                await inner_fn(integration_event)
+                await self.save_changes()
+
+        return _handle
+
+    async def start_outbox(self) -> None:
+        if self._outbox_task is None:
+            self._outbox_task = asyncio.create_task(
+                self._outbox_loop(),
+                name=f"orbit-outbox-{self.schema_name}",
+            )
+
+    async def stop_outbox(self) -> None:
+        if self._outbox_task is not None:
+            self._outbox_task.cancel()
+            await asyncio.gather(self._outbox_task, return_exceptions=True)
+            self._outbox_task = None
+
+    async def _outbox_loop(self) -> None:
+        while True:
+            try:
+                while True:
+                    processed = await self._process_outbox_batch()
+                    if processed < self.BATCH_SIZE:
+                        break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Outbox cycle for %s encountered an error: %s", self.db_context_name, exc)
+
+            await self.wakeup.wait_or_timeout(self.FALLBACK_POLL_SECONDS)
+
+    async def _process_outbox_batch(self) -> int:
+        self._in_flight_batches += 1
+        try:
+            async with self.pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(self.outbox_sql.fetch_unprocessed, (self.BATCH_SIZE,))
+                    messages = await cur.fetchall()
+
+                if not messages:
+                    return 0
+
+                for msg in messages:
+                    msg_id: UUID = msg["id"]
+                    msg_type: str = msg["type"]
+                    raw_content = msg["content"]
+                    trace_parent: str | None = msg["trace_parent"]
+                    data = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+
+                    failure_msg: str | None = None
+                    with trace_span(
+                        f"outbox.dispatch {self.db_context_name}",
+                        kind=4,
+                        parent_traceparent=trace_parent,
+                        attributes={
+                            "messaging.outbox.context": self.db_context_name,
+                            "messaging.message.id": str(msg_id),
+                            "messaging.domain_event.type": msg_type,
+                        },
+                    ):
+                        try:
+                            codec = self._codecs_by_name.get(msg_type)
+                            if codec is None:
+                                raise RuntimeError(f"Unknown outbox event type '{msg_type}'.")
+                            domain_event = codec.deserialize(data)
+                            for handler_name, handler_fn in codec.handlers:
+                                async with conn.cursor() as cur:
+                                    await cur.execute(self.outbox_sql.check_consumer, (msg_id, handler_name))
+                                    if await cur.fetchone() is not None:
+                                        continue
+                                await handler_fn(domain_event)
+                                async with conn.transaction(), conn.cursor() as cur:
+                                    await cur.execute(self.outbox_sql.insert_consumer, (msg_id, handler_name))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            failure_msg = str(exc)[:2000]
+                            logger.error(
+                                "Outbox message %s (%s) failed in %s: %s",
+                                msg_id,
+                                msg_type,
+                                self.db_context_name,
+                                exc,
+                            )
+
+                    async with conn.transaction(), conn.cursor() as cur:
+                        await cur.execute(
+                            self.outbox_sql.mark_processed,
+                            (utc_now(), failure_msg, msg_id),
+                        )
+
+                return len(messages)
+        finally:
+            self._in_flight_batches -= 1

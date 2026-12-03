@@ -5,8 +5,12 @@
 **/.idea
 **/bin
 **/obj
+**/target
 **/node_modules
 **/dist
+**/__pycache__
+**/.venv
+**/.pytest_cache
 **/TestResults
 .env
 .env.*

@@ -11,7 +11,7 @@ description: >-
 
 ## Architecture Overview
 
-`Orbit.Common.EventBus` implements **topic-routed publish-subscribe** over bounded `System.Threading.Channels`:
+`Orbit.Common.EventBus` (and its equivalent bounded-channel router in every runtime — see [polyglot-adapters.md](../polyglot-adapters.md)) implements **topic-routed publish-subscribe** over bounded queues:
 - Each `IntegrationEvent` CLR type maps to a kebab-case topic (e.g., `OrderStockReservedIntegrationEvent` -> `order-stock-reserved`) in a lock-free `FrozenDictionary`.
 - Each subscriber registration gets its **own isolated bounded `Channel`** and consumer loop. Events are **never** broadcast to unsubscribed modules, and a slow/failing subscriber never blocks or re-invokes healthy sibling subscribers.
 

@@ -1,0 +1,324 @@
+#:property PublishAot=false
+#:property ImplicitUsings=enable
+#:property Nullable=enable
+
+using System.Text;
+using System.Text.RegularExpressions;
+
+string repoRoot = FindRepoRoot();
+string[] cmdArgs = args;
+
+if (cmdArgs.Length == 0 || cmdArgs[0] is "help" or "--help" or "-h")
+{
+    PrintHelp();
+    return 0;
+}
+
+return cmdArgs[0].ToLowerInvariant() switch
+{
+    "list" => ListRuntimes(repoRoot),
+    "audit-sql" => AuditSqlAcrossRuntimes(repoRoot, ParseOption(cmdArgs, "--runtime") ?? "all"),
+    "scaffold" => ScaffoldPolyglotModule(repoRoot, cmdArgs),
+    _ => UnknownCommand(cmdArgs[0])
+};
+
+static int ListRuntimes(string root)
+{
+    (string Id, string Platform, string ChannelPrimitive, string Dockerfile)[] descriptors =
+    [
+        ("dotnet", ".NET 11 (C# 14)", "System.Threading.Channels", "runtimes/dotnet/Dockerfile"),
+        ("rust", "Rust (Cargo Workspace)", "tokio::sync::mpsc::channel", "runtimes/rust/Dockerfile"),
+        ("go", "Go 1.24", "Buffered chan Envelope", "runtimes/go/Dockerfile"),
+        ("typescript", "TypeScript 5.8 (Node 24)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
+        ("python", "Python 3.13", "asyncio.Queue(maxsize)", "runtimes/python/Dockerfile"),
+        ("java", "Java 21 LTS (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
+    ];
+
+    Console.WriteLine("Orbit Polyglot Modular Monolith Runtimes");
+    Console.WriteLine(new string('=', 116));
+    Console.WriteLine($"{"Runtime",-12} {"Language / Platform",-28} {"Bounded Channel",-28} {"Status",-10} {"Dockerfile"}");
+    Console.WriteLine(new string('-', 116));
+
+    foreach ((string id, string platform, string channel, string dockerfile) in descriptors)
+    {
+        bool ready = File.Exists(Path.Combine(root, dockerfile.Replace('/', Path.DirectorySeparatorChar)));
+        Console.WriteLine($"{id,-12} {platform,-28} {channel,-28} {(ready ? "READY" : "MISSING"),-10} {dockerfile}");
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("Boot any runtime against shared PostgreSQL 18 + Aspire OTel + React 19 UI:");
+    Console.WriteLine("  ORBIT_RUNTIME=<dotnet|rust|go|typescript|python|java> docker compose up -d --build");
+    return 0;
+}
+
+static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
+{
+    HashSet<string> knownSchemas = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "users", "catalog", "inventory", "orders", "shipments", "public"
+    };
+
+    // Dynamically include any scaffolded module directories too
+    string dotnetModulesDir = Path.Combine(root, "src", "Modules");
+    if (Directory.Exists(dotnetModulesDir))
+    {
+        foreach (string dir in Directory.GetDirectories(dotnetModulesDir))
+        {
+            knownSchemas.Add(ToSnakeCase(Path.GetFileName(dir)));
+        }
+    }
+
+    List<(string Runtime, string ModuleDir, string Ext)> targets = [];
+    void AddTarget(string rt, string path, string ext)
+    {
+        if (runtimeFilter.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+            runtimeFilter.Equals(rt, StringComparison.OrdinalIgnoreCase))
+        {
+            string full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+            if (Directory.Exists(full))
+            {
+                targets.Add((rt, full, ext));
+            }
+        }
+    }
+
+    AddTarget("dotnet", "src/Modules", "*.cs");
+    AddTarget("rust", "runtimes/rust/crates/modules", "*.rs");
+    AddTarget("go", "runtimes/go/internal/modules", "*.go");
+    AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
+    AddTarget("python", "runtimes/python/orbit/modules", "*.py");
+    AddTarget("java", "runtimes/java/src/main/java/io/orbit/modules", "*.java");
+
+    Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    HashSet<string> ignoredTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "UNNEST", "VALUES", "LATERAL", "JSONB_ARRAY_ELEMENTS", "GENERATE_SERIES", "STDIN"
+    };
+
+    int scannedFiles = 0;
+    List<string> violations = [];
+
+    foreach ((string rt, string modulesRoot, string pattern) in targets)
+    {
+        foreach (string moduleDir in Directory.GetDirectories(modulesRoot))
+        {
+            string moduleName = Path.GetFileName(moduleDir);
+            string ownedSchema = ToSnakeCase(moduleName);
+            knownSchemas.Add(ownedSchema);
+
+            string[] files = Directory.GetFiles(moduleDir, pattern, SearchOption.AllDirectories)
+                .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}Migrations{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !f.Contains($"{Path.DirectorySeparatorChar}target{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !f.Contains($"{Path.DirectorySeparatorChar}dist{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !f.EndsWith("_test.go", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            foreach (string file in files)
+            {
+                scannedFiles++;
+                string content = File.ReadAllText(file);
+                foreach (Match lit in literalRegex.Matches(content))
+                {
+                    string val = lit.Value;
+                    if (!LooksLikeSql(val))
+                    {
+                        continue;
+                    }
+
+                    foreach (Match clause in sqlClauseRegex.Matches(val))
+                    {
+                        string schema = clause.Groups["schema"].Value;
+                        string table = clause.Groups["table"].Value;
+                        if (ignoredTokens.Contains(table))
+                        {
+                            continue;
+                        }
+
+                        string rel = Path.GetRelativePath(root, file);
+                        if (string.IsNullOrWhiteSpace(schema))
+                        {
+                            violations.Add($"[{rt}] Unqualified SQL table '{table}' in {rel} (must prefix '{ownedSchema}.{table}').");
+                        }
+                        else if (knownSchemas.Contains(schema) && !schema.Equals(ownedSchema, StringComparison.OrdinalIgnoreCase))
+                        {
+                            violations.Add($"[{rt}] Cross-schema SQL leak in {rel}: module '{moduleName}' referenced '{schema}.{table}' (owns only '{ownedSchema}').");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (violations.Count > 0)
+    {
+        Console.Error.WriteLine($"SQL Schema-per-Module Audit FAILED ({violations.Count} violation(s) across {scannedFiles} files):");
+        foreach (string v in violations)
+        {
+            Console.Error.WriteLine("  - " + v);
+        }
+
+        return 1;
+    }
+
+    Console.WriteLine($"SQL Schema-per-Module Audit PASSED: 0 cross-schema or unqualified SQL references across {scannedFiles} module source files ({targets.Count} runtime(s)).");
+    return 0;
+}
+
+static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
+{
+    if (cmdArgs.Length < 2)
+    {
+        Console.Error.WriteLine("Usage: dotnet run scripts/PolyglotCli.cs -- scaffold <ModuleName> [schema_name] [--runtime <rust|go|typescript|python|java>]");
+        return 1;
+    }
+
+    string moduleName = cmdArgs[1];
+    if (!Regex.IsMatch(moduleName, "^[A-Z][a-zA-Z0-9]+$", RegexOptions.None, TimeSpan.FromSeconds(1)))
+    {
+        Console.Error.WriteLine("ModuleName must be PascalCase (e.g., Billing).");
+        return 1;
+    }
+
+    string? positionalSchema = cmdArgs.Length >= 3 && !cmdArgs[2].StartsWith("--", StringComparison.Ordinal)
+        ? cmdArgs[2]
+        : null;
+    string schemaName = string.IsNullOrWhiteSpace(positionalSchema) ? ToSnakeCase(moduleName) : positionalSchema.ToLowerInvariant();
+    string runtime = (ParseOption(cmdArgs, "--runtime") ?? "typescript").ToLowerInvariant();
+    UTF8Encoding utf8 = new(false);
+
+    switch (runtime)
+    {
+        case "rust":
+        {
+            string modDir = Path.Combine(root, "runtimes", "rust", "crates", "modules", schemaName);
+            foreach (string layer in new[] { "domain", "integration-events", "application", "presentation", "infrastructure" })
+            {
+                string crateDir = Path.Combine(modDir, layer);
+                Directory.CreateDirectory(Path.Combine(crateDir, "src"));
+                string crateName = $"orbit-{schemaName.Replace('_', '-')}-{layer}";
+                File.WriteAllText(Path.Combine(crateDir, "Cargo.toml"), $"[package]\nname = \"{crateName}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n", utf8);
+                File.WriteAllText(Path.Combine(crateDir, "src", "lib.rs"), $"//! {moduleName} ({schemaName}) — {layer} layer.\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n", utf8);
+            }
+            Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            return 0;
+        }
+        case "go":
+        {
+            string modDir = Path.Combine(root, "runtimes", "go", "internal", "modules", schemaName);
+            foreach (string layer in new[] { "domain", "integrationevents", "application", "presentation", "infrastructure" })
+            {
+                string pkgDir = Path.Combine(modDir, layer);
+                Directory.CreateDirectory(pkgDir);
+                File.WriteAllText(Path.Combine(pkgDir, $"{layer}.go"), $"package {layer}\n\nconst SchemaName = \"{schemaName}\"\n", utf8);
+            }
+            Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            return 0;
+        }
+        case "typescript":
+        {
+            string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
+            foreach (string layer in new[] { "domain", "integration-events", "application", "presentation", "infrastructure" })
+            {
+                string layerDir = Path.Combine(modDir, layer);
+                Directory.CreateDirectory(layerDir);
+                File.WriteAllText(Path.Combine(layerDir, "index.ts"), $"export const SCHEMA_NAME = '{schemaName}' as const;\n", utf8);
+            }
+            Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            return 0;
+        }
+        case "python":
+        {
+            string modDir = Path.Combine(root, "runtimes", "python", "orbit", "modules", schemaName);
+            Directory.CreateDirectory(modDir);
+            File.WriteAllText(Path.Combine(modDir, "__init__.py"), "", utf8);
+            foreach (string layer in new[] { "domain", "integration_events", "application", "presentation", "infrastructure" })
+            {
+                File.WriteAllText(Path.Combine(modDir, $"{layer}.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+            }
+            Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            return 0;
+        }
+        case "java":
+        {
+            string pkgSlug = schemaName.Replace("_", "");
+            string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "orbit", "modules", pkgSlug);
+            foreach (string layer in new[] { "domain", "integrationevents", "application", "presentation", "infrastructure" })
+            {
+                string layerDir = Path.Combine(modDir, layer);
+                Directory.CreateDirectory(layerDir);
+                File.WriteAllText(
+                    Path.Combine(layerDir, $"{moduleName}{ char.ToUpperInvariant(layer[0]) + layer[1..] }Marker.java"),
+                    $"package io.orbit.modules.{pkgSlug}.{layer};\n\npublic final class {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker {{\n    public static final String SCHEMA = \"{schemaName}\";\n    private {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker() {{}}\n}}\n",
+                    utf8);
+            }
+            Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            return 0;
+        }
+        default:
+            Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
+            return 1;
+    }
+}
+
+static bool LooksLikeSql(string text) =>
+    text.Contains("SELECT ", StringComparison.OrdinalIgnoreCase) ||
+    text.Contains("SELECT\n", StringComparison.OrdinalIgnoreCase) ||
+    text.Contains("SELECT\r", StringComparison.OrdinalIgnoreCase) ||
+    text.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase) ||
+    text.Contains("DELETE FROM", StringComparison.OrdinalIgnoreCase);
+
+static string ToSnakeCase(string input) =>
+    Regex.Replace(input, "([a-z0-9])([A-Z])", "$1_$2", RegexOptions.None, TimeSpan.FromSeconds(1)).ToLowerInvariant();
+
+static string? ParseOption(string[] args, string flag)
+{
+    for (int i = 0; i < args.Length; i++)
+    {
+        if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+        {
+            return args[i + 1];
+        }
+
+        if (args[i].StartsWith(flag + "=", StringComparison.OrdinalIgnoreCase))
+        {
+            return args[i][(flag.Length + 1)..];
+        }
+    }
+
+    return null;
+}
+
+static int UnknownCommand(string cmd)
+{
+    Console.Error.WriteLine($"Unknown command '{cmd}'.");
+    PrintHelp();
+    return 1;
+}
+
+static void PrintHelp()
+{
+    Console.WriteLine("Usage: dotnet run scripts/PolyglotCli.cs -- <command> [options]");
+    Console.WriteLine();
+    Console.WriteLine("Commands:");
+    Console.WriteLine("  list                                                List all 6 Modular Monolith runtimes and status");
+    Console.WriteLine("  audit-sql [--runtime <all|dotnet|rust|go|...>]      Static SQL schema-per-module check across runtimes");
+    Console.WriteLine("  scaffold <ModuleName> [schema] --runtime <lang>     Scaffold Clean Architecture module layers for a runtime");
+}
+
+static string FindRepoRoot()
+{
+    DirectoryInfo? dir = new(Directory.GetCurrentDirectory());
+    while (dir is not null)
+    {
+        if (File.Exists(Path.Combine(dir.FullName, "Orbit.slnx")))
+        {
+            return dir.FullName;
+        }
+
+        dir = dir.Parent;
+    }
+
+    return Directory.GetCurrentDirectory();
+}

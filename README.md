@@ -1,34 +1,40 @@
-# Orbit — Modular Monolith Architecture & Agentic Software Factory (.NET 11)
+# Orbit — Polyglot Modular Monolith Architecture & Agentic Software Factory
 
-**Orbit** is a production-grade **.NET 11 Modular Monolith** baseline and **AI Software Factory** designed around the coding standards, Clean Architecture module boundaries, and DDD patterns of **Evently**.
+**Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory** built around the Clean Architecture boundaries, CQRS discipline, and DDD patterns of **Evently**—implemented identically across **six backend languages**:
 
-It pairs a rich B2B Commerce & Fulfillment domain (**Users**, **Catalog**, **Inventory**, **Orders**, **Shipments**) with:
-- **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime)
-- **Custom Topic-Routed `System.Threading.Channels` Service Bus** (`Orbit.Common.EventBus`) paired with per-module **Transactional Outbox & Idempotent Inbox**
-- **End-to-End OpenTelemetry + Local Aspire Dashboard** (`Traces` propagated across HTTP → Outbox `trace_parent` → Channels Pub/Sub → Inbox → `Npgsql`, plus `Metrics` and `Structured Logs` streaming to `http://localhost:18888` in both Docker and local `dotnet run`)
-- **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for drop-in Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak with Just-In-Time user provisioning)
-- **CQRS Persistence Split** (EF Core 11 + `snake_case` + `xmin` / `FOR UPDATE` locks on writes; Dapper on schema-scoped reads)
-- **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with 1-click persona switching, live EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
-- **Software Factory `AGENTS.md` + `.agents/skills/*`** allowing AI coding agents to extend this system—or re-target the entire baseline to any business domain—deterministically
+- **`.NET 11` (C# 14)** — `src/` & `tests/` *(Flagship Reference Baseline)*
+- **`Rust`** — `runtimes/rust/` *(Multi-crate Cargo workspace · Axum · SQLx · `tokio::sync::mpsc`)*
+- **`Go 1.24`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
+- **`TypeScript 5.8`** — `runtimes/typescript/` *(Node 24 · Hono · `pg` · `BoundedAsyncChannel`)*
+- **`Python 3.13`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
+- **`Java 21 LTS`** — `runtimes/java/` *(Spring Boot 3.4 · Virtual Threads · `JdbcTemplate` · `ArchUnit`)*
+
+Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and architectural guardrails**:
+- **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `PBKDF2-HMAC-SHA512` hashes and schemas)
+- **Topic-Routed Bounded-Channel Service Bus** (`O(1)` topic routing into per-subscriber bounded in-memory queues, paired with per-module **Transactional Outbox & Idempotent Inbox**)
+- **End-to-End OpenTelemetry + Local Aspire Dashboard** (`Traces` propagated across HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL, streaming to `http://localhost:18888`)
+- **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
+- **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with live runtime detection, 1-click persona switching, EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
+- **Unified C# Black-Box Conformance Suite** (`tests/Orbit.ConformanceTests`) + **8 Polyglot Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
 
-## Architecture at a Glance
+## Architecture at a Glance ("Invariant Core + Thin Language Harness")
 
 ```mermaid
 flowchart TB
-    Web["React 19 + TailwindCSS v4 Console (src/Web)"] --> Api["Orbit.Api Host (src/Api)"]
+    Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> Api["Orbit API Host (:5000)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
 
-    subgraph Monolith["Single Deployable Process (.NET 11)"]
+    subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
         Api --> Users["Users Module (users)"]
         Api --> Catalog["Catalog Module (catalog)"]
         Api --> Inventory["Inventory Module (inventory)"]
         Api --> Orders["Orders Module (orders)"]
         Api --> Shipments["Shipments Module (shipments)"]
 
-        Orders -. "Sync Read: ICatalogPublicApi" .-> Catalog
+        Orders -. "Sync Read: CatalogPublicApi" .-> Catalog
 
-        Users -- "Outbox" --> Bus["Orbit.Common.EventBus (System.Threading.Channels Topic Router)"]
+        Users -- "Outbox" --> Bus["Bounded-Channel Topic Router (O(1) Lookup · Isolated Queues)"]
         Catalog -- "Outbox" --> Bus
         Inventory -- "Outbox" --> Bus
         Orders -- "Outbox" --> Bus
@@ -39,35 +45,40 @@ flowchart TB
         Bus -- "Topic Subscriptions (Inbox)" --> Shipments
     end
 
-    Users --> PG[("PostgreSQL 18\n5 Isolated Schemas\n0 Public Tables")]
-    Catalog --> PG
-    Inventory --> PG
-    Orders --> PG
-    Shipments --> PG
+    Users & Catalog & Inventory & Orders & Shipments --> PG[("PostgreSQL 18\n5 Isolated Schemas\n0 Public Tables")]
+    Monolith -- "W3C trace_parent + OTLP" --> Aspire["Aspire OpenTelemetry Dashboard (:18888)"]
 ```
 
 ---
 
-## Quickstart (Docker Compose)
+## Quickstart (Docker Compose — Pick Any Language!)
 
-1. Copy `.env.example` to `.env` (or customize ports/secrets):
+1. Copy `.env.example` to `.env`:
    ```sh
    cp .env.example .env
    ```
-2. Build and launch the complete stack (`postgres`, `api` from [src/Api/Dockerfile](src/Api/Dockerfile), `web`, and `aspire-dashboard` for OpenTelemetry):
+2. Launch the complete stack (`postgres`, `api`, `web`, and `aspire-dashboard`) with `.NET 11` (default) **or any supported language**:
    ```sh
+   # .NET 11 (default)
    docker compose up -d --build
+
+   # Or swap the monolith runtime with zero infra, schema, or UI changes:
+   ORBIT_RUNTIME=rust docker compose up -d --build
+   ORBIT_RUNTIME=go docker compose up -d --build
+   ORBIT_RUNTIME=typescript docker compose up -d --build
+   ORBIT_RUNTIME=python docker compose up -d --build
+   ORBIT_RUNTIME=java docker compose up -d --build
    ```
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
-   - **API Scalar / OpenAPI Docs**: `http://localhost:5000/scalar/v1` (`http://localhost:5000/openapi/v1.json`)
+   - **API OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus Scalar UI at `http://localhost:5000/scalar/v1` on `.NET 11`)
    - **Liveness & Per-Schema Readiness**: `http://localhost:5000/health` · `http://localhost:5000/ready`
    - **Live Architecture & EventBus Telemetry**: `http://localhost:5000/api/system/architecture`
    - **OpenTelemetry Traces, Logs & Metrics (Aspire Dashboard)**: `http://localhost:18888`
 
 ### Seeded Demo Personas (Development)
 
-The React UI includes a 1-click **Persona Switcher** in the header (backed by real `POST /api/users/login` JWT issuance and RBAC permissions):
+The React UI includes a 1-click **Persona Switcher** in the header (backed by real `POST /api/users/login` JWT issuance and RBAC permissions across every runtime):
 
 | Persona | Role | Email | Password |
 | :--- | :--- | :--- | :--- |
@@ -82,52 +93,61 @@ The React UI includes a 1-click **Persona Switcher** in the header (backed by re
 
 | Module | PostgreSQL Schema | Core Aggregates | Cross-Module Interactions |
 | :--- | :--- | :--- | :--- |
-| **Users** | `users` | `User`, `Role`, `Permission` | Issues JWTs, implements `IPermissionService`, publishes `UserRegisteredIntegrationEvent` & `UserProfileUpdatedIntegrationEvent`. |
-| **Catalog** | `catalog` | `Category`, `Product` | Exposes `ICatalogPublicApi` for active SKU/price snapshotting; publishes `ProductPublishedIntegrationEvent`, `ProductPriceUpdatedIntegrationEvent`, `ProductDiscontinuedIntegrationEvent`. |
+| **Users** | `users` | `User`, `Role`, `Permission` | Issues JWTs, resolves RBAC permissions, publishes `UserRegisteredIntegrationEvent` & `UserProfileUpdatedIntegrationEvent`. |
+| **Catalog** | `catalog` | `Category`, `Product` | Exposes `CatalogPublicApi` for active SKU/price snapshotting; publishes `ProductPublishedIntegrationEvent`, `ProductPriceUpdatedIntegrationEvent`, `ProductDiscontinuedIntegrationEvent`. |
 | **Inventory** | `inventory` | `StockItem`, `StockReservation`, `StockMovement` | Subscribes to Catalog, Orders, and Shipments events; executes deadlock-free `SELECT *, xmin ... FOR UPDATE` stock reservations; publishes `OrderStockReservedIntegrationEvent`, `OrderStockRejectedIntegrationEvent`, `LowStockDetectedIntegrationEvent`. |
-| **Orders** | `orders` | `Customer`, `Order`, `OrderItem` | Maintains local `Customer` projection; validates SKUs via `ICatalogPublicApi`; confirms orders on `OrderStockReserved` or compensates to `StockRejected` on `OrderStockRejected`. |
+| **Orders** | `orders` | `Customer`, `Order`, `OrderItem` | Maintains local `Customer` projection; validates SKUs via `CatalogPublicApi`; confirms orders on `OrderStockReserved` or compensates to `StockRejected` on `OrderStockRejected`. |
 | **Shipments** | `shipments` | `Shipment`, `ShipmentItem` | Automatically creates warehouse pick-lists on `OrderStockReserved`; cancels pending shipments on `OrderCancelled`; publishes `ShipmentDispatchedIntegrationEvent` & `ShipmentDeliveredIntegrationEvent`. |
 
 ---
 
-## Local Development & Quality Gates
-
-Install the **.NET 11 SDK** ([global.json](global.json)), **Node.js 22+**, and **Docker**.
+## Local Development, Guardrails & Polyglot Conformance Gates
 
 ```powershell
-# Fast inner-loop gate (~5s, zero Docker needed: Build + 49 Architecture/Schema tests + Unit tests)
+# Fast inner-loop gate (.NET 11 default, or -Runtime <rust|go|typescript|python|java|all>)
 ./scripts/verify.ps1 -Fast -SkipWeb
+./scripts/verify.ps1 -Runtime all -Fast -SkipWeb
 
-# Full verification gate (adds Testcontainers PostgreSQL 17 saga/concurrency tests + React UI build)
+# Full .NET 11 verification gate (Testcontainers PostgreSQL 18 + React UI build)
 ./scripts/verify.ps1
+
+# Unified Black-Box Conformance Suite across ALL 6 language containers against PostgreSQL 18
+./scripts/verify.ps1 -Runtime all -Conformance
+
+# Inspect all 6 runtimes or run the <200ms cross-language SQL schema auditor directly
+dotnet run scripts/PolyglotCli.cs -- list
+dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime all
 ```
 
 On Linux/macOS:
 
 ```sh
 ./scripts/verify.sh --fast --skip-web
-./scripts/verify.sh
+./scripts/verify.sh --runtime all --fast --skip-web
+./scripts/verify.sh --runtime all --conformance
 ```
 
 ---
 
 ## Agentic Software Factory (`AGENTS.md` + `.agents/skills/`)
 
-This repository is structured as a reusable **Software Factory** for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Copilot):
+This repository is structured as a reusable **Polyglot Software Factory** for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Copilot):
 
-- **[AGENTS.md](AGENTS.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) defines non-negotiable architectural invariants and routes agents to specialized skills.
+- **[AGENTS.md](AGENTS.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) defines non-negotiable architectural invariants and routes agents to specialized skills.
 - **[.agents/skills/](.agents/skills/)**:
   - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
-  - `scaffold-module` — Scaffold a new module end-to-end via `./scripts/new-module.ps1` / `./scripts/new-module.sh`.
-  - `add-vertical-slice` — Implement DDD aggregates, EF Core commands, Dapper queries, and Minimal API endpoints.
-  - `cross-module-messaging` — Wire Outbox -> `System.Threading.Channels` Topic Pub/Sub -> Idempotent Inbox flows.
+  - `scaffold-module` — Scaffold a new module end-to-end via `./scripts/new-module.ps1` / `./scripts/new-module.sh` (`-Runtime dotnet|rust|go|typescript|python|java`).
+  - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
+  - `cross-module-messaging` — Wire Outbox -> Bounded-Channel Topic Pub/Sub -> Idempotent Inbox flows.
   - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
-  - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and EF Core migrations.
-  - `verify-architecture` — Run quality gates and diagnose architecture/schema test failures.
-  - `frontend-feature` — Extend the React + TailwindCSS console.
+  - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and `FOR UPDATE` locks.
+  - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
+  - `frontend-feature` — Extend the shared React + TailwindCSS console.
 
 ## Deep-Dive Documentation
 
+- [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
+- [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
 - [Custom `System.Threading.Channels` Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)

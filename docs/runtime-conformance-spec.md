@@ -1,0 +1,494 @@
+# Orbit Polyglot Modular Monolith — Canonical Implementation Specification
+
+Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUST implement **100% behavioral, architectural, database-schema, security, telemetry, and HTTP wire parity** with the `.NET 11` Orbit baseline.
+
+---
+
+## 1. Non-Negotiable Architectural Rules (Enforced by Automated Architecture Tests in Every Language)
+
+1. **5 Isolated Bounded Context Modules**:
+   - `users` (schema: `users`), `catalog` (schema: `catalog`), `inventory` (schema: `inventory`), `orders` (schema: `orders`), `shipments` (schema: `shipments`), plus `common` shared kernel and `api` composition root.
+   - Each module is physically separated into Clean Architecture layers:
+     - `domain`: Pure aggregates, entities, value objects, typed `Result<T>` / `Error`, and `*DomainEvent` records. **Zero outward or framework/DB/HTTP dependencies.**
+     - `integration_events` (`IntegrationEvents`): Immutable cross-module `*IntegrationEvent` contracts. **Zero dependencies on internal module layers.**
+     - `public_api` (`PublicApi`, only on `catalog`): Read-only synchronous contract (`CatalogPublicApi` -> `GetActiveProductsByIds`). **Zero dependencies on internal module layers.**
+     - `application`: Commands, Validators, `*CommandHandler`s, Queries, `*QueryHandler`s, `*DomainEventHandler`s (which publish `*IntegrationEvent`s to `EventBus`), and `*IntegrationEventHandler`s. Depends ONLY on `common`, its own `domain` + `integration_events`, and allowed upstream `integration_events` / `public_api` seams. **Never depends on `presentation` or `infrastructure` or SQL drivers/HTTP frameworks.**
+     - `presentation`: HTTP route registration / `*Endpoint` handlers mapping `Result<T>` to HTTP responses & RFC 7231/9457 `ProblemDetails`, gated by RBAC permissions. Depends ONLY on `common` and its own `application`. **Never depends on `infrastructure` or SQL drivers.**
+     - `infrastructure`: Schema-scoped SQL repositories, Unit of Work / transaction + Outbox writer (`InsertOutboxMessages` + wakeup signal), per-module Outbox background processor, idempotent Inbox decorator, per-module schema migration runner, and module DI/wiring registration. **Only the `api` composition root may depend on module `infrastructure` packages/crates!**
+2. **Strict Module Isolation**:
+   - Module `A` MUST NEVER import or depend on Module `B`'s `domain`, `application`, `presentation`, or `infrastructure`.
+   - Cross-module imports are restricted strictly to `<Producer>.integration_events` and `catalog.public_api`.
+   - Production module/package dependency graph MUST be strictly acyclic (verified via DFS cycle detection in each runtime's architecture test suite).
+3. **PostgreSQL 18 Schema-per-Module & SQL Guardrails**:
+   - **Zero base tables in `public`**: Verified at startup (`VerifyZeroPublicSchemaTables` throws/panics on startup if `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'` returns > 0 rows) AND verified in integration/conformance tests.
+   - **Static SQL Guardrail Test**: Every runtime's architecture test suite MUST scan all source files inside each module (excluding migration DDL if separate, or verifying migration DDL targets only `<owned_schema>`) and assert that EVERY SQL `FROM`, `JOIN`, `INTO`, and `UPDATE` table reference explicitly prefixes `<owned_schema>.<table>` (e.g., `FROM orders.orders`) and NEVER references an unqualified table, `public.`, or another module's schema!
+4. **In-Process Topic-Routed Bounded-Channel Pub/Sub Bus + Transactional Outbox & Idempotent Inbox**:
+   - **Never** broadcast to all modules or share a single global queue (no head-of-line blocking).
+   - Freeze an `O(1)` topic routing map (`topicName -> [SubscriptionChannel]`) at startup.
+   - Each `(topicName, subscriptionName)` gets its **own isolated bounded queue/channel** (`capacity = max(16, EventBus__ChannelCapacity)`, default `1024`) and dedicated background consumer task/goroutine/virtual-thread.
+   - Retry transient handler failures up to `EventBus__MaxDeliveryAttempts` (default `3`) with exponential backoff `InitialRetryDelayMs * (1 << (attempt - 1))` (`75ms`, `150ms`), recording `retriedCount` per retry and storing a `DeadLetterItem` (replayable via `POST /api/system/event-bus/dead-letters/{id}/replay`) after exhausting attempts without impacting sibling subscribers.
+   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
+   - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction that checks `<consumer_schema>.inbox_message_consumers (inbox_message_id, name)` first (skipping duplicates idempotently), records `<consumer_schema>.inbox_messages` + `<consumer_schema>.inbox_message_consumers`, and commits alongside domain/projection writes.
+5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
+   - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
+6. **Zero-Warning Build**:
+   - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`).
+
+---
+
+## 2. Environment Variables & Startup Configuration
+
+Every runtime binary/server MUST read these environment variables (matching `docker-compose.yml` & `Orbit.ConformanceTests`):
+
+- **HTTP Port**: `PORT` or `ASPNETCORE_HTTP_PORTS` (default `"8080"`, bind `0.0.0.0:<port>`).
+- **Database Connection**:
+  - Check `DATABASE_URL` first; if unset, parse `ConnectionStrings__Database` (supports both `postgres://user:pass@host:port/db` URLs AND ADO.NET/Npgsql key-value strings `Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;...`!).
+- **Startup Flags**:
+  - `Database__ApplyMigrationsOnStartup` (or `DATABASE_APPLY_MIGRATIONS`, default `"true"`): Run all 5 module schema migrations + verify 0 tables in `public`.
+  - `Database__SeedDemoData` (or `DATABASE_SEED_DEMO_DATA`, default `"true"`): Seed 4 demo personas (via Users registration command so `UserRegistered` syncs `orders.customers`!) and 3 categories + 6 products (via Catalog creation commands so `ProductPublished` provisions `inventory.stock_items`!).
+- **Auth & JWT**:
+  - `Authentication__Mode` (or `AUTH_MODE`, default `"LocalJwt"`, or `"Oidc"` case-insensitive).
+  - `Authentication__Oidc__Authority` (`AUTH_OIDC_AUTHORITY`), `Authentication__Oidc__Audience` (`AUTH_OIDC_AUDIENCE`), `Authentication__Oidc__AutoProvisionUsers` (default `"true"`).
+  - `Jwt__Issuer` (`JWT_ISSUER`, default `"orbit-api"`), `Jwt__Audience` (`JWT_AUDIENCE`, default `"orbit-web"`), `Jwt__SecretKey` (`JWT_SECRET_KEY`, default `"orbit-local-development-jwt-signing-key-change-in-production!"`, must be >= 32 chars in `LocalJwt` mode), `Jwt__ExpirationInMinutes` (`JWT_EXPIRATION_MINUTES`, default `480`).
+- **EventBus**:
+  - `EventBus__ChannelCapacity` (default `1024`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`).
+- **CORS**:
+  - Allow origins from `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, `Cors__AllowedOrigins__2` (defaulting to `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`), allowing any header and methods `GET, POST, PUT, DELETE, OPTIONS`.
+- **OpenTelemetry**:
+  - `OTEL_SERVICE_NAME` (default `"Orbit.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`.
+
+---
+
+## 3. Exact PostgreSQL 18 DDL Per Schema (`CREATE IF NOT EXISTS`)
+
+Every module owns its own migration runner that executes `CREATE SCHEMA IF NOT EXISTS <schema>` and creates ONLY its own schema's tables (plus `<schema>.schema_migrations`, `<schema>.outbox_messages`, `<schema>.outbox_message_consumers`, `<schema>.inbox_messages`, `<schema>.inbox_message_consumers`).
+
+### 3.1 Per-Schema Infrastructure DDL Template (Substitute `<schema>` for each of `users`, `catalog`, `inventory`, `orders`, `shipments`)
+```sql
+CREATE SCHEMA IF NOT EXISTS <schema>;
+
+CREATE TABLE IF NOT EXISTS <schema>.schema_migrations (
+    version varchar(150) PRIMARY KEY,
+    applied_at_utc timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS <schema>.outbox_messages (
+    id uuid PRIMARY KEY,
+    type varchar(300) NOT NULL,
+    content jsonb NOT NULL,
+    trace_parent varchar(128) NULL,
+    occurred_on_utc timestamptz NOT NULL,
+    processed_on_utc timestamptz NULL,
+    error varchar(2000) NULL
+);
+CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc_occurred_on_utc
+    ON <schema>.outbox_messages (processed_on_utc, occurred_on_utc);
+
+CREATE TABLE IF NOT EXISTS <schema>.outbox_message_consumers (
+    outbox_message_id uuid NOT NULL,
+    name varchar(500) NOT NULL,
+    PRIMARY KEY (outbox_message_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS <schema>.inbox_messages (
+    id uuid PRIMARY KEY,
+    type varchar(300) NOT NULL,
+    content jsonb NOT NULL,
+    occurred_on_utc timestamptz NOT NULL,
+    processed_on_utc timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS <schema>.inbox_message_consumers (
+    inbox_message_id uuid NOT NULL,
+    name varchar(500) NOT NULL,
+    PRIMARY KEY (inbox_message_id, name)
+);
+```
+
+### 3.2 `users` Schema Domain DDL + RBAC Seed
+```sql
+CREATE TABLE IF NOT EXISTS users.permissions (
+    code varchar(100) PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS users.roles (
+    name varchar(50) PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS users.role_permissions (
+    role_name varchar(50) NOT NULL REFERENCES users.roles(name) ON DELETE CASCADE,
+    permission_code varchar(100) NOT NULL REFERENCES users.permissions(code) ON DELETE CASCADE,
+    PRIMARY KEY (role_name, permission_code)
+);
+CREATE INDEX IF NOT EXISTS ix_role_permissions_permission_code ON users.role_permissions (permission_code);
+
+CREATE TABLE IF NOT EXISTS users.users (
+    id uuid PRIMARY KEY,
+    email varchar(256) NOT NULL,
+    first_name varchar(100) NOT NULL,
+    last_name varchar(100) NOT NULL,
+    password_hash varchar(512) NULL,
+    identity_id varchar(128) NOT NULL,
+    is_active boolean NOT NULL,
+    created_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users.users (email);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_users_identity_id ON users.users (identity_id);
+
+CREATE TABLE IF NOT EXISTS users.user_roles (
+    user_id uuid NOT NULL REFERENCES users.users(id) ON DELETE CASCADE,
+    role_name varchar(50) NOT NULL REFERENCES users.roles(name) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, role_name)
+);
+CREATE INDEX IF NOT EXISTS ix_user_roles_role_name ON users.user_roles (role_name);
+```
+**Seeded Permissions (12) & Roles (4)** (`INSERT ... ON CONFLICT DO NOTHING` during `users` migration):
+- Permissions: `users:read`, `users:modify`, `catalog:read`, `catalog:modify`, `inventory:read`, `inventory:modify`, `orders:read`, `orders:create`, `orders:manage`, `shipments:read`, `shipments:manage`, `system:read`.
+- Roles -> Permissions:
+  - `Admin`: all 12 permissions
+  - `CatalogManager`: `users:read`, `catalog:read`, `catalog:modify`, `inventory:read`, `orders:read`, `system:read`
+  - `WarehouseOperator`: `users:read`, `catalog:read`, `inventory:read`, `inventory:modify`, `orders:read`, `shipments:read`, `shipments:manage`, `system:read`
+  - `Customer`: `users:read`, `catalog:read`, `inventory:read`, `orders:read`, `orders:create`, `shipments:read`
+
+### 3.3 `catalog` Schema Domain DDL
+```sql
+CREATE TABLE IF NOT EXISTS catalog.categories (
+    id uuid PRIMARY KEY,
+    slug varchar(80) NOT NULL,
+    name varchar(120) NOT NULL,
+    description varchar(500) NOT NULL,
+    created_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_categories_slug ON catalog.categories (slug);
+
+CREATE TABLE IF NOT EXISTS catalog.products (
+    id uuid PRIMARY KEY,
+    category_id uuid NOT NULL REFERENCES catalog.categories(id) ON DELETE RESTRICT,
+    sku varchar(40) NOT NULL,
+    name varchar(200) NOT NULL,
+    description varchar(2000) NOT NULL,
+    unit_price numeric(18,2) NOT NULL,
+    currency varchar(3) NOT NULL,
+    weight_grams integer NOT NULL,
+    initial_stock_quantity integer NOT NULL,
+    reorder_threshold integer NOT NULL,
+    status varchar(30) NOT NULL,
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_products_sku ON catalog.products (sku);
+CREATE INDEX IF NOT EXISTS ix_products_category_id ON catalog.products (category_id);
+CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (status, category_id);
+```
+
+### 3.4 `inventory` Schema Domain DDL
+```sql
+CREATE TABLE IF NOT EXISTS inventory.stock_items (
+    id uuid PRIMARY KEY,
+    product_id uuid NOT NULL,
+    sku varchar(40) NOT NULL,
+    product_name varchar(200) NOT NULL,
+    quantity_on_hand integer NOT NULL,
+    quantity_reserved integer NOT NULL,
+    reorder_threshold integer NOT NULL,
+    is_discontinued boolean NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_product_id ON inventory.stock_items (product_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_sku ON inventory.stock_items (sku);
+
+CREATE TABLE IF NOT EXISTS inventory.stock_movements (
+    id uuid PRIMARY KEY,
+    stock_item_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    sku varchar(40) NOT NULL,
+    movement_type varchar(30) NOT NULL,
+    quantity_delta integer NOT NULL,
+    reference varchar(250) NOT NULL,
+    occurred_at_utc timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_stock_movements_product_id_occurred_at_utc
+    ON inventory.stock_movements (product_id, occurred_at_utc);
+
+CREATE TABLE IF NOT EXISTS inventory.stock_reservations (
+    id uuid PRIMARY KEY,
+    order_id uuid NOT NULL,
+    order_number varchar(40) NOT NULL,
+    recipient_name varchar(200) NOT NULL,
+    shipping_street varchar(250) NOT NULL,
+    shipping_city varchar(100) NOT NULL,
+    shipping_country varchar(100) NOT NULL,
+    shipping_postal_code varchar(30) NOT NULL,
+    status varchar(30) NOT NULL,
+    rejection_reason varchar(1000) NULL,
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_reservations_order_id ON inventory.stock_reservations (order_id);
+
+CREATE TABLE IF NOT EXISTS inventory.stock_reservation_lines (
+    id uuid PRIMARY KEY,
+    stock_reservation_id uuid NOT NULL REFERENCES inventory.stock_reservations(id) ON DELETE CASCADE,
+    product_id uuid NOT NULL,
+    sku varchar(40) NOT NULL,
+    product_name varchar(200) NOT NULL,
+    quantity integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id
+    ON inventory.stock_reservation_lines (stock_reservation_id);
+```
+
+### 3.5 `orders` Schema Domain DDL
+```sql
+CREATE TABLE IF NOT EXISTS orders.customers (
+    id uuid PRIMARY KEY,
+    email varchar(256) NOT NULL,
+    first_name varchar(100) NOT NULL,
+    last_name varchar(100) NOT NULL,
+    created_at_utc timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_customers_email ON orders.customers (email);
+
+CREATE TABLE IF NOT EXISTS orders.orders (
+    id uuid PRIMARY KEY,
+    order_number varchar(40) NOT NULL,
+    customer_id uuid NOT NULL,
+    customer_name varchar(200) NOT NULL,
+    customer_email varchar(256) NOT NULL,
+    shipping_street varchar(250) NOT NULL,
+    shipping_city varchar(100) NOT NULL,
+    shipping_country varchar(100) NOT NULL,
+    shipping_postal_code varchar(30) NOT NULL,
+    currency varchar(3) NOT NULL,
+    total_amount numeric(18,2) NOT NULL,
+    status varchar(30) NOT NULL,
+    carrier varchar(80) NULL,
+    tracking_code varchar(80) NULL,
+    rejection_reason varchar(1000) NULL,
+    cancellation_reason varchar(500) NULL,
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_order_number ON orders.orders (order_number);
+CREATE INDEX IF NOT EXISTS ix_orders_customer_id_created_at_utc ON orders.orders (customer_id, created_at_utc);
+CREATE INDEX IF NOT EXISTS ix_orders_status ON orders.orders (status);
+
+CREATE TABLE IF NOT EXISTS orders.order_items (
+    id uuid PRIMARY KEY,
+    order_id uuid NOT NULL REFERENCES orders.orders(id) ON DELETE CASCADE,
+    product_id uuid NOT NULL,
+    sku varchar(40) NOT NULL,
+    product_name varchar(200) NOT NULL,
+    quantity integer NOT NULL,
+    unit_price numeric(18,2) NOT NULL,
+    line_total numeric(18,2) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_order_items_order_id ON orders.order_items (order_id);
+```
+
+### 3.6 `shipments` Schema Domain DDL
+```sql
+CREATE TABLE IF NOT EXISTS shipments.shipments (
+    id uuid PRIMARY KEY,
+    shipment_number varchar(40) NOT NULL,
+    order_id uuid NOT NULL,
+    order_number varchar(40) NOT NULL,
+    recipient_name varchar(200) NOT NULL,
+    shipping_street varchar(250) NOT NULL,
+    shipping_city varchar(100) NOT NULL,
+    shipping_country varchar(100) NOT NULL,
+    shipping_postal_code varchar(30) NOT NULL,
+    status varchar(30) NOT NULL,
+    carrier varchar(80) NULL,
+    tracking_code varchar(80) NULL,
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL,
+    dispatched_at_utc timestamptz NULL,
+    delivered_at_utc timestamptz NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.shipments (shipment_number);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_order_id ON shipments.shipments (order_id);
+CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);
+
+CREATE TABLE IF NOT EXISTS shipments.shipment_items (
+    id uuid PRIMARY KEY,
+    shipment_id uuid NOT NULL REFERENCES shipments.shipments(id) ON DELETE CASCADE,
+    product_id uuid NOT NULL,
+    sku varchar(40) NOT NULL,
+    product_name varchar(200) NOT NULL,
+    quantity integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_items (shipment_id);
+```
+
+---
+
+## 4. Cryptography, Auth, Seed Data & Wire Test Vectors
+
+### 4.1 Cross-Runtime PBKDF2-HMAC-SHA512 Vector (MUST Verify in Unit Tests!)
+- Algorithm: `PBKDF2-HMAC-SHA512`, `iterations = 100_000`, `salt = 16 random bytes`, `dkLen = 32 bytes`.
+- Encoded String: `"<UPPERCASE_HEX_HASH>-<UPPERCASE_HEX_SALT>"` (64 chars + `'-'` + 32 chars).
+- **Mandatory Unit Test Vector**:
+  - Password: `"Orbit!Admin123"`
+  - Salt Hex: `"000102030405060708090A0B0C0D0E0F"`
+  - Expected Hash String: `"AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"`
+- Constant-time comparison on `Verify`.
+
+### 4.2 JWT HS256 Format & RBAC Claims Enrichment
+- `HS256` signed with UTF-8 bytes of `Jwt__SecretKey`.
+- Claims in issued token:
+  - `sub`: `user.id` (UUID lowercase string)
+  - `email`: `user.email`
+  - `jti`: random UUID string
+  - `iss`: `Jwt__Issuer` (`"orbit-api"`)
+  - `aud`: `Jwt__Audience` (`"orbit-web"`)
+  - `iat`, `exp` (`now + ExpirationInMinutes * 60`)
+- On incoming `Authorization: Bearer <token>`:
+  - Missing/invalid/expired token on protected endpoint -> `401 Unauthorized`
+  - Resolve permissions for `identity_id` (`sub` claim) from 5-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
+  - Missing required permission -> `403 Forbidden`.
+  - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role`!
+
+### 4.3 Demo Personas & Catalog Seed (Idempotent)
+1. **4 Demo Personas** (register if email does not exist, in this exact order — `personas[0]` MUST be `Admin`):
+   - `("Platform Admin", "Admin", "admin@orbit.io", "Orbit!Admin123", "Elena", "Vance", "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry.")`
+   - `("Catalog Manager", "CatalogManager", "catalog@orbit.io", "Orbit!Catalog123", "Marcus", "Chen", "Manages categories, SKUs, pricing, and product lifecycle transitions.")`
+   - `("Warehouse Operator", "WarehouseOperator", "warehouse@orbit.io", "Orbit!Warehouse123", "Sora", "Takahashi", "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery.")`
+   - `("B2B Buyer", "Customer", "buyer@orbit.io", "Orbit!Buyer123", "Liam", "O'Connor", "Browses active SKUs, submits purchase orders, and tracks or cancels orders.")`
+   *(Ensure `orders.customers` is populated via Outbox -> EventBus -> Inbox `UserRegisteredIntegrationEvent`!)*
+2. **3 Categories & 6 Products** (seed only if `SELECT COUNT(*) FROM catalog.categories` == 0):
+   - `compute-nodes` ("Compute & Rack Nodes", "High-density rack servers and AI inference blade units."):
+     - `SRV-BLADE-X2` | "Orbit Blade Server X2 (64-Core)" | "Dual-socket 2U rackmount compute node with redundant NVMe bays." | `4250.00` | `"USD"` | `14800`g | stock `18` | reorder `5` | `publishImmediately: true` (`Active`)
+     - `GPU-MOD-H200` | "Tensor Accelerator Module 141GB" | "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation." | `8900.00` | `"USD"` | `3200`g | stock `2` | reorder `3` | `publishImmediately: true` (`Active`, starts low-stock!)
+   - `optical-networking` ("Optical Networking", "Top-of-rack switches, transceivers, and low-latency interconnects."):
+     - `SW-TOR-400G` | "32-Port 400GbE Top-of-Rack Switch" | "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs." | `6100.00` | `"USD"` | `9400`g | stock `12` | reorder `4` | `publishImmediately: true` (`Active`)
+     - `OPT-QSFP-DD` | "400G QSFP-DD Optical Transceiver" | "Single-mode 2km optical transceiver module for data center fabrics." | `390.00` | `"USD"` | `180`g | stock `60` | reorder `15` | `publishImmediately: true` (`Active`)
+   - `industrial-edge` ("Industrial Edge Gateways", "Ruggedized telemetry gateways and DIN-rail sensor controllers."):
+     - `EDG-GW-PRO` | "Rugged Industrial Telemetry Gateway" | "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA." | `1150.00` | `"USD"` | `2100`g | stock `24` | reorder `6` | `publishImmediately: true` (`Active`)
+     - `EDG-NPU-MINI` | "Compact Vision Edge Unit (Draft)" | "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off." | `780.00` | `"USD"` | `950`g | stock `15` | reorder `5` | `publishImmediately: false` (`Draft` — NOT in `inventory.stock_items` until published!)
+
+---
+
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (37 Endpoints, `camelCase`)
+
+### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
+- Validation (`400`):
+  ```json
+  {
+    "type": "https://tools.ietf.org/html/rfc7231#section-6.5.1",
+    "title": "General.Validation",
+    "status": 400,
+    "detail": "One or more validation errors occurred.",
+    "errors": [{ "code": "Field.Invalid", "description": "Human-readable validation message.", "type": 1 }]
+  }
+  ```
+- Domain Problem (`400`), NotFound (`404`), Conflict (`409`):
+  ```json
+  {
+    "type": "https://tools.ietf.org/html/rfc7231#section-6.5.1",
+    "title": "Catalog.DuplicateSku",
+    "status": 409,
+    "detail": "A product with the specified SKU already exists."
+  }
+  ```
+- `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`.
+- Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenue` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
+
+### 5.2 System (6 Endpoints)
+1. `GET /health` (Anon) -> `200 OK` `{ "status": "Healthy", "totalDurationMs": 0.05, "checks": [] }`
+2. `GET /ready` (Anon) -> Executes `SELECT 1` + verifies schema exists for each of `users`, `catalog`, `inventory`, `orders`, `shipments` -> `200 OK`:
+   ```json
+   {
+     "status": "Healthy",
+     "totalDurationMs": 2.5,
+     "checks": [
+       { "name": "schema:users", "status": "Healthy", "durationMs": 0.5, "error": null },
+       { "name": "schema:catalog", "status": "Healthy", "durationMs": 0.5, "error": null },
+       { "name": "schema:inventory", "status": "Healthy", "durationMs": 0.5, "error": null },
+       { "name": "schema:orders", "status": "Healthy", "durationMs": 0.5, "error": null },
+       { "name": "schema:shipments", "status": "Healthy", "durationMs": 0.5, "error": null }
+     ]
+   }
+   ```
+3. `GET /api/system/architecture` (Anon) -> `200 OK`:
+   - `service`: `"Orbit Modular Monolith"`
+   - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.24 (net/http + pgx)"` / `"TypeScript (Node 24 + Hono)"` / `"Python 3.13 (FastAPI + psycopg3)"` / `"Java 21 (Spring Boot + Virtual Threads)"`
+   - `databaseEngine`: `"PostgreSQL 18 (Schema-per-Module)"`
+   - `messagingTransport`: language-accurate bounded-channel description (e.g. `"Tokio Bounded MPSC Topic Pub/Sub + Transactional Outbox/Inbox"`)
+   - `authentication`: `{ "mode": authMode, "authorizationModel": "In-App RBAC", "oidcAuthority": ... }`
+   - `openTelemetry`: `{ "otlpExporterEnabled": bool, "otlpEndpoint": endpointOrNull, "signals": ["Traces", "Metrics", "Logs"] }`
+   - `modules`: sorted by `moduleName` ASC: `Catalog` (`catalog`), `Inventory` (`inventory`), `Orders` (`orders`), `Shipments` (`shipments`), `Users` (`users`) with `{ moduleName, schemaName, dbContext }`.
+   - `eventBus`: `{ totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...], deadLetters: [...] }`
+4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects.
+5. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:read`) -> `204 No Content` or `404 Not Found`.
+6. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing Orbit routes.
+
+### 5.3 Users (6 Endpoints)
+1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Assigns `"Customer"` role, raises `UserRegisteredDomainEvent`.
+2. `POST /api/users/login` (Anon) -> `{ email, password }` -> `200 OK` `{ accessToken, userId, email, firstName, lastName, roles, permissions }` (`400` invalid credentials or OIDC mode).
+3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
+4. `GET /api/users` (`users:modify`) -> `200 OK` `UserResponse[]` ordered by `created_at_utc DESC`.
+5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed).
+6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache).
+
+### 5.4 Catalog (9 Endpoints)
+1. `GET /api/catalog/categories` (Anon) -> `200 OK` `CategoryResponse[]` (`{ id, slug, name, description, productCount, createdAtUtc }`, ordered by `name ASC`).
+2. `POST /api/catalog/categories` (`catalog:modify`) -> `{ slug, name, description? }` -> `201 Created` `{ "categoryId": "..." }` (`409` duplicate slug, `400` invalid slug `^[a-zA-Z0-9-]+$`).
+3. `GET /api/catalog/products` (Anon) -> `?search=&categoryId=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<ProductResponse>` (`{ id, categoryId, categoryName, sku, name, description, unitPrice, currency, weightGrams, initialStockQuantity, reorderThreshold, status, createdAtUtc, updatedAtUtc }`, ordered by `created_at_utc DESC`).
+4. `GET /api/catalog/products/{id}` (Anon) -> `200 OK` `ProductResponse` or `404`.
+5. `POST /api/catalog/products` (`catalog:modify`) -> `{ categoryId, sku, name, description="", unitPrice, currency="USD", weightGrams, initialStockQuantity=0, reorderThreshold=5, publishImmediately=true }` -> `201 Created` `{ "productId": "..." }` (`404` category missing, `409` duplicate SKU, `400` validation). If `publishImmediately == true`, status is `"Active"` and raises `ProductPublishedDomainEvent`.
+6. `POST /api/catalog/products/{id}/publish` (`catalog:modify`) -> `204 No Content` (`404`, `409` if already `Active`, `400` if `Discontinued`). Raises `ProductPublishedDomainEvent`.
+7. `PUT /api/catalog/products/{id}` (`catalog:modify`) -> `{ name, description="", weightGrams }` -> `204 No Content` (`404`, `400` if `Discontinued`).
+8. `PUT /api/catalog/products/{id}/price` (`catalog:modify`) -> `{ unitPrice }` -> `204 No Content` (`404`, `400` if `<= 0` or `Discontinued`). Raises `ProductPriceUpdatedDomainEvent` if `Active` and changed.
+9. `POST /api/catalog/products/{id}/discontinue` (`catalog:modify`) -> `204 No Content` (`404`, `400` if already `Discontinued`). Raises `ProductDiscontinuedDomainEvent` if previously `Active`.
+
+### 5.5 Inventory (5 Endpoints)
+1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false` -> `200 OK` `StockItemResponse[]` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`).
+2. `GET /api/inventory/stock/{productId}` (Anon) -> `200 OK` `StockItemResponse` or `404` *(lookup by `product_id`!)*.
+3. `POST /api/inventory/stock/{productId}/restock` (`inventory:modify`) -> `{ quantity, reference? }` -> `204 No Content` (`400` if `quantity <= 0` or `isDiscontinued`, `404`). Default reference: `"Manual warehouse restock"`.
+4. `PUT /api/inventory/stock/{productId}/adjust` (`inventory:modify`) -> `{ quantityDelta, reorderThreshold?, reason }` -> `204 No Content` (`400` if `quantityOnHand + quantityDelta < quantityReserved` or empty reason, `404`).
+5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`).
+
+### 5.6 Orders (5 Endpoints)
+1. `POST /api/orders` (`orders:create`) -> `{ recipientName?, shippingStreet, shippingCity, shippingCountry, shippingPostalCode, items: [{ productId, quantity }] }` ->
+   - Consolidates duplicate `productId` lines by summing quantities.
+   - Calls `CatalogPublicApi.GetActiveProductsByIds(productIds)` synchronously (400 `Orders.ProductUnavailable` if any missing/not `Active`; 400 `Orders.MixedCurrencies` if >1 currency).
+   - Resolves customer from `orders.customers` by `customerId` (or creates fallback customer from JWT `email` + `recipientName`). Note: if `orders.customers` exists, `order.customerName` is `customer.firstName + " " + customer.lastName` trimmed, while `recipientName` (fallback to `order.customerName`) is passed on `OrderPlacedDomainEvent` -> `Inventory` -> `Shipments.recipientName`!
+   - Order number format: `ORB-YYYYMMDD-<FIRST_8_HEX_UPPERCASE_OF_UUID>`.
+   - Saves `Order` in `"PendingStock"` + `OrderPlacedDomainEvent` in `orders.outbox_messages`.
+   - Returns `201 Created` `{ "orderId": "..." }`.
+2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.
+3. `GET /api/orders/{id}` (`orders:read`) -> `200 OK` `OrderResponse` or `404`.
+4. `GET /api/orders/overview` (`orders:read`) -> `200 OK` `{ totalOrders, pendingStockCount, confirmedCount, shippedCount, deliveredCount, rejectedOrCancelledCount, confirmedRevenue }` (`confirmedRevenue` sums `total_amount` where `status IN ('Confirmed', 'Shipped', 'Delivered')`).
+5. `POST /api/orders/{id}/cancel` (`orders:create`) -> optional `{ reason? }` -> `204 No Content` (`404`, `409` if status not `PendingStock` or `Confirmed`). Transitions to `"Cancelled"` and raises `OrderCancelledDomainEvent`.
+
+### 5.7 Shipments (6 Endpoints)
+1. `GET /api/shipments` (`shipments:read`) -> `?status=` -> `200 OK` `ShipmentResponse[]` (ordered by `created_at_utc DESC`, limit 100).
+2. `GET /api/shipments/{id}` (`shipments:read`) -> `200 OK` `ShipmentResponse` or `404`.
+3. `POST /api/shipments/{id}/start-picking` (`shipments:manage`) -> `Pending -> Picking` -> `204 No Content` (`404`, `409`).
+4. `POST /api/shipments/{id}/pack` (`shipments:manage`) -> `Pending|Picking -> Packed` -> `204 No Content` (`404`, `409`).
+5. `POST /api/shipments/{id}/dispatch` (`shipments:manage`) -> `{ carrier, trackingCode? }` -> `Pending|Picking|Packed -> Dispatched` -> `204 No Content` (`400` empty carrier, `404`, `409`). Auto-generates `"TRK-" + first10HexUpper(id)` if `trackingCode` null/blank, else `trackingCode.trim().toUpperCase()`. Raises `ShipmentDispatchedDomainEvent`.
+6. `POST /api/shipments/{id}/deliver` (`shipments:manage`) -> `Dispatched -> Delivered` -> `204 No Content` (`404`, `409`). Raises `ShipmentDeliveredDomainEvent`.
+
+---
+
+## 6. Exact 10 Active EventBus Subscriptions & Contention Rules
+
+1. `orders.user-registered` (`topic: user-registered`, `eventTypeName: UserRegisteredIntegrationEvent`) -> Upsert `orders.customers`.
+2. `orders.user-profile-updated` (`topic: user-profile-updated`, `eventTypeName: UserProfileUpdatedIntegrationEvent`) -> Update `orders.customers` name.
+3. `inventory.product-published` (`topic: product-published`, `eventTypeName: ProductPublishedIntegrationEvent`) -> Idempotently insert `inventory.stock_items` + `InitialStock` movement (if `initialQty > 0`).
+4. `inventory.product-discontinued` (`topic: product-discontinued`, `eventTypeName: ProductDiscontinuedIntegrationEvent`) -> Set `is_discontinued = true` on `inventory.stock_items`.
+5. `inventory.order-placed` (`topic: order-placed`, `eventTypeName: OrderPlacedIntegrationEvent`) ->
+   - Sort distinct `productIds` ASC and lock rows inside transaction:
+     `SELECT *, xmin FROM inventory.stock_items WHERE product_id = ANY($1) ORDER BY product_id FOR UPDATE`
+   - All-or-nothing check: if ANY SKU missing or `quantity_on_hand - quantity_reserved < qty`, do NOT mutate `stock_items`; insert `stock_reservations` (`status = 'Rejected'`, `rejection_reason = ...`) and emit `OrderStockRejectedIntegrationEvent` via Outbox.
+   - Otherwise increment `quantity_reserved += qty`, insert `Reserved` movement (`-qty`), insert `stock_reservations` (`status = 'Reserved'`) + lines, and emit `OrderStockReservedIntegrationEvent` (plus `LowStockDetectedIntegrationEvent` if `available <= reorder_threshold && !is_discontinued`) via Outbox!
+6. `orders.order-stock-reserved` (`topic: order-stock-reserved`, `eventTypeName: OrderStockReservedIntegrationEvent`) -> Transition `Order` `PendingStock -> Confirmed`.
+7. `shipments.order-stock-reserved` (`topic: order-stock-reserved`, `eventTypeName: OrderStockReservedIntegrationEvent`) -> Idempotently create `Pending` shipment (`SHP-YYYYMMDD-<8HEX>`) + items.
+8. `orders.order-stock-rejected` (`topic: order-stock-rejected`, `eventTypeName: OrderStockRejectedIntegrationEvent`) -> Compensate `Order` `PendingStock -> StockRejected` with `rejectionReason`.
+9. `inventory.order-cancelled` (`topic: order-cancelled`, `eventTypeName: OrderCancelledIntegrationEvent`) -> If reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Released`, decrement `quantity_reserved`, insert `Released` movement (`+released`).
+10. `shipments.order-cancelled` (`topic: order-cancelled`, `eventTypeName: OrderCancelledIntegrationEvent`) -> If shipment exists in `Pending|Picking|Packed`, mark `Cancelled` (if already `Dispatched|Delivered`, succeed as no-op without throwing!).
+11. `inventory.shipment-dispatched` (`topic: shipment-dispatched`, `eventTypeName: ShipmentDispatchedIntegrationEvent`) -> If reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Committed`, decrement BOTH `quantity_reserved` AND `quantity_on_hand`, insert `Dispatched` movement (`-committed`).
+12. `orders.shipment-dispatched` (`topic: shipment-dispatched`, `eventTypeName: ShipmentDispatchedIntegrationEvent`) -> Mark `Order` `Shipped` with `carrier` & `trackingCode`.
+13. `orders.shipment-delivered` (`topic: shipment-delivered`, `eventTypeName: ShipmentDeliveredIntegrationEvent`) -> Mark `Order` `Delivered`.
+*(Total: 13 active subscriptions across 9 subscribed topics, plus 2 unsubscribed topics `product-price-updated` & `low-stock-detected` = 11 total topics.)*

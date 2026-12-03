@@ -9,7 +9,7 @@ description: >-
 
 # Implement a Feature Vertical Slice
 
-Read [slice-templates.md](./references/slice-templates.md) for exact C# templates matching all `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests` rules.
+Read [slice-templates.md](./references/slice-templates.md) for exact C# templates matching all `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests` rules, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
 
 ## Steps
 

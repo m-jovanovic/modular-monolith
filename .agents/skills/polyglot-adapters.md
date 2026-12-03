@@ -1,0 +1,38 @@
+# Polyglot Language Adapters Reference (`runtimes/*`)
+
+Orbit implements the **"Invariant Core + Thin Language Harness"** pattern. When the user targets `.NET 11` (default), work in `src/` and `tests/`. When targeting **Rust**, **Go**, **TypeScript**, **Python**, or **Java 21** (or when keeping all 6 runtimes in lockstep), apply the exact language mapping below while preserving 100% database-schema, bounded-channel, OpenTelemetry, and HTTP API parity.
+
+## 1. Module & Layer Directory Mapping
+
+| Layer | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python` (`runtimes/python/`) | `Java 21` (`runtimes/java/`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Composition Root** | `src/Api` | `crates/orbit-api` | `cmd/orbit-api` | `src/api` | `orbit/api` | `io.orbit.api` |
+| **Shared Kernel** | `src/Common/Orbit.Common.*` | `crates/common-*` | `internal/common/*` | `src/common/*` | `orbit/common/*` | `io.orbit.common.*` |
+| **Module Domain** | `src/Modules/<M>/*.Domain` | `crates/modules/<m>/domain` | `internal/modules/<m>/domain` | `src/modules/<m>/domain` | `orbit/modules/<m>/domain.py` | `io.orbit.modules.<m>.domain` |
+| **Integration Events** | `src/Modules/<M>/*.IntegrationEvents` | `crates/modules/<m>/integration-events` | `internal/modules/<m>/integrationevents` | `src/modules/<m>/integration-events` | `orbit/modules/<m>/integration_events.py` | `io.orbit.modules.<m>.integrationevents` |
+| **Public API (Sync)** | `src/Modules/<M>/*.PublicApi` | `crates/modules/<m>/public-api` | `internal/modules/<m>/publicapi` | `src/modules/<m>/public-api` | `orbit/modules/<m>/public_api.py` | `io.orbit.modules.<m>.publicapi` |
+| **Application** | `src/Modules/<M>/*.Application` | `crates/modules/<m>/application` | `internal/modules/<m>/application` | `src/modules/<m>/application` | `orbit/modules/<m>/application.py` | `io.orbit.modules.<m>.application` |
+| **Presentation** | `src/Modules/<M>/*.Presentation` | `crates/modules/<m>/presentation` | `internal/modules/<m>/presentation` | `src/modules/<m>/presentation` | `orbit/modules/<m>/presentation.py` | `io.orbit.modules.<m>.presentation` |
+| **Infrastructure** | `src/Modules/<M>/*.Infrastructure` | `crates/modules/<m>/infrastructure` | `internal/modules/<m>/infrastructure` | `src/modules/<m>/infrastructure` | `orbit/modules/<m>/infrastructure.py` | `io.orbit.modules.<m>.infrastructure` |
+| **Arch & SQL Tests** | `tests/Orbit.ArchitectureTests` | `crates/architecture-tests` | `tests/architecture` | `tests/architecture.test.ts` | `tests/test_architecture.py` | `io.orbit.architecture.*` |
+
+## 2. Scaffolding & Verification Commands
+
+- **Scaffold a new module in any runtime**:
+  ```powershell
+  ./scripts/new-module.ps1 -ModuleName Billing -SchemaName billing -Runtime <dotnet|rust|go|typescript|python|java>
+  # Bash: ./scripts/new-module.sh Billing billing --runtime <dotnet|rust|go|typescript|python|java>
+  ```
+- **Run fast inner-loop build + architecture/SQL guardrails + unit tests**:
+  ```powershell
+  ./scripts/verify.ps1 -Runtime <dotnet|rust|go|typescript|python|java|all> -Fast -SkipWeb
+  # Bash: ./scripts/verify.sh --runtime <dotnet|rust|go|typescript|python|java|all> --fast --skip-web
+  ```
+- **Run full Docker + PostgreSQL 18 black-box conformance verification**:
+  ```powershell
+  ./scripts/verify.ps1 -Runtime <dotnet|rust|go|typescript|python|java|all> -Conformance
+  ```
+- **Run Cross-Language Static SQL Schema Auditor (<200ms)**:
+  ```sh
+  dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime all
+  ```

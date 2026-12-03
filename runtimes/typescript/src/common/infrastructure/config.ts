@@ -1,0 +1,216 @@
+export interface PgConnectionOptions {
+  readonly connectionString?: string;
+  readonly host?: string;
+  readonly port?: number;
+  readonly database?: string;
+  readonly user?: string;
+  readonly password?: string;
+  readonly ssl?: boolean;
+}
+
+export interface OidcConfig {
+  readonly authority: string;
+  readonly audience: string;
+  readonly autoProvisionUsers: boolean;
+  readonly identityClaimType: string;
+  readonly emailClaimType: string;
+  readonly firstNameClaimType: string;
+  readonly lastNameClaimType: string;
+  readonly fullNameClaimType: string;
+}
+
+export interface JwtConfig {
+  readonly issuer: string;
+  readonly audience: string;
+  readonly secretKey: string;
+  readonly expirationInMinutes: number;
+}
+
+export interface OrbitConfig {
+  readonly port: number;
+  readonly database: PgConnectionOptions;
+  readonly applyMigrationsOnStartup: boolean;
+  readonly seedDemoData: boolean;
+  readonly authMode: "LocalJwt" | "Oidc";
+  readonly isOidcMode: boolean;
+  readonly oidc: OidcConfig;
+  readonly jwt: JwtConfig;
+  readonly eventBus: {
+    readonly channelCapacity: number;
+    readonly maxDeliveryAttempts: number;
+    readonly initialRetryDelayMs: number;
+  };
+  readonly corsAllowedOrigins: readonly string[];
+  readonly otel: {
+    readonly serviceName: string;
+    readonly otlpEndpoint: string | null;
+  };
+}
+
+function parseBool(raw: string | undefined, defaultValue: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") {
+    return defaultValue;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return defaultValue;
+}
+
+function parseIntOrDefault(raw: string | undefined, defaultValue: number): number {
+  if (raw === undefined || raw.trim() === "") {
+    return defaultValue;
+  }
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) ? parsed : defaultValue;
+}
+
+export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error("Database connection string is empty.");
+  }
+
+  if (trimmed.startsWith("postgres://") || trimmed.startsWith("postgresql://")) {
+    return { connectionString: trimmed };
+  }
+
+  const kv = new Map<string, string>();
+  for (const segment of trimmed.split(";")) {
+    const part = segment.trim();
+    if (!part) {
+      continue;
+    }
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) {
+      continue;
+    }
+    const key = part.slice(0, eqIdx).trim().toLowerCase();
+    const val = part.slice(eqIdx + 1).trim();
+    kv.set(key, val);
+  }
+
+  const host = kv.get("host") ?? kv.get("server") ?? "localhost";
+  const portRaw = kv.get("port");
+  const port = portRaw ? Number.parseInt(portRaw, 10) : 5432;
+  const database = kv.get("database") ?? kv.get("initial catalog") ?? "orbit";
+  const user = kv.get("username") ?? kv.get("user id") ?? kv.get("uid") ?? kv.get("user") ?? "orbit";
+  const password = kv.get("password") ?? kv.get("pwd") ?? "";
+  const sslMode = (kv.get("ssl mode") ?? kv.get("sslmode") ?? "disable").toLowerCase();
+  const ssl = sslMode === "require" || sslMode === "verify-full" || sslMode === "verify-ca";
+
+  return {
+    host,
+    port: Number.isFinite(port) ? port : 5432,
+    database,
+    user,
+    password,
+    ssl,
+  };
+}
+
+export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConfig {
+  const rawPort = (env["PORT"] ?? env["ASPNETCORE_HTTP_PORTS"] ?? "8080").split(";")[0];
+  const port = parseIntOrDefault(rawPort, 8080);
+
+  const rawDb =
+    env["DATABASE_URL"] ??
+    env["ConnectionStrings__Database"] ??
+    "Host=localhost;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password";
+  const database = parseDatabaseConnection(rawDb);
+
+  const applyMigrationsOnStartup = parseBool(
+    env["Database__ApplyMigrationsOnStartup"] ?? env["DATABASE_APPLY_MIGRATIONS"],
+    true,
+  );
+  const seedDemoData = parseBool(
+    env["Database__SeedDemoData"] ?? env["DATABASE_SEED_DEMO_DATA"],
+    true,
+  );
+
+  const rawAuthMode = (env["Authentication__Mode"] ?? env["AUTH_MODE"] ?? "LocalJwt").trim();
+  const isOidcMode = rawAuthMode.toLowerCase() === "oidc";
+  const authMode: "LocalJwt" | "Oidc" = isOidcMode ? "Oidc" : "LocalJwt";
+
+  const oidc: OidcConfig = {
+    authority: (env["Authentication__Oidc__Authority"] ?? env["AUTH_OIDC_AUTHORITY"] ?? "").trim(),
+    audience: (env["Authentication__Oidc__Audience"] ?? env["AUTH_OIDC_AUDIENCE"] ?? "").trim(),
+    autoProvisionUsers: parseBool(env["Authentication__Oidc__AutoProvisionUsers"], true),
+    identityClaimType: env["Authentication__Oidc__IdentityClaimType"] ?? "sub",
+    emailClaimType: env["Authentication__Oidc__EmailClaimType"] ?? "email",
+    firstNameClaimType: env["Authentication__Oidc__FirstNameClaimType"] ?? "given_name",
+    lastNameClaimType: env["Authentication__Oidc__LastNameClaimType"] ?? "family_name",
+    fullNameClaimType: env["Authentication__Oidc__FullNameClaimType"] ?? "name",
+  };
+
+  const jwt: JwtConfig = {
+    issuer: (env["Jwt__Issuer"] ?? env["JWT_ISSUER"] ?? "orbit-api").trim(),
+    audience: (env["Jwt__Audience"] ?? env["JWT_AUDIENCE"] ?? "orbit-web").trim(),
+    secretKey:
+      env["Jwt__SecretKey"] ??
+      env["JWT_SECRET_KEY"] ??
+      "orbit-local-development-jwt-signing-key-change-in-production!",
+    expirationInMinutes: parseIntOrDefault(
+      env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
+      480,
+    ),
+  };
+
+  if (!isOidcMode && jwt.secretKey.length < 32) {
+    throw new Error(
+      "Jwt:SecretKey must be configured and at least 32 characters long when Authentication:Mode is 'LocalJwt'.",
+    );
+  }
+
+  const indexedCors: string[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    const val = env[`Cors__AllowedOrigins__${i}`];
+    if (val && val.trim().length > 0) {
+      indexedCors.push(val.trim());
+    }
+  }
+  if (indexedCors.length === 0 && env["CORS_ALLOWED_ORIGINS"]) {
+    for (const part of env["CORS_ALLOWED_ORIGINS"].split(",")) {
+      if (part.trim()) {
+        indexedCors.push(part.trim());
+      }
+    }
+  }
+  const corsAllowedOrigins =
+    indexedCors.length > 0
+      ? indexedCors
+      : [
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+          "http://localhost:5173",
+          "http://127.0.0.1:5173",
+        ];
+
+  const rawOtlp =
+    (env["OTEL_EXPORTER_OTLP_HTTP_ENDPOINT"] ?? env["OTEL_EXPORTER_OTLP_ENDPOINT"] ?? "").trim();
+
+  return {
+    port,
+    database,
+    applyMigrationsOnStartup,
+    seedDemoData,
+    authMode,
+    isOidcMode,
+    oidc,
+    jwt,
+    eventBus: {
+      channelCapacity: Math.max(16, parseIntOrDefault(env["EventBus__ChannelCapacity"], 1024)),
+      maxDeliveryAttempts: Math.max(1, parseIntOrDefault(env["EventBus__MaxDeliveryAttempts"], 3)),
+      initialRetryDelayMs: Math.max(0, parseIntOrDefault(env["EventBus__InitialRetryDelayMs"], 75)),
+    },
+    corsAllowedOrigins,
+    otel: {
+      serviceName: (env["OTEL_SERVICE_NAME"] ?? "Orbit.Api").trim(),
+      otlpEndpoint: rawOtlp.length > 0 ? rawOtlp : null,
+    },
+  };
+}

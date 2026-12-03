@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orbit-python"
+version = "1.0.0"
+description = "Orbit Polyglot Modular Monolith — Python 3.13 (FastAPI + psycopg3) Runtime"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn>=0.32.0,<1.0.0",
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["orbit*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["B008", "UP040", "UP046", "UP047"]

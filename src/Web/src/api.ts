@@ -169,6 +169,7 @@ export interface DeadLetterItem {
 
 export interface ArchitectureSnapshot {
   service: string;
+  runtime?: string;
   databaseEngine: string;
   messagingTransport: string;
   modules: { moduleName: string; schemaName: string; dbContext: string }[];

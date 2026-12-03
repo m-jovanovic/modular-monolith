@@ -1,0 +1,11 @@
+[package]
+name = "orbit-shipments-presentation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+orbit-common-presentation.workspace = true
+orbit-shipments-application.workspace = true
+serde.workspace = true

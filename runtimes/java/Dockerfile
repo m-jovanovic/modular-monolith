@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+FROM maven:3.9-eclipse-temurin-21 AS build
+WORKDIR /src
+
+COPY runtimes/java/pom.xml ./pom.xml
+RUN mvn -B dependency:go-offline
+
+COPY runtimes/java/src ./src
+RUN mvn -B test-compile package -DskipTests
+
+FROM eclipse-temurin:21-jre-alpine AS runtime
+WORKDIR /app
+
+COPY --from=build /src/target/orbit-api-java.jar /app/orbit-api-java.jar
+
+ENV PORT=8080
+EXPOSE 8080
+
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-jar", "/app/orbit-api-java.jar"]

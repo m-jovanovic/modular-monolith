@@ -9,6 +9,8 @@ description: >-
 
 # PostgreSQL Schema-per-Module & Migrations
 
+> **Polyglot Note**: Every runtime (`dotnet`, `rust`, `go`, `typescript`, `python`, `java`) shares the **exact same 5 PostgreSQL 18 schemas, `snake_case` tables, Outbox/Inbox DDL, and `SELECT *, xmin ... ORDER BY product_id FOR UPDATE` locking rules** (see [polyglot-adapters.md](../polyglot-adapters.md) and `docs/runtime-conformance-spec.md`).
+
 ## Mandatory Schema Rules
 
 1. **Exclusive Schema Ownership**:

@@ -603,7 +603,7 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="font-semibold tracking-tight text-white">Orbit Operations</h1>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/30">
-                  .NET 11 Modular Monolith
+                  {architecture?.runtime ? `${architecture.runtime} · Modular Monolith` : '.NET 11 Modular Monolith'}
                 </span>
               </div>
               <p className="text-xs text-slate-400">

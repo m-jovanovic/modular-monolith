@@ -11,11 +11,13 @@ description: >-
 
 ## Steps
 
+> **Polyglot Note**: When targeting `rust`, `go`, `typescript`, `python`, or `java` under `runtimes/*`, pass `-Runtime <lang>` (PowerShell) or `--runtime <lang>` (Bash) and consult [polyglot-adapters.md](../polyglot-adapters.md).
+
 1. **Run the Module Scaffolder Script**:
    - Windows / PowerShell:
-     `pwsh ./scripts/new-module.ps1 -ModuleName <ModuleName> -SchemaName <schema_name>`
+     `pwsh ./scripts/new-module.ps1 -ModuleName <ModuleName> -SchemaName <schema_name> [-Runtime <dotnet|rust|go|typescript|python|java>]`
    - Linux / macOS / Bash:
-     `./scripts/new-module.sh <ModuleName> <schema_name>`
+     `./scripts/new-module.sh <ModuleName> <schema_name> [--runtime <dotnet|rust|go|typescript|python|java>]`
    - Optional: If other modules require synchronous read-only lookups into `<ModuleName>`, also create `src/Modules/<ModuleName>/Orbit.Modules.<ModuleName>.PublicApi` (zero internal module references).
 
 2. **Add Projects to `Orbit.slnx`**:

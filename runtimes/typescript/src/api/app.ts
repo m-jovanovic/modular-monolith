@@ -1,0 +1,466 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import {
+  type IPermissionService,
+  type PermissionsResponse,
+  getSpanExporter,
+  runWithSpan,
+  setSpanExporter,
+} from "../common/application/index.js";
+import { ChannelEventBus, TopicSubscriptionRegistry } from "../common/event-bus/index.js";
+import {
+  HmacJwtProvider,
+  InMemoryCacheService,
+  type ModuleOutboxProcessor,
+  ModuleSchemaRegistry,
+  OidcJwtVerifier,
+  type OrbitConfig,
+  OtlpHttpSpanExporter,
+  OutboxActivityTracker,
+  type PgPool,
+  PgQueryExecutor,
+  Pbkdf2PasswordHasher,
+  SystemClock,
+  createPgPool,
+  extractExternalIdentity,
+  readClaimString,
+  verifyZeroPublicSchemaTables,
+} from "../common/infrastructure/index.js";
+import type { OrbitHttpEnv } from "../common/presentation/index.js";
+import {
+  type CatalogModuleRegistration,
+  migrateCatalogModule,
+  registerCatalogModule,
+} from "../modules/catalog/infrastructure/index.js";
+import {
+  migrateInventoryModule,
+  registerInventoryModule,
+} from "../modules/inventory/infrastructure/index.js";
+import {
+  migrateOrdersModule,
+  registerOrdersModule,
+} from "../modules/orders/infrastructure/index.js";
+import {
+  migrateShipmentsModule,
+  registerShipmentsModule,
+} from "../modules/shipments/infrastructure/index.js";
+import {
+  type UsersModuleRegistration,
+  migrateUsersModule,
+  registerUsersModule,
+} from "../modules/users/infrastructure/index.js";
+import { DEMO_PERSONAS, createSystemRouter } from "./system.js";
+
+const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+
+export interface OrbitRuntimeInstance {
+  readonly app: Hono<OrbitHttpEnv>;
+  readonly pool: PgPool;
+  readonly eventBus: ChannelEventBus;
+  readonly outboxProcessors: readonly ModuleOutboxProcessor[];
+  shutdown(): Promise<void>;
+}
+
+export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRuntimeInstance> {
+  if (config.otel.otlpEndpoint) {
+    setSpanExporter(new OtlpHttpSpanExporter(config.otel.otlpEndpoint, config.otel.serviceName));
+  }
+
+  const pool = createPgPool(config.database);
+  const dbQuery = new PgQueryExecutor(pool);
+  const cacheService = new InMemoryCacheService();
+  const clock = new SystemClock();
+  const passwordHasher = new Pbkdf2PasswordHasher();
+  const jwtProvider = new HmacJwtProvider(config.jwt);
+  const oidcVerifier = config.isOidcMode ? new OidcJwtVerifier(config.oidc) : null;
+
+  const schemaRegistry = new ModuleSchemaRegistry();
+  const outboxActivityTracker = new OutboxActivityTracker();
+  const subscriptionRegistry = new TopicSubscriptionRegistry();
+  const eventBus = new ChannelEventBus(subscriptionRegistry, config.eventBus);
+
+  const usersModule = registerUsersModule({
+    pool,
+    dbQuery,
+    eventBus,
+    cacheService,
+    clock,
+    passwordHasher,
+    jwtProvider,
+    isOidcMode: config.isOidcMode,
+    schemaRegistry,
+    outboxActivityTracker,
+  });
+
+  const catalogModule = registerCatalogModule({
+    pool,
+    dbQuery,
+    eventBus,
+    clock,
+    schemaRegistry,
+    outboxActivityTracker,
+  });
+
+  const inventoryModule = registerInventoryModule({
+    pool,
+    dbQuery,
+    eventBus,
+    subscriptionRegistry,
+    clock,
+    schemaRegistry,
+    outboxActivityTracker,
+  });
+
+  const ordersModule = registerOrdersModule({
+    pool,
+    dbQuery,
+    eventBus,
+    subscriptionRegistry,
+    catalogPublicApi: catalogModule.catalogPublicApi,
+    clock,
+    schemaRegistry,
+    outboxActivityTracker,
+  });
+
+  const shipmentsModule = registerShipmentsModule({
+    pool,
+    dbQuery,
+    eventBus,
+    subscriptionRegistry,
+    clock,
+    schemaRegistry,
+    outboxActivityTracker,
+  });
+
+  const outboxProcessors: readonly ModuleOutboxProcessor[] = [
+    usersModule.outboxProcessor,
+    catalogModule.outboxProcessor,
+    inventoryModule.outboxProcessor,
+    ordersModule.outboxProcessor,
+    shipmentsModule.outboxProcessor,
+  ];
+
+  if (config.applyMigrationsOnStartup) {
+    await migrateUsersModule(pool);
+    await migrateCatalogModule(pool);
+    await migrateInventoryModule(pool);
+    await migrateOrdersModule(pool);
+    await migrateShipmentsModule(pool);
+    await verifyZeroPublicSchemaTables(pool);
+  }
+
+  eventBus.start();
+  for (const processor of outboxProcessors) {
+    processor.start();
+  }
+
+  if (config.seedDemoData) {
+    await seedDemoWorkspace({
+      usersModule,
+      catalogModule,
+      outboxProcessors,
+      eventBus,
+      outboxActivityTracker,
+    });
+  }
+
+  const app = new Hono<OrbitHttpEnv>();
+
+  app.onError((err, c) => {
+    console.error(`Unhandled exception on ${c.req.method} ${c.req.path}:`, err);
+    return c.json(
+      {
+        type: "https://datatracker.ietf.org/doc/html/rfc9110#section-15.6.1",
+        title: "Server failure",
+        status: 500,
+        detail: "An unexpected error occurred while processing your request.",
+      },
+      500,
+      { "Content-Type": "application/problem+json; charset=utf-8" },
+    );
+  });
+
+  app.use(
+    "*",
+    cors({
+      origin: [...config.corsAllowedOrigins],
+      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    }),
+  );
+
+  // Distributed W3C traceparent + OpenTelemetry SERVER span middleware
+  app.use("*", async (c, next) => {
+    const incomingTraceParent = c.req.header("traceparent") ?? null;
+    await runWithSpan(
+      `${c.req.method} ${c.req.path}`,
+      "SERVER",
+      {
+        "http.request.method": c.req.method,
+        "url.path": c.req.path,
+      },
+      async (ctx) => {
+        c.header("traceparent", ctx.traceParent);
+        await next();
+      },
+      incomingTraceParent,
+    );
+  });
+
+  // Bearer JWT / OIDC Authentication + 5-min RBAC Permission Claims Enrichment
+  app.use("*", async (c, next) => {
+    const authHeader = c.req.header("authorization") ?? c.req.header("Authorization");
+    if (!authHeader) {
+      c.set("authError", "missing");
+      await next();
+      return;
+    }
+
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (!match || !match[1]) {
+      c.set("authError", "invalid");
+      await next();
+      return;
+    }
+
+    const token = match[1].trim();
+    const verifiedClaims = config.isOidcMode
+      ? await oidcVerifier?.verifyToken(token)
+      : jwtProvider.verifyToken(token);
+
+    if (!verifiedClaims) {
+      c.set("authError", "invalid");
+      await next();
+      return;
+    }
+
+    const identityId =
+      readClaimString(verifiedClaims, config.oidc.identityClaimType) ??
+      readClaimString(verifiedClaims, "nameid") ??
+      readClaimString(verifiedClaims, "sub") ??
+      readClaimString(verifiedClaims, "oid");
+
+    if (!identityId) {
+      c.set("authError", "invalid");
+      await next();
+      return;
+    }
+
+    const permissions = await resolvePrincipalPermissions({
+      identityId,
+      verifiedClaims,
+      config,
+      cacheService,
+      permissionService: usersModule.permissionService,
+    });
+
+    if (permissions) {
+      c.set("principal", {
+        userId: permissions.userId,
+        identityId,
+        email: readClaimString(verifiedClaims, "email"),
+        permissions: permissions.permissions,
+      });
+    }
+
+    await next();
+  });
+
+  app.route(
+    "/",
+    createSystemRouter({
+      pool,
+      config,
+      schemaRegistry,
+      eventBusDiagnostics: eventBus,
+    }),
+  );
+  app.route("/", usersModule.router);
+  app.route("/", catalogModule.router);
+  app.route("/", inventoryModule.router);
+  app.route("/", ordersModule.router);
+  app.route("/", shipmentsModule.router);
+
+  return {
+    app,
+    pool,
+    eventBus,
+    outboxProcessors,
+    async shutdown(): Promise<void> {
+      for (const processor of outboxProcessors) {
+        await processor.stop();
+      }
+      await eventBus.stop();
+      await getSpanExporter().shutdown();
+      await pool.end();
+    },
+  };
+}
+
+async function resolvePrincipalPermissions(params: {
+  identityId: string;
+  verifiedClaims: Record<string, unknown>;
+  config: OrbitConfig;
+  cacheService: InMemoryCacheService;
+  permissionService: IPermissionService;
+}): Promise<PermissionsResponse | null> {
+  const cacheKey = `auth:permissions:${params.identityId}`;
+  const cached = params.cacheService.get<PermissionsResponse>(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  let result = await params.permissionService.getUserPermissions(params.identityId);
+  if (result.isFailure && params.config.isOidcMode && params.config.oidc.autoProvisionUsers) {
+    const ext = extractExternalIdentity(params.verifiedClaims, params.config.oidc);
+    if (ext) {
+      result = await params.permissionService.getOrProvisionExternalUser(ext);
+    }
+  }
+
+  if (result.isFailure) {
+    return null;
+  }
+
+  params.cacheService.set(cacheKey, result.value, PERMISSION_CACHE_TTL_MS);
+  return result.value;
+}
+
+async function seedDemoWorkspace(params: {
+  usersModule: UsersModuleRegistration;
+  catalogModule: CatalogModuleRegistration;
+  outboxProcessors: readonly ModuleOutboxProcessor[];
+  eventBus: ChannelEventBus;
+  outboxActivityTracker: OutboxActivityTracker;
+}): Promise<void> {
+  for (const persona of DEMO_PERSONAS) {
+    await params.usersModule.registerUserHandler.handle({
+      email: persona.email,
+      password: persona.password,
+      firstName: persona.firstName,
+      lastName: persona.lastName,
+      roleName: persona.role,
+    });
+  }
+
+  const existingCats = await params.catalogModule.getCategoriesHandler.handle({});
+  if (!existingCats.isSuccess || existingCats.value.length === 0) {
+    const computeCat = await params.catalogModule.createCategoryHandler.handle({
+      slug: "compute-nodes",
+      name: "Compute & Rack Nodes",
+      description: "High-density rack servers and AI inference blade units.",
+    });
+
+    const networkCat = await params.catalogModule.createCategoryHandler.handle({
+      slug: "optical-networking",
+      name: "Optical Networking",
+      description: "Top-of-rack switches, transceivers, and low-latency interconnects.",
+    });
+
+    const edgeCat = await params.catalogModule.createCategoryHandler.handle({
+      slug: "industrial-edge",
+      name: "Industrial Edge Gateways",
+      description: "Ruggedized telemetry gateways and DIN-rail sensor controllers.",
+    });
+
+    if (computeCat.isSuccess) {
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: computeCat.value,
+        sku: "SRV-BLADE-X2",
+        name: "Orbit Blade Server X2 (64-Core)",
+        description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
+        unitPrice: 4250.0,
+        currency: "USD",
+        weightGrams: 14800,
+        initialStockQuantity: 18,
+        reorderThreshold: 5,
+        publishImmediately: true,
+      });
+
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: computeCat.value,
+        sku: "GPU-MOD-H200",
+        name: "Tensor Accelerator Module 141GB",
+        description:
+          "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
+        unitPrice: 8900.0,
+        currency: "USD",
+        weightGrams: 3200,
+        initialStockQuantity: 2,
+        reorderThreshold: 3,
+        publishImmediately: true,
+      });
+    }
+
+    if (networkCat.isSuccess) {
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: networkCat.value,
+        sku: "SW-TOR-400G",
+        name: "32-Port 400GbE Top-of-Rack Switch",
+        description: "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
+        unitPrice: 6100.0,
+        currency: "USD",
+        weightGrams: 9400,
+        initialStockQuantity: 12,
+        reorderThreshold: 4,
+        publishImmediately: true,
+      });
+
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: networkCat.value,
+        sku: "OPT-QSFP-DD",
+        name: "400G QSFP-DD Optical Transceiver",
+        description: "Single-mode 2km optical transceiver module for data center fabrics.",
+        unitPrice: 390.0,
+        currency: "USD",
+        weightGrams: 180,
+        initialStockQuantity: 60,
+        reorderThreshold: 15,
+        publishImmediately: true,
+      });
+    }
+
+    if (edgeCat.isSuccess) {
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: edgeCat.value,
+        sku: "EDG-GW-PRO",
+        name: "Rugged Industrial Telemetry Gateway",
+        description: "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
+        unitPrice: 1150.0,
+        currency: "USD",
+        weightGrams: 2100,
+        initialStockQuantity: 24,
+        reorderThreshold: 6,
+        publishImmediately: true,
+      });
+
+      await params.catalogModule.createProductHandler.handle({
+        categoryId: edgeCat.value,
+        sku: "EDG-NPU-MINI",
+        name: "Compact Vision Edge Unit (Draft)",
+        description:
+          "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
+        unitPrice: 780.0,
+        currency: "USD",
+        weightGrams: 950,
+        initialStockQuantity: 15,
+        reorderThreshold: 5,
+        publishImmediately: false,
+      });
+    }
+  }
+
+  // Drain initial outbox + EventBus messages so orders.customers and inventory.stock_items are ready immediately
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    let batchTotal = 0;
+    for (const p of params.outboxProcessors) {
+      batchTotal += await p.processBatch();
+    }
+    const idle = await params.eventBus.waitForIdle(150);
+    if (batchTotal === 0 && idle && !params.outboxActivityTracker.isBusy) {
+      break;
+    }
+    await delay(25);
+  }
+}

@@ -1,67 +1,70 @@
-# Orbit — Agentic Modular Monolith Playbook
+# Orbit — Agentic Modular Monolith Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-Orbit is a production-grade **.NET 11 Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. Coding conventions, Clean Architecture layering, functional `Result<T>` handling, CQRS separation, and Outbox/Inbox messaging follow the Evently modular monolith standard.
+Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, Clean Architecture module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 37-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
-## 1. Golden Architectural Rules (Non-Negotiable)
+## 1. Golden Architectural Rules (Non-Negotiable Across All 6 Languages)
 
-1. **Strict Module Isolation**: Each module under `src/Modules/<Module>/` is an independent Bounded Context (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`, and optional `PublicApi`). Never reference another module's `Domain`, `Application`, `Presentation`, or `Infrastructure` projects.
-2. **Schema-per-Module in PostgreSQL**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`). **Zero tables are permitted in `public`.** Every Dapper SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
-3. **CQRS Persistence Split**:
-   - **Commands (Writes)**: Rich DDD aggregates persisted through the module's EF Core `DbContext` (`UseSnakeCaseNamingConvention()`, `xmin` concurrency tokens, `FOR UPDATE` row locks for contended resources).
-   - **Queries (Reads)**: Fast projections using `Dapper` via `IDbConnectionFactory` strictly against the module's own schema.
-4. **In-Memory Topic Pub/Sub + Outbox/Inbox**:
-   - Modules communicate asynchronously by raising `IDomainEvent` on aggregates -> persisted atomically to `<schema>.outbox_messages` via `InsertOutboxMessagesInterceptor` -> published to `IEventBus` (`Orbit.Common.EventBus`, backed by topic-routed `System.Threading.Channels` queues — **never broadcast fan-out**) -> consumed idempotently via `AddIdempotentIntegrationEventHandler<TEvent, THandler, TDbContext>("<module>.<topic>")` backed by `<schema>.inbox_message_consumers`.
-   - Synchronous cross-module calls (`*.PublicApi`) are reserved strictly for immediate read-only validation/snapshotting when eventual consistency is insufficient (e.g., `ICatalogPublicApi` during order placement).
-5. **Result Pattern Over Exceptions**: Expected domain and validation failures return `Result` / `Result<T>` (`Error.Problem`, `Error.NotFound`, `Error.Conflict`, `ValidationError`) mapped to RFC 9457 `ProblemDetails` via `ApiResults.Problem`. Reserve exceptions for unexpected infrastructure faults.
-6. **Zero-Warning Build & Guardrails**: `TreatWarningsAsErrors=true` and `SonarAnalyzer.CSharp` are active across the entire solution. Never weaken `Orbit.ArchitectureTests` to make a failing change pass.
+1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`, and optional `PublicApi`). Never reference another module's `Domain`, `Application`, `Presentation`, or `Infrastructure` packages/crates/projects. Only the `Api` composition root may depend on module `Infrastructure`.
+2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`). **Zero tables are permitted in `public`.** Every SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
+3. **CQRS & Deterministic Concurrency**:
+   - **Commands (Writes)**: Rich DDD aggregates persisted inside explicit schema transactions (`snake_case`, `xmin` optimistic concurrency, and sorted `SELECT *, xmin ... ORDER BY product_id FOR UPDATE` row locks on contended inventory).
+   - **Queries (Reads)**: Fast read-only SQL projections strictly against the module's own schema.
+4. **In-Process Topic Pub/Sub + Outbox/Inbox**:
+   - Modules communicate asynchronously by raising `DomainEvent`s on aggregates -> persisted atomically to `<schema>.outbox_messages` (carrying W3C `trace_parent`) -> pulsed via per-module wakeup signal -> routed in `O(1)` to per-subscriber bounded queues (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, TS `BoundedAsyncChannel`, Python `asyncio.Queue`, Java `LinkedBlockingQueue` — **never broadcast fan-out**) -> consumed idempotently via `<schema>.inbox_message_consumers`.
+   - Synchronous cross-module calls (`PublicApi`) are reserved strictly for immediate read-only validation/snapshotting (`CatalogPublicApi` during order placement).
+5. **Result Pattern Over Exceptions**: Expected domain and validation failures return typed `Result` / `Result<T>` mapped to RFC 7231/9457 `ProblemDetails` (`400`/`404`/`409` + `errors[]` array). Reserve exceptions/panics for unexpected infrastructure faults.
+6. **Zero-Warning Build, Native Guardrails & Conformance Harness**: Every language enforces a zero-warning build (`TreatWarningsAsErrors` + `SonarAnalyzer`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`), native module/layer/SQL architecture tests, and passes `tests/Orbit.ConformanceTests` against PostgreSQL 18. Never weaken guardrail tests to make a failing change pass.
 
 ## 2. Module Ownership & Schema Map
 
 | Module | Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | `users` | Accounts, PBKDF2 credentials, JWT issuance, Roles & RBAC `IPermissionService`. | `Users.IntegrationEvents` | — |
-| **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` (`ICatalogPublicApi`) | — |
+| **Users** | `users` | Accounts, `PBKDF2-HMAC-SHA512` credentials, `HS256` JWT / OIDC JIT, RBAC permissions. | `Users.IntegrationEvents` | — |
+| **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` | — |
 | **Inventory** | `inventory` | Warehouse stock, `FOR UPDATE` order stock reservations, movements, low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
 | **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.IntegrationEvents` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
 | **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.IntegrationEvents` | `order-stock-reserved`, `order-cancelled` |
 
-## 3. Software Factory Skills Routing
+## 3. Polyglot Runtime Implementations
 
-Activate the matching skill in `.agents/skills/` before executing multi-step tasks:
+| Runtime ID | Location | Stack & Bounded-Channel Primitive | Architecture & SQL Guardrails |
+| :--- | :--- | :--- | :--- |
+| **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `Orbit.ArchitectureTests` (`NetArchTest` + SQL scanner) |
+| **`rust`** | `runtimes/rust/` | Multi-crate Cargo workspace, `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
+| **`go`** | `runtimes/go/` | Go 1.24 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
+| **`typescript`** | `runtimes/typescript/` | Node 24, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
+| **`python`** | `runtimes/python/` | Python 3.13, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
+| **`java`** | `runtimes/java/` | Java 21 Virtual Threads, Spring Boot 3.4, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
+
+## 4. Software Factory Skills Routing
+
+Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-adapters.md` when targeting `runtimes/*`):
 
 | Task / Goal | Skill to Read First |
 | :--- | :--- |
 | Adapt or re-target this repo to a **new business domain** or modularize an **existing codebase** | `.agents/skills/domain-adaptation/SKILL.md` |
-| Scaffold a **new module** end-to-end (projects, schema, DbContext, migrations, tests) | `.agents/skills/scaffold-module/SKILL.md` |
-| Implement a **Command, Query, Domain behavior, or Minimal API Endpoint** | `.agents/skills/add-vertical-slice/SKILL.md` |
-| Wire **Integration Events** over the Channels Pub/Sub Bus or expose a `PublicApi` | `.agents/skills/cross-module-messaging/SKILL.md` |
+| Scaffold a **new module** end-to-end in `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java` | `.agents/skills/scaffold-module/SKILL.md` |
+| Implement a **Command, Query, Domain behavior, or HTTP Endpoint** | `.agents/skills/add-vertical-slice/SKILL.md` |
+| Wire **Integration Events** over the Bounded-Channel Pub/Sub Bus or expose a `PublicApi` | `.agents/skills/cross-module-messaging/SKILL.md` |
 | Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | `.agents/skills/configure-auth-idp/SKILL.md` |
-| Add/modify **EF Core entities, migrations, or Dapper SQL** under schema rules | `.agents/skills/database-migrations/SKILL.md` |
-| Run quality gates, diagnose **ArchitectureTest** failures, or verify concurrency | `.agents/skills/verify-architecture/SKILL.md` |
+| Add/modify **PostgreSQL schemas, migrations, `FOR UPDATE` locks, or SQL queries** | `.agents/skills/database-migrations/SKILL.md` |
+| Run quality gates, **Black-Box Conformance Tests**, or diagnose boundary/SQL violations | `.agents/skills/verify-architecture/SKILL.md` |
 | Add or update views in the **React + TailwindCSS** operations UI (`src/Web`) | `.agents/skills/frontend-feature/SKILL.md` |
 
-## 4. Verification Commands
-
-Run fast inner-loop checks (Build + 49 Architecture/Schema tests + Unit tests in ~5s):
+## 5. Verification & Stack Commands
 
 ```powershell
-# PowerShell (Windows / Cross-platform)
+# Fast inner-loop gate (.NET 11 default, or -Runtime <rust|go|typescript|python|java|all>):
 ./scripts/verify.ps1 -Fast -SkipWeb
+./scripts/verify.ps1 -Runtime all -Fast -SkipWeb
 
-# Bash (Linux / macOS / CI)
-./scripts/verify.sh --fast --skip-web
-```
-
-Run the full quality gate (including Testcontainers PostgreSQL 17 integration tests and React + TailwindCSS production build):
-
-```powershell
+# Full gate + Unified Black-Box Conformance Suite against PostgreSQL 18 containers:
 ./scripts/verify.ps1
-# or: ./scripts/verify.sh
+./scripts/verify.ps1 -Runtime all -Conformance
 ```
-
-Run the complete containerized stack (`postgres`, `api` from `src/Api/Dockerfile`, `web`, `aspire-dashboard`):
 
 ```sh
+# Boot the complete stack with ANY runtime (dotnet | rust | go | typescript | python | java):
 cp .env.example .env
-docker compose up -d --build
+ORBIT_RUNTIME=rust docker compose up -d --build
 ```

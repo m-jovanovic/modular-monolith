@@ -10,7 +10,7 @@ description: >-
 
 # Domain Adaptation & Software Factory Bootstrap
 
-Use this runbook to transform this repository into a production modular monolith for any target business domain—or to transplant its building blocks into an existing .NET codebase.
+Use this runbook to transform this repository into a production modular monolith for any target business domain—in `.NET 11` (`src/`) or any of the 5 drop-in runtimes (`runtimes/{rust,go,typescript,python,java}/`; see [polyglot-adapters.md](../polyglot-adapters.md))—or to transplant its building blocks into an existing codebase.
 
 ## Workflow A: Re-Targeting This Baseline to a New Greenfield Domain
 

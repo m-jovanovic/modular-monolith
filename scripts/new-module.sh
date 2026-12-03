@@ -2,15 +2,30 @@
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix]"
+  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix] [--runtime <dotnet|rust|go|typescript|python|java>]"
   exit 1
 fi
+
+RUNTIME="dotnet"
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --runtime) RUNTIME="$2"; shift 2 ;;
+    --runtime=*) RUNTIME="${1#*=}"; shift ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+set -- "${POSITIONAL[@]}"
 
 MODULE_NAME="$1"
 SCHEMA_NAME="${2:-$(echo "$MODULE_NAME" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')}"
 PREFIX="${3:-Orbit}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ "$RUNTIME" != "dotnet" ]; then
+  cd "$REPO_ROOT"
+  exec dotnet run scripts/PolyglotCli.cs -- scaffold "$MODULE_NAME" "$SCHEMA_NAME" --runtime "$RUNTIME"
+fi
 MODULE_ROOT="$REPO_ROOT/src/Modules/$MODULE_NAME"
 
 if [ -d "$MODULE_ROOT" ]; then

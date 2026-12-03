@@ -49,5 +49,6 @@
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
     <Project Path="tests/Orbit.UnitTests/Orbit.UnitTests.csproj" />
     <Project Path="tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj" />
+    <Project Path="tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj" />
   </Folder>
 </Solution>
