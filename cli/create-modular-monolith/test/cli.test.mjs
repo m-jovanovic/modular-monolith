@@ -41,7 +41,7 @@ describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
     const plain = renderBanner({ color: false });
     assert.ok(plain.includes("MODULAR MONOLITH · SOFTWARE FACTORY"));
-    assert.ok(plain.includes("│  ╲●╱  │"));
+    assert.ok(plain.includes("███▄▄●▄▄███"));
     assert.equal(plain.includes("\x1b["), false);
 
     const colored = renderBanner({ color: true });
