@@ -261,7 +261,7 @@ jobs:
       - uses: actions/setup-go@v7
         if: matrix.runtime == 'go'
         with:
-          go-version: "1.24"
+          go-version-file: runtimes/go/go.mod
           cache-dependency-path: runtimes/go/go.sum
 
       - uses: actions/setup-node@v7
