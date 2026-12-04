@@ -25,12 +25,12 @@ if [[ "${FAST}" == "true" ]]; then
         echo "==> Running local go test -v ./... (fast mode)"
         go test -v ./...
     else
-        echo "==> Local 'go' toolchain not found; running fast verification inside golang:1.24-alpine container..."
+        echo "==> Local 'go' toolchain not found; running fast verification inside golang:1.25-alpine container..."
         docker run --rm \
             -v "${GO_ROOT}:/workspace/runtimes/go" \
             -v orbit-go-cache:/go/pkg/mod \
             -w /workspace/runtimes/go \
-            golang:1.24-alpine \
+            golang:1.25-alpine \
             sh -c "go vet ./... && go test -v ./..."
     fi
     echo "==> Orbit Go 1.24 fast verification gates passed!"
@@ -97,7 +97,7 @@ if command -v go >/dev/null 2>&1; then
         exit 1
     }
 else
-    echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.24-alpine..."
+    echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.25-alpine..."
     CONTAINER_DB_URL="${ORBIT_TEST_DATABASE_URL:-}"
     DOCKER_NET_ARGS=()
 
@@ -124,7 +124,7 @@ else
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v orbit-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \
-        golang:1.24-alpine \
+        golang:1.25-alpine \
         sh -c '
 set -eu
 go vet ./...
