@@ -1,87 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
-from typing import Protocol
 from uuid import UUID, uuid4
 
-from orbit.common.domain import DomainEvent, Entity, Error, Result
-
-
-class ShipmentStatus(StrEnum):
-    PENDING = "Pending"
-    PICKING = "Picking"
-    PACKED = "Packed"
-    DISPATCHED = "Dispatched"
-    DELIVERED = "Delivered"
-    CANCELLED = "Cancelled"
-
-
-@dataclass(frozen=True)
-class ShipmentItemInput:
-    product_id: UUID
-    sku: str
-    product_name: str
-    quantity: int
-
-
-@dataclass(frozen=True)
-class ShipmentDispatchedDomainEvent(DomainEvent):
-    shipment_id: UUID
-    shipment_number: str
-    order_id: UUID
-    carrier: str
-    tracking_code: str
-
-
-@dataclass(frozen=True)
-class ShipmentDeliveredDomainEvent(DomainEvent):
-    shipment_id: UUID
-    shipment_number: str
-    order_id: UUID
-    delivered_at_utc: datetime
-
-
-class ShipmentErrors:
-    @staticmethod
-    def not_found(shipment_id: UUID) -> Error:
-        return Error.not_found("Shipments.NotFound", f"Shipment '{shipment_id}' was not found.")
-
-    @staticmethod
-    def invalid_transition(current: ShipmentStatus, action: str) -> Error:
-        return Error.conflict(
-            "Shipments.InvalidTransition",
-            f"Cannot perform '{action}' when shipment is in status '{current}'.",
-        )
-
-
-@dataclass(frozen=True)
-class ShipmentItem:
-    id: UUID
-    shipment_id: UUID
-    product_id: UUID
-    sku: str
-    product_name: str
-    quantity: int
-
-    @staticmethod
-    def create(
-        shipment_id: UUID,
-        product_id: UUID,
-        sku: str,
-        product_name: str,
-        quantity: int,
-    ) -> ShipmentItem:
-        return ShipmentItem(
-            id=uuid4(),
-            shipment_id=shipment_id,
-            product_id=product_id,
-            sku=sku,
-            product_name=product_name,
-            quantity=quantity,
-        )
+from orbit.common.domain import Entity, Result
+from orbit.modules.shipments.domain.shipments.shipment_delivered_domain_event import ShipmentDeliveredDomainEvent
+from orbit.modules.shipments.domain.shipments.shipment_dispatched_domain_event import ShipmentDispatchedDomainEvent
+from orbit.modules.shipments.domain.shipments.shipment_errors import ShipmentErrors
+from orbit.modules.shipments.domain.shipments.shipment_item import ShipmentItem
+from orbit.modules.shipments.domain.shipments.shipment_item_input import ShipmentItemInput
+from orbit.modules.shipments.domain.shipments.shipment_status import ShipmentStatus
 
 
 class Shipment(Entity):
@@ -231,14 +160,3 @@ class Shipment(Entity):
         self.status = ShipmentStatus.CANCELLED
         self.updated_at_utc = utc_now
         return Result.success()
-
-
-class ShipmentRepository(Protocol):
-    async def get_by_id(self, shipment_id: UUID) -> Shipment | None: ...
-    async def get_by_order_id(self, order_id: UUID) -> Shipment | None: ...
-    def insert(self, shipment: Shipment) -> None: ...
-    def update(self, shipment: Shipment) -> None: ...
-
-
-class ShipmentsUnitOfWork(Protocol):
-    async def save_changes(self) -> int: ...
