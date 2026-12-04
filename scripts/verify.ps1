@@ -1,6 +1,8 @@
 param(
     [switch]$Fast,
     [switch]$SkipWeb,
+    [switch]$IncludeCli,
+    [switch]$Coverage,
     [switch]$Conformance,
     [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java", "all")]
     [string]$Runtime = "dotnet"
@@ -10,6 +12,14 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $RepoRoot
+
+$CleanupDotNetCoverageDir = $false
+$DotNetCoverageDir = if ($Coverage) {
+    Join-Path $RepoRoot "coverage"
+} else {
+    $CleanupDotNetCoverageDir = $true
+    Join-Path $RepoRoot "artifacts/coverage-dotnet-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+}
 
 try {
     $SelectedRuntimes = if ($Runtime -eq "all") {
@@ -27,12 +37,31 @@ try {
         Write-Host "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..." -ForegroundColor Cyan
         dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
 
-        Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests..." -ForegroundColor Cyan
-        dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+        if ($Fast -and -not $Coverage) {
+            Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..." -ForegroundColor Cyan
+            dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+        } else {
+            if ($Coverage -and (Test-Path $DotNetCoverageDir)) {
+                Remove-Item -Path $DotNetCoverageDir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $DotNetCoverageDir -Force | Out-Null
 
-        if (-not $Fast) {
-            Write-Host "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests..." -ForegroundColor Cyan
-            dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build
+            Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..." -ForegroundColor Cyan
+            dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build `
+                --settings tests/coverage.runsettings `
+                --collect:"XPlat Code Coverage" `
+                --results-directory (Join-Path $DotNetCoverageDir "unit")
+
+            if (-not $Fast) {
+                Write-Host "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests with coverage..." -ForegroundColor Cyan
+                dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build `
+                    --settings tests/coverage.runsettings `
+                    --collect:"XPlat Code Coverage" `
+                    --results-directory (Join-Path $DotNetCoverageDir "integration")
+
+                Write-Host "==> [.NET 11] Enforcing >= 90% merged line coverage gate..." -ForegroundColor Cyan
+                dotnet run scripts/CheckDotNetCoverage.cs -- $DotNetCoverageDir --min 90
+            }
         }
     }
 
@@ -42,8 +71,13 @@ try {
             throw "Missing verification script for runtime '$lang' at $langVerify"
         }
 
-        Write-Host "==> [$lang] Running Zero-Warning Build, Architecture/SQL Guardrails & Unit Tests..." -ForegroundColor Cyan
-        & pwsh -NoProfile -File $langVerify
+        if ($Fast -and -not $Coverage) {
+            Write-Host "==> [$lang] Running Fast Build, Architecture/SQL Guardrails & Unit Tests..." -ForegroundColor Cyan
+            & pwsh -NoProfile -File $langVerify -Fast
+        } else {
+            Write-Host "==> [$lang] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 90% Coverage..." -ForegroundColor Cyan
+            & pwsh -NoProfile -File $langVerify
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "Verification failed for runtime '$lang' (exit code $LASTEXITCODE)."
         }
@@ -66,13 +100,31 @@ try {
     }
 
     if (-not $SkipWeb) {
-        Write-Host "==> [Web UI] Verifying React + TailwindCSS Production Build..." -ForegroundColor Cyan
+        Write-Host "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "src/Web")
         try {
             if (-not (Test-Path "node_modules")) {
                 npm ci
             }
+            if (-not $Fast -or $Coverage) {
+                npm run test:coverage
+            }
             npm run build
+        }
+        finally {
+            Pop-Location
+        }
+    }
+
+    if ($IncludeCli -or ($Runtime -eq "all" -and -not $SkipWeb)) {
+        Write-Host "==> [CLI] Verifying create-modular-monolith Tests (>= 90% Coverage)..." -ForegroundColor Cyan
+        Push-Location (Join-Path $RepoRoot "cli/create-modular-monolith")
+        try {
+            if ($Fast -and -not $Coverage) {
+                npm test
+            } else {
+                npm run test:coverage
+            }
         }
         finally {
             Pop-Location
@@ -82,5 +134,8 @@ try {
     Write-Host "`nAll Orbit quality gates passed." -ForegroundColor Green
 }
 finally {
+    if ($CleanupDotNetCoverageDir -and (Test-Path $DotNetCoverageDir)) {
+        Remove-Item -Path $DotNetCoverageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

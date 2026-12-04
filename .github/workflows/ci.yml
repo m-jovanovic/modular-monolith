@@ -73,6 +73,7 @@ jobs:
               - 'tests/Orbit.ArchitectureTests/**'
               - 'tests/Orbit.UnitTests/**'
               - 'tests/Orbit.IntegrationTests/**'
+              - 'tests/coverage.runsettings'
               - 'runtimes/dotnet/**'
               - 'Orbit.slnx'
               - 'Directory.Build.props'
@@ -167,6 +168,10 @@ jobs:
     if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      line_coverage: ${{ steps.coverage.outputs.line_coverage }}
+      branch_coverage: ${{ steps.coverage.outputs.branch_coverage }}
+      badge_color: ${{ steps.coverage.outputs.badge_color }}
     steps:
       - uses: actions/checkout@v7
 
@@ -174,8 +179,97 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Run .NET 11 Build, Architecture, Unit & Integration Gates
-        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web
+      - name: Run .NET 11 Build, Architecture, Unit & Integration Gates (with Coverage)
+        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web --coverage
+
+      - name: Merge Coverage & Generate Summary
+        id: coverage
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path coverage/.tools/reportgenerator dotnet-reportgenerator-globaltool --version 5.6.1
+          coverage/.tools/reportgenerator/reportgenerator \
+            -reports:"coverage/**/coverage.cobertura.xml" \
+            -targetdir:"coverage/report" \
+            -reporttypes:"JsonSummary;MarkdownSummaryGithub;Cobertura" \
+            -title:"Orbit (.NET 11)"
+
+          cat coverage/report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+          LINE_COV=$(jq -r '.summary.linecoverage' coverage/report/Summary.json)
+          BRANCH_COV=$(jq -r '.summary.branchcoverage' coverage/report/Summary.json)
+          COLOR=$(awk -v cov="$LINE_COV" 'BEGIN {
+            if (cov >= 80) print "brightgreen";
+            else if (cov >= 70) print "green";
+            else if (cov >= 60) print "yellowgreen";
+            else if (cov >= 50) print "yellow";
+            else if (cov >= 40) print "orange";
+            else print "red";
+          }')
+
+          echo "line_coverage=$LINE_COV" >> "$GITHUB_OUTPUT"
+          echo "branch_coverage=$BRANCH_COV" >> "$GITHUB_OUTPUT"
+          echo "badge_color=$COLOR" >> "$GITHUB_OUTPUT"
+          echo "Merged .NET 11 coverage -> line=${LINE_COV}% branch=${BRANCH_COV}% color=${COLOR}"
+
+  # ---------------------------------------------------------------------------
+  # 2b. Publish GitHub-Native Code Coverage Badge (main branch only)
+  # ---------------------------------------------------------------------------
+  publish-coverage-badge:
+    name: Update Coverage Badge
+    needs: verify-dotnet
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.verify-dotnet.outputs.line_coverage != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Update coverage.json on Orphan badges Branch
+        env:
+          LINE_COV: ${{ needs.verify-dotnet.outputs.line_coverage }}
+          BRANCH_COV: ${{ needs.verify-dotnet.outputs.branch_coverage }}
+          BADGE_COLOR: ${{ needs.verify-dotnet.outputs.badge_color }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
+            git fetch origin badges:badges
+            git checkout badges
+          else
+            git checkout --orphan badges
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          jq -n \
+            --arg message "${LINE_COV}%" \
+            --arg color "$BADGE_COLOR" \
+            '{schemaVersion: 1, label: "coverage", message: $message, color: $color}' \
+            > coverage.json
+
+          cat <<EOF > README.md
+          # CI Badges (Auto-Generated)
+
+          This orphan branch stores Shields.io endpoint JSON files automatically updated by \`.github/workflows/ci.yml\` on \`main\`.
+
+          - **Line coverage (.NET 11):** ${LINE_COV}%
+          - **Branch coverage (.NET 11):** ${BRANCH_COV}%
+          EOF
+
+          git add coverage.json README.md
+          if git diff --cached --quiet; then
+            echo "Coverage badge unchanged (${LINE_COV}%)."
+          else
+            git commit -m "chore(ci): update coverage badge (${LINE_COV}%)"
+            git push origin badges
+          fi
 
   # ---------------------------------------------------------------------------
   # 3. React 19 UI + Traefik v3 Gateway (runs ONLY when src/Web or gateway changes)
@@ -195,9 +289,10 @@ jobs:
           cache: "npm"
           cache-dependency-path: src/Web/package-lock.json
 
-      - name: Build Production Bundle & Validate Traefik v3 Config
+      - name: Run Web UI Tests (>= 90% Coverage), Build Production Bundle & Validate Traefik v3 Config
         run: |
           npm --prefix src/Web ci
+          npm --prefix src/Web run test:coverage
           npm --prefix src/Web run build
           CID=$(docker run -d --rm \
             -v "$PWD/infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro" \
@@ -227,10 +322,10 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Run CLI Test Suite & Package Dry-Run
+      - name: Run CLI Test Suite (>= 90% Coverage) & Package Dry-Run
         working-directory: cli/create-modular-monolith
         run: |
-          npm test
+          npm run test:coverage
           npm pack --dry-run
 
   # ---------------------------------------------------------------------------
@@ -241,7 +336,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.has_polyglot == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -286,5 +381,9 @@ jobs:
           cache: "maven"
           cache-dependency-path: runtimes/java/pom.xml
 
-      - name: Run ${{ matrix.runtime }} Guardrails, Unit Tests & Black-Box Conformance
-        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime "${{ matrix.runtime }}" --fast --skip-web --conformance
+      - name: Install Python Runtime & Coverage Dependencies
+        if: matrix.runtime == 'python'
+        run: python -m pip install --upgrade pip && python -m pip install -e "./runtimes/python[dev]"
+
+      - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 90% Coverage) & Black-Box Conformance
+        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime "${{ matrix.runtime }}" --skip-web --conformance
