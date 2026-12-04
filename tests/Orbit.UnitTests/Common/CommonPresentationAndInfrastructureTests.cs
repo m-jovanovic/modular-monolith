@@ -1,0 +1,204 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Orbit.Common.Application.Authorization;
+using Orbit.Common.Domain;
+using Orbit.Common.Infrastructure;
+using Orbit.Common.Infrastructure.Authentication;
+using Orbit.Common.Infrastructure.Data;
+using Orbit.Common.Presentation.Results;
+using Xunit;
+
+namespace Orbit.UnitTests.Common;
+
+public sealed class CommonPresentationAndInfrastructureTests
+{
+    [Fact]
+    public async Task ApiResults_Problem_MapsAllErrorTypesAndRejectsSuccessOrNone()
+    {
+        Assert.Throws<InvalidOperationException>(() => ApiResults.Problem(Result.Success()));
+        Assert.Throws<InvalidOperationException>(() => ApiResults.Problem(Error.None));
+
+        ServiceProvider services = new ServiceCollection().AddLogging().BuildServiceProvider();
+
+        (Error Error, int ExpectedStatus, string ExpectedTitle)[] cases =
+        [
+            (new ValidationError([Error.Problem("Field.Req", "Required")]), StatusCodes.Status400BadRequest, "General.Validation"),
+            (Error.Problem("Domain.Bad", "Bad request"), StatusCodes.Status400BadRequest, "Domain.Bad"),
+            (Error.NotFound("Domain.Missing", "Not found"), StatusCodes.Status404NotFound, "Domain.Missing"),
+            (Error.Conflict("Domain.Clash", "Conflict"), StatusCodes.Status409Conflict, "Domain.Clash"),
+            (Error.Failure("Domain.Crash", "Internal"), StatusCodes.Status500InternalServerError, "Server failure")
+        ];
+
+        foreach ((Error err, int expectedStatus, string expectedTitle) in cases)
+        {
+            DefaultHttpContext httpContext = new()
+            {
+                RequestServices = services,
+                Response = { Body = new MemoryStream() }
+            };
+
+            IResult httpResult = ApiResults.Problem(Result.Failure(err));
+            await httpResult.ExecuteAsync(httpContext);
+
+            Assert.Equal(expectedStatus, httpContext.Response.StatusCode);
+
+            httpContext.Response.Body.Position = 0;
+            using JsonDocument doc = await JsonDocument.ParseAsync(httpContext.Response.Body);
+            Assert.Equal(expectedTitle, doc.RootElement.GetProperty("title").GetString());
+
+            if (err is ValidationError)
+            {
+                Assert.True(doc.RootElement.TryGetProperty("errors", out JsonElement errorsEl));
+                Assert.Equal(1, errorsEl.GetArrayLength());
+            }
+        }
+    }
+
+    [Fact]
+    public void ResultExtensions_Match_HandlesSuccessAndFailureForUnitAndGeneric()
+    {
+        string unitOk = Result.Success().Match(() => "ok", err => err.Code);
+        string unitErr = Result.Failure(Error.Problem("E1", "D1")).Match(() => "ok", err => err.Code);
+        Assert.Equal("ok", unitOk);
+        Assert.Equal("E1", unitErr);
+
+        string genOk = Result.Success(42).Match(v => $"v:{v}", err => err.Code);
+        string genErr = Result.Failure<int>(Error.NotFound("E2", "D2")).Match(v => $"v:{v}", err => err.Code);
+        Assert.Equal("v:42", genOk);
+        Assert.Equal("E2", genErr);
+    }
+
+    [Fact]
+    public void ClaimsPrincipalExtensions_GetUserIdGetIdentityIdGetPermissionsAndExtractExternal_CoverAllFallbacks()
+    {
+        Guid uid = Guid.NewGuid();
+        ClaimsPrincipal withOrbitUid = new(new ClaimsIdentity([
+            new Claim(CustomClaims.InternalUserId, uid.ToString()),
+            new Claim(CustomClaims.Permission, "orders:read"),
+            new Claim(CustomClaims.Permission, "orders:create")
+        ]));
+
+        Assert.Equal(uid, withOrbitUid.GetUserId());
+        HashSet<string> perms = withOrbitUid.GetPermissions();
+        Assert.Contains("orders:read", perms);
+        Assert.Contains("orders:create", perms);
+        Assert.Empty(((ClaimsPrincipal?)null).GetPermissions());
+
+        ClaimsPrincipal withSubGuid = new(new ClaimsIdentity([new Claim(CustomClaims.Sub, uid.ToString())]));
+        Assert.Equal(uid, withSubGuid.GetUserId());
+
+        ClaimsPrincipal withNameIdGuid = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, uid.ToString())]));
+        Assert.Equal(uid, withNameIdGuid.GetUserId());
+
+        ClaimsPrincipal nonGuidSub = new(new ClaimsIdentity([new Claim(CustomClaims.Sub, "not-a-guid")]));
+        Assert.Throws<InvalidOperationException>(() => nonGuidSub.GetUserId());
+        Assert.Throws<InvalidOperationException>(() => ((ClaimsPrincipal?)null).GetUserId());
+
+        // GetIdentityId fallbacks
+        ClaimsPrincipal withOid = new(new ClaimsIdentity([new Claim("oid", "entra-oid-1")]));
+        Assert.Equal("entra-oid-1", withOid.GetIdentityId());
+
+        ClaimsPrincipal withNameId = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "nameid-1")]));
+        Assert.Equal("nameid-1", withNameId.GetIdentityId());
+        Assert.Throws<InvalidOperationException>(() => new ClaimsPrincipal().GetIdentityId());
+
+        // TryExtractExternalIdentity branches
+        OidcOptions oidc = new();
+        Assert.Null(((ClaimsPrincipal?)null).TryExtractExternalIdentity(oidc));
+        Assert.Null(new ClaimsPrincipal(new ClaimsIdentity()).TryExtractExternalIdentity(oidc));
+
+        // 1. Explicit given_name & family_name + email
+        ClaimsPrincipal explicitClaims = new(new ClaimsIdentity([
+            new Claim("sub", "auth0|100"),
+            new Claim("email", "Ada@Acme.IO"),
+            new Claim("given_name", "Ada"),
+            new Claim("family_name", "Lovelace")
+        ]));
+        ExternalIdentityInfo? ext1 = explicitClaims.TryExtractExternalIdentity(oidc);
+        Assert.NotNull(ext1);
+        Assert.Equal("auth0|100", ext1.IdentityId);
+        Assert.Equal("ada@acme.io", ext1.Email);
+        Assert.Equal("Ada", ext1.FirstName);
+        Assert.Equal("Lovelace", ext1.LastName);
+
+        // 2. Full name split (2 parts) + preferred_username
+        ClaimsPrincipal fullNameTwoParts = new(new ClaimsIdentity([
+            new Claim("oid", "entra-200"),
+            new Claim("preferred_username", "grace@navy.mil"),
+            new Claim("name", "Grace Hopper")
+        ]));
+        ExternalIdentityInfo? ext2 = fullNameTwoParts.TryExtractExternalIdentity(oidc);
+        Assert.NotNull(ext2);
+        Assert.Equal("grace@navy.mil", ext2.Email);
+        Assert.Equal("Grace", ext2.FirstName);
+        Assert.Equal("Hopper", ext2.LastName);
+
+        // 3. Full name single word + upn fallback
+        ClaimsPrincipal fullNameSingle = new(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, "idp-300"),
+            new Claim("upn", "cher@acme.io"),
+            new Claim(ClaimTypes.Name, "Cher")
+        ]));
+        ExternalIdentityInfo? ext3 = fullNameSingle.TryExtractExternalIdentity(oidc);
+        Assert.NotNull(ext3);
+        Assert.Equal("cher@acme.io", ext3.Email);
+        Assert.Equal("Cher", ext3.FirstName);
+        Assert.Equal("User", ext3.LastName);
+
+        // 4. No name claims, no email claim -> fallback email & first name derived from email prefix
+        ClaimsPrincipal minimal = new(new ClaimsIdentity([new Claim("sub", "clerk_400")]));
+        ExternalIdentityInfo? ext4 = minimal.TryExtractExternalIdentity(oidc);
+        Assert.NotNull(ext4);
+        Assert.Equal("clerk_400@external.idp.local", ext4.Email);
+        Assert.Equal("clerk_400", ext4.FirstName);
+        Assert.Equal("User", ext4.LastName);
+
+        AuthenticationSettings settings = new() { Mode = AuthenticationModes.Oidc };
+        Assert.True(settings.IsOidcMode);
+    }
+
+    [Fact]
+    public void ModuleSchemaRegistry_EnforcesUniqueSchemaOwnership()
+    {
+        ModuleSchemaRegistry empty = new();
+        Assert.Empty(empty.Modules);
+
+        RegisteredModuleSchema modA = new("Alpha", "alpha", typeof(string), typeof(string).Assembly);
+        RegisteredModuleSchema modASame = new("Alpha", "alpha", typeof(string), typeof(string).Assembly);
+        RegisteredModuleSchema modConflict = new("Beta", "ALPHA", typeof(int), typeof(int).Assembly);
+
+        ModuleSchemaRegistry registry = new([modA]);
+        Assert.Single(registry.Modules);
+
+        // Re-registering same DbContext is idempotent
+        registry.Register(modASame);
+        Assert.Single(registry.Modules);
+
+        // Registering different DbContext on same schema throws
+        Assert.Throws<InvalidOperationException>(() => registry.Register(modConflict));
+    }
+
+    [Fact]
+    public async Task GlobalExceptionHandler_Writes500ProblemDetailsAndReturnsTrue()
+    {
+        GlobalExceptionHandler handler = new(NullLogger<GlobalExceptionHandler>.Instance);
+        DefaultHttpContext context = new()
+        {
+            Response = { Body = new MemoryStream() }
+        };
+        context.Request.Method = "GET";
+        context.Request.Path = "/api/boom";
+
+        bool handled = await handler.TryHandleAsync(context, new InvalidOperationException("Kaboom"), CancellationToken.None);
+
+        Assert.True(handled);
+        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+
+        context.Response.Body.Position = 0;
+        using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("Server failure", doc.RootElement.GetProperty("title").GetString());
+    }
+}
