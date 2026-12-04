@@ -44,6 +44,32 @@ public final class InventorySchemaMigration implements ModuleSchemaMigration {
                 "CREATE TABLE IF NOT EXISTS inventory.stock_items (id uuid PRIMARY KEY, product_id uuid NOT NULL, sku varchar(40) NOT NULL, product_name varchar(200) NOT NULL, quantity_on_hand integer NOT NULL, quantity_reserved integer NOT NULL, reorder_threshold integer NOT NULL, is_discontinued boolean NOT NULL, updated_at_utc timestamptz NOT NULL)",
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_product_id ON inventory.stock_items (product_id)",
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_sku ON inventory.stock_items (sku)",
+                """
+                CREATE TABLE IF NOT EXISTS inventory.purchase_orders (
+                    id uuid PRIMARY KEY,
+                    product_id uuid NOT NULL REFERENCES inventory.stock_items(product_id) ON DELETE RESTRICT,
+                    supplier varchar(120) NOT NULL,
+                    ordered_quantity integer NOT NULL CHECK (ordered_quantity BETWEEN 1 AND 1000000),
+                    received_quantity integer NOT NULL CHECK (received_quantity BETWEEN 0 AND ordered_quantity),
+                    status varchar(30) NOT NULL CHECK (status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')),
+                    created_at_utc timestamptz NOT NULL,
+                    updated_at_utc timestamptz NOT NULL
+                )
+                """,
+                """
+                CREATE INDEX IF NOT EXISTS ix_purchase_orders_created_at_utc ON inventory.purchase_orders (created_at_utc)
+                """,
+                """
+                CREATE INDEX IF NOT EXISTS ix_purchase_orders_product_id ON inventory.purchase_orders (product_id)
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
+                    purchase_order_id uuid NOT NULL REFERENCES inventory.purchase_orders(id) ON DELETE CASCADE,
+                    receipt_reference varchar(100) NOT NULL,
+                    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
+                    PRIMARY KEY (purchase_order_id, receipt_reference)
+                )
+                """,
                 "CREATE TABLE IF NOT EXISTS inventory.stock_movements (id uuid PRIMARY KEY, stock_item_id uuid NOT NULL, product_id uuid NOT NULL, sku varchar(40) NOT NULL, movement_type varchar(30) NOT NULL, quantity_delta integer NOT NULL, reference varchar(250) NOT NULL, occurred_at_utc timestamptz NOT NULL)",
                 "CREATE INDEX IF NOT EXISTS ix_stock_movements_product_id_occurred_at_utc ON inventory.stock_movements (product_id, occurred_at_utc)",
                 "CREATE TABLE IF NOT EXISTS inventory.stock_reservations (id uuid PRIMARY KEY, order_id uuid NOT NULL, order_number varchar(40) NOT NULL, recipient_name varchar(200) NOT NULL, shipping_street varchar(250) NOT NULL, shipping_city varchar(100) NOT NULL, shipping_country varchar(100) NOT NULL, shipping_postal_code varchar(30) NOT NULL, status varchar(30) NOT NULL, rejection_reason varchar(1000) NULL, created_at_utc timestamptz NOT NULL, updated_at_utc timestamptz NOT NULL)",
@@ -55,5 +81,6 @@ public final class InventorySchemaMigration implements ModuleSchemaMigration {
             jdbc.execute(stmt);
         }
         jdbc.update("INSERT INTO inventory.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261202_init_inventory");
+        jdbc.update("INSERT INTO inventory.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261204143824_SupplierPurchaseOrders");
     }
 }

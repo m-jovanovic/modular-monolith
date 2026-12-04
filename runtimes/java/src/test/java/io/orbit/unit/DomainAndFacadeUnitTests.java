@@ -29,6 +29,7 @@ import io.orbit.modules.catalog.domain.products.Product;
 import io.orbit.modules.catalog.integrationevents.ProductDiscontinuedIntegrationEvent;
 import io.orbit.modules.catalog.integrationevents.ProductPublishedIntegrationEvent;
 import io.orbit.modules.inventory.application.InventoryApplicationFacade;
+import io.orbit.modules.inventory.domain.purchaseorders.IPurchaseOrderRepository;
 import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
 import io.orbit.modules.inventory.application.reservations.commitdispatchedstock.ShipmentDispatchedIntegrationEventHandler;
 import io.orbit.modules.inventory.application.reservations.releaseorderstock.OrderCancelledIntegrationEventHandler;
@@ -393,7 +394,8 @@ class DomainAndFacadeUnitTests {
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
 
         // Verify unused helper references compile cleanly
-        assertNotNull(new InventoryApplicationFacade(stockRepo, reservationRepo, invRead, () -> NOW, invUow));
+        assertNotNull(new InventoryApplicationFacade(stockRepo, reservationRepo, mock(IPurchaseOrderRepository.class),
+                invRead, () -> NOW, invUow));
         assertEquals(4, DemoPersonasCatalog.ALL.size());
 
         // WorkspaceBootstrap public schema leak detection

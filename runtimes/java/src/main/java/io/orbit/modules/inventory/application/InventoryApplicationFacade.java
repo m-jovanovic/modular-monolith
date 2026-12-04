@@ -5,6 +5,14 @@ import io.orbit.common.application.IDomainEventHandler;
 import io.orbit.common.application.IEventBus;
 import io.orbit.common.domain.Result;
 import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
+import io.orbit.modules.inventory.application.purchaseorders.create.CreatePurchaseOrder;
+import io.orbit.modules.inventory.application.purchaseorders.create.CreatePurchaseOrderHandler;
+import io.orbit.modules.inventory.application.purchaseorders.receive.ReceivePurchaseOrder;
+import io.orbit.modules.inventory.application.purchaseorders.receive.ReceivePurchaseOrderHandler;
+import io.orbit.modules.inventory.application.purchaseorders.cancel.CancelPurchaseOrderHandler;
+import io.orbit.modules.inventory.application.purchaseorders.listorders.ListPurchaseOrdersHandler;
+import io.orbit.modules.inventory.application.purchaseorders.listorders.PurchaseOrderResponse;
+import io.orbit.modules.inventory.domain.purchaseorders.IPurchaseOrderRepository;
 import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQuery;
 import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQueryHandler;
 import io.orbit.modules.inventory.application.movements.getstockmovements.StockMovementResponse;
@@ -44,6 +52,10 @@ public final class InventoryApplicationFacade {
     private final ReleaseOrderStockCommandHandler releaseHandler;
     private final CommitDispatchedStockCommandHandler commitHandler;
     private final MarkStockDiscontinuedCommandHandler markDiscontinuedHandler;
+    private final CreatePurchaseOrderHandler createPurchaseOrder;
+    private final ReceivePurchaseOrderHandler receivePurchaseOrder;
+    private final CancelPurchaseOrderHandler cancelPurchaseOrder;
+    private final ListPurchaseOrdersHandler listPurchaseOrders;
     private final GetStockItemsQueryHandler getStockItemsHandler;
     private final GetStockByProductQueryHandler getStockByProductHandler;
     private final GetStockMovementsQueryHandler getMovementsHandler;
@@ -51,9 +63,14 @@ public final class InventoryApplicationFacade {
     public InventoryApplicationFacade(
             IStockRepository stockRepo,
             IStockReservationRepository reservationRepo,
+            IPurchaseOrderRepository purchases,
             IInventoryReadQueries readQueries,
             IDateTimeProvider clock,
             IInventoryUnitOfWork uow) {
+        this.createPurchaseOrder = new CreatePurchaseOrderHandler(purchases, stockRepo, clock, uow);
+        this.receivePurchaseOrder = new ReceivePurchaseOrderHandler(purchases, stockRepo, clock, uow);
+        this.cancelPurchaseOrder = new CancelPurchaseOrderHandler(purchases, clock, uow);
+        this.listPurchaseOrders = new ListPurchaseOrdersHandler(readQueries);
         this.provisionHandler = new ProvisionStockItemCommandHandler(stockRepo, clock, uow);
         this.restockHandler = new RestockItemCommandHandler(stockRepo, clock, uow);
         this.adjustHandler = new AdjustStockCommandHandler(stockRepo, clock, uow);
@@ -64,6 +81,22 @@ public final class InventoryApplicationFacade {
         this.getStockItemsHandler = new GetStockItemsQueryHandler(readQueries);
         this.getStockByProductHandler = new GetStockByProductQueryHandler(readQueries);
         this.getMovementsHandler = new GetStockMovementsQueryHandler(readQueries);
+    }
+
+    public Result<UUID> createPurchaseOrder(CreatePurchaseOrder cmd) {
+        return createPurchaseOrder.handle(cmd);
+    }
+
+    public Result<Void> receivePurchaseOrder(ReceivePurchaseOrder cmd) {
+        return receivePurchaseOrder.handle(cmd);
+    }
+
+    public Result<Void> cancelPurchaseOrder(UUID id) {
+        return cancelPurchaseOrder.handle(id);
+    }
+
+    public List<PurchaseOrderResponse> listPurchaseOrders() {
+        return listPurchaseOrders.handle();
     }
 
     public Result<Void> provisionStockItem(ProvisionStockItemCommand cmd) {
