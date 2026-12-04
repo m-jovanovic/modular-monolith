@@ -9,6 +9,9 @@ coverage/
 .coverage
 coverage.out
 
+# Parallel development worktrees (untracked)
+.worktrees/
+
 # IDEs & OS
 .vs/
 .vscode/
