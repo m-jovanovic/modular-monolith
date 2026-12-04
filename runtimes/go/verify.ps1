@@ -24,12 +24,12 @@ if ($Fast) {
             Pop-Location
         }
     } else {
-        Write-Host "==> Local 'go' toolchain not found; running fast verification inside golang:1.25-alpine container..."
+        Write-Host "==> Local 'go' toolchain not found; running fast verification inside golang:1.26-alpine container..."
         docker run --rm `
             -v "${GoRoot}:/workspace/runtimes/go" `
             -v orbit-go-cache:/go/pkg/mod `
             -w /workspace/runtimes/go `
-            golang:1.25-alpine `
+            golang:1.26-alpine `
             sh -c "go vet ./... && go test -v ./..."
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -105,7 +105,7 @@ try {
             Pop-Location
         }
     } else {
-        Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.25-alpine..."
+        Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.26-alpine..."
         $ContainerDbUrl = $env:ORBIT_TEST_DATABASE_URL
         $DockerArgs = @("run", "--rm")
 
@@ -148,7 +148,7 @@ awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "orbit-go-cache:/go/pkg/mod",
             "-w", "/workspace/runtimes/go",
-            "golang:1.25-alpine",
+            "golang:1.26-alpine",
             "sh", "-c", ($ContainerCmd -replace "`r", "")
         )
 
