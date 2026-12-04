@@ -145,6 +145,61 @@ describe(
       }
     });
 
+    it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {
+      const path = "/api/inventory/purchase-orders";
+      const token = warehouseToken;
+      const stock = await reqJson<{ productId: string; isDiscontinued: boolean; quantityOnHand: number }[]>(
+        runtime, "GET", "/api/inventory/stock",
+      );
+      const item = stock.data.find((s) => !s.isDiscontinued)!;
+      const create = (quantity: number) => reqJson<{ purchaseOrderId: string }>(runtime, "POST", path, {
+        token, body: { productId: item.productId, supplier: " Northline ", quantity },
+      });
+      const receive = (id: string, quantity: number, receiptReference: string) =>
+        reqJson(runtime, "POST", `${path}/${id}/receive`, { token, body: { quantity, receiptReference } });
+      const cancel = (id: string) => reqJson(runtime, "POST", `${path}/${id}/cancel`, { token });
+
+      assert.equal((await reqJson(runtime, "GET", path)).status, 401);
+      assert.equal((await reqJson(runtime, "GET", path, { token: buyerToken })).status, 403);
+      assert.equal((await reqJson(runtime, "POST", path, { token: buyerToken, body: {
+        productId: item.productId, supplier: "Northline", quantity: 1,
+      } })).status, 403);
+      assert.equal((await create(0)).status, 400);
+      assert.equal((await reqJson(runtime, "POST", path, { token, body: {
+        productId: newUuid(), supplier: "Northline", quantity: 1,
+      } })).status, 404);
+
+      const po = await create(7);
+      assert.equal(po.status, 201);
+      const id = po.data.purchaseOrderId;
+      const delivery = () => receive(id, 3, " Freight 1 ");
+      assert.deepEqual((await Promise.all([delivery(), delivery()])).map(r => r.status), [204, 204]);
+      assert.equal((await receive(id, 4, "Freight 1")).status, 409);
+      assert.equal((await receive(id, 5, "Freight 2")).status, 409);
+      assert.equal((await receive(id, 0, "")).status, 400);
+      assert.equal((await cancel(id)).status, 204);
+      assert.equal((await cancel(id)).status, 204);
+      assert.equal((await delivery()).status, 204);
+      assert.equal((await receive(id, 1, "Freight 2")).status, 409);
+
+      const second = await create(2);
+      const lastId = second.data.purchaseOrderId;
+      const competing = await Promise.all([receive(lastId, 2, "A"), receive(lastId, 2, "B")]);
+      assert.deepEqual(competing.map(r => r.status).sort(), [204, 409]);
+      assert.equal((await cancel(lastId)).status, 409);
+      const list = await reqJson<Array<{
+        id: string; status: string; receivedQuantity: number; supplier: string;
+      }>>(runtime, "GET", path, { token });
+      assert.equal(list.data[0]?.id, lastId);
+      assert.equal(list.data[0]?.status, "Received");
+      const partial = list.data.find(p => p.id === id);
+      assert.equal(partial?.status, "Cancelled");
+      assert.equal(partial?.supplier, "Northline");
+      assert.equal(partial?.receivedQuantity, 3);
+      const updated = await reqJson<{ quantityOnHand: number }>(runtime, "GET", `/api/inventory/stock/${item.productId}`);
+      assert.equal(updated.data.quantityOnHand, item.quantityOnHand + 5);
+    });
+
     it("System endpoints (/health, /ready, /architecture, /demo-personas, /openapi, dead-letters) and auth middleware work end-to-end", async () => {
       const incomingTp = "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01";
       const health = await reqJson<{ status: string }>(runtime, "GET", "/health", {
@@ -1065,7 +1120,7 @@ describe(
       const happyOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
         token: buyerToken,
         body: {
-          recipientName: "Liam Receiving Dock",
+          recipientName: "  Liam Receiving Dock  ",
           shippingStreet: "100 Market St",
           shippingCity: "San Francisco",
           shippingCountry: "USA",
@@ -1083,6 +1138,7 @@ describe(
 
       const confirmedOrder = await reqJson<{
         id: string;
+        customerName: string;
         status: string;
         totalAmount: number;
         items: Array<{ quantity: number }>;
@@ -1091,6 +1147,7 @@ describe(
       assert.equal(confirmedOrder.data.status, "Confirmed");
       assert.equal(confirmedOrder.data.totalAmount, 1500);
       assert.equal(confirmedOrder.data.items[0]?.quantity, 3);
+      assert.notEqual(confirmedOrder.data.customerName, "Liam Receiving Dock");
 
       // List orders (buyer mineOnly + admin all + empty status filter) & overview
       const myOrders = await reqJson<{ items: Array<{ id: string }> }>(
@@ -1132,7 +1189,7 @@ describe(
       const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
       assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
 
-      const shipmentDetail = await reqJson<{ id: string; items: unknown[] }>(
+      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: unknown[] }>(
         runtime,
         "GET",
         `/api/shipments/${shipment.id}`,
@@ -1140,6 +1197,7 @@ describe(
       );
       assert.equal(shipmentDetail.status, 200);
       assert.equal(shipmentDetail.data.items.length, 1);
+      assert.equal(shipmentDetail.data.recipientName, "Liam Receiving Dock");
 
       // Shipment error paths (invalid UUIDs, not found, invalid transitions, invalid dispatch body)
       assert.equal(

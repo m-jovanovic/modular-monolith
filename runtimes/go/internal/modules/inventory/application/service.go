@@ -24,6 +24,7 @@ import (
 )
 
 type (
+	PurchaseOrderStore           = abstractions.PurchaseOrderStore
 	Store                        = abstractions.Store
 	StockItemResponse            = getstockbyproduct.StockItemResponse
 	StockMovementResponse        = getstockmovements.StockMovementResponse
@@ -41,6 +42,9 @@ type (
 )
 
 type Service struct {
+	store Store
+	clock application.Clock
+
 	provisionStockItem          *provisionstockitem.Handler
 	productPublishedHandler     *provisionstockitem.ProductPublishedIntegrationEventHandler
 	restockItem                 *restockitem.Handler
@@ -68,6 +72,9 @@ func NewService(store Store, clock application.Clock, eventBus application.Event
 	release := releaseorderstock.NewHandler(store, clock)
 	commit := commitdispatchedstock.NewHandler(store, clock)
 	return &Service{
+		store: store,
+		clock: clock,
+
 		provisionStockItem:          provision,
 		productPublishedHandler:     provisionstockitem.NewProductPublishedIntegrationEventHandler(provision),
 		restockItem:                 restockitem.NewHandler(store, clock),

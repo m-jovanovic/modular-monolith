@@ -18,7 +18,10 @@ import (
 	invpres "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/presentation"
 )
 
-type failingInvStore struct{ err error }
+type failingInvStore struct {
+	invapp.PurchaseOrderStore
+	err error
+}
 
 func (f failingInvStore) GetByProductID(context.Context, uuid.UUID) (*invdomain.StockItem, error) {
 	return nil, f.err

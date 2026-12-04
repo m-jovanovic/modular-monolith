@@ -16,6 +16,7 @@ type (
 
 // Store abstracts transactional write persistence + read projections in the inventory schema.
 type Store interface {
+	PurchaseOrderStore
 	GetByProductID(ctx context.Context, productID uuid.UUID) (*invdomain.StockItem, error)
 	InsertProvisionedStock(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error
 	SaveStockMutation(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error

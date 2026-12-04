@@ -66,7 +66,8 @@ public sealed class Order : Entity
         string shippingPostalCode,
         string currency,
         IReadOnlyCollection<OrderLineSnapshot> lineSnapshots,
-        DateTime utcNow)
+        DateTime utcNow,
+        string? recipientName = null)
     {
         if (lineSnapshots.Count == 0)
         {
@@ -115,7 +116,7 @@ public sealed class Order : Entity
             order.Id,
             order.OrderNumber,
             order.CustomerId,
-            order.CustomerName,
+            string.IsNullOrWhiteSpace(recipientName) ? order.CustomerName : recipientName.Trim(),
             order.CustomerEmail,
             order.ShippingStreet,
             order.ShippingCity,

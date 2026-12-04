@@ -22,6 +22,7 @@ type noopBus struct{}
 func (noopBus) Publish(context.Context, application.IntegrationEvent) error { return nil }
 
 type fakeInvStore struct {
+	invapp.PurchaseOrderStore
 	getByProdErr, insProvErr, saveMutErr               error
 	getResErr, lockErr, saveBatchErr                   error
 	qItemsErr, qByProdErr, qMovErr                     error

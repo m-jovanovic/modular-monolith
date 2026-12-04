@@ -12,6 +12,25 @@ pub(crate) struct PgInventoryReadRepository {
 
 #[async_trait]
 impl InventoryReadRepository for PgInventoryReadRepository {
+    async fn get_purchase_orders(&self) -> OrbitResult<Vec<orbit_inventory_application::PurchaseOrderResponse>> {
+        let rows = sqlx::query(
+            r#"SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, p.received_quantity,
+                      p.status, p.created_at_utc, p.updated_at_utc
+               FROM inventory.purchase_orders p
+               JOIN inventory.stock_items s ON s.product_id = p.product_id
+               ORDER BY p.created_at_utc DESC, p.id"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+
+        Ok(rows.iter().map(|r| orbit_inventory_application::PurchaseOrderResponse {
+            id: r.get("id"), product_id: r.get("product_id"), sku: r.get("sku"), product_name: r.get("product_name"),
+            supplier: r.get("supplier"), ordered_quantity: r.get("ordered_quantity"), received_quantity: r.get("received_quantity"),
+            status: r.get("status"), created_at_utc: r.get("created_at_utc"), updated_at_utc: r.get("updated_at_utc"),
+        }).collect())
+    }
+
     async fn get_stock_items(&self, low_stock_only: bool) -> OrbitResult<Vec<StockItemResponse>> {
         let rows = sqlx::query(
             r#"SELECT

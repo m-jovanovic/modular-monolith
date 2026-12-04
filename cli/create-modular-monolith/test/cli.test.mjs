@@ -154,6 +154,21 @@ describe("create-modular-monolith CLI", () => {
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
       assert.ok(compose.includes("quay.io/keycloak/keycloak:26.1"));
       assert.equal(compose.includes("  web:"), false);
+
+      if (runtime === "go") {
+        assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/integration_test.go")), false);
+      }
+      const staticSpecs = {
+        go: "cmd/orbit-api/main.go",
+        rust: "crates/orbit-api/src/lib.rs",
+        typescript: "src/api/openapi.ts",
+        java: "src/main/java/io/orbit/api/SystemHttpRouter.java",
+      };
+      if (staticSpecs[runtime]) {
+        const spec = fs.readFileSync(path.join(targetDir, staticSpecs[runtime]), "utf8");
+        assert.ok(spec.includes('"/api/users/login"'));
+        assert.equal(spec.includes('"/api/inventory/purchase-orders"'), false);
+      }
     });
   }
 

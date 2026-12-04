@@ -19,7 +19,7 @@ using Xunit.Abstractions;
 
 namespace Orbit.ConformanceTests;
 
-public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
+public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 {
     private static readonly string[] AllRuntimes = ["dotnet", "rust", "go", "typescript", "python", "java"];
     private static readonly string[] RequiredSchemas = ["users", "catalog", "inventory", "orders", "shipments"];
@@ -162,7 +162,9 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         // Phase 7: Multi-Subscriber Order Cancellation Fan-Out
         await VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db);
 
-        output.WriteLine($"[{runtime}] Passed all 7 Orbit Modular Monolith conformance phases.");
+        await VerifySupplierReceivingAsync(baseUri, anonClient);
+
+        output.WriteLine($"[{runtime}] Passed all 8 Orbit Modular Monolith conformance phases.");
     }
 
     private static async Task VerifySchemaIsolationAsync(string runtime, NpgsqlConnection db)
@@ -384,11 +386,22 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         const string customTraceId = "4bf92f3577b34da6a3ce929d0e0e4736";
         const string traceParentHeader = $"00-{customTraceId}-00f067aa0ba902b7-01";
 
+        using HttpResponseMessage invalidRecipient = await buyerClient.PostAsJsonAsync("/api/orders", new
+        {
+            recipientName = new string('X', 201),
+            shippingStreet = "742 Evergreen Terrace",
+            shippingCity = "Austin",
+            shippingCountry = "USA",
+            shippingPostalCode = "78701",
+            items = new[] { new { productId = createdProduct.ProductId, quantity = 1 } }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRecipient.StatusCode);
+
         using HttpRequestMessage orderReq = new(HttpMethod.Post, "/api/orders")
         {
             Content = JsonContent.Create(new
             {
-                recipientName = "Liam O'Connor",
+                recipientName = "  Taylor at the receiving dock  ",
                 shippingStreet = "742 Evergreen Terrace",
                 shippingCity = "Austin",
                 shippingCountry = "USA",
@@ -416,11 +429,13 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         Assert.Equal("Confirmed", confirmedOrder.Status);
         Assert.StartsWith("ORB-", confirmedOrder.OrderNumber, StringComparison.Ordinal);
         Assert.Equal(3750.00m, confirmedOrder.TotalAmount);
+        Assert.Equal("Liam O'Connor", confirmedOrder.CustomerName);
 
         ShipmentDto[] shipments = (await warehouseClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!;
         ShipmentDto shipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", shipment.Status);
         Assert.StartsWith("SHP-", shipment.ShipmentNumber, StringComparison.Ordinal);
+        Assert.Equal("Taylor at the receiving dock", shipment.RecipientName);
 
         // Over-order 2 units when only 1 available -> StockRejected
         HttpResponseMessage overResp = await buyerClient.PostAsJsonAsync("/api/orders", new
@@ -859,6 +874,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
     private sealed record OrderDto(
         Guid Id,
         string OrderNumber,
+        string CustomerName,
         decimal TotalAmount,
         string Status,
         string? TrackingCode,
@@ -866,5 +882,5 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 
     private sealed record OrdersOverviewDto(int TotalOrders, decimal ConfirmedRevenue);
 
-    private sealed record ShipmentDto(Guid Id, string ShipmentNumber, Guid OrderId, string Status);
+    private sealed record ShipmentDto(Guid Id, string ShipmentNumber, Guid OrderId, string Status, string RecipientName);
 }

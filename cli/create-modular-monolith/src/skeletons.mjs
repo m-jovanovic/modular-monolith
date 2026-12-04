@@ -10,6 +10,26 @@ function rmDirIfExists(p) {
   }
 }
 
+// The Go, Rust and TypeScript specs store each path as an object entry. If an
+// entry spans lines, its closing brace has the same indentation as its key.
+function stripCommerceOpenApiPaths(source) {
+  const kept = [];
+  let closingEntry = null;
+  for (const line of source.split(/\r?\n/)) {
+    if (closingEntry !== null) {
+      if (line.trimEnd().replace(/,$/, "") === closingEntry) closingEntry = null;
+      continue;
+    }
+    const entry = /^([ \t]*)"\/api\/(?:catalog|inventory|orders|shipments)(?=\/|")/.exec(line);
+    if (entry) {
+      if (line.trimEnd().endsWith("{")) closingEntry = entry[1] + "}";
+    } else {
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
+
 export function applySkeletonMode(targetDir, runtime) {
   switch (runtime) {
     case "dotnet":
@@ -324,7 +344,7 @@ function applyRustSkeleton(root) {
 async fn wait_for_seed_drain`,
   );
 
-  fs.writeFileSync(libRsPath, libRs, "utf8");
+  fs.writeFileSync(libRsPath, stripCommerceOpenApiPaths(libRs), "utf8");
 }
 
 function applyGoSkeleton(root) {
@@ -430,7 +450,7 @@ type readinessCheck struct`,
     'schemas := []string{"users", "catalog", "inventory", "orders", "shipments"}',
     'schemas := []string{"users"}',
   );
-  fs.writeFileSync(mainGoPath, mainGo, "utf8");
+  fs.writeFileSync(mainGoPath, stripCommerceOpenApiPaths(mainGo), "utf8");
 }
 
 function applyTypeScriptSkeleton(root) {
@@ -438,6 +458,11 @@ function applyTypeScriptSkeleton(root) {
     rmDirIfExists(path.join(root, "src", "modules", mod));
   }
   rmDirIfExists(path.join(root, "tests", "integration.test.ts"));
+
+  const openApiPath = path.join(root, "src", "api", "openapi.ts");
+  const openApi = stripCommerceOpenApiPaths(fs.readFileSync(openApiPath, "utf8"))
+    .replace(/^      \{ name: "(?:Catalog|Inventory|Orders|Shipments)" \},\r?\n/gm, "");
+  fs.writeFileSync(openApiPath, openApi, "utf8");
 
   const pkgPath = path.join(root, "package.json");
   if (fs.existsSync(pkgPath)) {
@@ -689,6 +714,7 @@ function applyJavaSkeleton(root) {
     routerPath,
     fs
       .readFileSync(routerPath, "utf8")
+      .replace(/,\s*"\/api\/(?:catalog|inventory|orders|shipments)(?=\/|")[^"]*"/g, "")
       .replace(
         'List.of("users", "catalog", "inventory", "orders", "shipments")',
         'List.of("users")',

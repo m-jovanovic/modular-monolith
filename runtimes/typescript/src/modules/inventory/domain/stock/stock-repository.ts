@@ -1,4 +1,5 @@
 import type { StockReservation } from "../reservations/stock-reservation.js";
+import type { PurchaseOrderRepository } from "../purchase-orders/purchase-order-repository.js";
 import type { StockItem } from "./stock-item.js";
 import type { StockMovement } from "./stock-movement.js";
 
@@ -14,5 +15,5 @@ export interface StockRepository {
 }
 
 export interface InventoryUnitOfWork {
-  runInTransaction<T>(work: (repo: StockRepository) => Promise<T>): Promise<T>;
+  runInTransaction<T>(work: (stock: StockRepository, purchaseOrders: PurchaseOrderRepository) => Promise<T>): Promise<T>;
 }

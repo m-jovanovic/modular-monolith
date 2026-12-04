@@ -52,7 +52,15 @@ public final class ValidationSupport {
     }
 
     public ValidationSupport maxLength(String field, String value, int max) {
-        if (value != null && value.length() > max) {
+        return value == null ? this : checkLength(field, value.length(), max);
+    }
+
+    public ValidationSupport maxCodePoints(String field, String value, int max) {
+        return value == null ? this : checkLength(field, value.codePointCount(0, value.length()), max);
+    }
+
+    private ValidationSupport checkLength(String field, int length, int max) {
+        if (length > max) {
             addError(field + ".MaxLength", "The length of '" + field + "' must be " + max + " characters or fewer.");
         }
         return this;

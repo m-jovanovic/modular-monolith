@@ -1,6 +1,8 @@
 pub mod abstractions;
 pub mod module_api;
 pub mod movements;
+pub mod purchase_orders;
+pub use purchase_orders::get_purchase_orders::PurchaseOrderResponse;
 pub mod reservations;
 pub mod stock;
 

@@ -17,6 +17,10 @@ import {
 import type { OrbitHttpEnv } from "../../../common/presentation/index.js";
 import {
   createAdjustStockCommandHandler,
+  createCreatePurchaseOrderCommandHandler,
+  createReceivePurchaseOrderCommandHandler,
+  createCancelPurchaseOrderCommandHandler,
+  createGetPurchaseOrdersQueryHandler,
   createCommitDispatchedStockCommandHandler,
   createGetStockByProductQueryHandler,
   createGetStockItemsQueryHandler,
@@ -32,6 +36,7 @@ import {
 } from "../application/index.js";
 import type {
   InventoryUnitOfWork,
+  PurchaseOrderRepository,
   LowStockDetectedDomainEvent,
   OrderStockRejectedDomainEvent,
   OrderStockReservedDomainEvent,
@@ -43,6 +48,7 @@ import { INVENTORY_SCHEMA } from "./database/schema.js";
 import { registerInventoryInboxSubscriptions } from "./inbox/subscriptions.js";
 import { createInventoryOutboxSerializer } from "./outbox/outbox-serializer.js";
 import { PgStockRepository } from "./stock/stock-repository.js";
+import { PgPurchaseOrderRepository } from "./purchase-orders/purchase-order-repository.js";
 
 export { INVENTORY_SCHEMA, migrateInventoryModule };
 
@@ -68,10 +74,10 @@ export function registerInventoryModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const unitOfWork: InventoryUnitOfWork = {
-    async runInTransaction<T>(work: (repo: StockRepository) => Promise<T>): Promise<T> {
+    async runInTransaction<T>(work: (stock: StockRepository, orders: PurchaseOrderRepository) => Promise<T>): Promise<T> {
       return runInSchemaTransaction(deps.pool, INVENTORY_SCHEMA, async (tx) => {
         const repo = new PgStockRepository(INVENTORY_SCHEMA, tx, wakeupSignal);
-        return work(repo);
+        return work(repo, new PgPurchaseOrderRepository(tx.client));
       });
     },
   };
@@ -145,6 +151,10 @@ export function registerInventoryModule(deps: {
   });
 
   const router = createInventoryRouter({
+    createPurchaseOrderHandler: createCreatePurchaseOrderCommandHandler({ unitOfWork, clock: deps.clock }),
+    receivePurchaseOrderHandler: createReceivePurchaseOrderCommandHandler({ unitOfWork, clock: deps.clock }),
+    cancelPurchaseOrderHandler: createCancelPurchaseOrderCommandHandler({ unitOfWork, clock: deps.clock }),
+    getPurchaseOrdersHandler: createGetPurchaseOrdersQueryHandler(deps.dbQuery),
     getStockItemsHandler,
     getStockByProductHandler,
     restockItemHandler,

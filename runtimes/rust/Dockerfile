@@ -6,9 +6,12 @@ COPY runtimes/rust/Cargo.toml ./Cargo.toml
 COPY runtimes/rust/Cargo.lock* ./
 COPY runtimes/rust/crates ./crates
 
+# A checkout can have older timestamps than artifacts cached from another worktree.
+# Recheck workspace crates while retaining compiled third-party dependencies.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/runtimes/rust/target \
+    --mount=type=cache,target=/src/runtimes/rust/target,sharing=locked \
+    find crates -type f -exec touch {} + && \
     cargo build --release -p orbit-api && \
     cp /src/runtimes/rust/target/release/orbit-api /usr/local/bin/orbit-api
 

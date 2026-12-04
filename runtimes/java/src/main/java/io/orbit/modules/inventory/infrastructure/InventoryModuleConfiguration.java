@@ -19,6 +19,7 @@ import io.orbit.modules.inventory.infrastructure.database.InventorySchemaMigrati
 import io.orbit.modules.inventory.infrastructure.database.InventoryUnitOfWork;
 import io.orbit.modules.inventory.infrastructure.inbox.InventoryInboxRegistrar;
 import io.orbit.modules.inventory.infrastructure.reservations.StockReservationJdbcRepository;
+import io.orbit.modules.inventory.infrastructure.purchaseorders.PurchaseOrderJdbcRepository;
 import io.orbit.modules.inventory.infrastructure.stock.StockJdbcRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -60,6 +61,7 @@ public class InventoryModuleConfiguration {
         InventoryApplicationFacade facade = new InventoryApplicationFacade(
                 new StockJdbcRepository(jdbcTemplate, outbox),
                 new StockReservationJdbcRepository(jdbcTemplate, outbox),
+                new PurchaseOrderJdbcRepository(jdbcTemplate),
                 new InventoryReadQueriesJdbc(jdbcTemplate),
                 dateTimeProvider,
                 new InventoryUnitOfWork(transactionTemplate));

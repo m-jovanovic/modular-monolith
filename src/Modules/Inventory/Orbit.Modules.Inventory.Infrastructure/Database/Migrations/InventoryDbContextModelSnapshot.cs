@@ -16,7 +16,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261202105254_InitialCreate";
+    public override string LastMigrationId => "20261204143824_SupplierPurchaseOrders";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -139,44 +139,40 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("outbox_message_consumers", "inventory");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockItem", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrder", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("uuid")
                     .HasColumnName("id");
 
-                b.Property<bool>("IsDiscontinued")
-                    .HasColumnType("boolean")
-                    .HasColumnName("is_discontinued");
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at_utc");
+
+                b.Property<int>("OrderedQuantity")
+                    .HasColumnType("integer")
+                    .HasColumnName("ordered_quantity");
 
                 b.Property<Guid>("ProductId")
                     .HasColumnType("uuid")
                     .HasColumnName("product_id");
 
-                b.Property<string>("ProductName")
+                b.Property<int>("ReceivedQuantity")
+                    .HasColumnType("integer")
+                    .HasColumnName("received_quantity");
+
+                b.Property<string>("Status")
                     .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)")
-                    .HasColumnName("product_name");
+                    .HasMaxLength(30)
+                    .HasColumnType("character varying(30)")
+                    .HasColumnName("status");
 
-                b.Property<int>("QuantityOnHand")
-                    .HasColumnType("integer")
-                    .HasColumnName("quantity_on_hand");
-
-                b.Property<int>("QuantityReserved")
-                    .HasColumnType("integer")
-                    .HasColumnName("quantity_reserved");
-
-                b.Property<int>("ReorderThreshold")
-                    .HasColumnType("integer")
-                    .HasColumnName("reorder_threshold");
-
-                b.Property<string>("Sku")
+                b.Property<string>("Supplier")
                     .IsRequired()
-                    .HasMaxLength(40)
-                    .HasColumnType("character varying(40)")
-                    .HasColumnName("sku");
+                    .HasMaxLength(120)
+                    .HasColumnType("character varying(120)")
+                    .HasColumnName("supplier");
 
                 b.Property<DateTime>("UpdatedAtUtc")
                     .HasColumnType("timestamp with time zone")
@@ -189,67 +185,46 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                     .HasColumnName("xmin");
 
                 b.HasKey("Id")
-                    .HasName("pk_stock_items");
+                    .HasName("pk_purchase_orders");
+
+                b.HasIndex("CreatedAtUtc")
+                    .HasDatabaseName("ix_purchase_orders_created_at_utc");
 
                 b.HasIndex("ProductId")
-                    .IsUnique()
-                    .HasDatabaseName("ix_stock_items_product_id");
+                    .HasDatabaseName("ix_purchase_orders_product_id");
 
-                b.HasIndex("Sku")
-                    .IsUnique()
-                    .HasDatabaseName("ix_stock_items_sku");
+                b.ToTable("purchase_orders", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("purchase_orders_ordered_quantity_check", "ordered_quantity BETWEEN 1 AND 1000000");
 
-                b.ToTable("stock_items", "inventory");
+                        t.HasCheckConstraint("purchase_orders_received_quantity_check", "received_quantity BETWEEN 0 AND ordered_quantity");
+
+                        t.HasCheckConstraint("purchase_orders_status_check", "status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')");
+                    });
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockMovement", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrderReceipt", b =>
             {
-                b.Property<Guid>("Id")
-                    .ValueGeneratedOnAdd()
+                b.Property<Guid>("PurchaseOrderId")
                     .HasColumnType("uuid")
-                    .HasColumnName("id");
+                    .HasColumnName("purchase_order_id");
 
-                b.Property<string>("MovementType")
-                    .IsRequired()
-                    .HasMaxLength(30)
-                    .HasColumnType("character varying(30)")
-                    .HasColumnName("movement_type");
+                b.Property<string>("ReceiptReference")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("receipt_reference");
 
-                b.Property<DateTime>("OccurredAtUtc")
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("occurred_at_utc");
-
-                b.Property<Guid>("ProductId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("product_id");
-
-                b.Property<int>("QuantityDelta")
+                b.Property<int>("Quantity")
                     .HasColumnType("integer")
-                    .HasColumnName("quantity_delta");
+                    .HasColumnName("quantity");
 
-                b.Property<string>("Reference")
-                    .IsRequired()
-                    .HasMaxLength(250)
-                    .HasColumnType("character varying(250)")
-                    .HasColumnName("reference");
+                b.HasKey("PurchaseOrderId", "ReceiptReference")
+                    .HasName("pk_purchase_order_receipts");
 
-                b.Property<string>("Sku")
-                    .IsRequired()
-                    .HasMaxLength(40)
-                    .HasColumnType("character varying(40)")
-                    .HasColumnName("sku");
-
-                b.Property<Guid>("StockItemId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("stock_item_id");
-
-                b.HasKey("Id")
-                    .HasName("pk_stock_movements");
-
-                b.HasIndex("ProductId", "OccurredAtUtc")
-                    .HasDatabaseName("ix_stock_movements_product_id_occurred_at_utc");
-
-                b.ToTable("stock_movements", "inventory");
+                b.ToTable("purchase_order_receipts", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("purchase_order_receipts_quantity_check", "quantity BETWEEN 1 AND 1000000");
+                    });
             });
 
         modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservation", b =>
@@ -366,6 +341,143 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("ix_stock_reservation_lines_stock_reservation_id");
 
                 b.ToTable("stock_reservation_lines", "inventory");
+            });
+
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockItem", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasColumnName("id");
+
+                b.Property<bool>("IsDiscontinued")
+                    .HasColumnType("boolean")
+                    .HasColumnName("is_discontinued");
+
+                b.Property<Guid>("ProductId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("product_id");
+
+                b.Property<string>("ProductName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)")
+                    .HasColumnName("product_name");
+
+                b.Property<int>("QuantityOnHand")
+                    .HasColumnType("integer")
+                    .HasColumnName("quantity_on_hand");
+
+                b.Property<int>("QuantityReserved")
+                    .HasColumnType("integer")
+                    .HasColumnName("quantity_reserved");
+
+                b.Property<int>("ReorderThreshold")
+                    .HasColumnType("integer")
+                    .HasColumnName("reorder_threshold");
+
+                b.Property<string>("Sku")
+                    .IsRequired()
+                    .HasMaxLength(40)
+                    .HasColumnType("character varying(40)")
+                    .HasColumnName("sku");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("updated_at_utc");
+
+                b.Property<uint>("xmin")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
+                b.HasKey("Id")
+                    .HasName("pk_stock_items");
+
+                b.HasAlternateKey("ProductId")
+                    .HasName("ak_stock_items_product_id");
+
+                b.HasIndex("ProductId")
+                    .IsUnique()
+                    .HasDatabaseName("ix_stock_items_product_id");
+
+                b.HasIndex("Sku")
+                    .IsUnique()
+                    .HasDatabaseName("ix_stock_items_sku");
+
+                b.ToTable("stock_items", "inventory");
+            });
+
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockMovement", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasColumnName("id");
+
+                b.Property<string>("MovementType")
+                    .IsRequired()
+                    .HasMaxLength(30)
+                    .HasColumnType("character varying(30)")
+                    .HasColumnName("movement_type");
+
+                b.Property<DateTime>("OccurredAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("occurred_at_utc");
+
+                b.Property<Guid>("ProductId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("product_id");
+
+                b.Property<int>("QuantityDelta")
+                    .HasColumnType("integer")
+                    .HasColumnName("quantity_delta");
+
+                b.Property<string>("Reference")
+                    .IsRequired()
+                    .HasMaxLength(250)
+                    .HasColumnType("character varying(250)")
+                    .HasColumnName("reference");
+
+                b.Property<string>("Sku")
+                    .IsRequired()
+                    .HasMaxLength(40)
+                    .HasColumnType("character varying(40)")
+                    .HasColumnName("sku");
+
+                b.Property<Guid>("StockItemId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("stock_item_id");
+
+                b.HasKey("Id")
+                    .HasName("pk_stock_movements");
+
+                b.HasIndex("ProductId", "OccurredAtUtc")
+                    .HasDatabaseName("ix_stock_movements_product_id_occurred_at_utc");
+
+                b.ToTable("stock_movements", "inventory");
+            });
+
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrder", b =>
+            {
+                b.HasOne("Orbit.Modules.Inventory.Domain.Stock.StockItem", null)
+                    .WithMany()
+                    .HasForeignKey("ProductId")
+                    .HasPrincipalKey("ProductId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired()
+                    .HasConstraintName("fk_purchase_orders_stock_items_product_id");
+            });
+
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrderReceipt", b =>
+            {
+                b.HasOne("Orbit.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrder", null)
+                    .WithMany()
+                    .HasForeignKey("PurchaseOrderId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired()
+                    .HasConstraintName("fk_purchase_order_receipts_purchase_orders_purchase_order_id");
             });
 
         modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservationLine", b =>

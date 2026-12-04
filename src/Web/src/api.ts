@@ -87,6 +87,19 @@ export interface StockMovement {
   occurredAtUtc: string;
 }
 
+export interface PurchaseOrder {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  supplier: string;
+  orderedQuantity: number;
+  receivedQuantity: number;
+  status: 'Open' | 'PartiallyReceived' | 'Received' | 'Cancelled';
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
 export interface OrderItem {
   id: string;
   productId: string;
@@ -261,14 +274,14 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'inventory:modify',
     'orders:read',
     'orders:create',
-    'orders:cancel',
+    'orders:manage',
     'shipments:read',
     'shipments:manage',
     'system:read'
   ],
-  CatalogManager: ['users:read', 'catalog:read', 'catalog:modify', 'inventory:read'],
-  WarehouseOperator: ['users:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage'],
-  Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'orders:cancel']
+  CatalogManager: ['users:read', 'catalog:read', 'catalog:modify', 'inventory:read', 'orders:read', 'system:read'],
+  WarehouseOperator: ['users:read', 'catalog:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage', 'system:read'],
+  Customer: ['users:read', 'catalog:read', 'inventory:read', 'orders:read', 'orders:create', 'shipments:read']
 };
 
 export function permissionsForRoles(roles: string[]): string[] {
@@ -364,11 +377,12 @@ export const api = {
       token
     ),
 
-  getProducts: (params?: { search?: string; status?: string; categoryId?: string }) => {
+  getProducts: (params?: { search?: string; status?: string; categoryId?: string; page?: number }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.status) qs.set('status', params.status);
     if (params?.categoryId) qs.set('categoryId', params.categoryId);
+    if (params?.page) qs.set('page', String(params.page));
     qs.set('pageSize', '50');
     return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`);
   },
@@ -417,12 +431,29 @@ export const api = {
       token
     ),
 
-  getMovements: (token: string) =>
-    request<StockMovement[]>('/api/inventory/movements?limit=40', {}, token),
+  getMovements: (token: string, productId?: string) =>
+    request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getOrders: (token: string, status?: string) => {
+  getPurchaseOrders: (token: string) =>
+    request<PurchaseOrder[]>('/api/inventory/purchase-orders', {}, token),
+
+  createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
+    request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {
+      method: 'POST', body: JSON.stringify({ productId, supplier, quantity })
+    }, token),
+
+  receivePurchaseOrder: (id: string, quantity: number, receiptReference: string, token: string) =>
+    request<void>(`/api/inventory/purchase-orders/${id}/receive`, {
+      method: 'POST', body: JSON.stringify({ quantity, receiptReference })
+    }, token),
+
+  cancelPurchaseOrder: (id: string, token: string) =>
+    request<void>(`/api/inventory/purchase-orders/${id}/cancel`, { method: 'POST' }, token),
+
+  getOrders: (token: string, status?: string, page?: number) => {
     const qs = new URLSearchParams({ pageSize: '50' });
     if (status) qs.set('status', status);
+    if (page) qs.set('page', String(page));
     return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, {}, token);
   },
 

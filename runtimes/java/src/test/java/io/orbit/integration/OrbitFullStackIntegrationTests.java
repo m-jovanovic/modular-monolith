@@ -775,6 +775,63 @@ class OrbitFullStackIntegrationTests {
         }
     }
 
+    @Test
+    @Order(6)
+    void supplierReceiptsIncreaseStockExactlyOnceAndCancellationKeepsReceivedUnits() throws Exception {
+        String warehouse = login("warehouse@orbit.io", "Orbit!Warehouse123").get("accessToken").asString();
+        String catalog = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "IN-" + UUID.randomUUID().toString().substring(0, 8),
+                "Rack shelf", BigDecimal.TEN, "USD", 2, 1);
+        awaitAllMessagingIdle();
+
+        String route = "/api/inventory/purchase-orders";
+        Map<String, Object> payload = Map.of("productId", product, "quantity", 7, "supplier", "  North Supply  ");
+        assertEquals(HttpStatus.UNAUTHORIZED, getForEntity(route, String.class).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, exchange(route, HttpMethod.GET, authEntity(catalog, null), String.class).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, postForEntity(route, authEntity(catalog, payload), String.class).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, postForEntity(route,
+                authEntity(warehouse, Map.of("productId", product, "quantity", 1.5, "supplier", "North")), String.class).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, postForEntity(route,
+                authEntity(warehouse, Map.of("productId", UUID.randomUUID(), "quantity", 3, "supplier", "North")), String.class).getStatusCode());
+        ResponseEntity<JsonNode> created = postForEntity(route, authEntity(warehouse, payload), JsonNode.class);
+        assertEquals(HttpStatus.CREATED, created.getStatusCode());
+        String order = route + "/" + created.getBody().get("purchaseOrderId").asString();
+        Map<String, Object> receipt = Map.of("receiptReference", "  Dock slip A  ", "quantity", 3);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            var results = executor.invokeAll(java.util.Collections.nCopies(2, () ->
+                    postForEntity(order + "/receive", authEntity(warehouse, receipt), Void.class).getStatusCode()));
+            for (var result : results) {
+                assertEquals(HttpStatus.NO_CONTENT, result.get());
+            }
+        }
+
+        JsonNode partial = exchange(route, HttpMethod.GET, authEntity(warehouse, null), JsonNode.class).getBody().get(0);
+        assertEquals("North Supply", partial.get("supplier").asString());
+        assertEquals(product.toString(), partial.get("productId").asString());
+        assertEquals(3, partial.get("receivedQuantity").asInt());
+        assertEquals("PartiallyReceived", partial.get("status").asString());
+        assertEquals(HttpStatus.CONFLICT, postForEntity(order + "/receive",
+                authEntity(warehouse, Map.of("receiptReference", "Dock slip A", "quantity", 2)), String.class).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, postForEntity(order + "/receive",
+                authEntity(warehouse, Map.of("receiptReference", "Dock slip B", "quantity", 5)), String.class).getStatusCode());
+        assertEquals(HttpStatus.NO_CONTENT, postForEntity(order + "/cancel", authEntity(warehouse, null), Void.class).getStatusCode());
+        assertEquals(HttpStatus.NO_CONTENT, postForEntity(order + "/cancel", authEntity(warehouse, null), Void.class).getStatusCode());
+        assertEquals(HttpStatus.NO_CONTENT, postForEntity(order + "/receive", authEntity(warehouse, receipt), Void.class).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, postForEntity(order + "/receive",
+                authEntity(warehouse, Map.of("receiptReference", "Dock slip B", "quantity", 1)), String.class).getStatusCode());
+        assertEquals(5, getForEntity("/api/inventory/stock/" + product, JsonNode.class).getBody().get("quantityOnHand").asInt());
+
+        var another = postForEntity(route, authEntity(warehouse, payload), JsonNode.class);
+        String second = route + "/" + another.getBody().get("purchaseOrderId").asString();
+        assertEquals(HttpStatus.NO_CONTENT, postForEntity(second + "/receive",
+                authEntity(warehouse, Map.of("receiptReference", "Dock slip A", "quantity", 7)), Void.class).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, postForEntity(second + "/cancel", authEntity(warehouse, null), String.class).getStatusCode());
+        assertEquals("Received", exchange(route, HttpMethod.GET, authEntity(warehouse, null), JsonNode.class)
+                .getBody().get(0).get("status").asString());
+    }
+
     private JsonNode login(String email, String password) {
         ResponseEntity<JsonNode> resp = postForEntity(
                 "/api/users/login", Map.of("email", email, "password", password), JsonNode.class);

@@ -206,6 +206,28 @@ export function buildOpenApiDocument(): Record<string, unknown> {
           responses: { "200": ok200, "401": unauth401, "403": forbidden403 },
         },
       },
+      "/api/inventory/purchase-orders": {
+        get: {
+          tags: ["Inventory"], security: bearerSecurity, summary: "List supplier purchase orders",
+          responses: { "200": ok200, "401": unauth401, "403": forbidden403 },
+        },
+        post: {
+          tags: ["Inventory"], security: bearerSecurity, summary: "Order stock from a supplier",
+          responses: { "201": created201, "400": problem400, "401": unauth401, "403": forbidden403, "404": notFound404, "409": conflict409 },
+        },
+      },
+      "/api/inventory/purchase-orders/{id}/receive": {
+        post: {
+          tags: ["Inventory"], security: bearerSecurity, summary: "Receive stock against a supplier purchase order",
+          responses: { "204": noContent204, "400": problem400, "401": unauth401, "403": forbidden403, "404": notFound404, "409": conflict409 },
+        },
+      },
+      "/api/inventory/purchase-orders/{id}/cancel": {
+        post: {
+          tags: ["Inventory"], security: bearerSecurity, summary: "Cancel the remaining supplier order balance",
+          responses: { "204": noContent204, "401": unauth401, "403": forbidden403, "404": notFound404, "409": conflict409 },
+        },
+      },
       "/api/orders": {
         post: {
           tags: ["Orders"],
