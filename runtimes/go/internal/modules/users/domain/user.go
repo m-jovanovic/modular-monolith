@@ -1,118 +1,12 @@
 package domain
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
-
-type Role string
-
-const (
-	RoleAdmin             Role = "Admin"
-	RoleCatalogManager    Role = "CatalogManager"
-	RoleWarehouseOperator Role = "WarehouseOperator"
-	RoleCustomer          Role = "Customer"
-)
-
-func RoleFromName(name string) (Role, bool) {
-	switch strings.TrimSpace(name) {
-	case string(RoleAdmin):
-		return RoleAdmin, true
-	case string(RoleCatalogManager):
-		return RoleCatalogManager, true
-	case string(RoleWarehouseOperator):
-		return RoleWarehouseOperator, true
-	case string(RoleCustomer):
-		return RoleCustomer, true
-	default:
-		return "", false
-	}
-}
-
-const (
-	PermUsersRead       = "users:read"
-	PermUsersModify     = "users:modify"
-	PermCatalogRead     = "catalog:read"
-	PermCatalogModify   = "catalog:modify"
-	PermInventoryRead   = "inventory:read"
-	PermInventoryModify = "inventory:modify"
-	PermOrdersRead      = "orders:read"
-	PermOrdersCreate    = "orders:create"
-	PermOrdersManage    = "orders:manage"
-	PermShipmentsRead   = "shipments:read"
-	PermShipmentsManage = "shipments:manage"
-	PermSystemRead      = "system:read"
-)
-
-const (
-	EventTypeUserRegistered     = "UserRegisteredDomainEvent"
-	EventTypeUserProfileUpdated = "UserProfileUpdatedDomainEvent"
-)
-
-type UserRegisteredDomainEvent struct {
-	domain.BaseDomainEvent
-	UserID uuid.UUID `json:"userId"`
-}
-
-func NewUserRegisteredDomainEvent(userID uuid.UUID, now time.Time) UserRegisteredDomainEvent {
-	return UserRegisteredDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
-			OccurredAtUTC: now.UTC(),
-			Type:          EventTypeUserRegistered,
-		},
-		UserID: userID,
-	}
-}
-
-type UserProfileUpdatedDomainEvent struct {
-	domain.BaseDomainEvent
-	UserID    uuid.UUID `json:"userId"`
-	FirstName string    `json:"firstName"`
-	LastName  string    `json:"lastName"`
-}
-
-func NewUserProfileUpdatedDomainEvent(userID uuid.UUID, firstName, lastName string, now time.Time) UserProfileUpdatedDomainEvent {
-	return UserProfileUpdatedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
-			OccurredAtUTC: now.UTC(),
-			Type:          EventTypeUserProfileUpdated,
-		},
-		UserID:    userID,
-		FirstName: firstName,
-		LastName:  lastName,
-	}
-}
-
-func ErrUserNotFound(id uuid.UUID) domain.Error {
-	return domain.NewNotFound("Users.NotFound", fmt.Sprintf("The user with identifier '%s' was not found.", id))
-}
-
-var (
-	ErrEmailAlreadyInUse  = domain.NewConflict("Users.EmailAlreadyInUse", "The specified email address is already registered.")
-	ErrInvalidCredentials = domain.NewProblem("Users.InvalidCredentials", "Invalid email or password.")
-	ErrUserDeactivated    = domain.NewProblem("Users.Deactivated", "This user account has been deactivated.")
-)
-
-func ErrInvalidRole(roleName string) domain.Error {
-	return domain.NewProblem("Users.InvalidRole", fmt.Sprintf("The role '%s' is not recognized.", roleName))
-}
-
-// PasswordHasher abstracts PBKDF2 password hashing and verification.
-type PasswordHasher interface {
-	Hash(password string) (string, error)
-	Verify(password, passwordHash string) bool
-}
-
-// JWTProvider abstracts HS256 JWT issuance for authenticated sessions.
-type JWTProvider interface {
-	CreateToken(userID uuid.UUID, identityID, email string, roles []string) (string, error)
-}
 
 // User is the aggregate root for identity, credentials, and RBAC role assignments.
 type User struct {
