@@ -1,34 +1,235 @@
+param(
+    [switch]$Fast
+)
+
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $ScriptDir
 
+$PgContainer = $null
+$DockerNetwork = $null
+$OwnedDbUrl = $false
+$PreviousDbUrl = $env:ORBIT_TEST_DATABASE_URL
+
+function Find-Python {
+    if (Test-Path ".venv/Scripts/python.exe") {
+        return (Resolve-Path ".venv/Scripts/python.exe").Path
+    }
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        return "python"
+    }
+    if (Get-Command python3 -ErrorAction SilentlyContinue) {
+        return "python3"
+    }
+    return $null
+}
+
+function Find-Ruff {
+    if (Test-Path ".venv/Scripts/ruff.exe") {
+        return (Resolve-Path ".venv/Scripts/ruff.exe").Path
+    }
+    if (Get-Command ruff -ErrorAction SilentlyContinue) {
+        return "ruff"
+    }
+    return $null
+}
+
+function Wait-PostgresReady {
+    param([string]$ContainerName)
+    for ($i = 0; $i -lt 60; $i++) {
+        & docker exec $ContainerName pg_isready -U orbit -d orbit_test *> $null
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "PostgreSQL container '$ContainerName' did not become ready in time."
+}
+
 try {
     $env:PYTHONDONTWRITEBYTECODE = "1"
+    $PythonBin = Find-Python
+    $RuffBin = Find-Ruff
 
-    Write-Host "==> [1/3] Compiling Orbit Python modules & tests..."
-    python -m compileall -q orbit tests
-    if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
+    if ($Fast) {
+        if (-not $PythonBin) {
+            throw "Python interpreter not found in PATH or .venv."
+        }
 
-    if (Get-Command ruff -ErrorAction SilentlyContinue) {
-        Write-Host "==> [2/3] Running ruff linter (zero-warning gate)..."
-        ruff check orbit tests
-        if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
-    } elseif (Test-Path ".venv/Scripts/ruff.exe") {
-        Write-Host "==> [2/3] Running .venv ruff linter (zero-warning gate)..."
-        & ".venv/Scripts/ruff.exe" check orbit tests
-        if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
-    } else {
-        Write-Host "==> [2/3] ruff not in host PATH (enforced inside Dockerfile verify stage)."
+        Write-Host "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+        & $PythonBin -m compileall -q orbit tests
+        if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
+
+        if ($RuffBin) {
+            Write-Host "==> [2/3] Running ruff linter (zero-warning gate)..."
+            & $RuffBin check orbit tests
+            if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
+        } else {
+            Write-Host "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
+        }
+
+        Write-Host "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+        & $PythonBin -B -m unittest discover -s tests -v
+        if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
+
+        Write-Host "Orbit Python runtime fast verification PASSED."
+        return
     }
 
-    Write-Host "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests..."
-    python -B -m unittest discover -s tests -v
-    if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
+    # Full mode: check whether local Python has all runtime + test dependencies installed
+    $HasLocalDeps = $false
+    if ($PythonBin) {
+        & $PythonBin -c "import fastapi, psycopg, coverage, httpx" *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $HasLocalDeps = $true
+        }
+    }
 
-    Write-Host "Orbit Python runtime verification PASSED."
+    $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
+
+    if ($HasLocalDeps) {
+        Write-Host "==> Local Python environment has fastapi, psycopg, coverage, and httpx; running locally..."
+
+        if (-not $env:ORBIT_TEST_DATABASE_URL) {
+            if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+                throw "Docker is required to start ephemeral PostgreSQL 18 when ORBIT_TEST_DATABASE_URL is not set."
+            }
+            $PgContainer = "orbit-py-verify-pg-$RunId"
+            Write-Host "==> Starting ephemeral postgres:18-alpine container '$PgContainer'..."
+            & docker run -d --name $PgContainer `
+                -p "127.0.0.1::5432" `
+                -e "POSTGRES_USER=orbit" `
+                -e "POSTGRES_PASSWORD=orbit_test_password" `
+                -e "POSTGRES_DB=orbit_test" `
+                postgres:18-alpine | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral PostgreSQL container." }
+
+            Wait-PostgresReady -ContainerName $PgContainer
+            $PortMapping = (& docker port $PgContainer 5432/tcp | Select-Object -First 1).Trim()
+            $HostPort = ($PortMapping -split ":")[-1]
+            $env:ORBIT_TEST_DATABASE_URL = "postgresql://orbit:orbit_test_password@127.0.0.1:${HostPort}/orbit_test"
+            $OwnedDbUrl = $true
+        }
+
+        Write-Host "==> [1/4] Compiling Orbit Python modules & tests..."
+        & $PythonBin -m compileall -q orbit tests
+        if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
+
+        Write-Host "==> [2/4] Running ruff linter (zero-warning gate)..."
+        if ($RuffBin) {
+            & $RuffBin check orbit tests
+        } else {
+            & $PythonBin -m ruff check orbit tests
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
+
+        Write-Host "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+        & $PythonBin -B -m coverage run -m unittest discover -s tests -v
+        if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
+
+        Write-Host "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
+        & $PythonBin -m coverage report --fail-under=90
+        if ($LASTEXITCODE -ne 0) { throw "Coverage gate (< 90%) failed." }
+    } else {
+        if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+            throw "Local Python lacks runtime/test dependencies and Docker is not available."
+        }
+
+        Write-Host "==> Local Python lacks full dependencies; running verification inside python:3.13-slim container..."
+
+        $DockerNetArgs = @()
+        if (-not $env:ORBIT_TEST_DATABASE_URL) {
+            $DockerNetwork = "orbit-py-verify-net-$RunId"
+            $PgContainer = "orbit-py-verify-pg-$RunId"
+
+            Write-Host "==> Creating ephemeral Docker network '$DockerNetwork' and postgres:18-alpine '$PgContainer'..."
+            & docker network create $DockerNetwork | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create ephemeral Docker network." }
+
+            & docker run -d --name $PgContainer `
+                --network $DockerNetwork `
+                -e "POSTGRES_USER=orbit" `
+                -e "POSTGRES_PASSWORD=orbit_test_password" `
+                -e "POSTGRES_DB=orbit_test" `
+                postgres:18-alpine | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral PostgreSQL container." }
+
+            Wait-PostgresReady -ContainerName $PgContainer
+            $ContainerDbUrl = "postgresql://orbit:orbit_test_password@${PgContainer}:5432/orbit_test"
+            $DockerNetArgs = @("--network", $DockerNetwork)
+        } else {
+            $ContainerDbUrl = $env:ORBIT_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+            $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
+        }
+
+        $ContainerScript = @'
+set -euo pipefail
+VENV="/opt/orbit-venv"
+STAMP="$VENV/.pyproject.sha256"
+HASH="$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
+
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -c "import fastapi, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
+    echo "==> Provisioning cached Python 3.13 test environment in volume orbit-python-venv..."
+    if [ ! -x "$VENV/bin/python" ]; then
+        python -m venv "$VENV"
+    fi
+    DEPS="$(python -c "import pathlib, tomllib; d = tomllib.loads(pathlib.Path('/workspace/pyproject.toml').read_text()); pkgs = list(d['project'].get('dependencies', [])) + list(d['project'].get('optional-dependencies', {}).get('dev', [])); print('\n'.join(pkgs))")"
+    mapfile -t PKG_ARRAY <<< "$DEPS"
+    "$VENV/bin/pip" install --quiet "${PKG_ARRAY[@]}"
+    echo "$HASH" > "$STAMP"
+fi
+
+echo "==> [1/4] Compiling Orbit Python modules & tests..."
+"$VENV/bin/python" -m compileall -q orbit tests
+
+echo "==> [2/4] Running ruff linter (zero-warning gate)..."
+"$VENV/bin/ruff" check orbit tests
+
+echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
+
+echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
+"$VENV/bin/coverage" report --data-file=/tmp/.coverage --fail-under=90
+'@
+        $ContainerScript = $ContainerScript -replace "`r`n", "`n"
+
+        $DockerArgs = @(
+            "run", "--rm"
+        ) + $DockerNetArgs + @(
+            "-v", "${ScriptDir}:/workspace",
+            "-v", "orbit-python-venv:/opt/orbit-venv",
+            "-v", "orbit-python-pip-cache:/root/.cache/pip",
+            "-w", "/workspace",
+            "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "-e", "PYTHONUNBUFFERED=1",
+            "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+            "-e", "ORBIT_TEST_DATABASE_URL=$ContainerDbUrl",
+            "python:3.13-slim",
+            "bash", "-c", $ContainerScript
+        )
+
+        & docker @DockerArgs
+        if ($LASTEXITCODE -ne 0) { throw "Containerized Python verification failed." }
+    }
+
+    Write-Host "Orbit Python runtime verification PASSED (>= 90% coverage)."
 }
 finally {
+    if ($OwnedDbUrl) {
+        if ($null -eq $PreviousDbUrl) {
+            Remove-Item Env:ORBIT_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+        } else {
+            $env:ORBIT_TEST_DATABASE_URL = $PreviousDbUrl
+        }
+    }
+    if ($PgContainer) {
+        & docker rm -f $PgContainer *> $null
+    }
+    if ($DockerNetwork) {
+        & docker network rm $DockerNetwork *> $null
+    }
+    Remove-Item -Path (Join-Path $ScriptDir ".coverage") -Force -ErrorAction SilentlyContinue
     Get-ChildItem -Path $ScriptDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location

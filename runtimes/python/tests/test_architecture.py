@@ -302,7 +302,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
                     for foreign_schema in other_schemas_by_mod[owned_schema]:
                         if re.search(rf"\b{foreign_schema}\.", cleaned, re.IGNORECASE):
                             violations.append(
-                                f"{owned_schema}/{py_file.name}:{node.lineno} references foreign schema '{foreign_schema}.'"
+                                f"{owned_schema}/{py_file.name}:{node.lineno} "
+                                f"references foreign schema '{foreign_schema}.'"
                             )
 
                     schema_match = re.search(
@@ -312,7 +313,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
                     )
                     if schema_match and schema_match.group(1).lower() != owned_schema:
                         violations.append(
-                            f"{owned_schema}/{py_file.name}:{node.lineno} creates foreign schema '{schema_match.group(1)}'"
+                            f"{owned_schema}/{py_file.name}:{node.lineno} "
+                            f"creates foreign schema '{schema_match.group(1)}'"
                         )
 
                     for pattern in _TABLE_REF_PATTERNS:
@@ -321,7 +323,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
                             expected_prefix = f"{owned_schema}."
                             if not table_ref.lower().startswith(expected_prefix):
                                 violations.append(
-                                    f"{owned_schema}/{py_file.name}:{node.lineno} unqualified or foreign table '{table_ref}'"
+                                    f"{owned_schema}/{py_file.name}:{node.lineno} "
+                                    f"unqualified or foreign table '{table_ref}'"
                                 )
 
             self.assertGreaterEqual(

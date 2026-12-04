@@ -1,0 +1,1597 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+import unittest
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+TEST_DB_URL = os.environ.get("ORBIT_TEST_DATABASE_URL", "").strip()
+SKIP_REASON = "Set ORBIT_TEST_DATABASE_URL to run PostgreSQL-backed integration tests."
+
+
+def _make_settings(
+    *,
+    seed_demo_data: bool = True,
+    apply_migrations: bool = True,
+    auth_mode: str = "LocalJwt",
+    oidc_auto_provision: bool = True,
+) -> Any:
+    from orbit.common.infrastructure import OrbitSettings
+
+    return OrbitSettings(
+        port=8080,
+        database_dsn=TEST_DB_URL,
+        apply_migrations_on_startup=apply_migrations,
+        seed_demo_data=seed_demo_data,
+        auth_mode=auth_mode,
+        oidc_authority="https://idp.orbit.test" if auth_mode.lower() == "oidc" else None,
+        oidc_audience="orbit-web" if auth_mode.lower() == "oidc" else None,
+        oidc_auto_provision_users=oidc_auto_provision,
+        jwt_issuer="orbit-api",
+        jwt_audience="orbit-web",
+        jwt_secret_key="orbit-integration-test-jwt-signing-secret-key-2026!",
+        jwt_expiration_minutes=120,
+        event_bus_channel_capacity=256,
+        event_bus_max_delivery_attempts=3,
+        event_bus_initial_retry_delay_ms=10,
+        cors_allowed_origins=["http://localhost:3000"],
+        otel_service_name="Orbit.Api.Test",
+        otlp_endpoint=None,
+        otlp_http_endpoint=None,
+    )
+
+
+def _sign_custom_jwt(secret: str, payload: dict[str, Any]) -> str:
+    header = {"alg": "HS256", "typ": "JWT"}
+    h_b64 = base64.urlsafe_b64encode(json.dumps(header, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    p_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    sig = hmac.new(secret.encode(), f"{h_b64}.{p_b64}".encode(), hashlib.sha256).digest()
+    s_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+    return f"{h_b64}.{p_b64}.{s_b64}"
+
+
+def _poll_until(predicate: Callable[[], Any], timeout: float = 10.0, interval: float = 0.05) -> Any:
+    deadline = time.monotonic() + timeout
+    last_val: Any = None
+    while time.monotonic() < deadline:
+        last_val = predicate()
+        if last_val:
+            return last_val
+        time.sleep(interval)
+    return last_val
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class PresentationAndExceptionHandlerTests(unittest.TestCase):
+    def test_presentation_helpers_and_all_exception_handlers(self) -> None:
+        from fastapi import FastAPI, HTTPException
+        from fastapi.testclient import TestClient
+        from pydantic import BaseModel
+
+        from orbit.common.domain import Error, ValidationError, utc_now
+        from orbit.common.presentation import format_utc, problem_response, register_exception_handlers, to_money
+
+        self.assertIsNone(format_utc(None))
+        naive = datetime(2026, 1, 2, 3, 4, 5)
+        self.assertEqual("2026-01-02T03:04:05Z", format_utc(naive))
+        self.assertTrue((format_utc(utc_now()) or "").endswith("Z"))
+        self.assertEqual(12.35, to_money(Decimal("12.346")))
+        self.assertEqual(12.3, to_money(12.3))
+
+        self.assertEqual(400, problem_response(ValidationError.create([Error.validation("F.Bad", "Bad")])).status_code)
+        self.assertEqual(400, problem_response(Error.problem("P.Code", "Prob")).status_code)
+        self.assertEqual(404, problem_response(Error.not_found("N.Code", "Missing")).status_code)
+        self.assertEqual(409, problem_response(Error.conflict("C.Code", "Conflict")).status_code)
+        self.assertEqual(500, problem_response(Error.failure("S.Code", "Server")).status_code)
+
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        class _Payload(BaseModel):
+            count: int
+
+        @app.post("/validate")
+        async def _val(body: _Payload) -> dict[str, int]:
+            return {"count": body.count}
+
+        @app.get("/http-400")
+        async def _http_400() -> None:
+            raise HTTPException(status_code=400, detail="Bad param")
+
+        @app.get("/http-404")
+        async def _http_404() -> None:
+            raise HTTPException(status_code=404, detail="Not here")
+
+        @app.get("/http-403")
+        async def _http_403() -> None:
+            raise HTTPException(status_code=403, detail="Denied")
+
+        @app.get("/boom")
+        async def _boom() -> None:
+            raise RuntimeError("unexpected crash")
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            r_val = client.post("/validate", json={"count": "not-an-int"})
+            self.assertEqual(400, r_val.status_code)
+            self.assertEqual("application/problem+json", r_val.headers["content-type"])
+            self.assertTrue(len(r_val.json()["errors"]) >= 1)
+
+            r_400 = client.get("/http-400")
+            self.assertEqual(400, r_400.status_code)
+            self.assertEqual("General.BadRequest", r_400.json()["title"])
+
+            r_404 = client.get("/http-404")
+            self.assertEqual(404, r_404.status_code)
+            self.assertEqual("General.NotFound", r_404.json()["title"])
+
+            r_403 = client.get("/http-403")
+            self.assertEqual(403, r_403.status_code)
+
+            r_500 = client.get("/boom")
+            self.assertEqual(500, r_500.status_code)
+            self.assertEqual("Server failure", r_500.json()["title"])
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OrbitPostgresApiIntegrationTests(unittest.TestCase):
+    client: Any
+    settings: Any
+    admin_headers: dict[str, str]
+    catalog_headers: dict[str, str]
+    warehouse_headers: dict[str, str]
+    buyer_headers: dict[str, str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from fastapi.testclient import TestClient
+
+        from orbit.api.main import create_app
+
+        cls.settings = _make_settings(seed_demo_data=True, apply_migrations=True)
+        app = create_app(cls.settings)
+        cls.client = TestClient(app)
+        cls.client.__enter__()
+
+        cls.admin_headers = cls._login("admin@orbit.io", "Orbit!Admin123")
+        cls.catalog_headers = cls._login("catalog@orbit.io", "Orbit!Catalog123")
+        cls.warehouse_headers = cls._login("warehouse@orbit.io", "Orbit!Warehouse123")
+        cls.buyer_headers = cls._login("buyer@orbit.io", "Orbit!Buyer123")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if hasattr(cls, "client"):
+            cls.client.__exit__(None, None, None)
+
+    @classmethod
+    def _login(cls, email: str, password: str) -> dict[str, str]:
+        resp = cls.client.post("/api/users/login", json={"email": email, "password": password})
+        assert resp.status_code == 200, f"Login failed for {email}: {resp.status_code} {resp.text}"
+        token = resp.json()["accessToken"]
+        return {"Authorization": f"Bearer {token}"}
+
+    def _create_active_product_and_wait_stock(
+        self,
+        *,
+        sku_prefix: str,
+        initial_stock: int,
+        reorder_threshold: int = 2,
+        unit_price: str = "100.00",
+        currency: str = "USD",
+    ) -> tuple[str, str]:
+        cats = self.client.get("/api/catalog/categories").json()
+        cat_id = cats[0]["id"]
+        sku = f"{sku_prefix}-{uuid4().hex[:6].upper()}"
+        resp = self.client.post(
+            "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={
+                "categoryId": cat_id,
+                "sku": sku,
+                "name": f"Product {sku}",
+                "description": "Integration test SKU",
+                "unitPrice": unit_price,
+                "currency": currency,
+                "weightGrams": 500,
+                "initialStockQuantity": initial_stock,
+                "reorderThreshold": reorder_threshold,
+                "publishImmediately": True,
+            },
+        )
+        self.assertEqual(201, resp.status_code, resp.text)
+        product_id = resp.json()["productId"]
+
+        stock = _poll_until(
+            lambda: (
+                r.json()
+                if (r := self.client.get(f"/api/inventory/stock/{product_id}")).status_code == 200
+                else None
+            )
+        )
+        self.assertIsNotNone(stock, f"Stock item for {product_id} was not provisioned in time.")
+        return product_id, sku
+
+    def test_01_system_health_ready_architecture_personas_openapi_and_w3c_tracing(self) -> None:
+        trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+        incoming = f"00-{trace_id}-00f067aa0ba902b7-01"
+        r_health = self.client.get("/health", headers={"traceparent": incoming})
+        self.assertEqual(200, r_health.status_code)
+        self.assertEqual("Healthy", r_health.json()["status"])
+        self.assertIn(trace_id, r_health.headers.get("traceparent", ""))
+
+        r_ready = self.client.get("/ready")
+        self.assertEqual(200, r_ready.status_code)
+        ready_body = r_ready.json()
+        self.assertEqual("Healthy", ready_body["status"])
+        self.assertEqual(5, len(ready_body["checks"]))
+
+        r_openapi = self.client.get("/openapi/v1.json")
+        self.assertEqual(200, r_openapi.status_code)
+        self.assertIn("paths", r_openapi.json())
+
+        r_personas = self.client.get("/api/system/demo-personas")
+        self.assertEqual(200, r_personas.status_code)
+        self.assertEqual(4, len(r_personas.json()))
+
+        r_arch = self.client.get("/api/system/architecture")
+        self.assertEqual(200, r_arch.status_code)
+        arch = r_arch.json()
+        self.assertEqual(5, len(arch["modules"]))
+        self.assertEqual("LocalJwt", arch["authentication"]["mode"])
+        self.assertGreaterEqual(len(arch["eventBus"]["subscriptions"]), 10)
+
+        # Dead-letter replay RBAC and 404
+        missing_dl = str(uuid4())
+        self.assertEqual(401, self.client.post(f"/api/system/event-bus/dead-letters/{missing_dl}/replay").status_code)
+        self.assertEqual(
+            403,
+            self.client.post(
+                f"/api/system/event-bus/dead-letters/{missing_dl}/replay",
+                headers=self.buyer_headers,
+            ).status_code,
+        )
+        r_dl_404 = self.client.post(
+            f"/api/system/event-bus/dead-letters/{missing_dl}/replay",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(404, r_dl_404.status_code)
+        self.assertEqual("EventBus.DeadLetterNotFound", r_dl_404.json()["title"])
+
+    def test_02_users_auth_rbac_profile_and_role_management(self) -> None:
+        # Auth edge cases -> 401
+        self.assertEqual(401, self.client.get("/api/users/me").status_code)
+        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Basic abc"}).status_code)
+        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Bearer   "}).status_code)
+        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Bearer invalid"}).status_code)
+
+        # Token with missing identity/sub
+        no_sub_tok = _sign_custom_jwt(
+            self.settings.jwt_secret_key,
+            {"iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) + 600},
+        )
+        self.assertEqual(
+            401,
+            self.client.get("/api/users/me", headers={"Authorization": f"Bearer {no_sub_tok}"}).status_code,
+        )
+
+        # Token for non-existent user
+        ghost_tok = _sign_custom_jwt(
+            self.settings.jwt_secret_key,
+            {"sub": str(uuid4()), "iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) + 600},
+        )
+        self.assertEqual(
+            401,
+            self.client.get("/api/users/me", headers={"Authorization": f"Bearer {ghost_tok}"}).status_code,
+        )
+
+        # Login failures
+        r_bad_val = self.client.post("/api/users/login", json={"email": "bad", "password": ""})
+        self.assertEqual(400, r_bad_val.status_code)
+        r_bad_cred = self.client.post(
+            "/api/users/login", json={"email": "admin@orbit.io", "password": "WrongPassword!"}
+        )
+        self.assertEqual(400, r_bad_cred.status_code)
+        self.assertEqual("Users.InvalidCredentials", r_bad_cred.json()["title"])
+
+        # Register validation, success, duplicate
+        r_reg_bad = self.client.post(
+            "/api/users/register",
+            json={"email": "invalid", "password": "short", "firstName": "", "lastName": ""},
+        )
+        self.assertEqual(400, r_reg_bad.status_code)
+
+        email = f"user-{uuid4().hex[:8]}@orbit.io"
+        r_reg = self.client.post(
+            "/api/users/register",
+            json={"email": email, "password": "Orbit!User123", "firstName": "Ada", "lastName": "Byron"},
+        )
+        self.assertEqual(201, r_reg.status_code)
+        user_id = r_reg.json()["userId"]
+
+        r_dup = self.client.post(
+            "/api/users/register",
+            json={"email": email, "password": "Orbit!User123", "firstName": "Ada", "lastName": "Byron"},
+        )
+        self.assertEqual(409, r_dup.status_code)
+        self.assertEqual("Users.EmailAlreadyInUse", r_dup.json()["title"])
+
+        user_headers = self._login(email, "Orbit!User123")
+        r_me = self.client.get("/api/users/me", headers=user_headers)
+        self.assertEqual(200, r_me.status_code)
+        self.assertEqual(email, r_me.json()["email"])
+
+        # Customer cannot list all users, admin can
+        self.assertEqual(403, self.client.get("/api/users", headers=user_headers).status_code)
+        r_users = self.client.get("/api/users", headers=self.admin_headers)
+        self.assertEqual(200, r_users.status_code)
+        self.assertTrue(any(u["id"] == user_id for u in r_users.json()))
+
+        # Update own profile (validation error + success -> propagates to Orders customer projection)
+        r_prof_bad = self.client.put(
+            "/api/users/me/profile", headers=user_headers, json={"firstName": "", "lastName": ""}
+        )
+        self.assertEqual(400, r_prof_bad.status_code)
+        self.assertEqual(
+            204,
+            self.client.put(
+                "/api/users/me/profile",
+                headers=user_headers,
+                json={"firstName": "Augusta", "lastName": "Lovelace"},
+            ).status_code,
+        )
+        r_me2 = self.client.get("/api/users/me", headers=user_headers)
+        self.assertEqual("Augusta", r_me2.json()["firstName"])
+
+        # Role management RBAC + validation + invalid role + 404 + success + cache invalidation
+        self.assertEqual(
+            403,
+            self.client.put(f"/api/users/{user_id}/role", headers=user_headers, json={"roleName": "Admin"}).status_code,
+        )
+        r_role_empty = self.client.put(
+            f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""}
+        )
+        self.assertEqual(400, r_role_empty.status_code)
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": "SuperHero"}
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.put(
+                f"/api/users/{uuid4()}/role", headers=self.admin_headers, json={"roleName": "Admin"}
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.put(
+                f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": "CatalogManager"}
+            ).status_code,
+        )
+        # Immediately authorized as CatalogManager without re-login because cache was invalidated
+        r_cat_create = self.client.post(
+            "/api/catalog/categories",
+            headers=user_headers,
+            json={"slug": f"cat-{uuid4().hex[:6]}", "name": "Temp Cat", "description": "By promoted user"},
+        )
+        self.assertEqual(201, r_cat_create.status_code)
+
+        # Invalid UUID triggers FastAPI RequestValidationError -> 400 ProblemDetails
+        r_bad_uuid = self.client.put(
+            "/api/users/not-a-uuid/role",
+            headers=self.admin_headers,
+            json={"roleName": "Customer"},
+        )
+        self.assertEqual(400, r_bad_uuid.status_code)
+        self.assertEqual("application/problem+json", r_bad_uuid.headers["content-type"])
+
+    def test_03_catalog_lifecycle_search_and_inventory_sync(self) -> None:
+        r_cats = self.client.get("/api/catalog/categories")
+        self.assertEqual(200, r_cats.status_code)
+        self.assertGreaterEqual(len(r_cats.json()), 3)
+
+        # Category errors & creation
+        self.assertEqual(
+            403,
+            self.client.post(
+                "/api/catalog/categories",
+                headers=self.buyer_headers,
+                json={"slug": "nope", "name": "Nope", "description": ""},
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.post(
+                "/api/catalog/categories",
+                headers=self.catalog_headers,
+                json={"slug": "bad slug!", "name": "", "description": ""},
+            ).status_code,
+        )
+        slug = f"optics-{uuid4().hex[:6]}"
+        r_cat = self.client.post(
+            "/api/catalog/categories",
+            headers=self.catalog_headers,
+            json={"slug": slug, "name": "Optics Test", "description": "Laser modules"},
+        )
+        self.assertEqual(201, r_cat.status_code)
+        cat_id = r_cat.json()["categoryId"]
+        self.assertEqual(
+            409,
+            self.client.post(
+                "/api/catalog/categories",
+                headers=self.catalog_headers,
+                json={"slug": slug, "name": "Dup", "description": ""},
+            ).status_code,
+        )
+
+        # Product creation errors (validation + missing category)
+        self.assertEqual(
+            400,
+            self.client.post(
+                "/api/catalog/products",
+                headers=self.catalog_headers,
+                json={
+                    "categoryId": cat_id,
+                    "sku": "bad sku!",
+                    "name": "",
+                    "unitPrice": "0",
+                    "currency": "US",
+                    "weightGrams": 0,
+                },
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.post(
+                "/api/catalog/products",
+                headers=self.catalog_headers,
+                json={
+                    "categoryId": str(uuid4()),
+                    "sku": f"MISS-{uuid4().hex[:5].upper()}",
+                    "name": "Missing Cat",
+                    "unitPrice": "10.00",
+                    "currency": "USD",
+                    "weightGrams": 100,
+                    "initialStockQuantity": 5,
+                    "reorderThreshold": 1,
+                    "publishImmediately": False,
+                },
+            ).status_code,
+        )
+
+        # Create draft product, then duplicate SKU -> 409
+        sku = f"OPT-{uuid4().hex[:6].upper()}"
+        r_prod = self.client.post(
+            "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={
+                "categoryId": cat_id,
+                "sku": sku,
+                "name": "Optical Transceiver Draft",
+                "description": "Draft unit",
+                "unitPrice": "250.00",
+                "currency": "USD",
+                "weightGrams": 150,
+                "initialStockQuantity": 8,
+                "reorderThreshold": 2,
+                "publishImmediately": False,
+            },
+        )
+        self.assertEqual(201, r_prod.status_code)
+        prod_id = r_prod.json()["productId"]
+
+        self.assertEqual(
+            409,
+            self.client.post(
+                "/api/catalog/products",
+                headers=self.catalog_headers,
+                json={
+                    "categoryId": cat_id,
+                    "sku": sku,
+                    "name": "Dup SKU",
+                    "unitPrice": "250.00",
+                    "currency": "USD",
+                    "weightGrams": 150,
+                    "initialStockQuantity": 1,
+                    "reorderThreshold": 1,
+                    "publishImmediately": False,
+                },
+            ).status_code,
+        )
+
+        # Get by id & search with filters
+        r_get = self.client.get(f"/api/catalog/products/{prod_id}")
+        self.assertEqual(200, r_get.status_code)
+        self.assertEqual("Draft", r_get.json()["status"])
+        self.assertEqual(404, self.client.get(f"/api/catalog/products/{uuid4()}").status_code)
+
+        r_search = self.client.get(
+            "/api/catalog/products",
+            params={"search": sku, "categoryId": cat_id, "status": "Draft", "page": 1, "pageSize": 5},
+        )
+        self.assertEqual(200, r_search.status_code)
+        self.assertEqual(1, r_search.json()["totalCount"])
+
+        # Update details (validation, 404, success)
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}",
+                headers=self.catalog_headers,
+                json={"name": "", "description": "", "weightGrams": 0},
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.put(
+                f"/api/catalog/products/{uuid4()}",
+                headers=self.catalog_headers,
+                json={"name": "X", "description": "Y", "weightGrams": 100},
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}",
+                headers=self.catalog_headers,
+                json={"name": "Optical Transceiver Pro", "description": "Updated", "weightGrams": 200},
+            ).status_code,
+        )
+
+        # Publish draft -> active -> provisions stock in Inventory
+        self.assertEqual(
+            404,
+            self.client.post(f"/api/catalog/products/{uuid4()}/publish", headers=self.catalog_headers).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.post(f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers).status_code,
+        )
+        self.assertEqual(
+            409,
+            self.client.post(f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers).status_code,
+        )
+
+        stock = _poll_until(
+            lambda: (
+                r.json()
+                if (r := self.client.get(f"/api/inventory/stock/{prod_id}")).status_code == 200
+                else None
+            )
+        )
+        self.assertIsNotNone(stock)
+        self.assertEqual(8, stock["quantityOnHand"])
+
+        # Update price on active product (validation, 404, success -> emits ProductPriceUpdated)
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}/price",
+                headers=self.catalog_headers,
+                json={"unitPrice": "0"},
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.put(
+                f"/api/catalog/products/{uuid4()}/price",
+                headers=self.catalog_headers,
+                json={"unitPrice": "300.00"},
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}/price",
+                headers=self.catalog_headers,
+                json={"unitPrice": "299.95"},
+            ).status_code,
+        )
+        self.assertEqual(299.95, self.client.get(f"/api/catalog/products/{prod_id}").json()["unitPrice"])
+
+        # Discontinue active product -> Inventory marks stock discontinued -> restock rejected
+        self.assertEqual(
+            404,
+            self.client.post(
+                f"/api/catalog/products/{uuid4()}/discontinue", headers=self.catalog_headers
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.post(
+                f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.post(
+                f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}",
+                headers=self.catalog_headers,
+                json={"name": "Nope", "description": "", "weightGrams": 100},
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/catalog/products/{prod_id}/price",
+                headers=self.catalog_headers,
+                json={"unitPrice": "100.00"},
+            ).status_code,
+        )
+
+        discontinued_stock = _poll_until(
+            lambda: (
+                s
+                if (s := self.client.get(f"/api/inventory/stock/{prod_id}").json()).get("isDiscontinued")
+                else None
+            )
+        )
+        self.assertIsNotNone(discontinued_stock)
+        r_restock_disc = self.client.post(
+            f"/api/inventory/stock/{prod_id}/restock",
+            headers=self.warehouse_headers,
+            json={"quantity": 10, "reference": "PO-999"},
+        )
+        self.assertEqual(400, r_restock_disc.status_code)
+        self.assertEqual("Inventory.DiscontinuedProduct", r_restock_disc.json()["title"])
+
+    def test_04_inventory_restock_adjust_low_stock_and_movements(self) -> None:
+        product_id, _sku = self._create_active_product_and_wait_stock(
+            sku_prefix="INV", initial_stock=10, reorder_threshold=4
+        )
+
+        self.assertEqual(200, self.client.get("/api/inventory/stock").status_code)
+        self.assertEqual(200, self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).status_code)
+        self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
+
+        # Restock RBAC + validation + 404 + success
+        self.assertEqual(
+            403,
+            self.client.post(
+                f"/api/inventory/stock/{product_id}/restock",
+                headers=self.buyer_headers,
+                json={"quantity": 5, "reference": "No"},
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.post(
+                f"/api/inventory/stock/{product_id}/restock",
+                headers=self.warehouse_headers,
+                json={"quantity": 0, "reference": "Bad"},
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.post(
+                f"/api/inventory/stock/{uuid4()}/restock",
+                headers=self.warehouse_headers,
+                json={"quantity": 5, "reference": "Missing"},
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.post(
+                f"/api/inventory/stock/{product_id}/restock",
+                headers=self.warehouse_headers,
+                json={"quantity": 5, "reference": "PO-2026-01"},
+            ).status_code,
+        )
+
+        # Adjust validation + 404 + negative below zero + low-stock trigger
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/inventory/stock/{product_id}/adjust",
+                headers=self.warehouse_headers,
+                json={"quantityDelta": -1, "reason": ""},
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.put(
+                f"/api/inventory/stock/{uuid4()}/adjust",
+                headers=self.warehouse_headers,
+                json={"quantityDelta": 1, "reason": "Missing"},
+            ).status_code,
+        )
+        self.assertEqual(
+            400,
+            self.client.put(
+                f"/api/inventory/stock/{product_id}/adjust",
+                headers=self.warehouse_headers,
+                json={"quantityDelta": -999, "reason": "Too negative"},
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.put(
+                f"/api/inventory/stock/{product_id}/adjust",
+                headers=self.warehouse_headers,
+                json={"quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count variance"},
+            ).status_code,
+        )
+        s = self.client.get(f"/api/inventory/stock/{product_id}").json()
+        self.assertEqual(3, s["quantityOnHand"])
+        self.assertTrue(s["isLowStock"])
+
+        # Movements endpoint (auth + filtered)
+        self.assertEqual(401, self.client.get("/api/inventory/movements").status_code)
+        r_mov = self.client.get(
+            "/api/inventory/movements",
+            headers=self.warehouse_headers,
+            params={"productId": product_id, "limit": 20},
+        )
+        self.assertEqual(200, r_mov.status_code)
+        mov_types = {m["movementType"] for m in r_mov.json()}
+        self.assertTrue({"InitialStock", "Restock", "Adjustment"}.issubset(mov_types))
+
+    def test_05_orders_happy_path_to_shipment_delivery_saga(self) -> None:
+        product_id, _sku = self._create_active_product_and_wait_stock(
+            sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price="125.00"
+        )
+
+        # Duplicate product lines in request are consolidated (1 + 2 = 3)
+        r_order = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "recipientName": "Receiving Dock A",
+                "shippingStreet": "100 Orbit Way",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [
+                    {"productId": product_id, "quantity": 1},
+                    {"productId": product_id, "quantity": 2},
+                ],
+            },
+        )
+        self.assertEqual(201, r_order.status_code, r_order.text)
+        order_id = r_order.json()["orderId"]
+
+        confirmed = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
+                == "Confirmed"
+                else None
+            )
+        )
+        self.assertIsNotNone(confirmed)
+        self.assertEqual(1, len(confirmed["items"]))
+        self.assertEqual(3, confirmed["items"][0]["quantity"])
+        self.assertEqual(375.0, confirmed["totalAmount"])
+
+        # Orders list & overview & 404
+        self.assertEqual(404, self.client.get(f"/api/orders/{uuid4()}", headers=self.buyer_headers).status_code)
+        r_buyer_orders = self.client.get("/api/orders", headers=self.buyer_headers)
+        self.assertEqual(200, r_buyer_orders.status_code)
+        self.assertTrue(any(o["id"] == order_id for o in r_buyer_orders.json()["items"]))
+
+        r_admin_orders = self.client.get(
+            "/api/orders", headers=self.admin_headers, params={"status": "Confirmed", "page": 1, "pageSize": 10}
+        )
+        self.assertEqual(200, r_admin_orders.status_code)
+        r_empty_page = self.client.get("/api/orders", headers=self.admin_headers, params={"mineOnly": True, "page": 99})
+        self.assertEqual([], r_empty_page.json()["items"])
+
+        r_overview = self.client.get("/api/orders/overview", headers=self.admin_headers)
+        self.assertEqual(200, r_overview.status_code)
+        self.assertGreaterEqual(r_overview.json()["totalOrders"], 1)
+
+        # Wait for shipment creation by Shipments inbox
+        shipment = _poll_until(
+            lambda: next(
+                (
+                    s
+                    for s in self.client.get(
+                        "/api/shipments", headers=self.warehouse_headers, params={"status": "Pending"}
+                    ).json()
+                    if s["orderId"] == order_id
+                ),
+                None,
+            )
+        )
+        self.assertIsNotNone(shipment)
+        shipment_id = shipment["id"]
+
+        self.assertEqual(
+            200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.warehouse_headers).status_code
+        )
+        self.assertEqual(404, self.client.get(f"/api/shipments/{uuid4()}", headers=self.warehouse_headers).status_code)
+        self.assertEqual(
+            [],
+            self.client.get("/api/shipments", headers=self.warehouse_headers, params={"status": "NoSuchStatus"}).json(),
+        )
+
+        # RBAC check: customer cannot manage shipment
+        self.assertEqual(
+            403,
+            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.buyer_headers).status_code,
+        )
+
+        # Start picking (404, 204, 409)
+        self.assertEqual(
+            404, self.client.post(f"/api/shipments/{uuid4()}/start-picking", headers=self.warehouse_headers).status_code
+        )
+        self.assertEqual(
+            204,
+            self.client.post(
+                f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers
+            ).status_code,
+        )
+        self.assertEqual(
+            409,
+            self.client.post(
+                f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers
+            ).status_code,
+        )
+
+        # Pack (404, 204)
+        self.assertEqual(
+            404, self.client.post(f"/api/shipments/{uuid4()}/pack", headers=self.warehouse_headers).status_code
+        )
+        self.assertEqual(
+            204, self.client.post(f"/api/shipments/{shipment_id}/pack", headers=self.warehouse_headers).status_code
+        )
+
+        # Dispatch (validation 400, 404, 204, 409)
+        self.assertEqual(
+            400,
+            self.client.post(
+                f"/api/shipments/{shipment_id}/dispatch",
+                headers=self.warehouse_headers,
+                json={"carrier": "", "trackingCode": None},
+            ).status_code,
+        )
+        self.assertEqual(
+            404,
+            self.client.post(
+                f"/api/shipments/{uuid4()}/dispatch",
+                headers=self.warehouse_headers,
+                json={"carrier": "FedEx", "trackingCode": "TRK-404"},
+            ).status_code,
+        )
+        self.assertEqual(
+            204,
+            self.client.post(
+                f"/api/shipments/{shipment_id}/dispatch",
+                headers=self.warehouse_headers,
+                json={"carrier": "FedEx Freight", "trackingCode": "FDX-2026-001"},
+            ).status_code,
+        )
+        self.assertEqual(
+            409,
+            self.client.post(
+                f"/api/shipments/{shipment_id}/dispatch",
+                headers=self.warehouse_headers,
+                json={"carrier": "FedEx", "trackingCode": "DUP"},
+            ).status_code,
+        )
+
+        # Order transitions to Shipped & Inventory commits dispatched stock
+        shipped_order = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
+                == "Shipped"
+                else None
+            )
+        )
+        self.assertIsNotNone(shipped_order)
+        self.assertEqual("FedEx Freight", shipped_order["carrier"])
+        self.assertEqual("FDX-2026-001", shipped_order["trackingCode"])
+
+        committed_stock = _poll_until(
+            lambda: (
+                s
+                if (s := self.client.get(f"/api/inventory/stock/{product_id}").json())["quantityReserved"] == 0
+                and s["quantityOnHand"] == 17
+                else None
+            )
+        )
+        self.assertIsNotNone(committed_stock)
+
+        # Cannot cancel shipped order -> 409
+        self.assertEqual(
+            409,
+            self.client.post(
+                f"/api/orders/{order_id}/cancel",
+                headers=self.buyer_headers,
+                json={"reason": "Too late"},
+            ).status_code,
+        )
+
+        # Deliver (404, 204, 409) -> Order becomes Delivered
+        self.assertEqual(
+            404, self.client.post(f"/api/shipments/{uuid4()}/deliver", headers=self.warehouse_headers).status_code
+        )
+        self.assertEqual(
+            204, self.client.post(f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers).status_code
+        )
+        self.assertEqual(
+            409, self.client.post(f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers).status_code
+        )
+
+        delivered_order = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
+                == "Delivered"
+                else None
+            )
+        )
+        self.assertIsNotNone(delivered_order)
+
+    def test_06_orders_stock_shortage_mixed_currency_and_validation(self) -> None:
+        usd_prod, _ = self._create_active_product_and_wait_stock(
+            sku_prefix="SHORT", initial_stock=2, reorder_threshold=1, currency="USD"
+        )
+        eur_prod, _ = self._create_active_product_and_wait_stock(
+            sku_prefix="EURO", initial_stock=5, reorder_threshold=1, currency="EUR"
+        )
+
+        # Validation failure
+        self.assertEqual(
+            400,
+            self.client.post(
+                "/api/orders",
+                headers=self.buyer_headers,
+                json={
+                    "shippingStreet": "",
+                    "shippingCity": "",
+                    "shippingCountry": "",
+                    "shippingPostalCode": "",
+                    "items": [{"productId": usd_prod, "quantity": 0}],
+                },
+            ).status_code,
+        )
+
+        # Unavailable product
+        r_unavail = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "shippingStreet": "1 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{"productId": str(uuid4()), "quantity": 1}],
+            },
+        )
+        self.assertEqual(400, r_unavail.status_code)
+        self.assertEqual("Orders.ProductUnavailable", r_unavail.json()["title"])
+
+        # Mixed currencies -> 400 Orders.MixedCurrencies
+        r_mixed = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "shippingStreet": "1 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [
+                    {"productId": usd_prod, "quantity": 1},
+                    {"productId": eur_prod, "quantity": 1},
+                ],
+            },
+        )
+        self.assertEqual(400, r_mixed.status_code)
+        self.assertEqual("Orders.MixedCurrencies", r_mixed.json()["title"])
+
+        # Shortage -> Order becomes StockRejected via compensating saga
+        r_short = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "shippingStreet": "1 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{"productId": usd_prod, "quantity": 5}],
+            },
+        )
+        self.assertEqual(201, r_short.status_code)
+        short_order_id = r_short.json()["orderId"]
+
+        rejected = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{short_order_id}", headers=self.buyer_headers).json())["status"]
+                == "StockRejected"
+                else None
+            )
+        )
+        self.assertIsNotNone(rejected)
+        self.assertIn("requested 5", rejected["rejectionReason"])
+
+    def test_07_order_cancellation_releases_stock_and_cancels_shipment(self) -> None:
+        product_id, _ = self._create_active_product_and_wait_stock(
+            sku_prefix="CANC", initial_stock=10, reorder_threshold=2
+        )
+
+        r_order = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "shippingStreet": "55 Elm St",
+                "shippingCity": "Seattle",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "98101",
+                "items": [{"productId": product_id, "quantity": 4}],
+            },
+        )
+        self.assertEqual(201, r_order.status_code)
+        order_id = r_order.json()["orderId"]
+
+        # Wait for confirmation AND pending shipment creation
+        shipment = _poll_until(
+            lambda: next(
+                (
+                    s
+                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()
+                    if s["orderId"] == order_id and s["status"] == "Pending"
+                ),
+                None,
+            )
+        )
+        self.assertIsNotNone(shipment)
+        shipment_id = shipment["id"]
+
+        # Cancel unknown order -> 404
+        self.assertEqual(404, self.client.post(f"/api/orders/{uuid4()}/cancel", headers=self.buyer_headers).status_code)
+
+        # Cancel with no body -> 204, second cancel -> 409
+        self.assertEqual(
+            204, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
+        )
+        self.assertEqual(
+            409, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
+        )
+
+        # Stock released and shipment cancelled
+        released_stock = _poll_until(
+            lambda: (
+                s
+                if (s := self.client.get(f"/api/inventory/stock/{product_id}").json())["quantityReserved"] == 0
+                and s["availableQuantity"] == 10
+                else None
+            )
+        )
+        self.assertIsNotNone(released_stock)
+
+        cancelled_ship = _poll_until(
+            lambda: (
+                s
+                if (s := self.client.get(f"/api/shipments/{shipment_id}", headers=self.warehouse_headers).json())[
+                    "status"
+                ]
+                == "Cancelled"
+                else None
+            )
+        )
+        self.assertIsNotNone(cancelled_ship)
+
+    def test_08_concurrent_for_update_stock_reservation_prevents_overselling(self) -> None:
+        product_id, _ = self._create_active_product_and_wait_stock(
+            sku_prefix="CONC", initial_stock=5, reorder_threshold=1
+        )
+
+        def _place(_idx: int) -> str:
+            resp = self.client.post(
+                "/api/orders",
+                headers=self.buyer_headers,
+                json={
+                    "shippingStreet": "99 Race St",
+                    "shippingCity": "Denver",
+                    "shippingCountry": "USA",
+                    "shippingPostalCode": "80202",
+                    "items": [{"productId": product_id, "quantity": 3}],
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            return str(resp.json()["orderId"])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            order_ids = list(pool.map(_place, range(4)))
+
+        def _fetch_all_settled() -> list[str] | None:
+            statuses = [
+                self.client.get(f"/api/orders/{oid}", headers=self.buyer_headers).json()["status"]
+                for oid in order_ids
+            ]
+            return statuses if all(st in ("Confirmed", "StockRejected") for st in statuses) else None
+
+        final_statuses = _poll_until(_fetch_all_settled, timeout=15.0)
+        self.assertIsNotNone(final_statuses)
+        self.assertEqual(1, final_statuses.count("Confirmed"))
+        self.assertEqual(3, final_statuses.count("StockRejected"))
+
+        stock = self.client.get(f"/api/inventory/stock/{product_id}").json()
+        self.assertEqual(3, stock["quantityReserved"])
+        self.assertEqual(2, stock["availableQuantity"])
+
+    def test_09_oidc_mode_jit_provisioning_and_local_auth_disabled(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from orbit.api.main import create_app
+
+        oidc_settings = _make_settings(
+            seed_demo_data=False,
+            apply_migrations=False,
+            auth_mode="Oidc",
+            oidc_auto_provision=True,
+        )
+        oidc_app = create_app(oidc_settings)
+        with TestClient(oidc_app) as client:
+            r_arch = client.get("/api/system/architecture")
+            self.assertEqual("Oidc", r_arch.json()["authentication"]["mode"])
+            self.assertEqual("https://idp.orbit.test", r_arch.json()["authentication"]["oidcAuthority"])
+
+            # Local register & login disabled in OIDC mode
+            r_reg = client.post(
+                "/api/users/register",
+                json={"email": "x@orbit.io", "password": "Orbit!User123", "firstName": "A", "lastName": "B"},
+            )
+            self.assertEqual(400, r_reg.status_code)
+            self.assertEqual("Users.LocalAuthDisabled", r_reg.json()["title"])
+
+            r_login = client.post("/api/users/login", json={"email": "x@orbit.io", "password": "Orbit!User123"})
+            self.assertEqual(400, r_login.status_code)
+            self.assertEqual("Users.LocalAuthDisabled", r_login.json()["title"])
+
+            exp = int(time.time()) + 600
+            # Case 1: given_name + family_name + email -> JIT provision + cache hit on 2nd call
+            sub1 = f"oidc-sub-{uuid4().hex[:8]}"
+            tok1 = _sign_custom_jwt(
+                oidc_settings.jwt_secret_key,
+                {
+                    "sub": sub1,
+                    "email": f"{sub1}@corp.io",
+                    "given_name": "Alan",
+                    "family_name": "Turing",
+                    "iss": "orbit-api",
+                    "aud": "orbit-web",
+                    "exp": exp,
+                },
+            )
+            r1 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+            self.assertEqual(200, r1.status_code)
+            self.assertEqual("Alan", r1.json()["firstName"])
+            r1_cached = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+            self.assertEqual(200, r1_cached.status_code)
+
+            # Case 2: full name split ("Grace Hopper")
+            sub2 = f"oidc-sub-{uuid4().hex[:8]}"
+            tok2 = _sign_custom_jwt(
+                oidc_settings.jwt_secret_key,
+                {
+                    "sub": sub2,
+                    "preferred_username": f"{sub2}@corp.io",
+                    "name": "Grace Hopper",
+                    "iss": "orbit-api",
+                    "aud": "orbit-web",
+                    "exp": exp,
+                },
+            )
+            r2 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok2}"})
+            self.assertEqual(200, r2.status_code)
+            self.assertEqual("Grace", r2.json()["firstName"])
+            self.assertEqual("Hopper", r2.json()["lastName"])
+
+            # Case 3: no email, no name -> derived from identity_id
+            sub3 = f"oidc-sub-{uuid4().hex[:8]}"
+            tok3 = _sign_custom_jwt(
+                oidc_settings.jwt_secret_key,
+                {"oid": sub3, "iss": "orbit-api", "aud": "orbit-web", "exp": exp},
+            )
+            r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
+            self.assertEqual(200, r3.status_code)
+            self.assertEqual(f"{sub3}@external.idp.local", r3.json()["email"])
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
+        from orbit.api.main import _seed_demo_workspace
+        from orbit.common.application import ExternalIdentityInfo, SystemClock
+        from orbit.common.domain import DomainEvent, utc_now
+        from orbit.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
+        from orbit.common.infrastructure import (
+            Hs256JwtProvider,
+            InMemoryCacheService,
+            PostgresQueryExecutor,
+            check_schemas_readiness,
+            create_async_pool,
+            verify_zero_public_schema_tables,
+        )
+        from orbit.modules.catalog.infrastructure import apply_catalog_migrations, build_catalog_module
+        from orbit.modules.inventory.application import (
+            CommitDispatchedStockCommand,
+            CommitDispatchedStockCommandHandler,
+            MarkStockDiscontinuedCommand,
+            MarkStockDiscontinuedCommandHandler,
+            ProvisionStockItemCommand,
+            ProvisionStockItemCommandHandler,
+            ReleaseOrderStockCommand,
+            ReleaseOrderStockCommandHandler,
+            ReserveOrderStockCommand,
+            ReserveOrderStockCommandHandler,
+            ReserveOrderStockLine,
+        )
+        from orbit.modules.inventory.domain import StockItem
+        from orbit.modules.inventory.infrastructure import (
+            PostgresStockRepository,
+            apply_inventory_migrations,
+            build_inventory_module,
+        )
+        from orbit.modules.orders.application import (
+            ConfirmOrderStockCommandHandler,
+            MarkOrderDeliveredCommandHandler,
+            MarkOrderShippedCommandHandler,
+            PlaceOrderCommand,
+            PlaceOrderCommandHandler,
+            PlaceOrderLineRequest,
+            RejectOrderStockCommandHandler,
+            UpsertCustomerCommand,
+            UpsertCustomerCommandHandler,
+            UserProfileUpdatedIntegrationEventHandler,
+        )
+        from orbit.modules.orders.infrastructure import (
+            PostgresCustomerRepository,
+            PostgresOrderRepository,
+            apply_orders_migrations,
+            build_orders_module,
+        )
+        from orbit.modules.shipments.application import (
+            CancelShipmentByOrderCommandHandler,
+            CreateShipmentForOrderCommand,
+            CreateShipmentForOrderCommandHandler,
+        )
+        from orbit.modules.shipments.domain import ShipmentItemInput
+        from orbit.modules.shipments.infrastructure import (
+            PostgresShipmentRepository,
+            apply_shipments_migrations,
+            build_shipments_module,
+        )
+        from orbit.modules.users.application import (
+            LoginUserCommand,
+            ProvisionExternalUserCommand,
+            RegisterUserCommand,
+        )
+        from orbit.modules.users.infrastructure import (
+            apply_users_migrations,
+            build_users_module,
+        )
+        from orbit.modules.users.integration_events import UserProfileUpdatedIntegrationEvent
+
+        @dataclass(frozen=True)
+        class _UnregisteredEvent(DomainEvent):
+            note: str = "x"
+
+        cfg = _make_settings(seed_demo_data=False, apply_migrations=True)
+        pool = create_async_pool(cfg.database_dsn)
+        await pool.open(wait=True)
+        try:
+            await apply_users_migrations(pool)
+            await apply_catalog_migrations(pool)
+            await apply_inventory_migrations(pool)
+            await apply_orders_migrations(pool)
+            await apply_shipments_migrations(pool)
+            await verify_zero_public_schema_tables(pool)
+
+            # verify_zero_public_schema_tables detects leaked public table
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("CREATE TABLE IF NOT EXISTS public._orbit_leak_probe (id int)")
+            try:
+                with self.assertRaises(RuntimeError):
+                    await verify_zero_public_schema_tables(pool)
+            finally:
+                async with pool.connection() as conn, conn.cursor() as cur:
+                    await cur.execute("DROP TABLE IF EXISTS public._orbit_leak_probe")
+
+            # check_schemas_readiness missing schema + broken pool
+            ok_miss, _ms, checks_miss = await check_schemas_readiness(pool, ("users", "does_not_exist_schema"))
+            self.assertFalse(ok_miss)
+            self.assertEqual("Unhealthy", checks_miss[1]["status"])
+
+            class _BrokenPool:
+                def connection(self) -> Any:
+                    raise RuntimeError("pool offline")
+
+            ok_err, _ms2, checks_err = await check_schemas_readiness(_BrokenPool(), ("users",))
+            self.assertFalse(ok_err)
+            self.assertIn("pool offline", str(checks_err[0]["error"]))
+
+            qe = PostgresQueryExecutor(pool)
+            self.assertIsNone(await qe.fetch_val("SELECT id FROM users.users WHERE id = %s", (uuid4(),)))
+
+            clock = SystemClock()
+            cache = InMemoryCacheService()
+            jwt = Hs256JwtProvider(cfg.jwt_issuer, cfg.jwt_audience, cfg.jwt_secret_key, 60)
+            registry = TopicSubscriptionRegistry()
+            bus = ChannelEventBus(registry, channel_capacity=64, max_delivery_attempts=2, initial_retry_delay_ms=5)
+
+            users_app, users_db, perm_svc = build_users_module(pool, qe, bus, cache, clock, cfg, jwt)
+            catalog_app, catalog_db, catalog_api = build_catalog_module(pool, qe, bus, clock)
+            _inv_app, inv_db = build_inventory_module(pool, qe, bus, registry, clock)
+            _orders_app, orders_db = build_orders_module(pool, qe, catalog_api, bus, registry, clock)
+            _ship_app, ship_db = build_shipments_module(pool, qe, bus, registry, clock)
+
+            # Seed workspace twice to cover idempotent early return
+            await _seed_demo_workspace(users_app, catalog_app)
+            await _seed_demo_workspace(users_app, catalog_app)
+
+            # ModuleDatabase require_scope outside transaction & nested transaction_scope
+            with self.assertRaises(RuntimeError):
+                users_db.require_scope()
+
+            async with users_db.transaction_scope() as outer, users_db.transaction_scope() as inner:
+                self.assertIs(outer, inner)
+
+            # Unregistered domain event raises RuntimeError in save_changes
+            dummy_entity = StockItem.provision(uuid4(), "DUMMY", "Dummy", 0, 0, utc_now())[0]
+            dummy_entity._raise(_UnregisteredEvent())
+            with self.assertRaises(RuntimeError):
+                async with inv_db.transaction_scope() as scope:
+                    scope.track(dummy_entity)
+                    await inv_db.save_changes()
+
+            # Outbox unknown event type -> records error and marks processed
+            unknown_outbox_id = uuid4()
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc) "
+                    "VALUES (%s, %s, %s::jsonb, NULL, %s)",
+                    (unknown_outbox_id, "Orbit.Unknown.DomainEvent", "{}", utc_now()),
+                )
+            processed = await users_db._process_outbox_batch()
+            self.assertGreaterEqual(processed, 1)
+            row = await qe.fetch_one(
+                "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = %s",
+                (unknown_outbox_id,),
+            )
+            self.assertIsNotNone(row)
+            assert row is not None
+            self.assertIsNotNone(row["processed_on_utc"])
+            self.assertIn("Unknown outbox event type", str(row["error"]))
+
+            # wrap_inbox_handler idempotency: second call with same event id does not invoke inner handler
+            calls = 0
+
+            async def _inner(_ev: Any) -> None:
+                nonlocal calls
+                calls += 1
+
+            wrapped = inv_db.wrap_inbox_handler(
+                "Test.IdempotentConsumer",
+                lambda ev: {"id": str(ev.id)},
+                _inner,
+            )
+            ev = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
+            await wrapped(ev)
+            await wrapped(ev)
+            self.assertEqual(1, calls)
+
+            # Users edge cases: invalid role, deactivated user login, external user provisioning/linking
+            bad_role = await users_app.register_user(
+                RegisterUserCommand(
+                    email=f"badrole-{uuid4().hex[:6]}@orbit.io",
+                    password="Orbit!User123",
+                    first_name="A",
+                    last_name="B",
+                    role_name="NonExistentRole",
+                )
+            )
+            self.assertEqual("Users.InvalidRole", bad_role.error.code)
+            self.assertTrue((await users_app.get_user(uuid4())).is_failure)
+
+            # Deactivated user cannot login
+            deact_email = f"deact-{uuid4().hex[:6]}@orbit.io"
+            deact_res = await users_app.register_user(
+                RegisterUserCommand(email=deact_email, password="Orbit!User123", first_name="D", last_name="U")
+            )
+            self.assertTrue(deact_res.is_success)
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("UPDATE users.users SET is_active = FALSE WHERE id = %s", (deact_res.value,))
+            deact_login = await users_app.login_user(LoginUserCommand(email=deact_email, password="Orbit!User123"))
+            self.assertEqual("Users.Deactivated", deact_login.error.code)
+
+            # ProvisionExternalUserCommand: validation failure, link by email, idempotent by identity_id
+            bad_prov = await users_app.provision_external_user(
+                ProvisionExternalUserCommand(identity_id="", email="", first_name="", last_name="")
+            )
+            self.assertTrue(bad_prov.is_failure)
+
+            link_email = f"link-{uuid4().hex[:6]}@orbit.io"
+            link_reg = await users_app.register_user(
+                RegisterUserCommand(email=link_email, password="Orbit!User123", first_name="Link", last_name="Me")
+            )
+            self.assertTrue(link_reg.is_success)
+            ext_sub = f"ext-link-{uuid4().hex[:8]}"
+            linked = await users_app.provision_external_user(
+                ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
+            )
+            self.assertEqual(link_reg.value, linked.value)
+            # Second call finds by identity_id immediately
+            linked_again = await users_app.provision_external_user(
+                ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
+            )
+            self.assertEqual(link_reg.value, linked_again.value)
+
+            # Permission service: existing non-cached external user + failed external provisioning
+            ext_perms = await perm_svc.get_or_provision_external_user(
+                ExternalIdentityInfo(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
+            )
+            self.assertTrue(ext_perms.is_success)
+            bad_ext_perms = await perm_svc.get_or_provision_external_user(
+                ExternalIdentityInfo(identity_id="", email="", first_name="", last_name="")
+            )
+            self.assertTrue(bad_ext_perms.is_failure)
+
+            # Inventory repository & handler edge cases
+            stock_repo = PostgresStockRepository(inv_db)
+            prov_h = ProvisionStockItemCommandHandler(stock_repo, clock, inv_db)
+            resv_h = ReserveOrderStockCommandHandler(stock_repo, clock, inv_db)
+            rel_h = ReleaseOrderStockCommandHandler(stock_repo, clock, inv_db)
+            com_h = CommitDispatchedStockCommandHandler(stock_repo, clock, inv_db)
+            disc_h = MarkStockDiscontinuedCommandHandler(stock_repo, clock, inv_db)
+
+            p_id = uuid4()
+            async with inv_db.transaction_scope():
+                self.assertEqual({}, await stock_repo.get_by_product_ids_for_update([]))
+                await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
+                # Idempotent second provision
+                await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
+
+            # Direct update when row_version is None + optimistic concurrency xmin failure
+            async with inv_db.transaction_scope():
+                item = await stock_repo.get_by_product_id(p_id)
+                assert item is not None
+                item.row_version = None
+                stock_repo.update_stock_item(item)
+                await inv_db.save_changes()
+                self.assertIsNotNone(item.row_version)
+
+            with self.assertRaises(RuntimeError):
+                async with inv_db.transaction_scope():
+                    stale = await stock_repo.get_by_product_id(p_id)
+                    assert stale is not None
+                    stale.row_version = "1"
+                    stock_repo.update_stock_item(stale)
+                    await inv_db.save_changes()
+
+            # Reserve unprovisioned SKU -> creates rejected reservation; second call is idempotent
+            rej_order_id = uuid4()
+            async with inv_db.transaction_scope():
+                await resv_h.handle(
+                    ReserveOrderStockCommand(
+                        order_id=rej_order_id,
+                        order_number=f"ORB-UNP-{rej_order_id.hex[:6]}",
+                        recipient_name="Test",
+                        shipping_street="1 St",
+                        shipping_city="City",
+                        shipping_country="US",
+                        shipping_postal_code="10001",
+                        lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
+                    )
+                )
+                await resv_h.handle(
+                    ReserveOrderStockCommand(
+                        order_id=rej_order_id,
+                        order_number=f"ORB-UNP-{rej_order_id.hex[:6]}",
+                        recipient_name="Test",
+                        shipping_street="1 St",
+                        shipping_city="City",
+                        shipping_country="US",
+                        shipping_postal_code="10001",
+                        lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
+                    )
+                )
+                # Release & Commit on rejected / missing reservation are no-ops
+                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORB-UNP"))
+                await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
+                await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
+
+            # Orders handler edge cases
+            cust_repo = PostgresCustomerRepository(orders_db)
+            ord_repo = PostgresOrderRepository(orders_db)
+            upsert_cust = UpsertCustomerCommandHandler(cust_repo, clock, orders_db)
+            place_ord = PlaceOrderCommandHandler(cust_repo, ord_repo, catalog_api, clock, orders_db)
+            missing_cust = uuid4()
+            async with orders_db.transaction_scope():
+                # No fallback email -> CustomerNotFound
+                nf_res = await place_ord.handle(
+                    PlaceOrderCommand(
+                        customer_id=missing_cust,
+                        fallback_email=None,
+                        recipient_name=None,
+                        shipping_street="1 St",
+                        shipping_city="Austin",
+                        shipping_country="US",
+                        shipping_postal_code="78701",
+                        items=(PlaceOrderLineRequest(uuid4(), 1),),
+                    )
+                )
+                self.assertEqual("Orders.CustomerNotFound", nf_res.error.code)
+
+                # With fallback email -> auto-creates customer (then fails on unknown product)
+                fb_res = await place_ord.handle(
+                    PlaceOrderCommand(
+                        customer_id=missing_cust,
+                        fallback_email="fallback@orbit.io",
+                        recipient_name=None,
+                        shipping_street="1 St",
+                        shipping_city="Austin",
+                        shipping_country="US",
+                        shipping_postal_code="78701",
+                        items=(PlaceOrderLineRequest(uuid4(), 1),),
+                    )
+                )
+                self.assertEqual("Orders.ProductUnavailable", fb_res.error.code)
+
+                # Upsert existing customer updates name
+                cid = uuid4()
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@orbit.io", "First", "Last"))
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@orbit.io", "First2", "Last2"))
+
+                # Missing order no-ops & missing user profile update no-op
+                await ConfirmOrderStockCommandHandler(ord_repo, clock, orders_db).handle(uuid4())
+                await RejectOrderStockCommandHandler(ord_repo, clock, orders_db).handle(uuid4(), "none")
+                await MarkOrderShippedCommandHandler(ord_repo, clock, orders_db).handle(uuid4(), "UPS", "T1")
+                await MarkOrderDeliveredCommandHandler(ord_repo, clock, orders_db).handle(uuid4())
+                await UserProfileUpdatedIntegrationEventHandler(cust_repo, orders_db).handle(
+                    UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "X", "Y")
+                )
+
+            # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
+            ship_repo = PostgresShipmentRepository(ship_db)
+            create_ship_h = CreateShipmentForOrderCommandHandler(ship_repo, clock, ship_db)
+            cancel_ship_h = CancelShipmentByOrderCommandHandler(ship_repo, clock, ship_db)
+            so_id = uuid4()
+            async with ship_db.transaction_scope():
+                cmd = CreateShipmentForOrderCommand(
+                    order_id=so_id,
+                    order_number=f"ORB-SHP-{so_id.hex[:6]}",
+                    recipient_name="Alice",
+                    shipping_street="1 St",
+                    shipping_city="Austin",
+                    shipping_country="US",
+                    shipping_postal_code="78701",
+                    items=(ShipmentItemInput(uuid4(), "SKU-1", "Item", 1),),
+                )
+                s1 = await create_ship_h.handle(cmd)
+                s2 = await create_ship_h.handle(cmd)
+                self.assertEqual(s1.value, s2.value)
+                await cancel_ship_h.handle(uuid4())
+                ship_obj = await ship_repo.get_by_order_id(so_id)
+                assert ship_obj is not None
+                ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())
+                ship_repo.update(ship_obj)
+                await ship_db.save_changes()
+                # Cancel after dispatch is a graceful no-op
+                self.assertTrue((await cancel_ship_h.handle(so_id)).is_success)
+        finally:
+            await pool.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
