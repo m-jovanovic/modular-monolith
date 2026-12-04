@@ -7,8 +7,7 @@ using Xunit;
 
 namespace Orbit.IntegrationTests;
 
-[Collection("PostgresIntegration")]
-public sealed class PurchaseOrderTests(OrbitWebAppFactory factory)
+public sealed class PurchaseOrderTests(OrbitWebAppFactory factory) : IClassFixture<OrbitWebAppFactory>
 {
     private const string BasePath = "/api/inventory/purchase-orders";
 

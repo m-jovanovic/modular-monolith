@@ -120,7 +120,8 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         try
         {
-            await apiContainer.StartAsync();
+            using CancellationTokenSource startTimeout = new(TimeSpan.FromSeconds(60));
+            await apiContainer.StartAsync(startTimeout.Token);
         }
         catch (Exception ex)
         {
