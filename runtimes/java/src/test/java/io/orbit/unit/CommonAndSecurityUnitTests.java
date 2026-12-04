@@ -516,7 +516,9 @@ class CommonAndSecurityUnitTests {
 
             assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
             assertTrue(provisioned.get(2).identityId().matches("oidc:[0-9a-f]{64}"));
-            assertEquals(provisioned.get(2).identityId(), provisioned.get(2).firstName());
+            String fallbackLocalPart = provisioned.get(2).identityId().substring("oidc:".length());
+            assertEquals(fallbackLocalPart + "@external.idp.local", provisioned.get(2).email());
+            assertEquals(fallbackLocalPart, provisioned.get(2).firstName());
 
             assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
             assertEquals("Aria", provisioned.get(3).firstName());

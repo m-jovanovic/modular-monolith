@@ -235,11 +235,12 @@ public final class OrbitJwtCodec {
             return Optional.empty();
         }
 
+        String fallbackEmailLocalPart = external ? identityId.substring("oidc:".length()) : identityId;
         String email = firstNonBlank(
                 stringClaim(claims, "email"),
                 stringClaim(claims, "preferred_username"),
                 stringClaim(claims, "upn"),
-                identityId + "@external.idp.local");
+                fallbackEmailLocalPart + "@external.idp.local");
 
         Set<String> roles = new LinkedHashSet<>();
         Object rolesClaim = claims.getClaim("roles");
