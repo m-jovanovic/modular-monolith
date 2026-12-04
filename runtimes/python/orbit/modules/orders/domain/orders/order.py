@@ -1,163 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
-from typing import Protocol
 from uuid import UUID, uuid4
 
-from orbit.common.domain import DomainEvent, Entity, Error, Result
+from orbit.common.domain import Entity, Result
+from orbit.modules.orders.domain.orders.order_cancelled_domain_event import OrderCancelledDomainEvent
+from orbit.modules.orders.domain.orders.order_errors import OrderErrors
+from orbit.modules.orders.domain.orders.order_item import OrderItem
+from orbit.modules.orders.domain.orders.order_line_snapshot import OrderLineSnapshot
+from orbit.modules.orders.domain.orders.order_placed_domain_event import OrderPlacedDomainEvent
+from orbit.modules.orders.domain.orders.order_status import OrderStatus
 
 
 def _round_money(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
-
-
-class OrderStatus(StrEnum):
-    PENDING_STOCK = "PendingStock"
-    CONFIRMED = "Confirmed"
-    SHIPPED = "Shipped"
-    DELIVERED = "Delivered"
-    STOCK_REJECTED = "StockRejected"
-    CANCELLED = "Cancelled"
-
-
-@dataclass(frozen=True)
-class OrderLineSnapshot:
-    product_id: UUID
-    sku: str
-    product_name: str
-    quantity: int
-    unit_price: Decimal
-
-
-@dataclass(frozen=True)
-class OrderPlacedDomainEvent(DomainEvent):
-    order_id: UUID
-    order_number: str
-    customer_id: UUID
-    customer_name: str
-    customer_email: str
-    shipping_street: str
-    shipping_city: str
-    shipping_country: str
-    shipping_postal_code: str
-    items: tuple[OrderLineSnapshot, ...]
-
-
-@dataclass(frozen=True)
-class OrderCancelledDomainEvent(DomainEvent):
-    order_id: UUID
-    order_number: str
-    reason: str
-
-
-class OrderErrors:
-    EMPTY_ITEMS = Error.problem("Orders.EmptyItems", "An order must contain at least one line item.")
-    MIXED_CURRENCIES = Error.problem(
-        "Orders.MixedCurrencies",
-        "All items in an order must share the same currency.",
-    )
-
-    @staticmethod
-    def not_found(order_id: UUID) -> Error:
-        return Error.not_found("Orders.NotFound", f"Order '{order_id}' was not found.")
-
-    @staticmethod
-    def customer_not_found(customer_id: UUID) -> Error:
-        return Error.not_found(
-            "Orders.CustomerNotFound",
-            f"Customer '{customer_id}' has not been registered in Orders.",
-        )
-
-    @staticmethod
-    def product_unavailable(product_id: UUID) -> Error:
-        return Error.problem(
-            "Orders.ProductUnavailable",
-            f"Product '{product_id}' is not active in the catalog.",
-        )
-
-    @staticmethod
-    def cannot_cancel_in_status(status: OrderStatus) -> Error:
-        return Error.conflict(
-            "Orders.CannotCancel",
-            f"Order in status '{status}' cannot be cancelled.",
-        )
-
-
-class Customer(Entity):
-    def __init__(
-        self,
-        customer_id: UUID,
-        email: str,
-        first_name: str,
-        last_name: str,
-        created_at_utc: datetime,
-    ) -> None:
-        super().__init__()
-        self.id = customer_id
-        self.email = email
-        self.first_name = first_name
-        self.last_name = last_name
-        self.created_at_utc = created_at_utc
-
-    @property
-    def full_name(self) -> str:
-        return f"{self.first_name} {self.last_name}".strip()
-
-    @staticmethod
-    def create(
-        customer_id: UUID,
-        email: str,
-        first_name: str,
-        last_name: str,
-        created_at_utc: datetime,
-    ) -> Customer:
-        return Customer(
-            customer_id=customer_id,
-            email=email.strip().lower(),
-            first_name=first_name.strip(),
-            last_name=last_name.strip(),
-            created_at_utc=created_at_utc,
-        )
-
-    def update_name(self, first_name: str, last_name: str) -> None:
-        self.first_name = first_name.strip()
-        self.last_name = last_name.strip()
-
-
-@dataclass(frozen=True)
-class OrderItem:
-    id: UUID
-    order_id: UUID
-    product_id: UUID
-    sku: str
-    product_name: str
-    quantity: int
-    unit_price: Decimal
-    line_total: Decimal
-
-    @staticmethod
-    def create(
-        order_id: UUID,
-        product_id: UUID,
-        sku: str,
-        product_name: str,
-        quantity: int,
-        unit_price: Decimal,
-    ) -> OrderItem:
-        return OrderItem(
-            id=uuid4(),
-            order_id=order_id,
-            product_id=product_id,
-            sku=sku,
-            product_name=product_name,
-            quantity=quantity,
-            unit_price=unit_price,
-            line_total=_round_money(unit_price * quantity),
-        )
 
 
 class Order(Entity):
@@ -321,19 +179,3 @@ class Order(Entity):
             return
         self.status = OrderStatus.DELIVERED
         self.updated_at_utc = utc_now
-
-
-class CustomerRepository(Protocol):
-    async def get_by_id(self, customer_id: UUID) -> Customer | None: ...
-    def insert(self, customer: Customer) -> None: ...
-    def update(self, customer: Customer) -> None: ...
-
-
-class OrderRepository(Protocol):
-    async def get_by_id(self, order_id: UUID) -> Order | None: ...
-    def insert(self, order: Order) -> None: ...
-    def update(self, order: Order) -> None: ...
-
-
-class OrdersUnitOfWork(Protocol):
-    async def save_changes(self) -> int: ...
