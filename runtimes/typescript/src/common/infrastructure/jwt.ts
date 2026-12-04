@@ -1,7 +1,9 @@
-import { type JsonWebKey, createHmac, createPublicKey, timingSafeEqual, verify } from "node:crypto";
+import { createHmac, createPublicKey, timingSafeEqual, verify, type webcrypto } from "node:crypto";
 import type { ExternalIdentityInfo, JwtProvider } from "../application/index.js";
 import { newUuid } from "../domain/index.js";
 import type { JwtConfig, OidcConfig } from "./config.js";
+
+type JsonWebKey = webcrypto.JsonWebKey;
 
 function base64UrlEncode(input: Buffer | string): string {
   const buf = typeof input === "string" ? Buffer.from(input, "utf8") : input;
