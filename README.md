@@ -12,6 +12,9 @@
   <a href="https://www.npmjs.com/package/create-modular-monolith">
     <img src="https://img.shields.io/npm/v/create-modular-monolith?label=create-modular-monolith&logo=npm&logoColor=white" alt="npm version" />
   </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
+  </a>
 </p>
 
 # Orbit — Polyglot Modular Monolith Architecture & Agentic Software Factory
@@ -194,3 +197,9 @@ Orbit works out of the box with **any AI coding agent** (Claude Code, Cursor, Co
 - [Bounded-Channel Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)
 - [Contributing Guide](CONTRIBUTING.md)
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
