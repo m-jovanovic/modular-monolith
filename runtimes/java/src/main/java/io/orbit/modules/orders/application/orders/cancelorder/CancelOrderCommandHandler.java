@@ -37,7 +37,7 @@ public final class CancelOrderCommandHandler implements ICommandHandler<CancelOr
         }
         return uow.inTransaction(() -> {
             Optional<Order> opt = orderRepo.getOrderById(cmd.orderId());
-            if (opt.isEmpty()) {
+            if (opt.isEmpty() || (cmd.customerId() != null && !cmd.customerId().equals(opt.get().customerId()))) {
                 return Result.failure(OrderErrors.notFound(cmd.orderId()));
             }
             Order order = opt.get();

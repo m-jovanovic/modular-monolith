@@ -53,7 +53,7 @@ public final class ModuleOutboxSupport {
             jdbcTemplate.update(
                     sql.insertOutboxSql(),
                     domainEvent.id(),
-                    domainEvent.getClass().getName(),
+                    OutboxSerializer.wireName(domainEvent.getClass()),
                     json,
                     traceParent,
                     Timestamp.from(domainEvent.occurredOnUtc()));

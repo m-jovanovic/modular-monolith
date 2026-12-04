@@ -116,7 +116,7 @@ public final class OrdersReadQueriesJdbc implements IOrdersReadQueries {
     }
 
     @Override
-    public OrdersOverviewRow computeOverview() {
+    public OrdersOverviewRow computeOverview(UUID customerId) {
         return jdbc.queryForObject(
                 "SELECT COUNT(*)::int AS total_orders, "
                         + "COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_count, "
@@ -125,7 +125,7 @@ public final class OrdersReadQueriesJdbc implements IOrdersReadQueries {
                         + "COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count, "
                         + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_cancelled, "
                         + "COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS revenue "
-                        + "FROM orders.orders",
+                        + "FROM orders.orders WHERE CAST(? AS uuid) IS NULL OR customer_id = ?",
                 (rs, n) -> new OrdersOverviewRow(
                         rs.getInt("total_orders"),
                         rs.getInt("pending_count"),
@@ -133,7 +133,7 @@ public final class OrdersReadQueriesJdbc implements IOrdersReadQueries {
                         rs.getInt("shipped_count"),
                         rs.getInt("delivered_count"),
                         rs.getInt("rejected_cancelled"),
-                        rs.getBigDecimal("revenue")));
+                        rs.getBigDecimal("revenue")), customerId, customerId);
     }
 
     private Map<UUID, List<OrderItemRow>> fetchItemsByOrderIds(UUID[] orderIds) {

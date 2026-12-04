@@ -13,7 +13,17 @@ import io.orbit.common.application.IPermissionService.PermissionsResponse;
 import io.orbit.common.domain.Result;
 import io.orbit.common.eventbus.ChannelEventBus;
 import io.orbit.common.infrastructure.IdempotentInboxHandler;
+import io.orbit.common.application.IDomainEventHandler;
 import io.orbit.common.infrastructure.ModuleMessagingSql;
+import io.orbit.common.infrastructure.ModuleOutboxWorker;
+import io.orbit.common.infrastructure.OutboxWakeupSignal;
+import io.orbit.modules.inventory.application.InventoryApplicationFacade;
+import io.orbit.modules.inventory.application.reservations.releaseorderstock.ReleaseOrderStockCommand;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.ReserveOrderStockCommand;
+import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
+import io.orbit.modules.shipments.application.shipments.createshipmentfororder.CreateShipmentForOrderCommand;
+import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
+import io.orbit.modules.users.infrastructure.database.UsersSchemaMigration;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
@@ -86,6 +96,9 @@ class OrbitFullStackIntegrationTests {
     private List<ModuleSchemaMigration> migrations;
 
     @Autowired
+    private List<ModuleOutboxWorker> workers;
+
+    @Autowired
     private ICatalogPublicApi catalogPublicApi;
 
     @Autowired
@@ -93,6 +106,12 @@ class OrbitFullStackIntegrationTests {
 
     @Autowired
     private OrdersApplicationFacade ordersFacade;
+
+    @Autowired
+    private InventoryApplicationFacade inventoryFacade;
+
+    @Autowired
+    private ShipmentsApplicationFacade shipmentsFacade;
 
     @Test
     @Order(1)
@@ -260,12 +279,12 @@ class OrbitFullStackIntegrationTests {
         assertTrue(ext2.isSuccess());
         assertEquals(ext1.value().userId(), ext2.value().userId());
 
-        // Linking existing local email to a new external identityId
+        // An email collision must leave the local account owned by its original identity.
         String linkedSub = "oidc|linked-" + UUID.randomUUID().toString().substring(0, 8);
         Result<PermissionsResponse> extLinked = usersFacade.getOrProvisionExternalUser(
                 new ExternalIdentityInfo(linkedSub, uniqueEmail, "Alicia", "Vega"));
-        assertTrue(extLinked.isSuccess());
-        assertEquals(aliceId, extLinked.value().userId());
+        assertTrue(extLinked.isFailure());
+        assertTrue(usersFacade.getUserPermissions(linkedSub).isFailure());
 
         // Validation failure on external provision
         Result<PermissionsResponse> extBad = usersFacade.getOrProvisionExternalUser(
@@ -521,11 +540,21 @@ class OrbitFullStackIntegrationTests {
                 List.of(new PlaceOrderLineRequest(usdProdId, 1))));
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value(), HttpMethod.GET,
+                authEntity(buyerToken, null), JsonNode.class).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value() + "/cancel", HttpMethod.POST,
+                authEntity(buyerToken, Map.of("reason", "Owner check")), JsonNode.class).getStatusCode());
+        UUID otherShipmentId = jdbcTemplate.queryForObject("SELECT id FROM shipments.shipments WHERE order_id = ?", UUID.class, fallbackOrder.value());
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + otherShipmentId, HttpMethod.GET,
+                authEntity(buyerToken, null), JsonNode.class).getStatusCode());
+        JsonNode visible = exchange("/api/shipments", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getBody();
+        assertNotNull(visible);
+        assertFalse(visible.toString().contains(otherShipmentId.toString()));
 
         // 1) HAPPY PATH SAGA: Place order with duplicate lines consolidated (qty 1 + 2 = 3)
         ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
-                        "recipientName", "Liam Buyer",
+                        "recipientName", "Warehouse Receiving",
                         "shippingStreet", "100 Market St",
                         "shippingCity", "Austin",
                         "shippingCountry", "USA",
@@ -542,9 +571,19 @@ class OrbitFullStackIntegrationTests {
                 authEntity(buyerToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, happyOrder.getStatusCode());
         assertEquals("Confirmed", happyOrder.getBody().get("status").asString());
+        assertEquals("Warehouse Receiving", jdbcTemplate.queryForObject(
+                "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, happyOrderId));
         assertEquals(0, new BigDecimal("750.00").compareTo(happyOrder.getBody().get("totalAmount").decimalValue()));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + UUID.randomUUID(), HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
+
+        JsonNode buyerOverview = exchange("/api/orders/overview", HttpMethod.GET,
+                authEntity(buyerToken, null), JsonNode.class).getBody();
+        UUID buyerId = UUID.fromString(happyOrder.getBody().get("customerId").asString());
+        assertEquals(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM orders.orders WHERE customer_id = ?", Integer.class, buyerId),
+                buyerOverview.get("totalOrders").asInt());
+        assertFalse(exchange("/api/orders?mineOnly=false", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class)
+                .getBody().toString().contains(fallbackOrder.value().toString()));
 
         // Orders queries & overview
         assertEquals(HttpStatus.OK, exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
@@ -610,7 +649,7 @@ class OrbitFullStackIntegrationTests {
         // 2) STOCK SHORTAGE REJECTION SAGA
         ResponseEntity<JsonNode> shortageOrderResp = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
-                        "recipientName", "Liam Buyer",
+                        "recipientName", "Warehouse Receiving",
                         "shippingStreet", "100 Market St",
                         "shippingCity", "Austin",
                         "shippingCountry", "USA",
@@ -632,7 +671,7 @@ class OrbitFullStackIntegrationTests {
 
         ResponseEntity<JsonNode> cancelTargetResp = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
-                        "recipientName", "Liam Buyer",
+                        "recipientName", "Warehouse Receiving",
                         "shippingStreet", "100 Market St",
                         "shippingCity", "Austin",
                         "shippingCountry", "USA",
@@ -728,16 +767,8 @@ class OrbitFullStackIntegrationTests {
 
         // Verify IdempotentInboxHandler skips duplicate event IDs & records error on throw
         AtomicInteger calls = new AtomicInteger();
-        ModuleMessagingSql ordersSql = new ModuleMessagingSql(
-                "INSERT INTO orders.outbox_messages (id, type, content, trace_parent, occurred_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?)",
-                "SELECT id, type, content, trace_parent, occurred_on_utc FROM orders.outbox_messages WHERE processed_on_utc IS NULL ORDER BY occurred_on_utc ASC LIMIT ?",
-                "SELECT EXISTS(SELECT 1 FROM orders.outbox_message_consumers WHERE outbox_message_id = ? AND name = ?)",
-                "INSERT INTO orders.outbox_message_consumers (outbox_message_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                "UPDATE orders.outbox_messages SET processed_on_utc = ?, error = ? WHERE id = ?",
-                "INSERT INTO orders.inbox_message_consumers (inbox_message_id, name) VALUES (?, ?) ON CONFLICT (inbox_message_id, name) DO NOTHING",
-                "INSERT INTO orders.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?) ON CONFLICT (id) DO NOTHING");
-        io.orbit.common.application.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> innerHandler =
-                new io.orbit.common.application.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent>() {
+        ModuleMessagingSql ordersSql = io.orbit.modules.orders.infrastructure.database.OrdersSchemaMigration.MESSAGING_SQL;
+        class ProfileUpdateHandler implements io.orbit.common.application.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> {
                     @Override
                     public Class<UserProfileUpdatedIntegrationEvent> eventType() {
                         return UserProfileUpdatedIntegrationEvent.class;
@@ -750,8 +781,10 @@ class OrbitFullStackIntegrationTests {
                         }
                         calls.incrementAndGet();
                     }
-                };
+        }
+        var innerHandler = new ProfileUpdateHandler();
         IdempotentInboxHandler<UserProfileUpdatedIntegrationEvent> inboxHandler = new IdempotentInboxHandler<>(
+                "orders.test-profile-updated",
                 innerHandler,
                 jdbcTemplate,
                 transactionTemplate,
@@ -765,6 +798,13 @@ class OrbitFullStackIntegrationTests {
         inboxHandler.handle(ev);
         assertEquals(1, calls.get());
         assertEquals(UserProfileUpdatedIntegrationEvent.class, inboxHandler.eventType());
+        assertEquals("orders.test-profile-updated", jdbcTemplate.queryForObject(
+                "SELECT name FROM orders.inbox_message_consumers WHERE inbox_message_id = ?", String.class, dupEventId));
+        UUID legacyId = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO orders.inbox_message_consumers (inbox_message_id, name) VALUES (?, ?)",
+                legacyId, "legacy.runtime.ProfileUpdateHandler");
+        inboxHandler.handle(new UserProfileUpdatedIntegrationEvent(legacyId, Instant.now(), UUID.randomUUID(), "First", "Last"));
+        assertEquals(1, calls.get());
 
         UserProfileUpdatedIntegrationEvent failEv = new UserProfileUpdatedIntegrationEvent(
                 UUID.randomUUID(), Instant.now(), UUID.randomUUID(), "THROW", "Last");
@@ -772,6 +812,57 @@ class OrbitFullStackIntegrationTests {
             inboxHandler.handle(failEv);
         } catch (IllegalStateException expected) {
             assertEquals("Simulated inbox failure", expected.getMessage());
+        }
+    }
+
+    @Test
+    @Order(6)
+    void cancellationBeforeCreationPreventsLateReservationAndShipment() {
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORB-TEST")).isSuccess());
+        assertTrue(shipmentsFacade.cancelByOrder(orderId).isSuccess());
+        assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORB-TEST", "Recipient",
+                "Street", "City", "US", "10000", List.of())).isSuccess());
+        assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORB-TEST",
+                "Recipient", "Street", "City", "US", "10000", List.of())).isSuccess());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inventory.stock_reservations WHERE order_id = ?", Integer.class, orderId));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM shipments.shipments WHERE order_id = ?", Integer.class, orderId));
+    }
+
+    @Test
+    @Order(7)
+    void unacknowledgedOutboxRowSurvivesWorkerRestart() {
+        awaitAllMessagingIdle();
+        workers.forEach(ModuleOutboxWorker::close);
+        try {
+            UserRegisteredDomainEvent event = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now());
+            ModuleMessagingSql sql = UsersSchemaMigration.MESSAGING_SQL;
+            jdbcTemplate.update(sql.insertOutboxSql(), event.id(), OutboxSerializer.wireName(event.getClass()),
+                    outboxSerializer.serialize(event), null, java.sql.Timestamp.from(event.occurredOnUtc()));
+            var attempts = new AtomicInteger();
+            IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+                public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+                public void handle(UserRegisteredDomainEvent item) {
+                    if (attempts.incrementAndGet() == 1) throw new IllegalStateException("Subscriber unavailable");
+                    assertEquals(event.id(), item.id());
+                }
+            };
+            var first = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
+                    outboxSerializer, outboxTracker, sql, List.of(handler));
+            assertEquals(1, first.processBatch());
+            assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
+                    "SELECT processed_on_utc IS NULL AND error IS NOT NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, event.id()));
+            assertEquals(0, first.processBatch());
+
+            var restarted = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
+                    outboxSerializer, outboxTracker, sql, List.of(handler));
+            assertEquals(1, restarted.processBatch());
+            assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
+                    "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, event.id()));
+            assertEquals(2, attempts.get());
+        } finally {
+            workers.forEach(ModuleOutboxWorker::start);
         }
     }
 

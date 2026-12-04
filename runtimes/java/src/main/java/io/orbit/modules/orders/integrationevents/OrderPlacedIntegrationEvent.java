@@ -12,6 +12,7 @@ public record OrderPlacedIntegrationEvent(
         String orderNumber,
         UUID customerId,
         String customerName,
+        String recipientName,
         String customerEmail,
         String shippingStreet,
         String shippingCity,

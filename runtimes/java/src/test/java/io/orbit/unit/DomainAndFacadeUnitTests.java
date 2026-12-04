@@ -183,7 +183,7 @@ class DomainAndFacadeUnitTests {
         assertTrue(si.restock(5, "ref", NOW).isFailure());
 
         StockReservation resv = StockReservation.createReserved(
-                UUID.randomUUID(), "ORB-1", "Buyer", "St", "City", "US", "10001",
+                UUID.randomUUID(), UUID.randomUUID(), "ORB-1", "Buyer", "St", "City", "US", "10001",
                 List.of(new ReservedLineSnapshot(prod.id(), "SKU-2", "Node", 2)), NOW);
         assertEquals(ReservationStatus.Reserved, resv.status());
         assertTrue(resv.markReleased(NOW));
@@ -341,7 +341,7 @@ class DomainAndFacadeUnitTests {
                 .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
         assertThrows(OrbitException.class, () -> new OrderPlacedIntegrationEventHandler(invFacade::reserveOrderStock)
                 .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", UUID.randomUUID(),
-                        "Buyer", "b@orbit.io", "St", "City", "US", "10001",
+                        "Buyer", "Recipient", "b@orbit.io", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
         assertThrows(OrbitException.class, () -> new OrderCancelledIntegrationEventHandler(invFacade::releaseOrderStock)
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
@@ -366,7 +366,7 @@ class DomainAndFacadeUnitTests {
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "A", "B")));
         assertThrows(OrbitException.class, () -> new OrderStockReservedIntegrationEventHandler(
                         cmd -> ordFacade.confirmStock(cmd.orderId()))
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1",
+                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORB-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(OrbitException.class, () -> new OrderStockRejectedIntegrationEventHandler(
@@ -385,7 +385,7 @@ class DomainAndFacadeUnitTests {
         when(shpFacade.cancelByOrder(any())).thenReturn(fail);
         assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.createshipmentfororder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1",
+                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORB-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.cancelshipmentbyorder.OrderCancelledIntegrationEventHandler(
@@ -412,7 +412,7 @@ class DomainAndFacadeUnitTests {
 
         SystemHttpRouter router = new SystemHttpRouter();
         RouterFunction<ServerResponse> fn = router.systemEndpoints(
-                new OrbitEnvironmentConfig(Map.of()),
+                new OrbitEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")),
                 unhealthyJdbc,
                 List.of(),
                 mock(IEventBusDiagnostics.class),

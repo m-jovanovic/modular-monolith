@@ -15,6 +15,7 @@ public final class GetOrderByIdQueryHandler implements IQueryHandler<GetOrderByI
     @Override
     public Result<OrderResponse> handle(GetOrderByIdQuery query) {
         return readQueries.findOrderById(query.orderId())
+                .filter(row -> query.customerId() == null || query.customerId().equals(row.customerId()))
                 .map(row -> Result.success(OrderResponse.fromRow(row)))
                 .orElseGet(() -> Result.failure(OrderErrors.notFound(query.orderId())));
     }

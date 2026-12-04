@@ -44,13 +44,15 @@ public final class ShipmentsReadQueriesJdbc implements IShipmentsReadQueries {
     }
 
     @Override
-    public List<ShipmentRow> findShipments(String status) {
+    public List<ShipmentRow> findShipments(String status, UUID customerId) {
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
                 "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments");
+                        + "FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?)");
+        params.add(customerId);
+        params.add(customerId);
         if (status != null) {
-            sql.append(" WHERE status = ?");
+            sql.append(" AND status = ?");
             params.add(status);
         }
         sql.append(" ORDER BY created_at_utc DESC LIMIT 100");
@@ -67,12 +69,12 @@ public final class ShipmentsReadQueriesJdbc implements IShipmentsReadQueries {
     }
 
     @Override
-    public Optional<ShipmentRow> findShipmentById(UUID shipmentId) {
+    public Optional<ShipmentRow> findShipmentById(UUID shipmentId, UUID customerId) {
         List<HeadRow> heads = jdbc.query(
                 "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments WHERE id = ?",
+                        + "FROM shipments.shipments WHERE id = ? AND (CAST(? AS uuid) IS NULL OR customer_id = ?)",
                 (rs, n) -> mapHead(rs),
-                shipmentId);
+                shipmentId, customerId, customerId);
         if (heads.isEmpty()) {
             return Optional.empty();
         }

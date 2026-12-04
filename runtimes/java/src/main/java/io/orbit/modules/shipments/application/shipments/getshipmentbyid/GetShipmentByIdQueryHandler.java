@@ -14,7 +14,7 @@ public final class GetShipmentByIdQueryHandler implements IQueryHandler<GetShipm
 
     @Override
     public Result<ShipmentResponse> handle(GetShipmentByIdQuery query) {
-        return readQueries.findShipmentById(query.shipmentId())
+        return readQueries.findShipmentById(query.shipmentId(), query.customerId())
                 .map(row -> Result.success(ShipmentResponse.fromRow(row)))
                 .orElseGet(() -> Result.failure(ShipmentErrors.notFound(query.shipmentId())));
     }

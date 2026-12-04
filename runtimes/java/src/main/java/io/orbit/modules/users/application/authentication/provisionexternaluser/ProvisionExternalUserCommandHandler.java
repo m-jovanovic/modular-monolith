@@ -9,6 +9,7 @@ import io.orbit.modules.users.domain.abstractions.IUsersUnitOfWork;
 import io.orbit.modules.users.domain.users.IUserRepository;
 import io.orbit.modules.users.domain.users.Role;
 import io.orbit.modules.users.domain.users.User;
+import io.orbit.modules.users.domain.users.UserErrors;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -48,10 +49,7 @@ public final class ProvisionExternalUserCommandHandler
             String email = cmd.email().trim().toLowerCase(Locale.ROOT);
             Optional<User> byEmail = userRepo.getByEmail(email);
             if (byEmail.isPresent()) {
-                User existing = byEmail.get();
-                existing.linkExternalIdentity(cmd.identityId());
-                userRepo.update(existing);
-                return Result.success(existing.id());
+                return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
             }
             Result<User> created = User.createFromExternalIdentity(
                     cmd.identityId(), email, cmd.firstName(), cmd.lastName(), Role.CUSTOMER, clock.utcNow());

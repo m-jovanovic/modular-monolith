@@ -47,9 +47,9 @@ public class SystemHttpRouter {
                 .GET("/api/system/architecture", req -> ServerResponse.ok()
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(buildArchitecturePayload(config, registeredSchemas, eventBusDiagnostics)))
-                .GET("/api/system/demo-personas", req -> ServerResponse.ok()
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(DemoPersonasCatalog.ALL))
+                .GET("/api/system/demo-personas", req -> config.seedDemoData() && !config.isOidcMode()
+                        ? ServerResponse.ok().contentType(MediaType.APPLICATION_JSON).body(DemoPersonasCatalog.ALL)
+                        : ServerResponse.notFound().build())
                 .POST("/api/system/event-bus/dead-letters/{id}/replay", req ->
                         OrbitFunctionalRoutes.guarded(req, auth, "system:read", (r, u) -> {
                             UUID id = OrbitFunctionalRoutes.pathUuid(r, "id");

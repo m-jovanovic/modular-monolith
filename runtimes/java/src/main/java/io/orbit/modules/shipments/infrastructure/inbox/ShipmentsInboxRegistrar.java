@@ -43,7 +43,7 @@ public final class ShipmentsInboxRegistrar {
             TransactionTemplate tx,
             OutboxSerializer serializer) {
         IdempotentInboxHandler<E> decorated = new IdempotentInboxHandler<>(
-                inner, jdbc, tx, serializer, ShipmentsSchemaMigration.MESSAGING_SQL);
+                subscriptionName, inner, jdbc, tx, serializer, ShipmentsSchemaMigration.MESSAGING_SQL);
         registry.subscribe(eventType, subscriptionName, inner.getClass().getSimpleName(), decorated);
     }
 }

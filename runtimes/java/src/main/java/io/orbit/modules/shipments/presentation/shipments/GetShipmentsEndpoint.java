@@ -19,7 +19,8 @@ public class GetShipmentsEndpoint {
         return RouterFunctions.route()
                 .GET("/api/shipments", req ->
                         OrbitFunctionalRoutes.guarded(req, auth, "shipments:read", (r, u) ->
-                                OrbitFunctionalRoutes.ok(shipments.getShipments(r.param("status").orElse(null)))))
+                                OrbitFunctionalRoutes.ok(shipments.getShipments(r.param("status").orElse(null),
+                                        u.permissions().contains("shipments:manage") ? null : u.userId()))))
                 .build();
     }
 }

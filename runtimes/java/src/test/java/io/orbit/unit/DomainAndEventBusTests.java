@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -265,7 +266,8 @@ class DomainAndEventBusTests {
             bus.start();
 
             bus.publish(new UnsubscribedTopicIntegrationEvent(UUID.randomUUID(), NOW));
-            bus.publish(new AlphaTopicIntegrationEvent(UUID.randomUUID(), NOW, "order-42"));
+            assertThrows(IllegalStateException.class,
+                    () -> bus.publish(new AlphaTopicIntegrationEvent(UUID.randomUUID(), NOW, "order-42")));
 
             assertTrue(bus.waitForIdle(Duration.ofSeconds(5)));
 

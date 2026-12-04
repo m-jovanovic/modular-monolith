@@ -29,7 +29,8 @@ public class CancelOrderEndpoint {
                             String reason = (payload != null && payload.reason() != null)
                                     ? payload.reason()
                                     : "Cancelled via API";
-                            return OrbitFunctionalRoutes.noContent(orders.cancelOrder(new CancelOrderCommand(id, reason)));
+                            return OrbitFunctionalRoutes.noContent(orders.cancelOrder(new CancelOrderCommand(id, reason,
+                                    u.permissions().contains("orders:manage") ? null : u.userId())));
                         }))
                 .build();
     }

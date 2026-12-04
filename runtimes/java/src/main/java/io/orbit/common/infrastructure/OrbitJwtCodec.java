@@ -99,7 +99,7 @@ public final class OrbitJwtCodec {
             if (claims == null) {
                 return Optional.empty();
             }
-            return mapClaims(claims);
+            return mapClaims(claims, config.isOidcMode());
         } catch (Exception ex) {
             return Optional.empty();
         }
@@ -186,9 +186,10 @@ public final class OrbitJwtCodec {
             }
 
             String discoveredIssuer = JSONObjectUtils.getString(discovery, "issuer");
-            String expectedIssuer = (discoveredIssuer != null && !discoveredIssuer.isBlank())
-                    ? discoveredIssuer
-                    : authority;
+            String expectedIssuer = config.oidcAuthority().trim();
+            if (!expectedIssuer.equals(discoveredIssuer)) {
+                throw new IllegalStateException("OIDC discovery issuer does not match the configured authority.");
+            }
 
             JWKSource<SecurityContext> jwkSource = JWKSourceBuilder
                     .create(URI.create(jwksUri).toURL())
@@ -197,9 +198,7 @@ public final class OrbitJwtCodec {
             ConfigurableJWTProcessor<SecurityContext> processor = new DefaultJWTProcessor<>();
             processor.setJWSKeySelector(new JWSVerificationKeySelector<>(ALLOWED_OIDC_ALGS, jwkSource));
 
-            Set<String> acceptedAudiences = config.oidcAudience().isBlank()
-                    ? null
-                    : Set.of(config.oidcAudience());
+            Set<String> acceptedAudiences = Set.of(config.oidcAudience());
             JWTClaimsSet exactMatch = new JWTClaimsSet.Builder()
                     .issuer(expectedIssuer)
                     .build();
@@ -213,9 +212,22 @@ public final class OrbitJwtCodec {
         }
     }
 
-    private static Optional<VerifiedClaims> mapClaims(JWTClaimsSet claims) {
+    static String externalIdentityKey(String issuer, String subject) {
+        try {
+            byte[] bytes = (issuer + '\0' + subject).getBytes(StandardCharsets.UTF_8);
+            return "oidc:" + java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static Optional<VerifiedClaims> mapClaims(JWTClaimsSet claims, boolean external) {
         String sub = claims.getSubject();
-        String identityId = firstNonBlank(
+        if (external && (sub == null || sub.isBlank())) {
+            return Optional.empty();
+        }
+        String identityId = external ? externalIdentityKey(claims.getIssuer(), sub) : firstNonBlank(
                 stringClaim(claims, "nameid"),
                 sub,
                 stringClaim(claims, "oid"));

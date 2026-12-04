@@ -101,7 +101,7 @@ public final class Order extends Entity {
                 : o.customerName;
 
         o.raise(new OrderPlacedDomainEvent(
-                o.id, o.orderNumber, o.customerId, effectiveRecipient, o.customerEmail,
+                o.id, o.orderNumber, o.customerId, o.customerName, effectiveRecipient, o.customerEmail,
                 o.shippingStreet, o.shippingCity, o.shippingCountry, o.shippingPostalCode,
                 lineSnapshots, utcNow));
         return Result.success(o);

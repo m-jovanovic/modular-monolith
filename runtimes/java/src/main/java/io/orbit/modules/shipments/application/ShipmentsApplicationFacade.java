@@ -79,11 +79,19 @@ public final class ShipmentsApplicationFacade {
     }
 
     public Result<List<ShipmentResponse>> getShipments(String status) {
-        return getShipmentsHandler.handle(new GetShipmentsQuery(status));
+        return getShipments(status, null);
+    }
+
+    public Result<List<ShipmentResponse>> getShipments(String status, UUID customerId) {
+        return getShipmentsHandler.handle(new GetShipmentsQuery(status, customerId));
     }
 
     public Result<ShipmentResponse> getShipmentById(UUID shipmentId) {
-        return getShipmentByIdHandler.handle(new GetShipmentByIdQuery(shipmentId));
+        return getShipmentById(shipmentId, null);
+    }
+
+    public Result<ShipmentResponse> getShipmentById(UUID shipmentId, UUID customerId) {
+        return getShipmentByIdHandler.handle(new GetShipmentByIdQuery(shipmentId, customerId));
     }
 
     public static List<IDomainEventHandler<?>> domainEventHandlers(IEventBus eventBus) {

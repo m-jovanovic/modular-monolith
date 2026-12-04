@@ -19,13 +19,14 @@ public final class IdempotentInboxHandler<E extends IIntegrationEvent> implement
     private final ModuleMessagingSql sql;
 
     public IdempotentInboxHandler(
+            String subscriptionName,
             IIntegrationEventHandler<E> innerHandler,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxSerializer serializer,
             ModuleMessagingSql sql) {
         this.innerHandler = innerHandler;
-        this.consumerName = innerHandler.getClass().getName();
+        this.consumerName = subscriptionName;
         this.shortHandlerName = innerHandler.getClass().getSimpleName();
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = transactionTemplate;
@@ -58,7 +59,10 @@ public final class IdempotentInboxHandler<E extends IIntegrationEvent> implement
                     int insertedConsumer = jdbcTemplate.update(
                             sql.insertInboxConsumerIfAbsentSql(),
                             integrationEvent.id(),
-                            consumerName);
+                            consumerName,
+                            integrationEvent.id(),
+                            shortHandlerName,
+                            "%." + shortHandlerName);
                     if (insertedConsumer == 0) {
                         return;
                     }

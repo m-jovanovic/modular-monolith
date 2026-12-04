@@ -27,7 +27,7 @@ public final class OrderPlacedDomainEventHandler implements IDomainEventHandler<
                 .toList();
         eventBus.publish(new OrderPlacedIntegrationEvent(
                 ev.id(), ev.occurredOnUtc(), ev.orderId(), ev.orderNumber(),
-                ev.customerId(), ev.customerName(), ev.customerEmail(),
+                ev.customerId(), ev.customerName(), ev.recipientName(), ev.customerEmail(),
                 ev.shippingStreet(), ev.shippingCity(), ev.shippingCountry(), ev.shippingPostalCode(),
                 items));
     }

@@ -9,5 +9,5 @@ public interface IOrdersReadQueries {
 
     PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize);
 
-    OrdersOverviewRow computeOverview();
+    OrdersOverviewRow computeOverview(UUID customerId);
 }

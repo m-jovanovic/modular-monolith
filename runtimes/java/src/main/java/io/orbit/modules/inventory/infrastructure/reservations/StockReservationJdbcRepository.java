@@ -21,6 +21,23 @@ public final class StockReservationJdbcRepository implements IStockReservationRe
     }
 
     @Override
+    public void lockOrder(UUID orderId) {
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
+                rs -> { }, orderId);
+    }
+
+    @Override
+    public boolean isCancelled(UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = ?)", Boolean.class, orderId));
+    }
+
+    @Override
+    public void recordCancellation(UUID orderId) {
+        jdbc.update("INSERT INTO inventory.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING", orderId);
+    }
+
+    @Override
     public Optional<StockReservation> getReservationByOrderId(UUID orderId) {
         record Head(
                 UUID id,
