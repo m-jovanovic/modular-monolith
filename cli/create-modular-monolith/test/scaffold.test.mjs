@@ -406,4 +406,35 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
     assert.equal(res.status, 1);
     assert.ok(res.stderr.includes("Error: Unknown option '--definitely-unknown'"));
   });
+
+  it("includes bin/create-modular-monolith.mjs and excludes test/ in npm pack tarball", () => {
+    const npmCacheDir = path.join(TMP_ROOT, "npm-pack-cache");
+    const packArgs = ["pack", "--dry-run", "--json", "--cache", npmCacheDir];
+    const res = process.env.npm_execpath
+      ? spawnSync(process.execPath, [process.env.npm_execpath, ...packArgs], {
+          cwd: CLI_ROOT,
+          encoding: "utf8",
+        })
+      : process.platform === "win32"
+        ? spawnSync("cmd.exe", ["/d", "/s", "/c", "npm", ...packArgs], {
+            cwd: CLI_ROOT,
+            encoding: "utf8",
+          })
+        : spawnSync("npm", packArgs, {
+            cwd: CLI_ROOT,
+            encoding: "utf8",
+          });
+    assert.equal(res.status, 0, `npm pack failed: ${res.stderr}`);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(Array.isArray(parsed), true);
+    const paths = new Set(parsed[0].files.map((f) => f.path));
+    assert.equal(paths.has("bin/create-modular-monolith.mjs"), true, "bin entrypoint missing from npm tarball");
+    assert.equal(paths.has("package.json"), true);
+    assert.equal(paths.has("README.md"), true);
+    assert.equal(paths.has("LICENSE"), true);
+    assert.equal(paths.has("src/cli.mjs"), true);
+    for (const filePath of paths) {
+      assert.equal(filePath.startsWith("test/"), false, `Unexpected test file packed: ${filePath}`);
+    }
+  });
 });
