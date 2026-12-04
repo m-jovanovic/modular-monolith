@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
 
 import { CATALOG_SCHEMA } from "../src/modules/catalog/infrastructure/index.js";
 import { INVENTORY_SCHEMA } from "../src/modules/inventory/infrastructure/index.js";
@@ -78,49 +77,133 @@ function resolveInternalImport(importerAbsPath: string, specifier: string): stri
   return normalizeRelPath(candidateBase);
 }
 
+function scanTypeScriptSource(content: string): {
+  readonly rawImports: readonly string[];
+  readonly stringLiterals: readonly string[];
+} {
+  const stringLiterals: string[] = [];
+  let stripped = "";
+  let i = 0;
+
+  const readQuoted = (quote: string): { value: string; end: number } => {
+    let out = "";
+    let idx = i + 1;
+    while (idx < content.length) {
+      const ch = content[idx]!;
+      if (ch === "\\" && idx + 1 < content.length) {
+        const next = content[idx + 1]!;
+        if (next === "n") out += "\n";
+        else if (next === "r") out += "\r";
+        else if (next === "t") out += "\t";
+        else out += next;
+        idx += 2;
+        continue;
+      }
+      if (ch === quote) {
+        return { value: out, end: idx + 1 };
+      }
+      out += ch;
+      idx++;
+    }
+    return { value: out, end: content.length };
+  };
+
+  const readTemplate = (startIdx: number): { value: string; end: number } => {
+    let out = "";
+    let idx = startIdx + 1;
+    while (idx < content.length) {
+      const ch = content[idx]!;
+      if (ch === "\\" && idx + 1 < content.length) {
+        out += content[idx + 1]!;
+        idx += 2;
+        continue;
+      }
+      if (ch === "$" && content[idx + 1] === "{") {
+        out += "__EXPR__";
+        idx += 2;
+        let depth = 1;
+        while (idx < content.length && depth > 0) {
+          const inner = content[idx]!;
+          if (inner === "{") depth++;
+          else if (inner === "}") depth--;
+          else if (inner === "'" || inner === '"') {
+            i = idx;
+            const nested = readQuoted(inner);
+            stringLiterals.push(nested.value);
+            idx = nested.end;
+            continue;
+          } else if (inner === "`") {
+            const nested = readTemplate(idx);
+            stringLiterals.push(nested.value);
+            idx = nested.end;
+            continue;
+          }
+          idx++;
+        }
+        continue;
+      }
+      if (ch === "`") {
+        return { value: out, end: idx + 1 };
+      }
+      out += ch;
+      idx++;
+    }
+    return { value: out, end: content.length };
+  };
+
+  while (i < content.length) {
+    const ch = content[i]!;
+    const next = content[i + 1];
+
+    if (ch === "/" && next === "/") {
+      const nl = content.indexOf("\n", i + 2);
+      stripped += " ";
+      i = nl === -1 ? content.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = content.indexOf("*/", i + 2);
+      stripped += " ";
+      i = end === -1 ? content.length : end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const parsed = readQuoted(ch);
+      stringLiterals.push(parsed.value);
+      stripped += content.slice(i, parsed.end);
+      i = parsed.end;
+      continue;
+    }
+    if (ch === "`") {
+      const parsed = readTemplate(i);
+      stringLiterals.push(parsed.value);
+      stripped += "``";
+      i = parsed.end;
+      continue;
+    }
+
+    stripped += ch;
+    i++;
+  }
+
+  const rawImports: string[] = [];
+  const importRegex =
+    /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+  for (const match of stripped.matchAll(importRegex)) {
+    const spec = match[1] ?? match[2];
+    if (spec) {
+      rawImports.push(spec);
+    }
+  }
+
+  return { rawImports, stringLiterals };
+}
+
 function parseAllSrcFiles(): readonly ParsedSource[] {
   const tsFiles = collectTsFiles(SRC_ROOT);
   return tsFiles.map((absPath) => {
     const content = fs.readFileSync(absPath, "utf8");
-    const sf = ts.createSourceFile(absPath, content, ts.ScriptTarget.ESNext, true);
-    const rawImports: string[] = [];
-    const stringLiterals: string[] = [];
-
-    const visit = (node: ts.Node): void => {
-      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-        rawImports.push(node.moduleSpecifier.text);
-      } else if (
-        ts.isExportDeclaration(node) &&
-        node.moduleSpecifier &&
-        ts.isStringLiteral(node.moduleSpecifier)
-      ) {
-        rawImports.push(node.moduleSpecifier.text);
-      } else if (
-        ts.isCallExpression(node) &&
-        node.arguments.length === 1 &&
-        ts.isStringLiteral(node.arguments[0]!)
-      ) {
-        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-          rawImports.push(node.arguments[0]!.text);
-        } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
-          rawImports.push(node.arguments[0]!.text);
-        }
-      }
-
-      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-        stringLiterals.push(node.text);
-      } else if (ts.isTemplateExpression(node)) {
-        let reconstructed = node.head.text;
-        for (const span of node.templateSpans) {
-          reconstructed += `__EXPR__${span.literal.text}`;
-        }
-        stringLiterals.push(reconstructed);
-      }
-
-      ts.forEachChild(node, visit);
-    };
-
-    visit(sf);
+    const { rawImports, stringLiterals } = scanTypeScriptSource(content);
 
     const resolvedInternalImports = rawImports
       .map((spec) => resolveInternalImport(absPath, spec))
