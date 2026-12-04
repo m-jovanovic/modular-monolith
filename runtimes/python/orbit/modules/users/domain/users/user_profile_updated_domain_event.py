@@ -1,0 +1,13 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import UUID
+
+from orbit.common.domain import DomainEvent
+
+
+@dataclass(frozen=True)
+class UserProfileUpdatedDomainEvent(DomainEvent):
+    user_id: UUID
+    first_name: str
+    last_name: str
