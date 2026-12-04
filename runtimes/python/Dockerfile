@@ -29,10 +29,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY runtimes/python/pyproject.toml ./pyproject.toml
-COPY runtimes/python/orbit ./orbit
+RUN python -c "import pathlib, subprocess, sys, tomllib; d = tomllib.loads(pathlib.Path('pyproject.toml').read_text()); subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'setuptools>=68.0', *d['project']['dependencies']])" \
+    && useradd --create-home --uid 10001 orbit
 
-RUN pip install . \
-    && useradd --create-home --uid 10001 orbit \
+COPY runtimes/python/orbit ./orbit
+RUN pip install --no-deps --no-build-isolation . \
     && chown -R orbit:orbit /app
 
 USER orbit

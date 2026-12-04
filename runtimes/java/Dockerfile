@@ -6,7 +6,7 @@ COPY runtimes/java/pom.xml ./pom.xml
 RUN mvn -B dependency:go-offline
 
 COPY runtimes/java/src ./src
-RUN mvn -B test-compile package -DskipTests
+RUN mvn -B package -Dmaven.test.skip=true
 
 FROM eclipse-temurin:27-jre-alpine AS runtime
 WORKDIR /app

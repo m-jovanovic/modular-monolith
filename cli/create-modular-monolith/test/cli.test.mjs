@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { RUNTIME_IDS, renderBanner } from "../src/banner.mjs";
 import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 
+const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PKG_VERSION = JSON.parse(
   fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8"),
@@ -17,17 +19,12 @@ const PKG_VERSION = JSON.parse(
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
 
-function runVerifyScript(dir, extraArgs = []) {
+async function runVerifyScriptAsync(dir, extraArgs = []) {
+  const opts = { cwd: dir, maxBuffer: 10 * 1024 * 1024 };
   if (process.platform === "win32") {
-    execFileSync("pwsh", ["-NoProfile", "-File", path.join(dir, "verify.ps1"), ...extraArgs], {
-      cwd: dir,
-      stdio: "pipe",
-    });
+    await execFileAsync("pwsh", ["-NoProfile", "-File", path.join(dir, "verify.ps1"), ...extraArgs], opts);
   } else {
-    execFileSync("bash", [path.join(dir, "verify.sh"), ...extraArgs], {
-      cwd: dir,
-      stdio: "pipe",
-    });
+    await execFileAsync("bash", [path.join(dir, "verify.sh"), ...extraArgs], opts);
   }
 }
 
@@ -188,48 +185,53 @@ describe("create-modular-monolith CLI", () => {
     });
   }
 
-  it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", () => {
-    const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
-    runVerifyScript(skelDotnet, process.platform === "win32" ? ["-Fast", "-SkipWeb"] : ["--fast", "--skip-web"]);
-  });
+  describe("skeleton runtime verification", { concurrency: true }, () => {
+    it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
+      const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
+      await runVerifyScriptAsync(
+        skelDotnet,
+        process.platform === "win32" ? ["-Fast", "-SkipWeb"] : ["--fast", "--skip-web"],
+      );
+    });
 
-  it("typechecks, builds and tests the generated TypeScript skeleton", () => {
-    const skelTs = path.join(TMP_ROOT, "skel-typescript");
-    runVerifyScript(skelTs, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
-  });
+    it("typechecks, builds and tests the generated TypeScript skeleton", async () => {
+      const skelTs = path.join(TMP_ROOT, "skel-typescript");
+      await runVerifyScriptAsync(skelTs, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
+    });
 
-  it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", () => {
-    const skelGo = path.join(TMP_ROOT, "skel-go");
-    runVerifyScript(skelGo, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
-  });
+    it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", async () => {
+      const skelGo = path.join(TMP_ROOT, "skel-go");
+      await runVerifyScriptAsync(skelGo, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
+    });
 
-  it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", () => {
-    const skelPy = path.join(TMP_ROOT, "skel-python");
-    const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
-    let pyCmd = candidates[0];
-    for (const candidate of candidates) {
-      try {
-        execFileSync(candidate, ["--version"], { cwd: skelPy, stdio: "ignore" });
-        pyCmd = candidate;
-        break;
-      } catch {
-        // try next interpreter
+    it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", async () => {
+      const skelPy = path.join(TMP_ROOT, "skel-python");
+      const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+      let pyCmd = candidates[0];
+      for (const candidate of candidates) {
+        try {
+          execFileSync(candidate, ["--version"], { cwd: skelPy, stdio: "ignore" });
+          pyCmd = candidate;
+          break;
+        } catch {
+          // try next interpreter
+        }
       }
-    }
-    let hasPsycopg = false;
-    try {
-      execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
-      hasPsycopg = true;
-    } catch {
-      hasPsycopg = false;
-    }
-    if (hasPsycopg) {
-      runVerifyScript(skelPy, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
-    } else {
-      execFileSync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
-        cwd: skelPy,
-        stdio: "pipe",
-      });
-    }
+      let hasPsycopg = false;
+      try {
+        execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
+        hasPsycopg = true;
+      } catch {
+        hasPsycopg = false;
+      }
+      if (hasPsycopg) {
+        await runVerifyScriptAsync(skelPy, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
+      } else {
+        await execFileAsync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
+          cwd: skelPy,
+          maxBuffer: 10 * 1024 * 1024,
+        });
+      }
+    });
   });
 });

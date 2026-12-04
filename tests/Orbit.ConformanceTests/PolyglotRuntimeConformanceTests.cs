@@ -80,6 +80,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             .WithPassword(dbPass)
             .WithNetwork(network)
             .WithNetworkAliases(networkAlias)
+            .WithCommand("postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
             .Build();
         await postgres.StartAsync();
 

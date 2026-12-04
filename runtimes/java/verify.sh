@@ -59,27 +59,36 @@ trap cleanup EXIT
 
 wait_postgres_ready() {
     local container="$1"
-    for _ in $(seq 1 60); do
+    for _ in $(seq 1 150); do
         if docker exec "$container" pg_isready -U orbit -d orbit >/dev/null 2>&1; then
             return 0
         fi
-        sleep 0.5
+        sleep 0.2
     done
     echo "PostgreSQL container '$container' did not become ready in time." >&2
     return 1
 }
 
 if [ "$HAS_LOCAL_MVN" = true ]; then
+    PG_START_PID=""
     if [ "$EXTERNAL_DB" = false ]; then
-        echo "Starting ephemeral postgres:18-alpine container ($PG_CONTAINER)..."
+        echo "Starting ephemeral postgres:18-alpine container ($PG_CONTAINER) in background..."
         docker run -d --rm \
             --name "$PG_CONTAINER" \
             -e POSTGRES_USER=orbit \
             -e POSTGRES_PASSWORD=orbit_dev_password \
             -e POSTGRES_DB=orbit \
             -p 127.0.0.1:0:5432 \
-            postgres:18-alpine >/dev/null
+            postgres:18-alpine \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+        PG_START_PID=$!
         STARTED_PG=true
+    fi
+
+    (cd "$SCRIPT_DIR" && mvn -B test-compile)
+
+    if [ -n "$PG_START_PID" ]; then
+        wait "$PG_START_PID"
         wait_postgres_ready "$PG_CONTAINER"
 
         HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"

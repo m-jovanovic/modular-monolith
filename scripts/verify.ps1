@@ -28,9 +28,12 @@ try {
         @($Runtime.ToLowerInvariant())
     }
 
-    if ($SelectedRuntimes -contains "dotnet" -or $Conformance) {
+    if ($SelectedRuntimes -contains "dotnet") {
         Write-Host "==> [.NET 11] Restoring & compiling Orbit.slnx (TreatWarningsAsErrors=true)..." -ForegroundColor Cyan
         dotnet build Orbit.slnx
+    } elseif ($Conformance) {
+        Write-Host "==> [.NET 11] Restoring & compiling Orbit.ConformanceTests..." -ForegroundColor Cyan
+        dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj
     }
 
     if ($SelectedRuntimes -contains "dotnet") {
