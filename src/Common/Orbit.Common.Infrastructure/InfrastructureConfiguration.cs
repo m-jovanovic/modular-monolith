@@ -131,6 +131,16 @@ public static class InfrastructureConfiguration
             .GetSection(AuthenticationSettings.SectionName)
             .Get<AuthenticationSettings>() ?? new AuthenticationSettings();
 
+        if (!authSettings.IsOidcMode && !string.Equals(authSettings.Mode, AuthenticationModes.LocalJwt, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Authentication:Mode must be LocalJwt or Oidc.");
+        }
+
+        if (authSettings.IsOidcMode && string.IsNullOrWhiteSpace(authSettings.Oidc.Audience))
+        {
+            throw new InvalidOperationException("Authentication:Oidc:Audience is required in OIDC mode.");
+        }
+
         services
             .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -156,7 +166,7 @@ public static class InfrastructureConfiguration
 
                     options.TokenValidationParameters = new TokenValidationParameters
                     {
-                        ValidateAudience = !string.IsNullOrWhiteSpace(authSettings.Oidc.Audience),
+                        ValidateAudience = true,
                         ValidAudience = authSettings.Oidc.Audience,
                         ValidateIssuer = true,
                         ValidIssuers = authSettings.Oidc.ValidIssuers.Length > 0
@@ -316,7 +326,8 @@ public static class InfrastructureConfiguration
         where TDbContext : DbContext
     {
         services.AddScoped<THandler>();
-        services.AddScoped<IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>();
+        services.AddScoped(sp => new IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>(
+            sp.GetRequiredService<THandler>(), sp.GetRequiredService<TDbContext>(), subscriptionName));
         services.AddSingleton<IEventBusSubscriptionConfigurator>(
             new SubscriptionConfigurator<
                 TIntegrationEvent,

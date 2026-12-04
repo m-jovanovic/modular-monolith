@@ -21,6 +21,12 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schemas.Inventory);
+        modelBuilder.SharedTypeEntity<Dictionary<string, object>>("CancelledOrder", table =>
+        {
+            table.ToTable("cancelled_orders");
+            table.IndexerProperty<Guid>("OrderId").HasColumnName("order_id").ValueGeneratedNever();
+            table.HasKey("OrderId");
+        });
 
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxMessageConsumerConfiguration());

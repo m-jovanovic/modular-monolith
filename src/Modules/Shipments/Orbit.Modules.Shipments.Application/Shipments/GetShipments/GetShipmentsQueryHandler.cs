@@ -34,14 +34,14 @@ internal sealed class GetShipmentsQueryHandler(IDbConnectionFactory dbConnection
                 s.dispatched_at_utc AS DispatchedAtUtc,
                 s.delivered_at_utc AS DeliveredAtUtc
             FROM shipments.shipments s
-            WHERE (@Status IS NULL OR s.status = @Status)
+            WHERE (@Status IS NULL OR s.status = @Status) AND (@CustomerId IS NULL OR s.customer_id = @CustomerId)
             ORDER BY s.created_at_utc DESC
             LIMIT 100
             """;
 
         ShipmentHeadRow[] heads = (await connection.QueryAsync<ShipmentHeadRow>(
             sql,
-            new { Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim() })).ToArray();
+            new { query.CustomerId, Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim() })).ToArray();
 
         if (heads.Length == 0)
         {

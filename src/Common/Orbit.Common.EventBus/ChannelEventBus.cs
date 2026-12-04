@@ -13,7 +13,7 @@ internal sealed class ChannelEventBus(
     ILogger<ChannelEventBus> logger) : IEventBus, IEventBusDiagnostics
 {
     private static readonly JsonSerializerOptions WireJsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly ConcurrentDictionary<Guid, StoredDeadLetter> _deadLetters = new();
+    private readonly ConcurrentDictionary<(Guid MessageId, string Subscription), StoredDeadLetter> _deadLetters = new();
     private long _totalPublished;
     private int _activeInFlight;
 
@@ -101,7 +101,8 @@ internal sealed class ChannelEventBus(
 
     public async Task<bool> ReplayDeadLetterAsync(Guid deadLetterId, CancellationToken cancellationToken = default)
     {
-        if (!_deadLetters.TryRemove(deadLetterId, out StoredDeadLetter? stored))
+        StoredDeadLetter? stored = _deadLetters.Values.FirstOrDefault(value => value.Item.Id == deadLetterId);
+        if (stored is null)
         {
             return false;
         }
@@ -162,6 +163,9 @@ internal sealed class ChannelEventBus(
             $"Unable to deserialize integration event payload for subscription '{subscription.SubscriptionName}' ({subscription.EventType.FullName}).");
     }
 
+    internal void ClearDeadLetter(Guid messageId, string subscriptionName) =>
+        _deadLetters.TryRemove((messageId, subscriptionName), out _);
+
     internal void EnterInFlight() => Interlocked.Increment(ref _activeInFlight);
 
     internal void ExitInFlight() => Interlocked.Decrement(ref _activeInFlight);
@@ -188,7 +192,7 @@ internal sealed class ChannelEventBus(
             attempts,
             DateTime.UtcNow);
 
-        _deadLetters[id] = new StoredDeadLetter(item, subscription, packet);
+        _deadLetters.TryAdd((packet.MessageId, subscription.Descriptor.SubscriptionName), new StoredDeadLetter(item, subscription, packet));
     }
 
     private static EventBusWireEnvelope CreateWireEnvelope(

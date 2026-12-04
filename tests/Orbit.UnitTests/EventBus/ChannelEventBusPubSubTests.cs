@@ -124,7 +124,8 @@ public sealed class ChannelEventBusPubSubTests
             IEventBus bus = host.Services.GetRequiredService<IEventBus>();
             IEventBusDiagnostics diagnostics = host.Services.GetRequiredService<IEventBusDiagnostics>();
 
-            await bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "critical-event"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "critical-event")));
 
             bool idle = await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5));
             Assert.True(idle);
@@ -156,6 +157,30 @@ public sealed class ChannelEventBusPubSubTests
     }
 
     [Fact]
+    public async Task RepeatedFailureKeepsOneDeadLetterUntilSubscriberAcknowledges()
+    {
+        SubscriberProbeState state = new() { FlakyThrowRemaining = 2 };
+        using IHost host = BuildTestHost(state, includeFlakyConsumer: true, maxDeliveryAttempts: 1);
+        await host.StartAsync();
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            IEventBusDiagnostics diagnostics = host.Services.GetRequiredService<IEventBusDiagnostics>();
+            AlphaTopicIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "retry");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bus.PublishAsync(message));
+            Guid firstId = Assert.Single(diagnostics.GetSnapshot().DeadLetters).Id;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bus.PublishAsync(message));
+            Assert.Equal(firstId, Assert.Single(diagnostics.GetSnapshot().DeadLetters).Id);
+            await bus.PublishAsync(message);
+            Assert.Empty(diagnostics.GetSnapshot().DeadLetters);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task PluggableWireBrokerTransport_SerializesUtf8JsonAndReplaysDeadLetters_WithoutModuleChanges()
     {
         SubscriberProbeState state = new() { FlakyThrowRemaining = 2 };
@@ -173,7 +198,8 @@ public sealed class ChannelEventBusPubSubTests
 
             Assert.Equal("orbit.wire-broker", diagnostics.TransportName);
 
-            await bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "wire-payload-99"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "wire-payload-99")));
 
             Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
 

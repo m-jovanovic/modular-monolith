@@ -25,21 +25,9 @@ internal sealed class GetOrdersEndpoint : IEndpoint
             IQueryHandler<GetOrdersQuery, PagedList<OrderResponse>> handler,
             CancellationToken cancellationToken) =>
         {
-            Guid? filterCustomerId = null;
-            bool canManageAll = claims.FindAll("permission")
-                .Any(c => string.Equals(c.Value, Permissions.ManageOrders, StringComparison.Ordinal));
-
-            if (mineOnly == true || !canManageAll)
+            if (!claims.TryGetCustomerScope(Permissions.ManageOrders, out Guid? filterCustomerId, mineOnly == true))
             {
-                string? sub = claims.FindFirstValue("orbit_uid")
-                ?? claims.FindFirstValue("sub")
-                ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
-                if (!Guid.TryParse(sub, out Guid parsedId))
-                {
-                    return Results.Unauthorized();
-                }
-
-                filterCustomerId = parsedId;
+                return Results.Unauthorized();
             }
 
             Result<PagedList<OrderResponse>> result = await handler.Handle(

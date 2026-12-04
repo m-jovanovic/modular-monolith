@@ -40,7 +40,10 @@ builder.Services.AddShipmentsModule(builder.Configuration);
 WebApplication app = builder.Build();
 
 bool applyMigrations = app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", app.Environment.IsDevelopment());
-bool seedDemoData = app.Configuration.GetValue("Database:SeedDemoData", app.Environment.IsDevelopment());
+bool seedDemoData = app.Environment.IsDevelopment() && app.Configuration.GetValue("Database:SeedDemoData", true);
+
+bool seedPasswordPersonas = seedDemoData &&
+    !string.Equals(app.Configuration["Authentication:Mode"], "Oidc", StringComparison.OrdinalIgnoreCase);
 
 if (applyMigrations)
 {
@@ -49,7 +52,7 @@ if (applyMigrations)
 
 if (seedDemoData)
 {
-    await app.SeedDemoWorkspaceAsync();
+    await app.SeedDemoWorkspaceAsync(seedPasswordPersonas);
 }
 
 app.MapOpenApi();
@@ -61,7 +64,7 @@ app.UseCors("OrbitWeb");
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapSystemEndpoints(exposeDemoPersonas: seedDemoData || app.Environment.IsDevelopment());
+app.MapSystemEndpoints(exposeDemoPersonas: seedPasswordPersonas);
 app.MapEndpoints();
 
 await app.RunAsync();

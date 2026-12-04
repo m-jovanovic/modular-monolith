@@ -28,7 +28,8 @@ public sealed class OrderStockReservedIntegrationEventHandler(
                 integrationEvent.ShippingCity,
                 integrationEvent.ShippingCountry,
                 integrationEvent.ShippingPostalCode,
-                items),
+                items,
+                integrationEvent.CustomerId),
             cancellationToken);
 
         if (result.IsFailure)

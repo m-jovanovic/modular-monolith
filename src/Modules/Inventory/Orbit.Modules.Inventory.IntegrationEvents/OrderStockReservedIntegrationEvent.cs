@@ -12,4 +12,5 @@ public sealed record OrderStockReservedIntegrationEvent(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<ReservedOrderLineContract> ReservedItems) : IntegrationEvent(Id, OccurredOnUtc);
+    IReadOnlyCollection<ReservedOrderLineContract> ReservedItems,
+    Guid? CustomerId = null) : IntegrationEvent(Id, OccurredOnUtc);

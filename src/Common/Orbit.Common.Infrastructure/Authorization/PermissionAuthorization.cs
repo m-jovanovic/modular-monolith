@@ -15,15 +15,17 @@ internal sealed class PermissionRequirement(string permission) : IAuthorizationR
     public string Permission { get; } = permission;
 }
 
+internal sealed class LocalPermissionsIdentity : ClaimsIdentity;
+
 internal sealed class PermissionAuthorizationHandler : AuthorizationHandler<PermissionRequirement>
 {
     protected override Task HandleRequirementAsync(
         AuthorizationHandlerContext context,
         PermissionRequirement requirement)
     {
-        HashSet<string> permissions = context.User.GetPermissions();
-
-        if (permissions.Contains(requirement.Permission))
+        if (context.User.Identity is { IsAuthenticated: true } &&
+            context.User.Identities.OfType<LocalPermissionsIdentity>()
+                .Any(identity => identity.HasClaim(CustomClaims.Permission, requirement.Permission)))
         {
             context.Succeed(requirement);
         }
@@ -74,12 +76,30 @@ internal sealed class CustomClaimsTransformation(
     public async Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
     {
         if (principal.Identity is not { IsAuthenticated: true } ||
-            principal.HasClaim(c => c.Type == CustomClaims.Permission))
+            principal.Identities.Any(identity => identity is LocalPermissionsIdentity))
         {
             return principal;
         }
 
-        string identityId = principal.GetIdentityId(_auth.Oidc.IdentityClaimType);
+        // External tokens authenticate a subject. Orbit alone supplies permissions and its user ID.
+        foreach (ClaimsIdentity identity in principal.Identities)
+        {
+            foreach (Claim claim in identity.Claims.Where(c =>
+                         string.Equals(c.Type, CustomClaims.Permission, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(c.Type, CustomClaims.InternalUserId, StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                identity.RemoveClaim(claim);
+            }
+        }
+
+        string? identityId = _auth.IsOidcMode
+            ? principal.GetOidcIdentityId(_auth.Oidc)
+            : principal.GetIdentityId(_auth.Oidc.IdentityClaimType);
+        if (identityId is null)
+        {
+            return principal;
+        }
+
         string cacheKey = $"auth:permissions:{identityId}";
 
         PermissionsResponse? permissions = await cacheService.GetAsync<PermissionsResponse>(cacheKey);
@@ -109,7 +129,7 @@ internal sealed class CustomClaimsTransformation(
             await cacheService.SetAsync(cacheKey, permissions, TimeSpan.FromMinutes(5));
         }
 
-        ClaimsIdentity claimsIdentity = new();
+        LocalPermissionsIdentity claimsIdentity = new();
         claimsIdentity.AddClaim(new Claim(CustomClaims.InternalUserId, permissions.UserId.ToString()));
         if (!principal.HasClaim(c => c.Type == CustomClaims.Sub && Guid.TryParse(c.Value, out _)))
         {

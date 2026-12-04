@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Reflection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
@@ -36,6 +37,27 @@ public static class EndpointExtensions
         }
 
         return app;
+    }
+
+    public static bool TryGetCustomerScope(
+        this ClaimsPrincipal principal,
+        string managePermission,
+        out Guid? customerId,
+        bool mineOnly = false)
+    {
+        customerId = null;
+        if (!mineOnly && principal.HasClaim("permission", managePermission))
+        {
+            return true;
+        }
+
+        if (!Guid.TryParse(principal.FindFirstValue("orbit_uid"), out Guid owner))
+        {
+            return false;
+        }
+
+        customerId = owner;
+        return true;
     }
 
     public static RouteHandlerBuilder RequirePermission(

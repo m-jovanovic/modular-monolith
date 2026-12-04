@@ -36,7 +36,7 @@ internal sealed class GetShipmentByIdQueryHandler(IDbConnectionFactory dbConnect
                 s.dispatched_at_utc AS DispatchedAtUtc,
                 s.delivered_at_utc AS DeliveredAtUtc
             FROM shipments.shipments s
-            WHERE s.id = @ShipmentId;
+            WHERE s.id = @ShipmentId AND (@CustomerId IS NULL OR s.customer_id = @CustomerId);
 
             SELECT
                 si.id AS Id,

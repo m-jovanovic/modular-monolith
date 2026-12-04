@@ -29,7 +29,8 @@ internal sealed class OrderPlacedDomainEventHandler(IEventBus eventBus)
                 domainEvent.ShippingCity,
                 domainEvent.ShippingCountry,
                 domainEvent.ShippingPostalCode,
-                items),
+                items,
+                domainEvent.RecipientName),
             cancellationToken);
     }
 }

@@ -49,6 +49,7 @@ internal sealed class ChannelSubscriptionHostedService(
                 SubscriptionMetricsEntry? metricsEntry = registry.TryGetBySubscriptionName(descriptor.SubscriptionName);
                 if (metricsEntry is null)
                 {
+                    packet.Receipt?.Complete(false);
                     return;
                 }
 
@@ -96,6 +97,8 @@ internal sealed class ChannelSubscriptionHostedService(
 
                 await handler.Handle(integrationEvent, stoppingToken);
 
+                eventBus.ClearDeadLetter(packet.MessageId, descriptor.SubscriptionName);
+                packet.Receipt?.Complete(true);
                 subscription.RecordDelivered();
                 EventBusTelemetry.DeliveredCounter.Add(
                     1,
@@ -142,6 +145,7 @@ internal sealed class ChannelSubscriptionHostedService(
                         packet.MessageId);
 
                     eventBus.RecordDeadLetter(subscription, packet, attempt, ex);
+                    packet.Receipt?.Complete(false);
                 }
             }
         }

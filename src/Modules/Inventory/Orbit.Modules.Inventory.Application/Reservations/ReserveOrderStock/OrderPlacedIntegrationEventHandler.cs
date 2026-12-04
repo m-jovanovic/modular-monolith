@@ -22,12 +22,13 @@ public sealed class OrderPlacedIntegrationEventHandler(
             new ReserveOrderStockCommand(
                 integrationEvent.OrderId,
                 integrationEvent.OrderNumber,
-                integrationEvent.CustomerName,
+                integrationEvent.RecipientName ?? integrationEvent.CustomerName,
                 integrationEvent.ShippingStreet,
                 integrationEvent.ShippingCity,
                 integrationEvent.ShippingCountry,
                 integrationEvent.ShippingPostalCode,
-                lines),
+                lines,
+                integrationEvent.CustomerId),
             cancellationToken);
 
         if (result.IsFailure)

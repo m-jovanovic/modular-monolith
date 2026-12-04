@@ -38,7 +38,7 @@ internal sealed class GetOrderByIdQueryHandler(IDbConnectionFactory dbConnection
                 o.created_at_utc AS CreatedAtUtc,
                 o.updated_at_utc AS UpdatedAtUtc
             FROM orders.orders o
-            WHERE o.id = @OrderId;
+            WHERE o.id = @OrderId AND (@CustomerId IS NULL OR o.customer_id = @CustomerId);
 
             SELECT
                 oi.id AS Id,

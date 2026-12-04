@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -14,12 +15,18 @@ internal sealed class GetShipmentsEndpoint : IEndpoint
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         app.MapGet("api/shipments", async (
+            ClaimsPrincipal claims,
             string? status,
             IQueryHandler<GetShipmentsQuery, IReadOnlyCollection<ShipmentResponse>> handler,
             CancellationToken cancellationToken) =>
         {
+            if (!claims.TryGetCustomerScope(Permissions.ManageShipments, out Guid? customerId))
+            {
+                return Results.Unauthorized();
+            }
+
             Result<IReadOnlyCollection<ShipmentResponse>> result =
-                await handler.Handle(new GetShipmentsQuery(status), cancellationToken);
+                await handler.Handle(new GetShipmentsQuery(status, customerId), cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);
         })

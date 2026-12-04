@@ -23,6 +23,8 @@ public sealed class Shipment : Entity
 
     public Guid OrderId { get; private set; }
 
+    public Guid? CustomerId { get; private set; }
+
     public string OrderNumber { get; private set; }
 
     public string RecipientName { get; private set; }
@@ -60,7 +62,8 @@ public sealed class Shipment : Entity
         string shippingCountry,
         string shippingPostalCode,
         IReadOnlyCollection<ShipmentItemInput> items,
-        DateTime utcNow)
+        DateTime utcNow,
+        Guid? customerId = null)
     {
         Guid id = Guid.NewGuid();
         string token = id.ToString("N")[..8].ToUpperInvariant();
@@ -71,6 +74,7 @@ public sealed class Shipment : Entity
             Id = id,
             ShipmentNumber = shipmentNumber,
             OrderId = orderId,
+            CustomerId = customerId,
             OrderNumber = orderNumber,
             RecipientName = recipientName,
             ShippingStreet = shippingStreet,

@@ -4,6 +4,12 @@ namespace Orbit.Modules.Inventory.Domain.Stock;
 
 public interface IStockRepository
 {
+    Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken);
+
+    Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken);
+
+    Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken);
+
     Task<StockItem?> GetByProductIdAsync(Guid productId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyDictionary<Guid, StockItem>> GetByProductIdsForUpdateAsync(

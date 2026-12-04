@@ -27,7 +27,8 @@ internal sealed class OrderStockReservedDomainEventHandler(IEventBus eventBus)
                 domainEvent.ShippingCity,
                 domainEvent.ShippingCountry,
                 domainEvent.ShippingPostalCode,
-                lines),
+                lines,
+                domainEvent.CustomerId),
             cancellationToken);
     }
 }

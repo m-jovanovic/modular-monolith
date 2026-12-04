@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -14,13 +15,19 @@ internal sealed class CancelOrderEndpoint : IEndpoint
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         app.MapPost("api/orders/{id:guid}/cancel", async (
+            ClaimsPrincipal claims,
             Guid id,
             Request? request,
             ICommandHandler<CancelOrderCommand> handler,
             CancellationToken cancellationToken) =>
         {
+            if (!claims.TryGetCustomerScope(Permissions.ManageOrders, out Guid? customerId))
+            {
+                return Results.Unauthorized();
+            }
+
             Result result = await handler.Handle(
-                new CancelOrderCommand(id, request?.Reason ?? "Cancelled via API"),
+                new CancelOrderCommand(id, request?.Reason ?? "Cancelled via API", customerId),
                 cancellationToken);
 
             return result.Match(Results.NoContent, ApiResults.Problem);

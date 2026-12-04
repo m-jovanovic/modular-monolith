@@ -16,6 +16,9 @@ internal sealed class ReleaseOrderStockCommandHandler(
         ReleaseOrderStockCommand command,
         CancellationToken cancellationToken = default)
     {
+        await stockRepository.LockOrderAsync(command.OrderId, cancellationToken);
+        await stockRepository.RecordCancellationAsync(command.OrderId, cancellationToken);
+
         StockReservation? reservation =
             await stockRepository.GetReservationByOrderIdAsync(command.OrderId, cancellationToken);
 
