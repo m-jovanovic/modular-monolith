@@ -214,19 +214,21 @@ export function createPalette(enabled) {
 }
 
 export const PLAIN_ASCII_LINES = [
-  "    ╭───◈───╮     ▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀",
-  "  ╭─┤ ██ ██ ├─╮   █  █ █▄▄▀ █▀▀▄  █    █",
-  "  ╰─┤ ██ ██ ├─╯   ▀▄▄▀ █  █ █▄▄▀ ▄█▄   █",
-  "    ╰───◈───╯     MODULAR MONOLITH · SOFTWARE FACTORY",
+  "     ▄▄█▄▄",
+  "  ▄▀▀█████▀▀▄    ▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀",
+  "  ███▄▄●▄▄███    █  █ █▄▄▀ █▀▀▄  █    █",
+  "  ▀████ ████▀    ▀▄▄▀ █  █ █▄▄▀ ▄█▄   █",
+  "     ▀▀ ▀▀       MODULAR MONOLITH · SOFTWARE FACTORY",
 ];
 
 export function renderBanner({ color = supportsColor() } = {}) {
   const c = createPalette(color);
   const lines = [
-    `    ${c.amber("╭───◈───╮")}     ${c.cream("▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀")}`,
-    `  ${c.amber("╭─┤")} ${c.sage("██")} ${c.cream("██")} ${c.amber("├─╮")}   ${c.cream("█  █ █▄▄▀ █▀▀▄  █    █")}`,
-    `  ${c.amber("╰─┤")} ${c.cream("██")} ${c.mint("██")} ${c.amber("├─╯")}   ${c.cream("▀▄▄▀ █  █ █▄▄▀ ▄█▄   █")}`,
-    `    ${c.amber("╰───◈───╯")}     ${c.mint("MODULAR MONOLITH · SOFTWARE FACTORY")}`,
+    `     ${c.cream("▄▄█▄▄")}`,
+    `  ${c.sage("▄")}${c.cream("▀▀█████▀▀")}${c.mint("▄")}    ${c.cream("▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀")}`,
+    `  ${c.sage("███▄▄")}${c.amber("●")}${c.mint("▄▄███")}    ${c.cream("█  █ █▄▄▀ █▀▀▄  █    █")}`,
+    `  ${c.sage("▀████")} ${c.mint("████▀")}    ${c.cream("▀▄▄▀ █  █ █▄▄▀ ▄█▄   █")}`,
+    `     ${c.sage("▀▀")} ${c.mint("▀▀")}       ${c.mint("MODULAR MONOLITH · SOFTWARE FACTORY")}`,
   ];
   return `\n${lines.join("\n")}\n`;
 }

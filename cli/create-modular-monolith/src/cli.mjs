@@ -145,7 +145,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
 
   output.write(renderBanner({ color: useColor }));
   output.write(
-    `  ${c.dim("PostgreSQL 18 Schema-per-Module · Traefik v3 · Grafana OpenTelemetry · Universal AI Agent Skills")}\n\n`,
+    `  ${c.dim("6 Runtimes · PostgreSQL 18 · Traefik · Grafana · OpenTelemetry · AI Agent Skills")}\n\n`,
   );
 
   const interactive = Boolean(input.isTTY && output.isTTY && !parsed.yes);
