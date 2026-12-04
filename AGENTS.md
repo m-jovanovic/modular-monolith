@@ -1,6 +1,6 @@
 # Orbit — Agentic Modular Monolith Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, Clean Architecture module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 37-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
+Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, Clean Architecture module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
 ## Parallel Development & Git Worktrees (Mandatory)
 
@@ -52,7 +52,7 @@ git worktree prune
 | :--- | :--- | :--- | :--- | :--- |
 | **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.IntegrationEvents` | — |
 | **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` | — |
-| **Inventory** | `inventory` | Warehouse stock, `FOR UPDATE` order stock reservations, movements, low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
+| **Inventory** | `inventory` | Supplier purchase orders and idempotent partial receipts, warehouse stock, `FOR UPDATE` sales order reservations, movements and low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
 | **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.IntegrationEvents` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
 | **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.IntegrationEvents` | `order-stock-reserved`, `order-cancelled` |
 

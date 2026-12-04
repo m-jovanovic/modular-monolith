@@ -197,6 +197,26 @@ CREATE TABLE IF NOT EXISTS inventory.stock_items (
 CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_product_id ON inventory.stock_items (product_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_sku ON inventory.stock_items (sku);
 
+CREATE TABLE IF NOT EXISTS inventory.purchase_orders (
+    id uuid PRIMARY KEY,
+    product_id uuid NOT NULL REFERENCES inventory.stock_items(product_id) ON DELETE RESTRICT,
+    supplier varchar(120) NOT NULL,
+    ordered_quantity integer NOT NULL CHECK (ordered_quantity BETWEEN 1 AND 1000000),
+    received_quantity integer NOT NULL CHECK (received_quantity BETWEEN 0 AND ordered_quantity),
+    status varchar(30) NOT NULL CHECK (status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')),
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_orders_product_id ON inventory.purchase_orders (product_id);
+CREATE INDEX IF NOT EXISTS ix_purchase_orders_created_at_utc ON inventory.purchase_orders (created_at_utc);
+
+CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
+    purchase_order_id uuid NOT NULL REFERENCES inventory.purchase_orders(id) ON DELETE CASCADE,
+    receipt_reference varchar(100) NOT NULL,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
+    PRIMARY KEY (purchase_order_id, receipt_reference)
+);
+
 CREATE TABLE IF NOT EXISTS inventory.stock_movements (
     id uuid PRIMARY KEY,
     stock_item_id uuid NOT NULL,
@@ -373,7 +393,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 
 ---
 
-## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (37 Endpoints, `camelCase`)
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (41 Endpoints, `camelCase`)
 
 ### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
 - Validation (`400`):
@@ -446,12 +466,31 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 8. `PUT /api/catalog/products/{id}/price` (`catalog:modify`) -> `{ unitPrice }` -> `204 No Content` (`404`, `400` if `<= 0` or `Discontinued`). Raises `ProductPriceUpdatedDomainEvent` if `Active` and changed.
 9. `POST /api/catalog/products/{id}/discontinue` (`catalog:modify`) -> `204 No Content` (`404`, `400` if already `Discontinued`). Raises `ProductDiscontinuedDomainEvent` if previously `Active`.
 
-### 5.5 Inventory (5 Endpoints)
+### 5.5 Inventory (9 Endpoints)
 1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false` -> `200 OK` `StockItemResponse[]` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`).
 2. `GET /api/inventory/stock/{productId}` (Anon) -> `200 OK` `StockItemResponse` or `404` *(lookup by `product_id`!)*.
 3. `POST /api/inventory/stock/{productId}/restock` (`inventory:modify`) -> `{ quantity, reference? }` -> `204 No Content` (`400` if `quantity <= 0` or `isDiscontinued`, `404`). Default reference: `"Manual warehouse restock"`.
 4. `PUT /api/inventory/stock/{productId}/adjust` (`inventory:modify`) -> `{ quantityDelta, reorderThreshold?, reason }` -> `204 No Content` (`400` if `quantityOnHand + quantityDelta < quantityReserved` or empty reason, `404`).
 5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`).
+
+#### Supplier purchase orders
+
+All four operations require `inventory:modify`, including the list. Anonymous callers receive `401`. Authenticated callers missing this permission receive `403`.
+
+| Method and path | Request | Success |
+| --- | --- | --- |
+| `GET /api/inventory/purchase-orders` | — | `200` array, newest first. Each row contains `id`, `productId`, `sku`, `productName`, `supplier`, `orderedQuantity`, `receivedQuantity`, `status`, `createdAtUtc` and `updatedAtUtc`. |
+| `POST /api/inventory/purchase-orders` | `{ productId, supplier, quantity }` | `201` with `{ purchaseOrderId }`. Orders one active inventory SKU. The order starts `Open` with zero units received. |
+| `POST /api/inventory/purchase-orders/{id}/receive` | `{ quantity, receiptReference }` | `204`. A receipt changes the order to `PartiallyReceived` or, when the full quantity arrives, `Received`. |
+| `POST /api/inventory/purchase-orders/{id}/cancel` | No body | `204`. Closes the outstanding balance of an `Open` or `PartiallyReceived` order. Earlier receipts and stock movements remain in place. Repeating the cancellation returns `204`. |
+
+Order and receipt quantities must be whole numbers between 1 and 1,000,000. Supplier names and delivery references are trimmed and must have 1–120 and 1–100 characters respectively. Invalid input returns `400`. A missing stock item or purchase order returns `404`.
+
+A receipt locks the purchase order before checking its delivery reference. A matching prior reference and quantity returns `204`, even after closure. Reusing that reference with a different quantity returns `409`. A new receipt locks the stock item and commits the receipt, purchase order update, on-hand increment and one positive `Restock` movement together. The movement carries the trimmed delivery reference.
+
+The following conflicts return `409`: ordering or receiving a discontinued SKU, receiving more than the outstanding balance, receiving on a closed order, exceeding stock capacity, or cancelling a fully received order. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
+
+Phase 8 of `Orbit.ConformanceTests` sends duplicate receipts concurrently, races two deliveries against the final units, and checks the resulting stock movements. It also verifies cancellation after partial delivery, missing identifiers, and buyer access restrictions.
 
 ### 5.6 Orders (5 Endpoints)
 1. `POST /api/orders` (`orders:create`) -> `{ recipientName?, shippingStreet, shippingCity, shippingCountry, shippingPostalCode, items: [{ productId, quantity }] }` ->
@@ -476,7 +515,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 
 ---
 
-## 6. Exact 10 Active EventBus Subscriptions & Contention Rules
+## 6. Active EventBus Subscriptions & Contention Rules
 
 1. `orders.user-registered` (`topic: user-registered`, `eventTypeName: UserRegisteredIntegrationEvent`) -> Upsert `orders.customers`.
 2. `orders.user-profile-updated` (`topic: user-profile-updated`, `eventTypeName: UserProfileUpdatedIntegrationEvent`) -> Update `orders.customers` name.
