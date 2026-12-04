@@ -2,83 +2,6 @@ using Orbit.Common.Domain;
 
 namespace Orbit.Modules.Shipments.Domain.Shipments;
 
-public enum ShipmentStatus
-{
-    Pending = 0,
-    Picking = 1,
-    Packed = 2,
-    Dispatched = 3,
-    Delivered = 4,
-    Cancelled = 5
-}
-
-public sealed record ShipmentItemInput(
-    Guid ProductId,
-    string Sku,
-    string ProductName,
-    int Quantity);
-
-public sealed record ShipmentDispatchedDomainEvent(
-    Guid ShipmentId,
-    string ShipmentNumber,
-    Guid OrderId,
-    string Carrier,
-    string TrackingCode) : DomainEvent;
-
-public sealed record ShipmentDeliveredDomainEvent(
-    Guid ShipmentId,
-    string ShipmentNumber,
-    Guid OrderId,
-    DateTime DeliveredAtUtc) : DomainEvent;
-
-public static class ShipmentErrors
-{
-    public static Error NotFound(Guid shipmentId) =>
-        Error.NotFound("Shipments.NotFound", $"Shipment '{shipmentId}' was not found.");
-
-    public static Error InvalidTransition(ShipmentStatus current, string action) =>
-        Error.Conflict(
-            "Shipments.InvalidTransition",
-            $"Cannot perform '{action}' when shipment is in status '{current}'.");
-}
-
-public sealed class ShipmentItem : Entity
-{
-    private ShipmentItem()
-    {
-        Sku = string.Empty;
-        ProductName = string.Empty;
-    }
-
-    public Guid Id { get; private set; }
-
-    public Guid ShipmentId { get; private set; }
-
-    public Guid ProductId { get; private set; }
-
-    public string Sku { get; private set; }
-
-    public string ProductName { get; private set; }
-
-    public int Quantity { get; private set; }
-
-    internal static ShipmentItem Create(
-        Guid shipmentId,
-        Guid productId,
-        string sku,
-        string productName,
-        int quantity) =>
-        new()
-        {
-            Id = Guid.NewGuid(),
-            ShipmentId = shipmentId,
-            ProductId = productId,
-            Sku = sku,
-            ProductName = productName,
-            Quantity = quantity
-        };
-}
-
 public sealed class Shipment : Entity
 {
     private readonly List<ShipmentItem> _items = [];
@@ -249,18 +172,4 @@ public sealed class Shipment : Entity
         UpdatedAtUtc = utcNow;
         return Result.Success();
     }
-}
-
-public interface IShipmentRepository
-{
-    Task<Shipment?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-
-    Task<Shipment?> GetByOrderIdAsync(Guid orderId, CancellationToken cancellationToken = default);
-
-    void Insert(Shipment shipment);
-}
-
-public interface IShipmentsUnitOfWork
-{
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
