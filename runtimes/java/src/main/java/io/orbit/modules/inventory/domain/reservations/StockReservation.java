@@ -1,10 +1,6 @@
-package io.orbit.modules.inventory.domain;
+package io.orbit.modules.inventory.domain.reservations;
 
 import io.orbit.common.domain.Entity;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.OrderStockRejectedDomainEvent;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.OrderStockReservedDomainEvent;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservationStatus;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservedLineSnapshot;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;

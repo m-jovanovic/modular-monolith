@@ -29,15 +29,20 @@ import io.orbit.modules.catalog.domain.products.Product;
 import io.orbit.modules.catalog.integrationevents.ProductDiscontinuedIntegrationEvent;
 import io.orbit.modules.catalog.integrationevents.ProductPublishedIntegrationEvent;
 import io.orbit.modules.inventory.application.InventoryApplicationFacade;
-import io.orbit.modules.inventory.application.InventoryContracts.IInventoryReadQueries;
-import io.orbit.modules.inventory.application.InventoryEventHandlers;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.IInventoryUnitOfWork;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.IStockRepository;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservationStatus;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservedLineSnapshot;
-import io.orbit.modules.inventory.domain.StockItem;
-import io.orbit.modules.inventory.domain.StockMovement;
-import io.orbit.modules.inventory.domain.StockReservation;
+import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
+import io.orbit.modules.inventory.application.reservations.commitdispatchedstock.ShipmentDispatchedIntegrationEventHandler;
+import io.orbit.modules.inventory.application.reservations.releaseorderstock.OrderCancelledIntegrationEventHandler;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.OrderPlacedIntegrationEventHandler;
+import io.orbit.modules.inventory.application.stock.markstockdiscontinued.ProductDiscontinuedIntegrationEventHandler;
+import io.orbit.modules.inventory.application.stock.provisionstockitem.ProductPublishedIntegrationEventHandler;
+import io.orbit.modules.inventory.domain.abstractions.IInventoryUnitOfWork;
+import io.orbit.modules.inventory.domain.reservations.IStockReservationRepository;
+import io.orbit.modules.inventory.domain.reservations.ReservationStatus;
+import io.orbit.modules.inventory.domain.reservations.ReservedLineSnapshot;
+import io.orbit.modules.inventory.domain.reservations.StockReservation;
+import io.orbit.modules.inventory.domain.stock.IStockRepository;
+import io.orbit.modules.inventory.domain.stock.StockItem;
+import io.orbit.modules.inventory.domain.stock.StockMovement;
 import io.orbit.modules.inventory.integrationevents.OrderStockRejectedIntegrationEvent;
 import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
 import io.orbit.modules.inventory.integrationevents.ReservedOrderLineContract;
@@ -310,6 +315,7 @@ class DomainAndFacadeUnitTests {
     void integrationEventHandlersThrowOrbitExceptionOnFailureAndSystemGuardsDetectIssues() throws Exception {
         // Inventory handlers failure paths
         IStockRepository stockRepo = mock(IStockRepository.class);
+        IStockReservationRepository reservationRepo = mock(IStockReservationRepository.class);
         IInventoryReadQueries invRead = mock(IInventoryReadQueries.class);
         IInventoryUnitOfWork invUow = new IInventoryUnitOfWork() {
             @Override
@@ -325,17 +331,17 @@ class DomainAndFacadeUnitTests {
         when(invFacade.releaseOrderStock(any())).thenReturn(fail);
         when(invFacade.commitDispatchedStock(any())).thenReturn(fail);
 
-        assertThrows(OrbitException.class, () -> new InventoryEventHandlers.ProductPublishedHandler(invFacade)
+        assertThrows(OrbitException.class, () -> new ProductPublishedIntegrationEventHandler(invFacade::provisionStockItem)
                 .handle(new ProductPublishedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU", "Name", BigDecimal.TEN, "USD", 5, 2)));
-        assertThrows(OrbitException.class, () -> new InventoryEventHandlers.ProductDiscontinuedHandler(invFacade)
+        assertThrows(OrbitException.class, () -> new ProductDiscontinuedIntegrationEventHandler(invFacade::markDiscontinued)
                 .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
-        assertThrows(OrbitException.class, () -> new InventoryEventHandlers.OrderPlacedHandler(invFacade)
+        assertThrows(OrbitException.class, () -> new OrderPlacedIntegrationEventHandler(invFacade::reserveOrderStock)
                 .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", UUID.randomUUID(),
                         "Buyer", "b@orbit.io", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
-        assertThrows(OrbitException.class, () -> new InventoryEventHandlers.OrderCancelledHandler(invFacade)
+        assertThrows(OrbitException.class, () -> new OrderCancelledIntegrationEventHandler(invFacade::releaseOrderStock)
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
-        assertThrows(OrbitException.class, () -> new InventoryEventHandlers.ShipmentDispatchedHandler(invFacade)
+        assertThrows(OrbitException.class, () -> new ShipmentDispatchedIntegrationEventHandler(invFacade::commitDispatchedStock)
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
         // Orders handlers failure paths
@@ -376,7 +382,7 @@ class DomainAndFacadeUnitTests {
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
 
         // Verify unused helper references compile cleanly
-        assertNotNull(new InventoryApplicationFacade(stockRepo, invRead, () -> NOW, invUow));
+        assertNotNull(new InventoryApplicationFacade(stockRepo, reservationRepo, invRead, () -> NOW, invUow));
         assertEquals(4, DemoPersonasCatalog.ALL.size());
 
         // WorkspaceBootstrap public schema leak detection

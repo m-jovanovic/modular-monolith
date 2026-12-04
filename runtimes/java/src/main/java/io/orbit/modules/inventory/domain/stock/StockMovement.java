@@ -1,7 +1,6 @@
-package io.orbit.modules.inventory.domain;
+package io.orbit.modules.inventory.domain.stock;
 
 import io.orbit.common.domain.Entity;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.StockMovementType;
 import java.time.Instant;
 import java.util.UUID;
 

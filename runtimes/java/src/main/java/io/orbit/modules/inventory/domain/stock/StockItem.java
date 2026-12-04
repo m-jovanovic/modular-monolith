@@ -1,10 +1,7 @@
-package io.orbit.modules.inventory.domain;
+package io.orbit.modules.inventory.domain.stock;
 
 import io.orbit.common.domain.Entity;
 import io.orbit.common.domain.Result;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.InventoryErrors;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.LowStockDetectedDomainEvent;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.StockMovementType;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;

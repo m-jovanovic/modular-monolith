@@ -1,242 +1,115 @@
 package io.orbit.modules.inventory.application;
 
 import io.orbit.common.application.IDateTimeProvider;
-import io.orbit.common.application.ValidationSupport;
+import io.orbit.common.application.IDomainEventHandler;
+import io.orbit.common.application.IEventBus;
 import io.orbit.common.domain.Result;
-import io.orbit.common.domain.ValidationDomainError;
-import io.orbit.modules.inventory.application.InventoryContracts.AdjustStockCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.CommitDispatchedStockCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.IInventoryReadQueries;
-import io.orbit.modules.inventory.application.InventoryContracts.MarkStockDiscontinuedCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.ProvisionStockItemCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.ReleaseOrderStockCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.ReserveOrderStockCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.ReserveOrderStockLine;
-import io.orbit.modules.inventory.application.InventoryContracts.RestockItemCommand;
-import io.orbit.modules.inventory.application.InventoryContracts.StockItemResponse;
-import io.orbit.modules.inventory.application.InventoryContracts.StockMovementResponse;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.IInventoryUnitOfWork;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.IStockRepository;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.InventoryErrors;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservationStatus;
-import io.orbit.modules.inventory.domain.InventoryDomainTypes.ReservedLineSnapshot;
-import io.orbit.modules.inventory.domain.StockItem;
-import io.orbit.modules.inventory.domain.StockMovement;
-import io.orbit.modules.inventory.domain.StockReservation;
-import java.time.Instant;
-import java.util.ArrayList;
+import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
+import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQuery;
+import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQueryHandler;
+import io.orbit.modules.inventory.application.movements.getstockmovements.StockMovementResponse;
+import io.orbit.modules.inventory.application.reservations.commitdispatchedstock.CommitDispatchedStockCommand;
+import io.orbit.modules.inventory.application.reservations.commitdispatchedstock.CommitDispatchedStockCommandHandler;
+import io.orbit.modules.inventory.application.reservations.releaseorderstock.ReleaseOrderStockCommand;
+import io.orbit.modules.inventory.application.reservations.releaseorderstock.ReleaseOrderStockCommandHandler;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.OrderStockRejectedDomainEventHandler;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.OrderStockReservedDomainEventHandler;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.ReserveOrderStockCommand;
+import io.orbit.modules.inventory.application.reservations.reserveorderstock.ReserveOrderStockCommandHandler;
+import io.orbit.modules.inventory.application.stock.adjuststock.AdjustStockCommand;
+import io.orbit.modules.inventory.application.stock.adjuststock.AdjustStockCommandHandler;
+import io.orbit.modules.inventory.application.stock.adjuststock.LowStockDetectedDomainEventHandler;
+import io.orbit.modules.inventory.application.stock.getstockbyproduct.GetStockByProductQuery;
+import io.orbit.modules.inventory.application.stock.getstockbyproduct.GetStockByProductQueryHandler;
+import io.orbit.modules.inventory.application.stock.getstockitems.GetStockItemsQuery;
+import io.orbit.modules.inventory.application.stock.getstockitems.GetStockItemsQueryHandler;
+import io.orbit.modules.inventory.application.stock.getstockitems.StockItemResponse;
+import io.orbit.modules.inventory.application.stock.markstockdiscontinued.MarkStockDiscontinuedCommand;
+import io.orbit.modules.inventory.application.stock.markstockdiscontinued.MarkStockDiscontinuedCommandHandler;
+import io.orbit.modules.inventory.application.stock.provisionstockitem.ProvisionStockItemCommand;
+import io.orbit.modules.inventory.application.stock.provisionstockitem.ProvisionStockItemCommandHandler;
+import io.orbit.modules.inventory.application.stock.restockitem.RestockItemCommand;
+import io.orbit.modules.inventory.application.stock.restockitem.RestockItemCommandHandler;
+import io.orbit.modules.inventory.domain.abstractions.IInventoryUnitOfWork;
+import io.orbit.modules.inventory.domain.reservations.IStockReservationRepository;
+import io.orbit.modules.inventory.domain.stock.IStockRepository;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 public final class InventoryApplicationFacade {
-    private final IStockRepository stockRepo;
-    private final IInventoryReadQueries readQueries;
-    private final IDateTimeProvider clock;
-    private final IInventoryUnitOfWork uow;
+    private final ProvisionStockItemCommandHandler provisionHandler;
+    private final RestockItemCommandHandler restockHandler;
+    private final AdjustStockCommandHandler adjustHandler;
+    private final ReserveOrderStockCommandHandler reserveHandler;
+    private final ReleaseOrderStockCommandHandler releaseHandler;
+    private final CommitDispatchedStockCommandHandler commitHandler;
+    private final MarkStockDiscontinuedCommandHandler markDiscontinuedHandler;
+    private final GetStockItemsQueryHandler getStockItemsHandler;
+    private final GetStockByProductQueryHandler getStockByProductHandler;
+    private final GetStockMovementsQueryHandler getMovementsHandler;
 
     public InventoryApplicationFacade(
             IStockRepository stockRepo,
+            IStockReservationRepository reservationRepo,
             IInventoryReadQueries readQueries,
             IDateTimeProvider clock,
             IInventoryUnitOfWork uow) {
-        this.stockRepo = stockRepo;
-        this.readQueries = readQueries;
-        this.clock = clock;
-        this.uow = uow;
+        this.provisionHandler = new ProvisionStockItemCommandHandler(stockRepo, clock, uow);
+        this.restockHandler = new RestockItemCommandHandler(stockRepo, clock, uow);
+        this.adjustHandler = new AdjustStockCommandHandler(stockRepo, clock, uow);
+        this.reserveHandler = new ReserveOrderStockCommandHandler(stockRepo, reservationRepo, clock, uow);
+        this.releaseHandler = new ReleaseOrderStockCommandHandler(stockRepo, reservationRepo, clock, uow);
+        this.commitHandler = new CommitDispatchedStockCommandHandler(stockRepo, reservationRepo, clock, uow);
+        this.markDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler(stockRepo, clock, uow);
+        this.getStockItemsHandler = new GetStockItemsQueryHandler(readQueries);
+        this.getStockByProductHandler = new GetStockByProductQueryHandler(readQueries);
+        this.getMovementsHandler = new GetStockMovementsQueryHandler(readQueries);
     }
 
     public Result<Void> provisionStockItem(ProvisionStockItemCommand cmd) {
-        return uow.inTransaction(() -> {
-            if (stockRepo.getByProductId(cmd.productId()).isPresent()) {
-                return Result.success();
-            }
-            StockItem.ProvisionedStock prov = StockItem.provision(
-                    cmd.productId(), cmd.sku(), cmd.productName(), cmd.initialQuantity(), cmd.reorderThreshold(), clock.utcNow());
-            stockRepo.insertStockItem(prov.item());
-            if (prov.initialMovement() != null) {
-                stockRepo.insertMovement(prov.initialMovement());
-            }
-            return Result.success();
-        });
+        return provisionHandler.handle(cmd);
     }
 
     public Result<Void> restock(RestockItemCommand cmd) {
-        String ref = cmd.reference() != null ? cmd.reference() : "";
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .greaterThanZero("Quantity", cmd.quantity())
-                .maxLength("Reference", ref, 250)
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-        return uow.inTransaction(() -> {
-            Optional<StockItem> opt = stockRepo.getByProductId(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
-            }
-            StockItem item = opt.get();
-            Result<StockMovement> res = item.restock(cmd.quantity(), ref, clock.utcNow());
-            if (res.isFailure()) {
-                return Result.failure(res.error());
-            }
-            stockRepo.updateStockItem(item);
-            stockRepo.insertMovement(res.value());
-            return Result.success();
-        });
+        return restockHandler.handle(cmd);
     }
 
     public Result<Void> adjust(AdjustStockCommand cmd) {
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .notBlank("Reason", cmd.reason()).maxLength("Reason", cmd.reason(), 250)
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-        return uow.inTransaction(() -> {
-            Optional<StockItem> opt = stockRepo.getByProductId(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
-            }
-            StockItem item = opt.get();
-            Result<StockMovement> res = item.adjust(cmd.quantityDelta(), cmd.reorderThreshold(), cmd.reason(), clock.utcNow());
-            if (res.isFailure()) {
-                return Result.failure(res.error());
-            }
-            stockRepo.updateStockItem(item);
-            stockRepo.insertMovement(res.value());
-            return Result.success();
-        });
+        return adjustHandler.handle(cmd);
     }
 
     public Result<Void> reserveOrderStock(ReserveOrderStockCommand cmd) {
-        return uow.inTransaction(() -> {
-            if (stockRepo.getReservationByOrderId(cmd.orderId()).isPresent()) {
-                return Result.success();
-            }
-            Instant now = clock.utcNow();
-            List<UUID> sortedIds = cmd.lines().stream()
-                    .map(ReserveOrderStockLine::productId).distinct().sorted().toList();
-            Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(sortedIds);
-
-            List<String> shortages = new ArrayList<>();
-            for (ReserveOrderStockLine line : cmd.lines()) {
-                StockItem item = locked.get(line.productId());
-                if (item == null) {
-                    shortages.add("SKU '" + line.sku() + "' has not been provisioned in warehouse inventory.");
-                } else if (item.availableQuantity() < line.quantity()) {
-                    shortages.add("SKU '" + item.sku() + "' requested " + line.quantity()
-                            + " but only " + item.availableQuantity() + " available.");
-                }
-            }
-
-            if (!shortages.isEmpty()) {
-                StockReservation rejected = StockReservation.createRejected(
-                        cmd.orderId(), cmd.orderNumber(), cmd.recipientName(), String.join(" ", shortages), now);
-                stockRepo.insertReservation(rejected);
-                return Result.success();
-            }
-
-            List<ReservedLineSnapshot> snapshots = new ArrayList<>(cmd.lines().size());
-            for (ReserveOrderStockLine line : cmd.lines()) {
-                StockItem item = locked.get(line.productId());
-                Result<StockMovement> mov = item.reserve(line.quantity(), cmd.orderNumber(), now);
-                if (mov.isFailure()) {
-                    return Result.failure(mov.error());
-                }
-                stockRepo.updateStockItem(item);
-                stockRepo.insertMovement(mov.value());
-                snapshots.add(new ReservedLineSnapshot(line.productId(), item.sku(), item.productName(), line.quantity()));
-            }
-
-            StockReservation reserved = StockReservation.createReserved(
-                    cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),
-                    cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
-                    snapshots, now);
-            stockRepo.insertReservation(reserved);
-            return Result.success();
-        });
+        return reserveHandler.handle(cmd);
     }
 
     public Result<Void> releaseOrderStock(ReleaseOrderStockCommand cmd) {
-        return uow.inTransaction(() -> {
-            Optional<StockReservation> opt = stockRepo.getReservationByOrderId(cmd.orderId());
-            if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
-                return Result.success();
-            }
-            StockReservation resv = opt.get();
-            Instant now = clock.utcNow();
-            List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
-            Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(ids);
-            if (!resv.markReleased(now)) {
-                return Result.success();
-            }
-            for (StockReservation.ReservationLine line : resv.lines()) {
-                StockItem item = locked.get(line.productId());
-                if (item != null) {
-                    StockMovement mov = item.releaseReservation(line.quantity(), cmd.orderNumber(), now);
-                    stockRepo.updateStockItem(item);
-                    stockRepo.insertMovement(mov);
-                }
-            }
-            stockRepo.updateReservation(resv);
-            return Result.success();
-        });
+        return releaseHandler.handle(cmd);
     }
 
     public Result<Void> commitDispatchedStock(CommitDispatchedStockCommand cmd) {
-        return uow.inTransaction(() -> {
-            Optional<StockReservation> opt = stockRepo.getReservationByOrderId(cmd.orderId());
-            if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
-                return Result.success();
-            }
-            StockReservation resv = opt.get();
-            Instant now = clock.utcNow();
-            List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
-            Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(ids);
-            if (!resv.markCommitted(now)) {
-                return Result.success();
-            }
-            for (StockReservation.ReservationLine line : resv.lines()) {
-                StockItem item = locked.get(line.productId());
-                if (item != null) {
-                    StockMovement mov = item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now);
-                    stockRepo.updateStockItem(item);
-                    stockRepo.insertMovement(mov);
-                }
-            }
-            stockRepo.updateReservation(resv);
-            return Result.success();
-        });
+        return commitHandler.handle(cmd);
     }
 
     public Result<Void> markDiscontinued(MarkStockDiscontinuedCommand cmd) {
-        return uow.inTransaction(() -> {
-            Optional<StockItem> opt = stockRepo.getByProductId(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.success();
-            }
-            StockItem item = opt.get();
-            item.markDiscontinued(clock.utcNow());
-            stockRepo.updateStockItem(item);
-            return Result.success();
-        });
+        return markDiscontinuedHandler.handle(cmd);
     }
 
     public Result<List<StockItemResponse>> getStockItems(boolean lowStockOnly) {
-        return Result.success(readQueries.findStockItems(lowStockOnly));
+        return getStockItemsHandler.handle(new GetStockItemsQuery(lowStockOnly));
     }
 
     public Result<StockItemResponse> getStockByProduct(UUID productId) {
-        return readQueries.findStockByProductId(productId)
-                .map(Result::success)
-                .orElseGet(() -> Result.failure(InventoryErrors.stockItemNotFound(productId)));
+        return getStockByProductHandler.handle(new GetStockByProductQuery(productId));
     }
 
     public Result<List<StockMovementResponse>> getMovements(UUID productId, int limit) {
-        return Result.success(readQueries.findMovements(productId, Math.clamp(limit, 1, 200)));
+        return getMovementsHandler.handle(new GetStockMovementsQuery(productId, limit));
+    }
+
+    public static List<IDomainEventHandler<?>> domainEventHandlers(IEventBus eventBus) {
+        return List.of(
+                new OrderStockReservedDomainEventHandler(eventBus),
+                new OrderStockRejectedDomainEventHandler(eventBus),
+                new LowStockDetectedDomainEventHandler(eventBus));
     }
 }
