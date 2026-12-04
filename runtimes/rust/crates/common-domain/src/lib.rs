@@ -192,3 +192,94 @@ pub mod iso_utc_opt {
         Option::<DateTime<Utc>>::deserialize(deserializer)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    struct TimestampHolder {
+        #[serde(with = "iso_utc")]
+        required: DateTime<Utc>,
+        #[serde(with = "iso_utc_opt")]
+        optional: Option<DateTime<Utc>>,
+    }
+
+    #[test]
+    fn error_type_serializes_and_deserializes_all_variants() {
+        let cases = [
+            (ErrorType::Failure, 0u8),
+            (ErrorType::Validation, 1),
+            (ErrorType::Problem, 2),
+            (ErrorType::NotFound, 3),
+            (ErrorType::Conflict, 4),
+        ];
+        for (variant, expected_num) in cases {
+            let json = serde_json::to_string(&variant).expect("serialize");
+            assert_eq!(json, expected_num.to_string());
+            let decoded: ErrorType = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, variant);
+        }
+        let fallback: ErrorType = serde_json::from_str("99").expect("unknown maps to failure");
+        assert_eq!(fallback, ErrorType::Failure);
+    }
+
+    #[test]
+    fn app_error_constructors_and_display_cover_all_types() {
+        let f = AppError::failure("Sys.Fail", "boom");
+        assert_eq!(f.error_type, ErrorType::Failure);
+        assert_eq!(f.to_string(), "Sys.Fail: boom");
+
+        let p = AppError::problem("Dom.Problem", "invalid state");
+        assert_eq!(p.error_type, ErrorType::Problem);
+
+        let nf = AppError::not_found("Dom.NotFound", "missing");
+        assert_eq!(nf.error_type, ErrorType::NotFound);
+
+        let cf = AppError::conflict("Dom.Conflict", "duplicate");
+        assert_eq!(cf.error_type, ErrorType::Conflict);
+
+        let v = AppError::single_validation("Field.Req", "Field is required.");
+        assert_eq!(v.error_type, ErrorType::Validation);
+        assert_eq!(v.code, "General.Validation");
+        assert_eq!(v.validation_errors.len(), 1);
+        assert_eq!(v.validation_errors[0].code, "Field.Req");
+    }
+
+    #[test]
+    fn domain_event_envelope_stamps_metadata_and_timestamp_helpers_roundtrip() {
+        let ts = Utc.with_ymd_and_hms(2026, 12, 3, 10, 20, 30).unwrap();
+        let env = DomainEventEnvelope::new(
+            "SampleEvent",
+            ts,
+            &serde_json::json!({ "sku": "SRV-1" }),
+        );
+        assert_eq!(env.event_type, "SampleEvent");
+        assert_eq!(env.content["id"].as_str(), Some(env.id.to_string().as_str()));
+        assert!(env.content["occurredOnUtc"].is_string());
+
+        let scalar_env = DomainEventEnvelope::new("ScalarEvent", ts, &"plain");
+        assert_eq!(scalar_env.content, serde_json::Value::String("plain".into()));
+
+        assert!(format_utc_rfc3339(&ts).ends_with("Z"));
+
+        let holder_some = TimestampHolder {
+            required: ts,
+            optional: Some(ts),
+        };
+        let encoded = serde_json::to_string(&holder_some).expect("encode some");
+        let decoded: TimestampHolder = serde_json::from_str(&encoded).expect("decode some");
+        assert_eq!(decoded, holder_some);
+
+        let holder_none = TimestampHolder {
+            required: ts,
+            optional: None,
+        };
+        let encoded_none = serde_json::to_string(&holder_none).expect("encode none");
+        let decoded_none: TimestampHolder =
+            serde_json::from_str(&encoded_none).expect("decode none");
+        assert_eq!(decoded_none, holder_none);
+    }
+}

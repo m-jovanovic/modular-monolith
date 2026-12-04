@@ -687,4 +687,172 @@ mod tests {
         assert_eq!(snap_after.total_delivered, 2);
         assert_eq!(flaky.calls.load(Ordering::SeqCst), 4);
     }
+
+    struct RecordingSpanSink(Mutex<Vec<RecordedSpan>>);
+
+    impl SpanSink for RecordingSpanSink {
+        fn record_span(&self, span: RecordedSpan) {
+            self.0.lock().unwrap().push(span);
+        }
+    }
+
+    #[tokio::test]
+    async fn event_bus_records_spans_handles_lazy_bus_duplicates_and_edge_cases() {
+        let defaults = EventBusOptions::default();
+        assert_eq!(defaults.channel_capacity, 1024);
+
+        let lazy = LazyEventBus::new();
+        let uninitialized = lazy
+            .publish_raw(RawIntegrationEvent {
+                id: Uuid::new_v4(),
+                event_type_name: "SampleAlphaIntegrationEvent".into(),
+                topic_name: String::new(),
+                occurred_on_utc: Utc::now(),
+                payload: serde_json::json!({}),
+                trace_parent: None,
+            })
+            .await;
+        assert!(uninitialized.is_err());
+
+        let sink = Arc::new(RecordingSpanSink(Mutex::new(Vec::new())));
+        let healthy = Arc::new(CountingHandler {
+            calls: AtomicU32::new(0),
+            fail_until_call: 0,
+        });
+        let failing = Arc::new(CountingHandler {
+            calls: AtomicU32::new(0),
+            fail_until_call: 5,
+        });
+
+        let mut registrar = SubscriptionRegistrar::new(4);
+        registrar.subscribe::<SampleAlphaIntegrationEvent, _>(
+            "dup.sub",
+            "Healthy",
+            Arc::clone(&healthy),
+        );
+        // Duplicate subscription name is ignored
+        registrar.subscribe::<SampleAlphaIntegrationEvent, _>(
+            "DUP.SUB",
+            "HealthyDup",
+            Arc::clone(&healthy),
+        );
+        registrar.subscribe::<SampleAlphaIntegrationEvent, _>(
+            "fail.sub",
+            "Failing",
+            Arc::clone(&failing),
+        );
+
+        let bus = ChannelEventBus::from_registrar(
+            registrar,
+            EventBusOptions {
+                channel_capacity: 16,
+                max_delivery_attempts: 2,
+                initial_retry_delay_ms: 2,
+            },
+            Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+        );
+        lazy.bind(Arc::clone(&bus));
+        let handles = bus.start_consumers();
+
+        // Publish with empty topic_name -> falls back to build_topic_name
+        lazy.publish_raw(RawIntegrationEvent {
+            id: Uuid::new_v4(),
+            event_type_name: "SampleAlphaIntegrationEvent".into(),
+            topic_name: String::new(),
+            occurred_on_utc: Utc::now(),
+            payload: serde_json::json!({
+                "id": Uuid::new_v4(),
+                "occurredOnUtc": Utc::now(),
+                "value": "traced"
+            }),
+            trace_parent: Some(W3cTraceContext::generate_root().to_traceparent()),
+        })
+        .await
+        .expect("lazy publish ok");
+
+        // Publish to topic with no subscribers
+        lazy.publish_raw(RawIntegrationEvent {
+            id: Uuid::new_v4(),
+            event_type_name: "NoSubscriberIntegrationEvent".into(),
+            topic_name: "no-subscriber".into(),
+            occurred_on_utc: Utc::now(),
+            payload: serde_json::json!({}),
+            trace_parent: None,
+        })
+        .await
+        .expect("no-sub publish ok");
+
+        // Publish malformed payload to exercise TypedHandlerAdapter deserialization error
+        lazy.publish_raw(RawIntegrationEvent {
+            id: Uuid::new_v4(),
+            event_type_name: "SampleAlphaIntegrationEvent".into(),
+            topic_name: "sample-alpha".into(),
+            occurred_on_utc: Utc::now(),
+            payload: serde_json::json!({ "wrong": true }),
+            trace_parent: None,
+        })
+        .await
+        .expect("malformed publish enqueued");
+
+        assert!(bus.wait_for_idle(Duration::from_secs(3)).await);
+        assert!(!bus.replay_dead_letter(Uuid::new_v4()).await);
+
+        {
+            let spans = sink.0.lock().unwrap();
+            assert!(spans.iter().any(|s| s.kind == SpanKind::Producer));
+            assert!(spans.iter().any(|s| s.kind == SpanKind::Consumer && s.status_error.is_none()));
+            assert!(spans.iter().any(|s| s.kind == SpanKind::Consumer && s.status_error.is_some()));
+        }
+
+        // Abort consumers so channel receiver closes -> enqueue returns ChannelClosed error
+        for h in handles {
+            h.abort();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let closed = bus
+            .publish_raw(RawIntegrationEvent {
+                id: Uuid::new_v4(),
+                event_type_name: "SampleAlphaIntegrationEvent".into(),
+                topic_name: "sample-alpha".into(),
+                occurred_on_utc: Utc::now(),
+                payload: serde_json::json!({}),
+                trace_parent: None,
+            })
+            .await;
+        assert!(closed.is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_for_idle_returns_false_when_timeout_expires() {
+        struct SlowHandler;
+        #[async_trait]
+        impl RawIntegrationEventHandler for SlowHandler {
+            async fn handle_raw(&self, _event: &RawIntegrationEvent) -> Result<(), String> {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                Ok(())
+            }
+        }
+
+        let mut registrar = SubscriptionRegistrar::new(16);
+        registrar.subscribe_raw("SlowIntegrationEvent", "slow.sub", "SlowHandler", Arc::new(SlowHandler));
+        let bus = ChannelEventBus::from_registrar(registrar, EventBusOptions::default(), None);
+        let handles = bus.start_consumers();
+
+        bus.publish_raw(RawIntegrationEvent {
+            id: Uuid::new_v4(),
+            event_type_name: "SlowIntegrationEvent".into(),
+            topic_name: "slow".into(),
+            occurred_on_utc: Utc::now(),
+            payload: serde_json::json!({}),
+            trace_parent: None,
+        })
+        .await
+        .expect("enqueued");
+
+        assert!(!bus.wait_for_idle(Duration::from_millis(20)).await);
+        assert!(bus.wait_for_idle(Duration::from_secs(2)).await);
+        for h in handles {
+            h.abort();
+        }
+    }
 }

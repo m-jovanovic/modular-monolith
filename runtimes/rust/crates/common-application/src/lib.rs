@@ -423,5 +423,96 @@ mod tests {
         assert_eq!(parent_span, root.span_id);
         assert_eq!(child.trace_id, root.trace_id);
         assert_ne!(child.span_id, root.span_id);
+
+        // Invalid traceparent forms
+        assert!(W3cTraceContext::parse_traceparent("invalid").is_none());
+        assert!(W3cTraceContext::parse_traceparent("0-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_none());
+        assert!(W3cTraceContext::parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_none());
+        assert!(W3cTraceContext::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01").is_none());
+        assert!(W3cTraceContext::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz").is_none());
+    }
+
+    #[test]
+    fn paged_list_and_topic_name_and_validator_cover_all_branches() {
+        let p1 = PagedList::new(vec![1, 2], 1, 2, 5);
+        assert!(p1.has_next_page);
+        assert!(!p1.has_previous_page);
+
+        let p3 = PagedList::new(vec![5], 3, 2, 5);
+        assert!(!p3.has_next_page);
+        assert!(p3.has_previous_page);
+
+        assert_eq!(build_topic_name("CustomEvent"), "custom-event");
+        assert_eq!(build_topic_name("IntegrationEvent"), "integration-event");
+
+        let mut ok_v = Validator::default();
+        ok_v.not_empty("hello", "Name");
+        ok_v.min_len("password", 8, "Password");
+        ok_v.max_len("abc", 5, "Code");
+        ok_v.not_nil_uuid(Uuid::new_v4(), "Id");
+        ok_v.email("user@orbit.io", "Email");
+        assert!(ok_v.finish().is_ok());
+
+        let mut bad_v = Validator::new();
+        bad_v.not_empty("   ", "Name");
+        bad_v.min_len("short", 8, "Password");
+        bad_v.max_len("toolong", 3, "Code");
+        bad_v.not_nil_uuid(Uuid::nil(), "Id");
+        bad_v.email("missing-at", "Email1");
+        bad_v.email("bad @orbit.io", "Email2");
+        let err = bad_v.finish().expect_err("validation fails");
+        assert_eq!(err.error_type, ErrorType::Validation);
+        assert_eq!(err.validation_errors.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn publish_integration_event_propagates_task_local_trace_parent() {
+        use std::sync::Mutex;
+
+        #[derive(Serialize, Deserialize)]
+        struct TestEvt {
+            id: Uuid,
+            occurred_on_utc: DateTime<Utc>,
+        }
+        impl IntegrationEvent for TestEvt {
+            const EVENT_TYPE_NAME: &'static str = "TestEvtIntegrationEvent";
+            fn event_id(&self) -> Uuid {
+                self.id
+            }
+            fn occurred_on_utc(&self) -> DateTime<Utc> {
+                self.occurred_on_utc
+            }
+        }
+
+        struct RecordingBus(Mutex<Vec<RawIntegrationEvent>>);
+        #[async_trait]
+        impl EventBus for RecordingBus {
+            async fn publish_raw(&self, event: RawIntegrationEvent) -> OrbitResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+
+        assert!(current_trace_parent().is_none());
+        let bus = RecordingBus(Mutex::new(Vec::new()));
+        let tp = W3cTraceContext::generate_root().to_traceparent();
+        with_trace_parent(Some(tp.clone()), async {
+            assert_eq!(current_trace_parent().as_deref(), Some(tp.as_str()));
+            publish_integration_event(
+                &bus,
+                &TestEvt {
+                    id: Uuid::new_v4(),
+                    occurred_on_utc: Utc::now(),
+                },
+            )
+            .await
+            .expect("published");
+        })
+        .await;
+
+        let captured = bus.0.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].topic_name, "test-evt");
+        assert_eq!(captured[0].trace_parent.as_deref(), Some(tp.as_str()));
     }
 }

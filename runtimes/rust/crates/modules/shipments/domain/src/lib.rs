@@ -362,4 +362,69 @@ mod tests {
         s.confirm_delivery(now).expect("delivered");
         assert_eq!(s.take_domain_events().len(), 2);
     }
+
+    #[test]
+    fn shipment_edge_cases_status_parsing_and_cancellation_cover_all_branches() {
+        let now = Utc::now();
+        for (st, raw) in [
+            (ShipmentStatus::Pending, "Pending"),
+            (ShipmentStatus::Picking, "Picking"),
+            (ShipmentStatus::Packed, "Packed"),
+            (ShipmentStatus::Dispatched, "Dispatched"),
+            (ShipmentStatus::Delivered, "Delivered"),
+            (ShipmentStatus::Cancelled, "Cancelled"),
+        ] {
+            assert_eq!(st.as_str(), raw);
+            assert_eq!(ShipmentStatus::parse(raw), st);
+        }
+
+        let mut s = Shipment::create(
+            Uuid::new_v4(),
+            "ORB-20261203-BBBBBBBB".into(),
+            "Buyer".into(),
+            "1 Main".into(),
+            "NYC".into(),
+            "US".into(),
+            "10001".into(),
+            vec![ShipmentItemInput {
+                product_id: Uuid::new_v4(),
+                sku: "SKU-1".into(),
+                product_name: "Item".into(),
+                quantity: 2,
+            }],
+            now,
+        );
+        // Cancel before dispatch works and is idempotent
+        s.cancel_before_dispatch(now).expect("cancelled");
+        s.cancel_before_dispatch(now).expect("idempotent cancel");
+        assert!(s.start_picking(now).is_err());
+        assert!(s.mark_packed(now).is_err());
+        assert!(s.dispatch("DHL", None, now).is_err());
+
+        let mut rehydrated = Shipment::rehydrate(
+            Uuid::new_v4(),
+            "SHP-20261203-11111111".into(),
+            Uuid::new_v4(),
+            "ORB-1".into(),
+            "Buyer".into(),
+            "1".into(),
+            "NYC".into(),
+            "US".into(),
+            "10001".into(),
+            ShipmentStatus::Pending,
+            None,
+            None,
+            now,
+            now,
+            None,
+            None,
+            vec![],
+        );
+        // Empty carrier defaults to "DHL Express", explicit tracking code uppercased
+        rehydrated.dispatch("   ", Some(" trk-custom-9 "), now).expect("dispatched");
+        assert_eq!(rehydrated.carrier.as_deref(), Some("DHL Express"));
+        assert_eq!(rehydrated.tracking_code.as_deref(), Some("TRK-CUSTOM-9"));
+
+        let _ = ShipmentErrors::not_found(rehydrated.id);
+    }
 }

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "orbit_api"
+path = "src/lib.rs"
+
 [[bin]]
 name = "orbit-api"
 path = "src/main.rs"
@@ -13,14 +17,18 @@ axum.workspace = true
 orbit-catalog-application.workspace = true
 orbit-catalog-infrastructure.workspace = true
 orbit-catalog-presentation.workspace = true
+orbit-catalog-public-api.workspace = true
 orbit-common-application.workspace = true
 orbit-common-event-bus.workspace = true
 orbit-common-infrastructure.workspace = true
 orbit-common-presentation.workspace = true
+orbit-inventory-application.workspace = true
 orbit-inventory-infrastructure.workspace = true
 orbit-inventory-presentation.workspace = true
+orbit-orders-application.workspace = true
 orbit-orders-infrastructure.workspace = true
 orbit-orders-presentation.workspace = true
+orbit-shipments-application.workspace = true
 orbit-shipments-infrastructure.workspace = true
 orbit-shipments-presentation.workspace = true
 orbit-users-application.workspace = true
@@ -34,3 +42,17 @@ tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+orbit-catalog-integration-events.workspace = true
+orbit-common-domain.workspace = true
+orbit-inventory-integration-events.workspace = true
+orbit-orders-integration-events.workspace = true
+orbit-shipments-integration-events.workspace = true
+orbit-users-domain.workspace = true
+orbit-users-integration-events.workspace = true
+reqwest.workspace = true
+uuid.workspace = true

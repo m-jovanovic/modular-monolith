@@ -1,25 +1,164 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+FAST=false
+for arg in "$@"; do
+    case "$arg" in
+        --fast|-Fast) FAST=true ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
 RUST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COV_IGNORE_REGEX='(architecture-tests|/tests/|/main\.rs$)'
+MIN_LINE_COVERAGE=90
+
+PG_CONTAINER=""
+TEST_NETWORK=""
+
+cleanup() {
+    if [[ -n "$PG_CONTAINER" ]]; then
+        docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$TEST_NETWORK" ]]; then
+        docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
+wait_for_postgres() {
+    local container_name="$1"
+    for _ in $(seq 1 45); do
+        if docker exec "$container_name" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Timed out waiting for ephemeral PostgreSQL container '$container_name' to become ready." >&2
+    return 1
+}
 
 if command -v cargo >/dev/null 2>&1; then
     cd "$RUST_ROOT"
     echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
     cargo clippy --workspace --all-targets -- -D warnings
-    echo "==> [Rust] Running cargo test --workspace..."
-    cargo test --workspace
+
+    if [[ "$FAST" == "true" ]]; then
+        echo "==> [Rust] Running fast test suite (cargo test --workspace)..."
+        cargo test --workspace
+    else
+        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+            SUFFIX="$(date +%s)-$$"
+            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
+            echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER})..."
+            docker run -d --rm \
+                --name "$PG_CONTAINER" \
+                -p 127.0.0.1::5432 \
+                -e POSTGRES_USER=orbit \
+                -e POSTGRES_PASSWORD=orbit_test_pw \
+                -e POSTGRES_DB=orbit_test \
+                postgres:18-alpine >/dev/null
+            wait_for_postgres "$PG_CONTAINER"
+            HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+            export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_pw@127.0.0.1:${HOST_PORT}/orbit_test"
+        fi
+
+        if ! rustup component list --installed | grep -q llvm-tools; then
+            echo "==> [Rust] Installing rustup component llvm-tools-preview..."
+            rustup component add llvm-tools-preview
+        fi
+
+        if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+            CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
+            mkdir -p "$CARGO_BIN_DIR"
+            export PATH="${CARGO_BIN_DIR}:$PATH"
+            if [[ "$(uname -s)" == "Linux" ]]; then
+                ARCH="$(uname -m)"
+                echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
+                if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C "$CARGO_BIN_DIR"; then
+                    echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
+                    cargo install cargo-llvm-cov --locked
+                fi
+            else
+                cargo install cargo-llvm-cov --locked
+            fi
+        fi
+
+        echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
+        cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE"
+    fi
 else
     echo "==> [Rust] Local cargo not found; running verification inside rust:1-bookworm Docker container..."
-    docker run --rm \
-        -v "${RUST_ROOT}:/workspace" \
-        -v "orbit-rustup:/usr/local/rustup" \
-        -v "orbit-cargo-registry:/usr/local/cargo/registry" \
-        -v "orbit-cargo-git:/usr/local/cargo/git" \
-        -v "orbit-rust-target:/workspace/target" \
-        -w /workspace \
-        rust:1-bookworm \
-        sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+    if [[ "$FAST" == "true" ]]; then
+        docker run --rm \
+            -v "${RUST_ROOT}:/workspace" \
+            -v "orbit-rustup:/usr/local/rustup" \
+            -v "orbit-cargo-registry:/usr/local/cargo/registry" \
+            -v "orbit-cargo-git:/usr/local/cargo/git" \
+            -v "orbit-rust-target:/workspace/target" \
+            -w /workspace \
+            rust:1-bookworm \
+            sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+    else
+        DOCKER_EXTRA_ARGS=()
+        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+            SUFFIX="$(date +%s)-$$"
+            TEST_NETWORK="orbit-rust-test-net-${SUFFIX}"
+            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
+            echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER})..."
+            docker network create "$TEST_NETWORK" >/dev/null
+            docker run -d --rm \
+                --name "$PG_CONTAINER" \
+                --network "$TEST_NETWORK" \
+                --network-alias postgres \
+                -e POSTGRES_USER=orbit \
+                -e POSTGRES_PASSWORD=orbit_test_pw \
+                -e POSTGRES_DB=orbit_test \
+                postgres:18-alpine >/dev/null
+            wait_for_postgres "$PG_CONTAINER"
+            DOCKER_EXTRA_ARGS+=(--network "$TEST_NETWORK" -e "ORBIT_TEST_DATABASE_URL=postgres://orbit:orbit_test_pw@postgres:5432/orbit_test")
+        else
+            DOCKER_EXTRA_ARGS+=(--add-host=host.docker.internal:host-gateway -e "ORBIT_TEST_DATABASE_URL=${ORBIT_TEST_DATABASE_URL}")
+        fi
+
+        CONTAINER_CMD='
+set -eu
+export PATH="/opt/orbit-cargo-tools/bin:$PATH"
+mkdir -p /opt/orbit-cargo-tools/bin
+(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy)
+(rustup component list --installed | grep -q llvm-tools || rustup component add llvm-tools-preview)
+if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+    ARCH="$(uname -m)"
+    echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
+    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C /opt/orbit-cargo-tools/bin; then
+        echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
+        cargo install cargo-llvm-cov --locked --root /opt/orbit-cargo-tools
+    fi
+fi
+echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
+cargo clippy --workspace --all-targets -- -D warnings
+echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= 90% lines)..."
+cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines 90
+'
+        docker run --rm \
+            "${DOCKER_EXTRA_ARGS[@]}" \
+            -v "${RUST_ROOT}:/workspace" \
+            -v "orbit-rustup:/usr/local/rustup" \
+            -v "orbit-cargo-registry:/usr/local/cargo/registry" \
+            -v "orbit-cargo-git:/usr/local/cargo/git" \
+            -v "orbit-cargo-tools:/opt/orbit-cargo-tools" \
+            -v "orbit-rust-target:/workspace/target" \
+            -w /workspace \
+            rust:1-bookworm \
+            sh -c "$CONTAINER_CMD"
+    fi
 fi
 
-echo "==> [Rust] All 33 workspace crates passed clippy (-D warnings), unit tests, and architecture guardrails."
+if [[ "$FAST" == "true" ]]; then
+    echo "==> [Rust] Fast gate passed: clippy (-D warnings), unit tests, and architecture guardrails."
+else
+    echo "==> [Rust] Full gate passed: clippy (-D warnings), unit + PostgreSQL integration tests, architecture guardrails, and >= ${MIN_LINE_COVERAGE}% line coverage."
+fi

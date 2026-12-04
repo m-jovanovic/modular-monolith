@@ -305,4 +305,66 @@ mod tests {
         user.update_profile("Liam", "Vance", now).expect("changed");
         assert_eq!(user.take_domain_events().len(), 1);
     }
+
+    #[test]
+    fn roles_external_identity_and_user_errors_cover_all_branches() {
+        let now = Utc::now();
+        for (role, name) in [
+            (Role::Admin, "Admin"),
+            (Role::CatalogManager, "CatalogManager"),
+            (Role::WarehouseOperator, "WarehouseOperator"),
+            (Role::Customer, "Customer"),
+        ] {
+            assert_eq!(role.as_str(), name);
+            assert_eq!(Role::from_name(name), Some(role));
+        }
+        assert_eq!(Role::from_name("UnknownRole"), None);
+
+        assert!(User::create("  ", "A", "B", "H".into(), Role::Customer, now).is_err());
+        assert!(User::create_from_external_identity(" ", "a@b.io", "A", "B", Role::Customer, now).is_err());
+        assert!(User::create_from_external_identity("sub-1", " ", "A", "B", Role::Customer, now).is_err());
+
+        let mut ext = User::create_from_external_identity(
+            " auth0|123 ",
+            " Ext@Orbit.io ",
+            " Ada ",
+            " Lovelace ",
+            Role::Customer,
+            now,
+        )
+        .expect("external user created");
+        assert_eq!(ext.identity_id, "auth0|123");
+        assert_eq!(ext.email, "ext@orbit.io");
+        assert!(ext.password_hash.is_none());
+        assert_eq!(ext.take_domain_events().len(), 1);
+
+        ext.link_external_identity("   ");
+        assert_eq!(ext.identity_id, "auth0|123");
+        ext.link_external_identity(" okta|456 ");
+        assert_eq!(ext.identity_id, "okta|456");
+
+        ext.set_single_role(Role::WarehouseOperator);
+        assert_eq!(ext.roles, vec![Role::WarehouseOperator]);
+
+        let rehydrated = User::rehydrate(
+            ext.id,
+            ext.email.clone(),
+            ext.first_name.clone(),
+            ext.last_name.clone(),
+            None,
+            ext.identity_id.clone(),
+            false,
+            now,
+            vec![Role::Customer],
+        );
+        assert!(!rehydrated.is_active);
+
+        let _ = UserErrors::not_found(Uuid::new_v4());
+        let _ = UserErrors::email_already_in_use();
+        let _ = UserErrors::invalid_credentials();
+        let _ = UserErrors::deactivated();
+        let _ = UserErrors::invalid_role("Bogus");
+        let _ = UserErrors::local_auth_disabled_register();
+        let _ = UserErrors::local_auth_disabled_login();
+    }
 }

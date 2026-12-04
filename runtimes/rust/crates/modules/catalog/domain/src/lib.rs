@@ -403,5 +403,88 @@ mod tests {
         assert_eq!(p.status, ProductStatus::Discontinued);
         assert!(p.publish(now).is_err());
         assert!(p.update_price(Decimal::new(500000, 2), now).is_err());
+        assert!(p.update_details("X", "Y", 10, now).is_err());
+        assert!(p.discontinue(now).is_err());
+    }
+
+    #[test]
+    fn category_product_edge_cases_and_status_parsing_cover_all_branches() {
+        let now = Utc::now();
+        assert_eq!(ProductStatus::Draft.as_str(), "Draft");
+        assert_eq!(ProductStatus::Active.as_str(), "Active");
+        assert_eq!(ProductStatus::Discontinued.as_str(), "Discontinued");
+        assert_eq!(ProductStatus::parse("Active"), ProductStatus::Active);
+        assert_eq!(ProductStatus::parse("Discontinued"), ProductStatus::Discontinued);
+        assert_eq!(ProductStatus::parse("Draft"), ProductStatus::Draft);
+
+        assert!(Category::create(" ", "Valid", "Desc", now).is_err());
+        let cat = Category::create(" Edge ", " Edge ", " Desc ", now).expect("category");
+        assert_eq!(cat.slug, "edge");
+
+        assert!(Product::create_draft(
+            cat.id,
+            "SKU-0",
+            "Bad",
+            "",
+            Decimal::ZERO,
+            "USD",
+            10,
+            0,
+            0,
+            now
+        )
+        .is_err());
+
+        let mut draft = Product::create_draft(
+            cat.id,
+            "sku-draft",
+            "Draft Item",
+            "desc",
+            Decimal::new(1000, 2),
+            "  ",
+            0,
+            -5,
+            -2,
+            now,
+        )
+        .expect("draft");
+        assert_eq!(draft.currency, "USD");
+        assert_eq!(draft.weight_grams, 1);
+        assert_eq!(draft.initial_stock_quantity, 0);
+        assert_eq!(draft.reorder_threshold, 0);
+
+        draft.update_details("Renamed", "Updated", 250, now).expect("details");
+        assert!(draft.update_price(Decimal::ZERO, now).is_err());
+        // Same price is noop
+        draft.update_price(Decimal::new(1000, 2), now).expect("same price");
+        // Draft price update emits no event
+        draft.update_price(Decimal::new(1500, 2), now).expect("draft price");
+        assert!(draft.take_domain_events().is_empty());
+
+        // Discontinuing a draft emits no event
+        draft.discontinue(now).expect("discontinue draft");
+        assert!(draft.take_domain_events().is_empty());
+
+        let mut rehydrated_zero = Product::rehydrate(
+            Uuid::new_v4(),
+            cat.id,
+            "ZERO".into(),
+            "Zero".into(),
+            "".into(),
+            Decimal::ZERO,
+            "USD".into(),
+            10,
+            0,
+            0,
+            ProductStatus::Draft,
+            now,
+            now,
+        );
+        assert!(rehydrated_zero.publish(now).is_err());
+
+        let _ = CatalogErrors::category_not_found(cat.id);
+        let _ = CatalogErrors::category_slug_exists();
+        let _ = CatalogErrors::product_not_found(draft.id);
+        let _ = CatalogErrors::duplicate_sku("SKU-1");
     }
 }
