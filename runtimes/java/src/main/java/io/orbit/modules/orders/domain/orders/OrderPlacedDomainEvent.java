@@ -1,0 +1,38 @@
+package io.orbit.modules.orders.domain.orders;
+
+import io.orbit.common.domain.IDomainEvent;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public record OrderPlacedDomainEvent(
+        UUID id,
+        Instant occurredOnUtc,
+        UUID orderId,
+        String orderNumber,
+        UUID customerId,
+        String customerName,
+        String customerEmail,
+        String shippingStreet,
+        String shippingCity,
+        String shippingCountry,
+        String shippingPostalCode,
+        List<OrderLineSnapshot> items) implements IDomainEvent {
+
+    public OrderPlacedDomainEvent(
+            UUID orderId,
+            String orderNumber,
+            UUID customerId,
+            String customerName,
+            String customerEmail,
+            String shippingStreet,
+            String shippingCity,
+            String shippingCountry,
+            String shippingPostalCode,
+            List<OrderLineSnapshot> items,
+            Instant occurredOnUtc) {
+        this(UUID.randomUUID(), occurredOnUtc, orderId, orderNumber, customerId,
+                customerName, customerEmail, shippingStreet, shippingCity, shippingCountry, shippingPostalCode,
+                List.copyOf(items));
+    }
+}

@@ -1,4 +1,4 @@
-package io.orbit.modules.orders.domain;
+package io.orbit.modules.orders.domain.customers;
 
 import io.orbit.common.domain.Entity;
 import java.time.Instant;

@@ -1,12 +1,7 @@
-package io.orbit.modules.orders.domain;
+package io.orbit.modules.orders.domain.orders;
 
 import io.orbit.common.domain.Entity;
 import io.orbit.common.domain.Result;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderCancelledDomainEvent;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderErrors;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderLineSnapshot;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderPlacedDomainEvent;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderStatus;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;

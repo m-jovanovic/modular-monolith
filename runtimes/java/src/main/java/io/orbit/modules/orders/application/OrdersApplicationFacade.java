@@ -1,42 +1,56 @@
 package io.orbit.modules.orders.application;
 
 import io.orbit.common.application.IDateTimeProvider;
+import io.orbit.common.application.IDomainEventHandler;
+import io.orbit.common.application.IEventBus;
 import io.orbit.common.application.PagedList;
-import io.orbit.common.application.ValidationSupport;
 import io.orbit.common.domain.Result;
-import io.orbit.common.domain.ValidationDomainError;
 import io.orbit.modules.catalog.publicapi.ICatalogPublicApi;
-import io.orbit.modules.catalog.publicapi.ProductSnapshot;
-import io.orbit.modules.orders.application.OrdersContracts.CancelOrderCommand;
-import io.orbit.modules.orders.application.OrdersContracts.GetOrdersQuery;
-import io.orbit.modules.orders.application.OrdersContracts.IOrdersReadQueries;
-import io.orbit.modules.orders.application.OrdersContracts.OrderResponse;
-import io.orbit.modules.orders.application.OrdersContracts.OrdersOverviewResponse;
-import io.orbit.modules.orders.application.OrdersContracts.PlaceOrderCommand;
-import io.orbit.modules.orders.application.OrdersContracts.PlaceOrderLineRequest;
-import io.orbit.modules.orders.application.OrdersContracts.UpsertCustomerCommand;
-import io.orbit.modules.orders.domain.Customer;
-import io.orbit.modules.orders.domain.Order;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.ICustomerRepository;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.IOrderRepository;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.IOrdersUnitOfWork;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderErrors;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderLineSnapshot;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import io.orbit.modules.orders.application.abstractions.IOrdersReadQueries;
+import io.orbit.modules.orders.application.customers.updatecustomerprofile.UpdateCustomerProfileCommand;
+import io.orbit.modules.orders.application.customers.updatecustomerprofile.UpdateCustomerProfileCommandHandler;
+import io.orbit.modules.orders.application.customers.upsertcustomer.UpsertCustomerCommand;
+import io.orbit.modules.orders.application.customers.upsertcustomer.UpsertCustomerCommandHandler;
+import io.orbit.modules.orders.application.orders.cancelorder.CancelOrderCommand;
+import io.orbit.modules.orders.application.orders.cancelorder.CancelOrderCommandHandler;
+import io.orbit.modules.orders.application.orders.cancelorder.OrderCancelledDomainEventHandler;
+import io.orbit.modules.orders.application.orders.confirmorderstock.ConfirmOrderStockCommand;
+import io.orbit.modules.orders.application.orders.confirmorderstock.ConfirmOrderStockCommandHandler;
+import io.orbit.modules.orders.application.orders.getorderbyid.GetOrderByIdQuery;
+import io.orbit.modules.orders.application.orders.getorderbyid.GetOrderByIdQueryHandler;
+import io.orbit.modules.orders.application.orders.getorderbyid.OrderResponse;
+import io.orbit.modules.orders.application.orders.getorders.GetOrdersQuery;
+import io.orbit.modules.orders.application.orders.getorders.GetOrdersQueryHandler;
+import io.orbit.modules.orders.application.orders.getordersoverview.GetOrdersOverviewQuery;
+import io.orbit.modules.orders.application.orders.getordersoverview.GetOrdersOverviewQueryHandler;
+import io.orbit.modules.orders.application.orders.getordersoverview.OrdersOverviewResponse;
+import io.orbit.modules.orders.application.orders.markorderdelivered.MarkOrderDeliveredCommand;
+import io.orbit.modules.orders.application.orders.markorderdelivered.MarkOrderDeliveredCommandHandler;
+import io.orbit.modules.orders.application.orders.markordershipped.MarkOrderShippedCommand;
+import io.orbit.modules.orders.application.orders.markordershipped.MarkOrderShippedCommandHandler;
+import io.orbit.modules.orders.application.orders.placeorder.OrderPlacedDomainEventHandler;
+import io.orbit.modules.orders.application.orders.placeorder.PlaceOrderCommand;
+import io.orbit.modules.orders.application.orders.placeorder.PlaceOrderCommandHandler;
+import io.orbit.modules.orders.application.orders.rejectorderstock.RejectOrderStockCommand;
+import io.orbit.modules.orders.application.orders.rejectorderstock.RejectOrderStockCommandHandler;
+import io.orbit.modules.orders.domain.abstractions.IOrdersUnitOfWork;
+import io.orbit.modules.orders.domain.customers.ICustomerRepository;
+import io.orbit.modules.orders.domain.orders.IOrderRepository;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 public final class OrdersApplicationFacade {
-    private final ICustomerRepository customerRepo;
-    private final IOrderRepository orderRepo;
-    private final IOrdersReadQueries readQueries;
-    private final ICatalogPublicApi catalogPublicApi;
-    private final IDateTimeProvider clock;
-    private final IOrdersUnitOfWork uow;
+    private final UpsertCustomerCommandHandler upsertCustomerHandler;
+    private final UpdateCustomerProfileCommandHandler updateCustomerProfileHandler;
+    private final PlaceOrderCommandHandler placeOrderHandler;
+    private final CancelOrderCommandHandler cancelOrderHandler;
+    private final ConfirmOrderStockCommandHandler confirmStockHandler;
+    private final RejectOrderStockCommandHandler rejectStockHandler;
+    private final MarkOrderShippedCommandHandler markShippedHandler;
+    private final MarkOrderDeliveredCommandHandler markDeliveredHandler;
+    private final GetOrderByIdQueryHandler getOrderByIdHandler;
+    private final GetOrdersQueryHandler getOrdersHandler;
+    private final GetOrdersOverviewQueryHandler getOverviewHandler;
 
     public OrdersApplicationFacade(
             ICustomerRepository customerRepo,
@@ -45,201 +59,66 @@ public final class OrdersApplicationFacade {
             ICatalogPublicApi catalogPublicApi,
             IDateTimeProvider clock,
             IOrdersUnitOfWork uow) {
-        this.customerRepo = customerRepo;
-        this.orderRepo = orderRepo;
-        this.readQueries = readQueries;
-        this.catalogPublicApi = catalogPublicApi;
-        this.clock = clock;
-        this.uow = uow;
+        this.upsertCustomerHandler = new UpsertCustomerCommandHandler(customerRepo, clock, uow);
+        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(customerRepo, uow);
+        this.placeOrderHandler = new PlaceOrderCommandHandler(customerRepo, orderRepo, catalogPublicApi, clock, uow);
+        this.cancelOrderHandler = new CancelOrderCommandHandler(orderRepo, clock, uow);
+        this.confirmStockHandler = new ConfirmOrderStockCommandHandler(orderRepo, clock, uow);
+        this.rejectStockHandler = new RejectOrderStockCommandHandler(orderRepo, clock, uow);
+        this.markShippedHandler = new MarkOrderShippedCommandHandler(orderRepo, clock, uow);
+        this.markDeliveredHandler = new MarkOrderDeliveredCommandHandler(orderRepo, clock, uow);
+        this.getOrderByIdHandler = new GetOrderByIdQueryHandler(readQueries);
+        this.getOrdersHandler = new GetOrdersQueryHandler(readQueries);
+        this.getOverviewHandler = new GetOrdersOverviewQueryHandler(readQueries);
     }
 
     public Result<Void> upsertCustomer(UpsertCustomerCommand cmd) {
-        return uow.inTransaction(() -> {
-            Optional<Customer> opt = customerRepo.getCustomerById(cmd.customerId());
-            if (opt.isEmpty()) {
-                Customer created = Customer.create(
-                        cmd.customerId(), cmd.email(), cmd.firstName(), cmd.lastName(), clock.utcNow());
-                customerRepo.insert(created);
-            } else {
-                Customer existing = opt.get();
-                existing.updateName(cmd.firstName(), cmd.lastName());
-                customerRepo.update(existing);
-            }
-            return Result.success();
-        });
+        return upsertCustomerHandler.handle(cmd);
     }
 
     public Result<Void> updateCustomerName(UUID customerId, String firstName, String lastName) {
-        return uow.inTransaction(() -> {
-            customerRepo.getCustomerById(customerId).ifPresent(c -> {
-                c.updateName(firstName, lastName);
-                customerRepo.update(c);
-            });
-            return Result.success();
-        });
+        return updateCustomerProfileHandler.handle(new UpdateCustomerProfileCommand(customerId, firstName, lastName));
     }
 
     public Result<UUID> placeOrder(PlaceOrderCommand cmd) {
-        ValidationSupport v = ValidationSupport.create()
-                .notEmptyUuid("CustomerId", cmd.customerId())
-                .notBlank("ShippingStreet", cmd.shippingStreet()).maxLength("ShippingStreet", cmd.shippingStreet(), 250)
-                .notBlank("ShippingCity", cmd.shippingCity()).maxLength("ShippingCity", cmd.shippingCity(), 100)
-                .notBlank("ShippingCountry", cmd.shippingCountry()).maxLength("ShippingCountry", cmd.shippingCountry(), 100)
-                .notBlank("ShippingPostalCode", cmd.shippingPostalCode()).maxLength("ShippingPostalCode", cmd.shippingPostalCode(), 30)
-                .notEmptyCollection("Items", cmd.items());
-        if (cmd.items() != null) {
-            for (PlaceOrderLineRequest line : cmd.items()) {
-                if (line == null) {
-                    v.addError("Items.Null", "Order item must not be null.");
-                } else {
-                    v.notEmptyUuid("ProductId", line.productId())
-                            .greaterThanZero("Quantity", line.quantity())
-                            .maxValue("Quantity", line.quantity(), 10_000);
-                }
-            }
-        }
-        Optional<ValidationDomainError> err = v.build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        Map<UUID, Integer> consolidated = new LinkedHashMap<>();
-        for (PlaceOrderLineRequest req : cmd.items()) {
-            consolidated.merge(req.productId(), req.quantity(), Integer::sum);
-        }
-
-        Map<UUID, ProductSnapshot> activeProducts =
-                catalogPublicApi.getActiveProductsByIds(consolidated.keySet());
-
-        List<OrderLineSnapshot> snapshots = new ArrayList<>(consolidated.size());
-        String currency = null;
-        for (Map.Entry<UUID, Integer> entry : consolidated.entrySet()) {
-            ProductSnapshot snap = activeProducts.get(entry.getKey());
-            if (snap == null) {
-                return Result.failure(OrderErrors.productUnavailable(entry.getKey()));
-            }
-            if (currency == null) {
-                currency = snap.currency();
-            } else if (!currency.equalsIgnoreCase(snap.currency())) {
-                return Result.failure(OrderErrors.MIXED_CURRENCIES);
-            }
-            snapshots.add(new OrderLineSnapshot(
-                    snap.productId(), snap.sku(), snap.name(), entry.getValue(), snap.unitPrice()));
-        }
-
-        final String resolvedCurrency = currency != null ? currency : "USD";
-        return uow.inTransaction(() -> {
-            Instant now = clock.utcNow();
-            Customer customer = customerRepo.getCustomerById(cmd.customerId()).orElse(null);
-            if (customer == null) {
-                if (cmd.fallbackEmail() == null || cmd.fallbackEmail().isBlank()) {
-                    return Result.failure(OrderErrors.customerNotFound(cmd.customerId()));
-                }
-                String fallbackName = (cmd.recipientName() != null && !cmd.recipientName().isBlank())
-                        ? cmd.recipientName()
-                        : cmd.fallbackEmail().split("@")[0];
-                customer = Customer.create(cmd.customerId(), cmd.fallbackEmail(), fallbackName, "", now);
-                customerRepo.insert(customer);
-            }
-
-            Result<Order> created = Order.create(
-                    customer.id(),
-                    customer.fullName(),
-                    cmd.recipientName(),
-                    customer.email(),
-                    cmd.shippingStreet(),
-                    cmd.shippingCity(),
-                    cmd.shippingCountry(),
-                    cmd.shippingPostalCode(),
-                    resolvedCurrency,
-                    snapshots,
-                    now);
-            if (created.isFailure()) {
-                return Result.failure(created.error());
-            }
-            orderRepo.insert(created.value());
-            return Result.success(created.value().id());
-        });
+        return placeOrderHandler.handle(cmd);
     }
 
     public Result<Void> cancelOrder(CancelOrderCommand cmd) {
-        String reason = cmd.reason() != null ? cmd.reason() : "Cancelled via API";
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("OrderId", cmd.orderId())
-                .maxLength("Reason", reason, 500)
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-        return uow.inTransaction(() -> {
-            Optional<Order> opt = orderRepo.getOrderById(cmd.orderId());
-            if (opt.isEmpty()) {
-                return Result.failure(OrderErrors.notFound(cmd.orderId()));
-            }
-            Order order = opt.get();
-            Result<Void> res = order.cancel(reason, clock.utcNow());
-            if (res.isFailure()) {
-                return res;
-            }
-            orderRepo.update(order);
-            return Result.success();
-        });
+        return cancelOrderHandler.handle(cmd);
     }
 
     public Result<Void> confirmStock(UUID orderId) {
-        return uow.inTransaction(() -> {
-            orderRepo.getOrderById(orderId).ifPresent(o -> {
-                o.confirmStock(clock.utcNow());
-                orderRepo.update(o);
-            });
-            return Result.success();
-        });
+        return confirmStockHandler.handle(new ConfirmOrderStockCommand(orderId));
     }
 
     public Result<Void> rejectStock(UUID orderId, String reason) {
-        return uow.inTransaction(() -> {
-            orderRepo.getOrderById(orderId).ifPresent(o -> {
-                o.rejectNoStock(reason, clock.utcNow());
-                orderRepo.update(o);
-            });
-            return Result.success();
-        });
+        return rejectStockHandler.handle(new RejectOrderStockCommand(orderId, reason));
     }
 
     public Result<Void> markShipped(UUID orderId, String carrier, String trackingCode) {
-        return uow.inTransaction(() -> {
-            orderRepo.getOrderById(orderId).ifPresent(o -> {
-                o.markShipped(carrier, trackingCode, clock.utcNow());
-                orderRepo.update(o);
-            });
-            return Result.success();
-        });
+        return markShippedHandler.handle(new MarkOrderShippedCommand(orderId, carrier, trackingCode));
     }
 
     public Result<Void> markDelivered(UUID orderId) {
-        return uow.inTransaction(() -> {
-            orderRepo.getOrderById(orderId).ifPresent(o -> {
-                o.markDelivered(clock.utcNow());
-                orderRepo.update(o);
-            });
-            return Result.success();
-        });
+        return markDeliveredHandler.handle(new MarkOrderDeliveredCommand(orderId));
     }
 
     public Result<OrderResponse> getOrderById(UUID orderId) {
-        return readQueries.findOrderById(orderId)
-                .map(Result::success)
-                .orElseGet(() -> Result.failure(OrderErrors.notFound(orderId)));
+        return getOrderByIdHandler.handle(new GetOrderByIdQuery(orderId));
     }
 
     public Result<PagedList<OrderResponse>> getOrders(GetOrdersQuery q) {
-        int page = Math.max(1, q.page());
-        int pageSize = Math.clamp(q.pageSize(), 1, 100);
-        String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-        return Result.success(readQueries.findOrders(q.customerId(), status, page, pageSize));
+        return getOrdersHandler.handle(q);
     }
 
     public Result<OrdersOverviewResponse> getOverview() {
-        return Result.success(readQueries.computeOverview());
+        return getOverviewHandler.handle(new GetOrdersOverviewQuery());
+    }
+
+    public static List<IDomainEventHandler<?>> domainEventHandlers(IEventBus eventBus) {
+        return List.of(
+                new OrderPlacedDomainEventHandler(eventBus),
+                new OrderCancelledDomainEventHandler(eventBus));
     }
 }

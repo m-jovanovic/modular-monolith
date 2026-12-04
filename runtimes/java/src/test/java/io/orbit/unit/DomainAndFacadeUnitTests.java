@@ -47,14 +47,18 @@ import io.orbit.modules.inventory.integrationevents.OrderStockRejectedIntegratio
 import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
 import io.orbit.modules.inventory.integrationevents.ReservedOrderLineContract;
 import io.orbit.modules.orders.application.OrdersApplicationFacade;
-import io.orbit.modules.orders.application.OrdersEventHandlers;
-import io.orbit.modules.orders.domain.Customer;
-import io.orbit.modules.orders.domain.Order;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderLineSnapshot;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderStatus;
+import io.orbit.modules.orders.application.customers.updatecustomerprofile.UserProfileUpdatedIntegrationEventHandler;
+import io.orbit.modules.orders.application.customers.upsertcustomer.UserRegisteredIntegrationEventHandler;
+import io.orbit.modules.orders.application.orders.confirmorderstock.OrderStockReservedIntegrationEventHandler;
+import io.orbit.modules.orders.application.orders.markorderdelivered.ShipmentDeliveredIntegrationEventHandler;
+import io.orbit.modules.orders.application.orders.rejectorderstock.OrderStockRejectedIntegrationEventHandler;
+import io.orbit.modules.orders.domain.customers.Customer;
+import io.orbit.modules.orders.domain.orders.Order;
+import io.orbit.modules.orders.domain.orders.OrderLineSnapshot;
+import io.orbit.modules.orders.domain.orders.OrderStatus;
 import io.orbit.modules.orders.integrationevents.OrderCancelledIntegrationEvent;
+import io.orbit.modules.orders.integrationevents.OrderLineItemContract;
 import io.orbit.modules.orders.integrationevents.OrderPlacedIntegrationEvent;
-import io.orbit.modules.orders.integrationevents.OrderPlacedIntegrationEvent.OrderLineItemContract;
 import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
 import io.orbit.modules.shipments.domain.Shipment;
 import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentItemInput;
@@ -353,21 +357,26 @@ class DomainAndFacadeUnitTests {
         when(ordFacade.markShipped(any(), anyString(), anyString())).thenReturn(fail);
         when(ordFacade.markDelivered(any())).thenReturn(fail);
 
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.UserRegisteredHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
                 .handle(new io.orbit.modules.users.integrationevents.UserRegisteredIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.UserProfileUpdatedHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new UserProfileUpdatedIntegrationEventHandler(
+                        cmd -> ordFacade.updateCustomerName(cmd.customerId(), cmd.firstName(), cmd.lastName()))
                 .handle(new io.orbit.modules.users.integrationevents.UserProfileUpdatedIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "A", "B")));
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.OrderStockReservedHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new OrderStockReservedIntegrationEventHandler(
+                        cmd -> ordFacade.confirmStock(cmd.orderId()))
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.OrderStockRejectedHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new OrderStockRejectedIntegrationEventHandler(
+                        cmd -> ordFacade.rejectStock(cmd.orderId(), cmd.reason()))
                 .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "short")));
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.ShipmentDispatchedHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.orders.application.orders.markordershipped.ShipmentDispatchedIntegrationEventHandler(
+                        cmd -> ordFacade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode()))
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
-        assertThrows(OrbitException.class, () -> new OrdersEventHandlers.ShipmentDeliveredHandler(ordFacade)
+        assertThrows(OrbitException.class, () -> new ShipmentDeliveredIntegrationEventHandler(
+                        cmd -> ordFacade.markDelivered(cmd.orderId()))
                 .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
