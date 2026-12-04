@@ -252,7 +252,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("stock_movements", "inventory");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockReservation", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservation", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
@@ -328,7 +328,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("stock_reservations", "inventory");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockReservationLine", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservationLine", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
@@ -368,9 +368,9 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("stock_reservation_lines", "inventory");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockReservationLine", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservationLine", b =>
             {
-                b.HasOne("Orbit.Modules.Inventory.Domain.Stock.StockReservation", null)
+                b.HasOne("Orbit.Modules.Inventory.Domain.Reservations.StockReservation", null)
                     .WithMany("Lines")
                     .HasForeignKey("StockReservationId")
                     .OnDelete(DeleteBehavior.Cascade)
@@ -378,7 +378,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                     .HasConstraintName("fk_stock_reservation_lines_stock_reservations_stock_reservatio");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Stock.StockReservation", b =>
+        modelBuilder.Entity("Orbit.Modules.Inventory.Domain.Reservations.StockReservation", b =>
             {
                 b.Navigation("Lines");
             });

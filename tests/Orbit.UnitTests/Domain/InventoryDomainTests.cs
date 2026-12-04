@@ -1,4 +1,5 @@
 using Orbit.Common.Domain;
+using Orbit.Modules.Inventory.Domain.Reservations;
 using Orbit.Modules.Inventory.Domain.Stock;
 using Xunit;
 
