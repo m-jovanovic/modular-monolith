@@ -1,22 +1,142 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+FAST=false
+for arg in "$@"; do
+    case "$arg" in
+        --fast)
+            FAST=true
+            ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
 GO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MIN_COVERAGE="90.0"
+
+if [[ "${FAST}" == "true" ]]; then
+    if command -v go >/dev/null 2>&1; then
+        cd "${GO_ROOT}"
+        echo "==> Running local go vet ./... (fast mode)"
+        go vet ./...
+        echo "==> Running local go test -v ./... (fast mode)"
+        go test -v ./...
+    else
+        echo "==> Local 'go' toolchain not found; running fast verification inside golang:1.24-alpine container..."
+        docker run --rm \
+            -v "${GO_ROOT}:/workspace/runtimes/go" \
+            -v orbit-go-cache:/go/pkg/mod \
+            -w /workspace/runtimes/go \
+            golang:1.24-alpine \
+            sh -c "go vet ./... && go test -v ./..."
+    fi
+    echo "==> Orbit Go 1.24 fast verification gates passed!"
+    exit 0
+fi
+
+RUN_ID="$(date +%s)-$$"
+PG_CONTAINER=""
+DOCKER_NET=""
+COVERAGE_FILE="${GO_ROOT}/coverage.out"
+
+cleanup() {
+    rm -f "${COVERAGE_FILE}" || true
+    if [[ -n "${PG_CONTAINER}" ]]; then
+        docker rm -f "${PG_CONTAINER}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${DOCKER_NET}" ]]; then
+        docker network rm "${DOCKER_NET}" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
+wait_for_pg() {
+    local container="$1"
+    echo "==> Waiting for PostgreSQL container '${container}' to become ready..."
+    for _ in $(seq 1 60); do
+        if docker exec "${container}" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "ERROR: PostgreSQL container '${container}' did not become ready in time." >&2
+    return 1
+}
 
 if command -v go >/dev/null 2>&1; then
+    if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+        PG_CONTAINER="orbit-go-pg-${RUN_ID}"
+        echo "==> Starting ephemeral postgres:18-alpine container '${PG_CONTAINER}'..."
+        docker run -d --name "${PG_CONTAINER}" \
+            -e POSTGRES_USER=orbit \
+            -e POSTGRES_PASSWORD=orbit_test_password \
+            -e POSTGRES_DB=orbit_test \
+            -p 127.0.0.1::5432 \
+            postgres:18-alpine >/dev/null
+
+        wait_for_pg "${PG_CONTAINER}"
+
+        HOST_PORT="$(docker port "${PG_CONTAINER}" 5432/tcp | head -n1 | awk -F: '{print $NF}')"
+        export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_password@127.0.0.1:${HOST_PORT}/orbit_test?sslmode=disable"
+    fi
+
     cd "${GO_ROOT}"
     echo "==> Running local go vet ./..."
     go vet ./...
-    echo "==> Running local go test -v ./..."
-    go test -v ./...
+    echo "==> Running local go test with coverage (unit + PostgreSQL integration)..."
+    go test -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
+    go tool cover -func="${COVERAGE_FILE}"
+
+    TOTAL="$(go tool cover -func="${COVERAGE_FILE}" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"
+    echo "==> Go total statement coverage: ${TOTAL}%"
+    awk -v t="${TOTAL}" -v min="${MIN_COVERAGE}" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
+        echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
+        exit 1
+    }
 else
-    echo "==> Local 'go' toolchain not found; running verification inside golang:1.24-alpine container..."
+    echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.24-alpine..."
+    CONTAINER_DB_URL="${ORBIT_TEST_DATABASE_URL:-}"
+    DOCKER_NET_ARGS=()
+
+    if [[ -z "${CONTAINER_DB_URL}" ]]; then
+        DOCKER_NET="orbit-go-net-${RUN_ID}"
+        PG_CONTAINER="orbit-go-pg-${RUN_ID}"
+        echo "==> Creating ephemeral Docker network '${DOCKER_NET}' and postgres:18-alpine '${PG_CONTAINER}'..."
+        docker network create "${DOCKER_NET}" >/dev/null
+        docker run -d --name "${PG_CONTAINER}" --network "${DOCKER_NET}" \
+            -e POSTGRES_USER=orbit \
+            -e POSTGRES_PASSWORD=orbit_test_password \
+            -e POSTGRES_DB=orbit_test \
+            postgres:18-alpine >/dev/null
+
+        wait_for_pg "${PG_CONTAINER}"
+
+        CONTAINER_DB_URL="postgres://orbit:orbit_test_password@${PG_CONTAINER}:5432/orbit_test?sslmode=disable"
+        DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
+    fi
+
     docker run --rm \
+        "${DOCKER_NET_ARGS[@]}" \
+        -e "ORBIT_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v orbit-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \
         golang:1.24-alpine \
-        sh -c "go vet ./... && go test -v ./..."
+        sh -c '
+set -eu
+go vet ./...
+go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go tool cover -func=/tmp/coverage.out
+TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
+echo "==> Go total statement coverage: ${TOTAL}%"
+awk -v t="$TOTAL" -v min="90.0" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
+  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 90.0% threshold!" >&2
+  exit 1
+}
+'
 fi
 
 echo "==> Orbit Go 1.24 verification gates passed!"

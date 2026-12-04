@@ -74,21 +74,26 @@ var demoPersonas = []demoPersona{
 	},
 }
 
-func main() {
-	cfg, err := infrastructure.LoadConfigFromEnv()
-	if err != nil {
-		log.Fatalf("configuration error: %v", err)
-	}
+type App struct {
+	Handler   http.Handler
+	Pool      *pgxpool.Pool
+	Config    infrastructure.Config
+	Clock     infrastructure.SystemClock
+	Cache     *infrastructure.InMemoryCache
+	Hasher    *infrastructure.PBKDF2PasswordHasher
+	JWTMgr    *infrastructure.JWTManager
+	Tracer    *infrastructure.OTLPTracer
+	Registry  *eventbus.TopicSubscriptionRegistry
+	Bus       *eventbus.ChannelEventBus
+	Guard     *presentation.Guard
+	Users     *usersinfra.Module
+	Catalog   *catinfra.Module
+	Inventory *invinfra.Module
+	Orders    *ordinfra.Module
+	Shipments *shpinfra.Module
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	pool, err := connectPoolWithRetry(ctx, cfg.DatabaseURL, 20*time.Second)
-	if err != nil {
-		log.Fatalf("database connection failed: %v", err)
-	}
-	defer pool.Close()
-
+func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) (*App, error) {
 	clock := infrastructure.NewSystemClock()
 	cache := infrastructure.NewInMemoryCache()
 	hasher := infrastructure.NewPBKDF2PasswordHasher()
@@ -112,7 +117,7 @@ func main() {
 	if cfg.ApplyMigrationsOnStartup {
 		log.Println("Applying module schema migrations...")
 		if err := applyMigrations(ctx, pool); err != nil {
-			log.Fatalf("migration failure: %v", err)
+			return nil, err
 		}
 		log.Println("Verified strict schema-per-module isolation: 0 tables in 'public' schema.")
 	}
@@ -127,7 +132,7 @@ func main() {
 
 	if cfg.SeedDemoData {
 		if err := seedDemoWorkspace(ctx, usersMod, catMod, bus); err != nil {
-			log.Fatalf("demo workspace seed failure: %v", err)
+			return nil, err
 		}
 	}
 
@@ -144,9 +149,49 @@ func main() {
 		presentation.TraceAndRecoveryMiddleware(tracer, mux),
 	)
 
+	return &App{
+		Handler:   handler,
+		Pool:      pool,
+		Config:    cfg,
+		Clock:     clock,
+		Cache:     cache,
+		Hasher:    hasher,
+		JWTMgr:    jwtMgr,
+		Tracer:    tracer,
+		Registry:  registry,
+		Bus:       bus,
+		Guard:     guard,
+		Users:     usersMod,
+		Catalog:   catMod,
+		Inventory: invMod,
+		Orders:    ordMod,
+		Shipments: shpMod,
+	}, nil
+}
+
+func main() {
+	cfg, err := infrastructure.LoadConfigFromEnv()
+	if err != nil {
+		log.Fatalf("configuration error: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := connectPoolWithRetry(ctx, cfg.DatabaseURL, 20*time.Second)
+	if err != nil {
+		log.Fatalf("database connection failed: %v", err)
+	}
+	defer pool.Close()
+
+	app, err := newApp(ctx, pool, cfg)
+	if err != nil {
+		log.Fatalf("application startup failed: %v", err)
+	}
+
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + cfg.Port,
-		Handler:           handler,
+		Handler:           app.Handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
