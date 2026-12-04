@@ -34,9 +34,9 @@ class PostgresShipmentRepository:
             id, shipment_number, order_id, order_number, recipient_name,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
             status, carrier, tracking_code, created_at_utc, updated_at_utc,
-            dispatched_at_utc, delivered_at_utc
+            dispatched_at_utc, delivered_at_utc, customer_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
     _INSERT_ITEM = """
         INSERT INTO shipments.shipment_items (
@@ -97,6 +97,21 @@ class PostgresShipmentRepository:
         self._db.require_scope().track(s)
         return s
 
+    async def lock_order(self, order_id: UUID) -> None:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
+
+    async def is_order_cancelled(self, order_id: UUID) -> bool:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,))
+            return await cur.fetchone() is not None
+
+    async def record_cancellation(self, order_id: UUID) -> None:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO shipments.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING", (order_id,)
+            )
+
     async def get_by_id(self, shipment_id: UUID) -> Shipment | None:
         scope = self._db.require_scope()
         async with scope.conn.cursor() as cur:
@@ -111,7 +126,7 @@ class PostgresShipmentRepository:
             head = await cur.fetchone()
         return await self._hydrate(head, scope.conn)
 
-    def insert(self, shipment: Shipment) -> None:
+    def insert(self, shipment: Shipment, customer_id: UUID | None = None) -> None:
         scope = self._db.require_scope()
         scope.track(shipment)
 
@@ -136,6 +151,7 @@ class PostgresShipmentRepository:
                         shipment.updated_at_utc,
                         shipment.dispatched_at_utc,
                         shipment.delivered_at_utc,
+                        customer_id,
                     ),
                 )
                 for item in shipment.items:

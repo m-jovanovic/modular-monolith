@@ -1,6 +1,7 @@
 import type { ShipmentItemInput } from "../../../domain/index.js";
 
 export interface CreateShipmentForOrderCommand {
+  readonly customerId?: string | null;
   readonly orderId: string;
   readonly orderNumber: string;
   readonly recipientName: string;

@@ -63,6 +63,7 @@ class StockReservation(Entity):
         shipping_postal_code: str,
         items: Sequence[ReservedLineSnapshot],
         utc_now: datetime,
+        customer_id: UUID | None = None,
     ) -> StockReservation:
         res_id = uuid4()
         lines = [
@@ -86,6 +87,7 @@ class StockReservation(Entity):
         )
         reservation._raise(
             OrderStockReservedDomainEvent(
+                customer_id=customer_id,
                 order_id=order_id,
                 order_number=order_number,
                 recipient_name=recipient_name,

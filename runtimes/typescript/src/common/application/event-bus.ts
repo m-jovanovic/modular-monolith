@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export interface IIntegrationEvent {
   readonly id: string;
   readonly eventTypeName: string;
@@ -8,6 +10,9 @@ export interface IIntegrationEventHandler<TEvent extends IIntegrationEvent = IIn
   readonly handlerTypeName: string;
   handle(event: TEvent): Promise<void>;
 }
+
+// Consumer acknowledgments are required before completing a durable outbox row.
+export const outboxDelivery = new AsyncLocalStorage<boolean>();
 
 export interface IEventBus {
   publish<TEvent extends IIntegrationEvent>(event: TEvent): Promise<void>;

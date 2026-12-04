@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from orbit.common.application import (
     DeadLetterItem,
@@ -14,6 +14,7 @@ from orbit.common.application import (
     IntegrationEvent,
     TopicSubscriptionTelemetry,
     current_traceparent,
+    outbox_delivery,
     trace_span,
 )
 from orbit.common.domain import utc_now
@@ -42,6 +43,7 @@ class IntegrationEventEnvelope:
     topic_name: str
     trace_parent: str | None
     published_at_utc: datetime
+    acknowledged: asyncio.Future[None] | None = None
 
 
 class SubscriptionChannel:
@@ -206,8 +208,15 @@ class ChannelEventBus:
                 trace_parent=current_traceparent(),
                 published_at_utc=utc_now(),
             )
-            for sub in subscriptions:
-                await sub.queue.put(envelope)
+            async def deliver(sub: SubscriptionChannel) -> None:
+                if not outbox_delivery.get():
+                    await sub.queue.put(envelope)
+                    return
+                ack = asyncio.get_running_loop().create_future()
+                await sub.queue.put(replace(envelope, acknowledged=ack))
+                await ack
+
+            await asyncio.gather(*(deliver(sub) for sub in subscriptions))
 
     async def _consume_loop(self, channel: SubscriptionChannel) -> None:
         while True:
@@ -235,6 +244,9 @@ class ChannelEventBus:
                     },
                 ):
                     await channel.handler_fn(envelope.event)
+                if envelope.acknowledged is not None and not envelope.acknowledged.done():
+                    envelope.acknowledged.set_result(None)
+                self._dead_letters.pop(uuid5(NAMESPACE_URL, f"{channel.subscription_name}:{envelope.event.id}"), None)
                 channel.delivered_count += 1
                 return
             except asyncio.CancelledError:
@@ -254,8 +266,11 @@ class ChannelEventBus:
                     )
                     await asyncio.sleep(backoff_ms / 1000.0)
                 else:
-                    channel.dead_lettered_count += 1
-                    dl_id = uuid4()
+                    if envelope.acknowledged is not None and not envelope.acknowledged.done():
+                        envelope.acknowledged.set_exception(exc)
+                    dl_id = uuid5(NAMESPACE_URL, f"{channel.subscription_name}:{envelope.event.id}")
+                    if dl_id not in self._dead_letters:
+                        channel.dead_lettered_count += 1
                     item = DeadLetterItem(
                         id=dl_id,
                         event_id=envelope.event.id,
@@ -312,7 +327,7 @@ class ChannelEventBus:
         stored = self._dead_letters.pop(dead_letter_id, None)
         if stored is None:
             return False
-        await stored.channel.queue.put(stored.envelope)
+        await stored.channel.queue.put(replace(stored.envelope, acknowledged=None))
         return True
 
     async def wait_for_idle(self, timeout_seconds: float = 10.0) -> bool:

@@ -5,6 +5,7 @@ from typing import Any
 INVENTORY_MIGRATION_DDL = """
 CREATE SCHEMA IF NOT EXISTS inventory;
 
+CREATE TABLE IF NOT EXISTS inventory.cancelled_orders (order_id uuid PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS inventory.schema_migrations (
     version varchar(150) PRIMARY KEY,
     applied_at_utc timestamptz NOT NULL DEFAULT now()

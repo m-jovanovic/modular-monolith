@@ -13,7 +13,8 @@ export function createOrderPlacedIntegrationEventHandler(
     handlerTypeName: "OrderPlacedIntegrationEventHandler",
     async handle(integrationEvent: OrderPlacedIntegrationEvent): Promise<void> {
       const res = await handler.handle({
-        orderId: integrationEvent.orderId,
+        customerId: integrationEvent.customerId ?? null,
+          orderId: integrationEvent.orderId,
         orderNumber: integrationEvent.orderNumber,
         recipientName: integrationEvent.customerName,
         shippingStreet: integrationEvent.shippingStreet,

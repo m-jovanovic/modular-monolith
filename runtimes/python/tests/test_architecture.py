@@ -380,6 +380,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
                             f"creates foreign schema '{schema_match.group(1)}'"
                         )
 
+                    # A row-lock clause has no target table after its UPDATE keyword.
+                    cleaned = re.sub(r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\s+SKIP\s+LOCKED\b", "", cleaned, flags=re.I)
                     for pattern in _TABLE_REF_PATTERNS:
                         for match in pattern.finditer(cleaned):
                             table_ref = match.group(1)

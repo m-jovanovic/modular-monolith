@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { passwordRequestLimit } from "../src/modules/users/presentation/index.js";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,6 +20,7 @@ import {
   isValidEmail,
   isValidUuid,
   parseTraceParent,
+  outboxDelivery,
   runWithSpan,
   setSpanExporter,
   withValidation,
@@ -82,7 +84,28 @@ import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
 describe("Cryptography, JWT, OIDC, and Configuration", () => {
-  it("Argon2id PHC hashes, matches canonical vector, verifies legacy PBKDF2, and rejects invalid inputs", () => {
+  it("rejects excess password work and admits the next request when a slot is released", async () => {
+    const app = new Hono();
+    let markStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    app.use("*", passwordRequestLimit(1));
+    app.post("/", async (c) => {
+      markStarted();
+      await released;
+      return c.body(null, 204);
+    });
+    const first = app.request("/", { method: "POST" });
+    await started;
+    const busy = await app.request("/", { method: "POST" });
+    assert.equal(busy.status, 429);
+    assert.equal(busy.headers.get("Retry-After"), "1");
+    release();
+    assert.equal((await first).status, 204);
+    assert.equal((await app.request("/", { method: "POST" })).status, 204);
+  });
+  it("Argon2id PHC hashes, matches canonical vector, verifies legacy PBKDF2, and rejects invalid inputs", async () => {
     const hasher = new Argon2idPasswordHasher();
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expectedArgon2 =
@@ -90,25 +113,25 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const legacyPbkdf2 =
       "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
 
-    const actual = hasher.hashWithSalt("Orbit!Admin123", salt);
+    const actual = await hasher.hashWithSalt("Orbit!Admin123", salt);
     assert.equal(actual, expectedArgon2);
-    assert.equal(hasher.verify("Orbit!Admin123", expectedArgon2), true);
-    assert.equal(hasher.verify("WrongPassword123", expectedArgon2), false);
-    assert.equal(hasher.verify("Orbit!Admin123", legacyPbkdf2), true);
-    assert.equal(hasher.verify("WrongPassword123", legacyPbkdf2), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "malformed-hash"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "a-b-c"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "ABCD-00010203"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", ""), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
-    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", expectedArgon2), true);
+    assert.equal(await hasher.verify("WrongPassword123", expectedArgon2), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", legacyPbkdf2), true);
+    assert.equal(await hasher.verify("WrongPassword123", legacyPbkdf2), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "malformed-hash"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "a-b-c"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "ABCD-00010203"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", ""), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
+    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"), false);
 
-    const randomHashed = hasher.hash("SuperSecret#99");
+    const randomHashed = await hasher.hash("SuperSecret#99");
     assert.ok(randomHashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
-    assert.equal(hasher.verify("SuperSecret#99", randomHashed), true);
-    assert.equal(hasher.verify("OtherPassword", randomHashed), false);
+    assert.equal(await hasher.verify("SuperSecret#99", randomHashed), true);
+    assert.equal(await hasher.verify("OtherPassword", randomHashed), false);
   });
 
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
@@ -373,41 +396,41 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(readClaimString({ customNum: 123 }, "customNum"), null);
 
     const direct = extractExternalIdentity(
-      { sub: "id-1", email: "Jane@Orbit.IO", given_name: "Jane", family_name: "Doe" },
+      { iss: oidc.authority, sub: "id-1", email: "Jane@Orbit.IO", given_name: "Jane", family_name: "Doe" },
       oidc,
     );
     assert.deepEqual(direct, {
-      identityId: "id-1",
+      identityId: "oidc:20794e8ca4d9258efa0c398c9a16c90fc599a16ee7a5a282987a4148abd6709a",
       email: "jane@orbit.io",
       firstName: "Jane",
       lastName: "Doe",
     });
 
     const fromFullName = extractExternalIdentity(
-      { oid: "oid-2", preferred_username: "john.smith@corp.io", name: "John Smith" },
+      { iss: oidc.authority, sub: "oid-2", preferred_username: "john.smith@corp.io", name: "John Smith" },
       oidc,
     );
     assert.deepEqual(fromFullName, {
-      identityId: "oid-2",
+      identityId: "oidc:23241add5b9dcf9b045f3eb44418b3e8596217766af6348b58a9bf5c03f5a092",
       email: "john.smith@corp.io",
       firstName: "John",
       lastName: "Smith",
     });
 
     const fromSingleName = extractExternalIdentity(
-      { sub: "id-3", upn: "solo@corp.io", name: "Cher" },
+      { iss: oidc.authority, sub: "id-3", upn: "solo@corp.io", name: "Cher" },
       oidc,
     );
     assert.deepEqual(fromSingleName, {
-      identityId: "id-3",
+      identityId: "oidc:cd30c2972cf407e324198de06e0ea3dae903e328abfff81a96d54d19b8c33b66",
       email: "solo@corp.io",
       firstName: "Cher",
       lastName: "User",
     });
 
-    const fromFallbackEmail = extractExternalIdentity({ sub: "ext-99" }, oidc);
+    const fromFallbackEmail = extractExternalIdentity({ iss: oidc.authority, sub: "ext-99" }, oidc);
     assert.deepEqual(fromFallbackEmail, {
-      identityId: "ext-99",
+      identityId: "oidc:27f9cd6387d00f7f9c6226789d11c2b67c2ad538792bde4a83256d2835981f95",
       email: "ext-99@external.idp.local",
       firstName: "ext-99",
       lastName: "User",
@@ -445,6 +468,10 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     );
     assert.equal(isKnownInsecureJwtSecret("replace-with-random"), true);
 
+    assert.equal(loadOrbitConfig({
+      ASPNETCORE_ENVIRONMENT: "Production", DATABASE_SEED_DEMO_DATA: "true", JWT_SECRET_KEY: "x".repeat(64),
+    }).seedDemoData, false);
+    assert.throws(() => loadOrbitConfig({ AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test" }), /Audience/);
     const defaults = loadOrbitConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
     assert.equal(defaults.port, 8080);
     assert.equal(defaults.authMode, "LocalJwt");
@@ -1442,7 +1469,7 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
         occurredOnUtc: FIXED_NOW,
         payload: "order-42",
       };
-      await bus.publish(alpha);
+      await assert.rejects(outboxDelivery.run(true, () => bus.publish(alpha)), /transient subscriber fault/);
 
       assert.equal(await bus.waitForIdle(5000), true);
 
@@ -1462,13 +1489,18 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
       assert.equal(dl.subscriptionName, "alpha.flaky");
       assert.equal(dl.attempts, 2);
 
+      flakyFailuresRemaining = 2;
+      await assert.rejects(outboxDelivery.run(true, () => bus.publish(alpha)), /transient subscriber fault/);
+      assert.deepEqual(bus.getSnapshot().deadLetters.map(item => item.id), [dl.id]);
+      assert.equal(bus.getSnapshot().totalDeadLettered, 1);
+
       assert.equal(await bus.replayDeadLetter(newUuid()), false);
       const replayed = await bus.replayDeadLetter(dl.id);
       assert.equal(replayed, true);
       assert.equal(await bus.waitForIdle(5000), true);
 
       assert.deepEqual(flakyRecovered, ["order-42"]);
-      assert.deepEqual(alphaOneReceived, ["order-42"]);
+      assert.deepEqual(alphaOneReceived, ["order-42", "order-42"]);
       assert.equal(bus.getSnapshot().deadLetters.length, 0);
     } finally {
       await bus.stop();

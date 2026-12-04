@@ -164,7 +164,7 @@ export function createSystemRouter(deps: {
   });
 
   router.get("/api/system/demo-personas", (c) => {
-    return c.json(DEMO_PERSONAS, 200);
+    return deps.config.seedDemoData ? c.json(DEMO_PERSONAS, 200) : c.notFound();
   });
 
   router.post(

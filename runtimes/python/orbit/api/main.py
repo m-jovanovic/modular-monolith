@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -262,11 +263,12 @@ async def _wait_for_seed_drain(
 ) -> None:
     pending_sql = """
         SELECT
-            (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) +
-            (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL) +
-            (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL) +
-            (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL) +
-            (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL) AS pending
+            (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+            (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+            (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+            (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+            (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL)
+        AS pending
     """
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -301,6 +303,11 @@ def _build_auth_resolver(
             return None
 
         raw_identity = str(payload.get("identity_id") or payload.get("sub") or payload.get("oid") or "").strip()
+        if settings.is_oidc_mode:
+            issuer, subject = payload.get("iss"), payload.get("sub")
+            if not isinstance(issuer, str) or not issuer.strip() or not isinstance(subject, str) or not subject.strip():
+                return None
+            raw_identity = "oidc:" + hashlib.sha256((issuer + "\0" + subject).encode()).hexdigest()
         if not raw_identity:
             return None
 
@@ -542,20 +549,21 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
             },
         }
 
-    @app.get("/api/system/demo-personas", tags=["System"])
-    async def get_demo_personas() -> list[dict[str, str]]:
-        return [
-            {
-                "label": p.label,
-                "role": p.role,
-                "email": p.email,
-                "password": p.password,
-                "firstName": p.first_name,
-                "lastName": p.last_name,
-                "summary": p.summary,
-            }
-            for p in DEMO_PERSONAS
-        ]
+    if cfg.seed_demo_data:
+        @app.get("/api/system/demo-personas", tags=["System"])
+        async def get_demo_personas() -> list[dict[str, str]]:
+            return [
+                {
+                    "label": p.label,
+                    "role": p.role,
+                    "email": p.email,
+                    "password": p.password,
+                    "firstName": p.first_name,
+                    "lastName": p.last_name,
+                    "summary": p.summary,
+                }
+                for p in DEMO_PERSONAS
+            ]
 
     @app.post("/api/system/event-bus/dead-letters/{dead_letter_id}/replay", status_code=204, tags=["System"])
     async def replay_dead_letter(

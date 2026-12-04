@@ -40,6 +40,19 @@ export class PgStockRepository implements StockRepository {
     this.wakeupSignal = wakeupSignal;
   }
 
+  public async lockOrder(orderId: string): Promise<void> {
+    await this.tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [orderId]);
+  }
+
+  public async isOrderCancelled(orderId: string): Promise<boolean> {
+    const result = await this.tx.client.query("SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1", [orderId]);
+    return result.rows.length > 0;
+  }
+
+  public async recordCancellation(orderId: string): Promise<void> {
+    await this.tx.client.query("INSERT INTO inventory.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [orderId]);
+  }
+
   public async getByProductId(productId: string): Promise<StockItem | null> {
     const res = await this.tx.client.query<StockItemDbRow>(
       `SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,

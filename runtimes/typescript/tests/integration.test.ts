@@ -114,6 +114,7 @@ describe(
       const config = loadOrbitConfig({
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "true",
+        ASPNETCORE_ENVIRONMENT: "Development",
         Database__SeedDemoData: "true",
         Authentication__Mode: "LocalJwt",
         Jwt__Issuer: "orbit-api",
@@ -1132,6 +1133,24 @@ describe(
       const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
       assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
 
+      const otherEmail = "other-" + newUuid() + "@orbit.test";
+      const password = "Orbit!SeparateCustomer123";
+      const registered = await reqJson(runtime, "POST", "/api/users/register", {
+        body: { email: otherEmail, password, firstName: "Another", lastName: "Buyer" },
+      });
+      assert.equal(registered.status, 201);
+      const other = { token: (await login(runtime, otherEmail, password)).accessToken };
+      assert.equal((await reqJson(runtime, "GET", "/api/orders/" + happyOrderId, other)).status, 404);
+      assert.equal((await reqJson(runtime, "POST", "/api/orders/" + happyOrderId + "/cancel", other)).status, 404);
+      const privateOverview = await reqJson<{ totalOrders: number; confirmedRevenue: number }>(
+        runtime, "GET", "/api/orders/overview", other,
+      );
+      assert.equal(privateOverview.data.totalOrders, 0);
+      assert.equal(privateOverview.data.confirmedRevenue, 0);
+      assert.deepEqual((await reqJson(runtime, "GET", "/api/shipments", other)).data, []);
+      assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, other)).status, 404);
+      assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, { token: buyerToken })).status, 200);
+
       const shipmentDetail = await reqJson<{ id: string; items: unknown[] }>(
         runtime,
         "GET",
@@ -1523,7 +1542,65 @@ describe(
       assert.ok(buyerUserId.length > 0);
     });
 
-    it("OIDC mode JIT provisions external users, links existing emails, disables local auth, and exercises OTLP + DB helpers", async () => {
+    it("recovers historical failed rows behind a full batch of unreadable events", async () => {
+      const poisonIds = Array.from({ length: 26 }, newUuid);
+      const orderId = newUuid();
+      const eventId = newUuid();
+      try {
+        await runtime.pool.query(
+          `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
+           SELECT id,'UnknownDomainEvent','{}'::jsonb,'2000-01-01',now(),'legacy failure' FROM unnest($1::uuid[]) AS id`,
+          [poisonIds],
+        );
+        await runtime.pool.query(
+          `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
+           VALUES ($1,'OrderCancelledDomainEvent',$2::jsonb,now(),now(),'legacy failure')`,
+          [eventId, JSON.stringify({ orderId, orderNumber: "FIXTURE", reason: "Cancelled" })],
+        );
+        await Promise.all(runtime.outboxProcessors.map(p => p.processPending()));
+        const recovered = await runtime.pool.query(
+          "SELECT error FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NOT NULL", [eventId],
+        );
+        assert.deepEqual(recovered.rows, [{ error: null }]);
+        const receipt = await runtime.pool.query(
+          "SELECT 1 FROM shipments.cancelled_orders WHERE order_id=$1", [orderId],
+        );
+        assert.equal(receipt.rowCount, 1);
+      } finally {
+        await runtime.pool.query("DELETE FROM orders.outbox_messages WHERE id=ANY($1::uuid[])", [poisonIds]);
+      }
+    });
+
+    it("honors an early cancellation across legacy and versioned runtime outbox records", async () => {
+      const orderId = newUuid();
+      const orderNumber = "ORB-FIXTURE";
+      async function stage(schema: "orders" | "inventory", eventType: string, body: Record<string, unknown>) {
+        await runtime.pool.query(
+          `INSERT INTO ${schema}.outbox_messages (id,type,content,occurred_on_utc) VALUES ($1,$2,$3::jsonb,now())`,
+          [newUuid(), eventType, JSON.stringify(body)],
+        );
+        await drainAsyncPipeline(runtime);
+      }
+      await stage("orders", "Orbit.Modules.Orders.Domain.Orders.OrderCancelledDomainEvent", {
+        OrderId: orderId, OrderNumber: orderNumber, Reason: "Cancelled before fulfillment",
+      });
+      const snapshot = {
+        orderId, orderNumber, customerId: buyerUserId, shippingStreet: "100 Main", shippingCity: "Leeds",
+        shippingCountry: "UK", shippingPostalCode: "LS1",
+      };
+      await stage("orders", "OrderPlacedDomainEvent.v1", {
+        ...snapshot, customerName: "Buyer", customerEmail: "buyer@orbit.test", items: [],
+      });
+      await stage("inventory", "OrderStockReservedDomainEvent", {
+        ...snapshot, recipientName: "Buyer", reservedItems: [],
+      });
+      const reservation = await runtime.pool.query("SELECT id FROM inventory.stock_reservations WHERE order_id=$1", [orderId]);
+      assert.equal(reservation.rowCount, 0);
+      const shipment = await runtime.pool.query("SELECT status, customer_id FROM shipments.shipments WHERE order_id=$1", [orderId]);
+      assert.deepEqual(shipment.rows, [{ status: "Cancelled", customer_id: buyerUserId }]);
+    });
+
+    it("OIDC mode JIT provisions external users, rejects email collisions, disables local auth, and exercises OTLP + DB helpers", async () => {
       const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
       const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "oidc-test-kid" };
 
@@ -1645,7 +1722,7 @@ describe(
         );
         assert.equal(fallbackOrder.status, 201);
 
-        // External user matching existing local email -> links external identity
+        // External user matching existing local email must not link the new subject
         const linkToken = signOidc({
           sub: `linked-${newUuid().slice(0, 8)}`,
           email: "buyer@orbit.io",
@@ -1658,8 +1735,7 @@ describe(
         const linkedMe = await reqJson<{ email: string }>(oidcRuntime, "GET", "/api/users/me", {
           token: linkToken,
         });
-        assert.equal(linkedMe.status, 200);
-        assert.equal(linkedMe.data.email, "buyer@orbit.io");
+        assert.equal(linkedMe.status, 401);
 
         // Token with no identity claim -> 401
         const noSubToken = signOidc({
@@ -1680,6 +1756,7 @@ describe(
         const idempotentHandler = createIdempotentIntegrationEventHandler<DummyEvent>({
           pool: oidcRuntime.pool,
           schemaName: "orders",
+          subscriptionName: "test.idempotent",
           innerHandler: {
             handlerTypeName: "TestIdempotentConsumer",
             async handle() {
@@ -1692,9 +1769,15 @@ describe(
           eventTypeName: "DummyTestIntegrationEvent",
           occurredOnUtc: new Date(),
         };
+        await Promise.all([idempotentHandler.handle(dummyEvent), idempotentHandler.handle(dummyEvent)]);
+        assert.equal(innerInvocations, 1, "Concurrent deliveries must run the subscriber once");
+        const legacyReceipt = await oidcRuntime.pool.query(
+          "UPDATE orders.inbox_message_consumers SET name = $1 WHERE inbox_message_id = $2 AND name = $3",
+          ["Orbit.Modules.Orders.TestIdempotentConsumer", dummyEvent.id, "test.idempotent"],
+        );
+        assert.equal(legacyReceipt.rowCount, 1);
         await idempotentHandler.handle(dummyEvent);
-        await idempotentHandler.handle(dummyEvent);
-        assert.equal(innerInvocations, 1, "Idempotent inbox must skip duplicate event delivery");
+        assert.equal(innerInvocations, 1, "A persisted legacy receipt must survive a runtime switch");
 
         let afterCommitCalled = false;
         await runInSchemaTransaction(oidcRuntime.pool, "orders", async (tx1) => {

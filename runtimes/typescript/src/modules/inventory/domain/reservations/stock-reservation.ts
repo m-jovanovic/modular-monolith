@@ -78,6 +78,7 @@ export class StockReservation extends Entity {
   }
 
   public static createReserved(params: {
+    customerId?: string | null;
     orderId: string;
     orderNumber: string;
     recipientName: string;
@@ -117,6 +118,7 @@ export class StockReservation extends Entity {
     reservation.raise({
       id: newUuid(),
       eventType: "Inventory.OrderStockReservedDomainEvent",
+      customerId: params.customerId ?? null,
       occurredOnUtc: params.utcNow,
       orderId: params.orderId,
       orderNumber: params.orderNumber,

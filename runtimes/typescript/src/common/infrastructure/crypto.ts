@@ -1,5 +1,9 @@
-import { argon2Sync, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { argon2, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PasswordHasher } from "../application/index.js";
+
+const deriveArgon2 = promisify(argon2);
+const derivePbkdf2 = promisify(pbkdf2);
 
 const SALT_SIZE_BYTES = 16;
 const HASH_SIZE_BYTES = 32;
@@ -13,16 +17,16 @@ const HEX_REGEX = /^[0-9a-fA-F]+$/;
 const BASE64_UNPADDED_REGEX = /^[A-Za-z0-9+/]+$/;
 
 export class Argon2idPasswordHasher implements PasswordHasher {
-  public hash(password: string): string {
+  public hash(password: string): Promise<string> {
     const salt = randomBytes(SALT_SIZE_BYTES);
     return this.hashWithSalt(password, salt);
   }
 
-  public hashWithSalt(password: string, salt: Buffer): string {
+  public async hashWithSalt(password: string, salt: Buffer): Promise<string> {
     if (salt.length < 8) {
       throw new Error("Argon2id salt must be at least 8 bytes.");
     }
-    const derived = argon2Sync("argon2id", {
+    const derived = await deriveArgon2("argon2id", {
       message: Buffer.from(password, "utf8"),
       nonce: salt,
       memory: ARGON2_MEMORY_KIB,
@@ -35,7 +39,7 @@ export class Argon2idPasswordHasher implements PasswordHasher {
     return `$argon2id$v=19$m=${ARGON2_MEMORY_KIB},t=${ARGON2_PASSES},p=${ARGON2_PARALLELISM}$${saltB64}$${hashB64}`;
   }
 
-  public verify(password: string, passwordHash: string): boolean {
+  public async verify(password: string, passwordHash: string): Promise<boolean> {
     if (!passwordHash) {
       return false;
     }
@@ -46,7 +50,7 @@ export class Argon2idPasswordHasher implements PasswordHasher {
   }
 }
 
-function verifyArgon2idPhc(password: string, phcHash: string): boolean {
+async function verifyArgon2idPhc(password: string, phcHash: string): Promise<boolean> {
   const parts = phcHash.split("$");
   if (parts.length !== 6 || parts[1] !== "argon2id" || parts[2] !== "v=19") {
     return false;
@@ -95,7 +99,7 @@ function verifyArgon2idPhc(password: string, phcHash: string): boolean {
     return false;
   }
 
-  const actualHash = argon2Sync("argon2id", {
+  const actualHash = await deriveArgon2("argon2id", {
     message: Buffer.from(password, "utf8"),
     nonce: salt,
     memory,
@@ -107,7 +111,7 @@ function verifyArgon2idPhc(password: string, phcHash: string): boolean {
   return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
 }
 
-function verifyLegacyPbkdf2(password: string, passwordHash: string): boolean {
+async function verifyLegacyPbkdf2(password: string, passwordHash: string): Promise<boolean> {
   const parts = passwordHash.split("-");
   if (parts.length !== 2) {
     return false;
@@ -126,7 +130,7 @@ function verifyLegacyPbkdf2(password: string, passwordHash: string): boolean {
 
   const expectedHash = Buffer.from(hashHex, "hex");
   const salt = Buffer.from(saltHex, "hex");
-  const actualHash = pbkdf2Sync(
+  const actualHash = await derivePbkdf2(
     Buffer.from(password, "utf8"),
     salt,
     LEGACY_PBKDF2_ITERATIONS,

@@ -3,6 +3,9 @@ import type { StockItem } from "./stock-item.js";
 import type { StockMovement } from "./stock-movement.js";
 
 export interface StockRepository {
+  lockOrder(orderId: string): Promise<void>;
+  isOrderCancelled(orderId: string): Promise<boolean>;
+  recordCancellation(orderId: string): Promise<void>;
   getByProductId(productId: string): Promise<StockItem | null>;
   getByProductIdsForUpdate(productIds: readonly string[]): Promise<ReadonlyMap<string, StockItem>>;
   getReservationByOrderId(orderId: string): Promise<StockReservation | null>;

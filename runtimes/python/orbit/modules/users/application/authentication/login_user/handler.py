@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from orbit.common.application import Validator
 from orbit.common.domain import Result
 from orbit.modules.users.application.abstractions.jwt_provider import JwtProvider
@@ -44,17 +46,17 @@ class LoginUserCommandHandler:
         normalized_email = command.email.strip().lower()
         user = await self._repo.get_by_email(normalized_email)
         if user is None or not user.password_hash:
-            self._hasher.verify_password(command.password, _DUMMY_ARGON2ID_HASH)
+            await asyncio.to_thread(self._hasher.verify_password, command.password, _DUMMY_ARGON2ID_HASH)
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
 
-        if not self._hasher.verify_password(command.password, user.password_hash):
+        if not await asyncio.to_thread(self._hasher.verify_password, command.password, user.password_hash):
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
 
         if not user.is_active:
             return Result.failure(UserErrors.DEACTIVATED)
 
         if not user.password_hash.startswith("$argon2id$") and self._uow is not None:
-            user.password_hash = self._hasher.hash_password(command.password)
+            user.password_hash = await asyncio.to_thread(self._hasher.hash_password, command.password)
             self._repo.update(user)
             await self._uow.save_changes()
 

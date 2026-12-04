@@ -30,7 +30,7 @@ class GetShipmentsQueryHandler:
             s.dispatched_at_utc,
             s.delivered_at_utc
         FROM shipments.shipments s
-        WHERE (%s::text IS NULL OR s.status = %s::text)
+        WHERE (%s::text IS NULL OR s.status = %s::text) AND (%s::uuid IS NULL OR s.customer_id = %s)
         ORDER BY s.created_at_utc DESC
         LIMIT 100
     """
@@ -50,9 +50,11 @@ class GetShipmentsQueryHandler:
     def __init__(self, db: DbQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self, status: str | None = None) -> Result[list[ShipmentResponse]]:
+    async def handle(
+        self, status: str | None = None, customer_id: UUID | None = None
+    ) -> Result[list[ShipmentResponse]]:
         clean_status = status.strip() if status and status.strip() else None
-        heads = await self._db.fetch_all(self._HEADS_SQL, (clean_status, clean_status))
+        heads = await self._db.fetch_all(self._HEADS_SQL, (clean_status, clean_status, customer_id, customer_id))
         if not heads:
             return Result.success([])
 

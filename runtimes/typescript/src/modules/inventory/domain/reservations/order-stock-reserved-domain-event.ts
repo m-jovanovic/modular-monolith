@@ -3,6 +3,7 @@ import type { ReservedLineSnapshot } from "./reserved-line-snapshot.js";
 
 export interface OrderStockReservedDomainEvent extends IDomainEvent {
   readonly eventType: "Inventory.OrderStockReservedDomainEvent";
+  readonly customerId?: string | null;
   readonly orderId: string;
   readonly orderNumber: string;
   readonly recipientName: string;

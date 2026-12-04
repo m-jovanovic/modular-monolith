@@ -26,6 +26,7 @@ from orbit.common.application import (
     IntegrationEvent,
     SpanRecord,
     current_traceparent,
+    outbox_delivery,
     set_span_sink,
     trace_span,
 )
@@ -187,6 +188,8 @@ class OrbitSettings:
         else:
             jwt_secret = ""
 
+        if auth_mode.lower() not in {"oidc", "localjwt"}:
+            raise ValueError("Authentication__Mode must be LocalJwt or Oidc.")
         if auth_mode.lower() != "oidc":
             if len(jwt_secret.encode("utf-8")) < 64:
                 raise ValueError("Jwt__SecretKey must be at least 64 bytes for HS512 in LocalJwt mode.")
@@ -194,6 +197,9 @@ class OrbitSettings:
                 raise ValueError("Jwt__SecretKey cannot use a development or placeholder secret outside Development.")
         elif not oidc_authority:
             raise ValueError("Authentication__Oidc__Authority must be configured in Oidc mode.")
+
+        elif not oidc_audience:
+            raise ValueError("Authentication__Oidc__Audience must be configured in Oidc mode.")
 
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
@@ -229,7 +235,7 @@ class OrbitSettings:
             port=port,
             database_dsn=dsn,
             apply_migrations_on_startup=apply_migrations,
-            seed_demo_data=seed_demo,
+            seed_demo_data=is_dev and auth_mode.lower() == "localjwt" and seed_demo,
             auth_mode=auth_mode,
             oidc_authority=oidc_authority,
             oidc_audience=oidc_audience,
@@ -428,6 +434,8 @@ class OidcJwtVerifier:
                 return None
 
             issuer, jwks_client = self._ensure_discovery()
+            if not self._audience:
+                return None
             signing_key = jwks_client.get_signing_key_from_jwt(token)
 
             decoded = jwt.decode(
@@ -438,11 +446,11 @@ class OidcJwtVerifier:
                 audience=self._audience,
                 leeway=30,
                 options={
-                    "require": ["exp", "iss"],
+                    "require": ["exp", "iss", "aud", "sub"],
                     "verify_exp": True,
                     "verify_nbf": True,
                     "verify_iss": True,
-                    "verify_aud": self._audience is not None,
+                    "verify_aud": True,
                 },
             )
             return decoded if isinstance(decoded, dict) else None
@@ -740,6 +748,22 @@ class ActiveUnitOfWorkScope:
             self.tracked_entities.append(entity)
 
 
+def _canonical_event_name(type_name: str) -> str:
+    name = type_name.removesuffix(".v1").rsplit(".", 1)[-1]
+    return name + ".v1" if name.endswith("DomainEvent") else type_name
+
+
+def _normalize_event_payload(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_normalize_event_payload(item) for item in value]
+    if isinstance(value, dict):
+        def normalize_key(key: str) -> str:
+            first, *rest = key.split("_")
+            return first[:1].lower() + first[1:] + "".join(word.capitalize() for word in rest)
+        return {normalize_key(key): _normalize_event_payload(item) for key, item in value.items()}
+    return value
+
+
 class ModuleDatabase:
     BATCH_SIZE = 25
     FALLBACK_POLL_SECONDS = 2.0
@@ -781,13 +805,13 @@ class ModuleDatabase:
         handlers: list[tuple[str, Callable[[Any], Awaitable[None]]]],
     ) -> None:
         codec = DomainEventCodec(
-            type_name=type_name,
+            type_name=_canonical_event_name(type_name),
             serialize=serialize,
             deserialize=deserialize,
             handlers=handlers,
         )
         self._codecs_by_cls[event_cls] = codec
-        self._codecs_by_name[type_name] = codec
+        self._codecs_by_name[codec.type_name] = codec
 
     def require_scope(self) -> ActiveUnitOfWorkScope:
         scope = self._scope_var.get()
@@ -855,13 +879,17 @@ class ModuleDatabase:
         consumer_name: str,
         serialize_event: Callable[[Any], dict[str, Any]],
         inner_fn: Callable[[Any], Awaitable[None]],
+        subscription_name: str | None = None,
     ) -> Callable[[IntegrationEvent], Awaitable[None]]:
+        receipt = subscription_name or consumer_name
+        legacy_handler = consumer_name.rsplit(".", 1)[-1]
+
         async def _handle(integration_event: IntegrationEvent) -> None:
             async with self.transaction_scope() as scope:
                 async with scope.conn.cursor() as cur:
                     await cur.execute(
                         self.inbox_sql.check_consumer,
-                        (integration_event.id, consumer_name),
+                        (integration_event.id, receipt, legacy_handler, "%." + legacy_handler),
                     )
                     if await cur.fetchone() is not None:
                         return
@@ -879,8 +907,11 @@ class ModuleDatabase:
                     )
                     await cur.execute(
                         self.inbox_sql.insert_consumer,
-                        (integration_event.id, consumer_name),
+                        (integration_event.id, receipt),
                     )
+
+                    if cur.rowcount == 0:
+                        return
 
                 await inner_fn(integration_event)
                 await self.save_changes()
@@ -903,10 +934,7 @@ class ModuleDatabase:
     async def _outbox_loop(self) -> None:
         while True:
             try:
-                while True:
-                    processed = await self._process_outbox_batch()
-                    if processed < self.BATCH_SIZE:
-                        break
+                await self._process_pending()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -914,23 +942,33 @@ class ModuleDatabase:
 
             await self.wakeup.wait_or_timeout(self.FALLBACK_POLL_SECONDS)
 
-    async def _process_outbox_batch(self) -> int:
+    async def _process_pending(self) -> None:
+        deferred: set[UUID] = set()
+        while True:
+            previous_failures = len(deferred)
+            delivered = await self._process_outbox_batch(deferred)
+            if delivered + len(deferred) - previous_failures < self.BATCH_SIZE:
+                return
+
+    async def _process_outbox_batch(self, deferred: set[UUID] | None = None) -> int:
+        if deferred is None:
+            deferred = set()
         self._in_flight_batches += 1
         try:
-            async with self.pool.connection() as conn:
+            async with self.pool.connection() as conn, conn.transaction():
                 async with conn.cursor() as cur:
-                    await cur.execute(self.outbox_sql.fetch_unprocessed, (self.BATCH_SIZE,))
+                    await cur.execute(self.outbox_sql.fetch_unprocessed, (list(deferred), self.BATCH_SIZE))
                     messages = await cur.fetchall()
 
                 if not messages:
                     return 0
 
+                delivered = 0
                 for msg in messages:
                     msg_id: UUID = msg["id"]
                     msg_type: str = msg["type"]
                     raw_content = msg["content"]
                     trace_parent: str | None = msg["trace_parent"]
-                    data = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
 
                     failure_msg: str | None = None
                     with trace_span(
@@ -944,16 +982,24 @@ class ModuleDatabase:
                         },
                     ):
                         try:
-                            codec = self._codecs_by_name.get(msg_type)
+                            codec = self._codecs_by_name.get(_canonical_event_name(msg_type))
                             if codec is None:
                                 raise RuntimeError(f"Unknown outbox event type '{msg_type}'.")
+                            data = json.loads(raw_content) if isinstance(raw_content, str) else raw_content
+                            data = _normalize_event_payload(data)
+                            data.setdefault("id", str(msg_id))
+                            data.setdefault("occurredOnUtc", msg["occurred_on_utc"].isoformat())
                             domain_event = codec.deserialize(data)
                             for handler_name, handler_fn in codec.handlers:
                                 async with conn.cursor() as cur:
                                     await cur.execute(self.outbox_sql.check_consumer, (msg_id, handler_name))
                                     if await cur.fetchone() is not None:
                                         continue
-                                await handler_fn(domain_event)
+                                token = outbox_delivery.set(True)
+                                try:
+                                    await handler_fn(domain_event)
+                                finally:
+                                    outbox_delivery.reset(token)
                                 async with conn.transaction(), conn.cursor() as cur:
                                     await cur.execute(self.outbox_sql.insert_consumer, (msg_id, handler_name))
                         except asyncio.CancelledError:
@@ -971,9 +1017,14 @@ class ModuleDatabase:
                     async with conn.transaction(), conn.cursor() as cur:
                         await cur.execute(
                             self.outbox_sql.mark_processed,
-                            (utc_now(), failure_msg, msg_id),
+                            (utc_now() if failure_msg is None else None, failure_msg, msg_id),
                         )
 
-                return len(messages)
+                    if failure_msg is None:
+                        delivered += 1
+                    else:
+                        deferred.add(msg_id)
+
+                return delivered
         finally:
             self._in_flight_batches -= 1

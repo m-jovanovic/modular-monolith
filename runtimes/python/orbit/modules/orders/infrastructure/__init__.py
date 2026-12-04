@@ -178,6 +178,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.UserRegisteredIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "userId": str(ev.user_id), "email": ev.email},
             user_reg_ie_h.handle,
+            subscription_name="orders.user-registered",
         ),
     )
     registry.subscribe(
@@ -188,6 +189,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.UserProfileUpdatedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "userId": str(ev.user_id), "firstName": ev.first_name},
             user_prof_ie_h.handle,
+            subscription_name="orders.user-profile-updated",
         ),
     )
     registry.subscribe(
@@ -198,6 +200,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.OrderStockReservedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id)},
             stock_res_ie_h.handle,
+            subscription_name="orders.order-stock-reserved",
         ),
     )
     registry.subscribe(
@@ -208,6 +211,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.OrderStockRejectedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id), "reason": ev.reason},
             stock_rej_ie_h.handle,
+            subscription_name="orders.order-stock-rejected",
         ),
     )
     registry.subscribe(
@@ -218,6 +222,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.ShipmentDispatchedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id), "trackingCode": ev.tracking_code},
             ship_disp_ie_h.handle,
+            subscription_name="orders.shipment-dispatched",
         ),
     )
     registry.subscribe(
@@ -228,6 +233,7 @@ def build_orders_module(
             "Orbit.Modules.Orders.Application.ShipmentDeliveredIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id)},
             ship_deliv_ie_h.handle,
+            subscription_name="orders.shipment-delivered",
         ),
     )
 

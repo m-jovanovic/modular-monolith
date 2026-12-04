@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import type { CommandHandler, QueryHandler } from "../../../common/application/index.js";
 import type { OrbitHttpEnv } from "../../../common/presentation/index.js";
 import type {
@@ -34,9 +34,28 @@ export interface UsersEndpointsDeps {
   readonly changeRoleHandler: CommandHandler<ChangeUserRoleCommand, void>;
 }
 
+export function passwordRequestLimit(capacity = 4): MiddlewareHandler<OrbitHttpEnv> {
+  let active = 0;
+  return async (c, next) => {
+    if (active >= capacity) {
+      c.header("Retry-After", "1");
+      return c.body(null, 429);
+    }
+    active++;
+    try {
+      return await next();
+    } finally {
+      active--;
+    }
+  };
+}
+
 export function createUsersRouter(deps: UsersEndpointsDeps): Hono<OrbitHttpEnv> {
   const router = new Hono<OrbitHttpEnv>();
 
+  const limit = passwordRequestLimit();
+  router.use("/api/users/register", limit);
+  router.use("/api/users/login", limit);
   registerRegisterUserEndpoint(router, deps);
   registerLoginUserEndpoint(router, deps);
   registerGetCurrentUserEndpoint(router, deps);

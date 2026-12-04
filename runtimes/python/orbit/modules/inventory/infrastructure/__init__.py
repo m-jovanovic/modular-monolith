@@ -94,6 +94,7 @@ def build_inventory_module(
             "occurredOnUtc": ev.occurred_on_utc.isoformat(),
             "orderId": str(ev.order_id),
             "orderNumber": ev.order_number,
+            "customerId": str(ev.customer_id) if ev.customer_id else None,
             "recipientName": ev.recipient_name,
             "shippingStreet": ev.shipping_street,
             "shippingCity": ev.shipping_city,
@@ -110,6 +111,7 @@ def build_inventory_module(
             ],
         },
         deserialize=lambda d: OrderStockReservedDomainEvent(
+            customer_id=UUID(d["customerId"]) if d.get("customerId") else None,
             id=UUID(d["id"]),
             occurred_on_utc=datetime.fromisoformat(d["occurredOnUtc"]),
             order_id=UUID(d["orderId"]),
@@ -188,6 +190,7 @@ def build_inventory_module(
             "Orbit.Modules.Inventory.Application.ProductPublishedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "productId": str(ev.product_id), "sku": ev.sku},
             pub_ie_h.handle,
+            subscription_name="inventory.product-published",
         ),
     )
     registry.subscribe(
@@ -198,6 +201,7 @@ def build_inventory_module(
             "Orbit.Modules.Inventory.Application.ProductDiscontinuedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "productId": str(ev.product_id), "sku": ev.sku},
             disc_ie_h.handle,
+            subscription_name="inventory.product-discontinued",
         ),
     )
     registry.subscribe(
@@ -208,6 +212,7 @@ def build_inventory_module(
             "Orbit.Modules.Inventory.Application.OrderPlacedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id), "orderNumber": ev.order_number},
             placed_ie_h.handle,
+            subscription_name="inventory.order-placed",
         ),
     )
     registry.subscribe(
@@ -218,6 +223,7 @@ def build_inventory_module(
             "Orbit.Modules.Inventory.Application.OrderCancelledIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id), "orderNumber": ev.order_number},
             cancelled_ie_h.handle,
+            subscription_name="inventory.order-cancelled",
         ),
     )
     registry.subscribe(
@@ -228,6 +234,7 @@ def build_inventory_module(
             "Orbit.Modules.Inventory.Application.ShipmentDispatchedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id), "shipmentNumber": ev.shipment_number},
             dispatched_ie_h.handle,
+            subscription_name="inventory.shipment-dispatched",
         ),
     )
 

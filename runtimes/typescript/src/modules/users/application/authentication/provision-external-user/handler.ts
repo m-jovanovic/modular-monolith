@@ -4,7 +4,7 @@ import {
   withValidation,
 } from "../../../../../common/application/index.js";
 import { Result } from "../../../../../common/domain/index.js";
-import { Role, User, type UsersUnitOfWork } from "../../../domain/index.js";
+import { Role, User, UserErrors, type UsersUnitOfWork } from "../../../domain/index.js";
 import type { ProvisionExternalUserCommand } from "./command.js";
 import { validateProvisionExternalUser } from "./validator.js";
 
@@ -23,9 +23,7 @@ export function createProvisionExternalUserCommandHandler(deps: {
         const normalizedEmail = command.email.trim().toLowerCase();
         const byEmail = await repo.getByEmail(normalizedEmail);
         if (byEmail) {
-          byEmail.linkExternalIdentity(command.identityId);
-          await repo.update(byEmail);
-          return Result.ok(byEmail.id);
+          return Result.fail<string>(UserErrors.emailAlreadyInUse);
         }
 
         const created = User.createFromExternalIdentity({

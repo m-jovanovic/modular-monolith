@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  outboxDelivery,
   type DomainEventHandler,
   getCurrentTraceParent,
   runWithSpan,
@@ -64,17 +65,32 @@ export class OutboxActivityTracker {
   }
 }
 
+function canonicalDomainEventName(name: string): string {
+  const unversioned = name.replace(/\.v1$/, "");
+  const simple = unversioned.split(".").at(-1) ?? name;
+  return simple.endsWith("DomainEvent") ? simple + ".v1" : name;
+}
+
+function normalizeEventPayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizeEventPayload);
+  if (!value || typeof value !== "object" || value instanceof Date) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    key.charAt(0).toLowerCase() + key.slice(1).replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase()),
+    normalizeEventPayload(item),
+  ]));
+}
+
 export type DomainEventDeserializer = (payload: Record<string, unknown>) => IDomainEvent;
 
 export class OutboxSerializerRegistry {
   private readonly deserializers = new Map<string, DomainEventDeserializer>();
 
   public register(eventType: string, deserializer: DomainEventDeserializer): void {
-    this.deserializers.set(eventType, deserializer);
+    this.deserializers.set(canonicalDomainEventName(eventType), deserializer);
   }
 
-  public deserialize(eventType: string, rawContent: unknown): IDomainEvent {
-    const deserializer = this.deserializers.get(eventType);
+  public deserialize(eventType: string, rawContent: unknown, row?: { id: string; occurred_on_utc: Date }): IDomainEvent {
+    const deserializer = this.deserializers.get(canonicalDomainEventName(eventType));
     if (!deserializer) {
       throw new Error(`Unregistered domain event type '${eventType}'.`);
     }
@@ -82,7 +98,7 @@ export class OutboxSerializerRegistry {
       typeof rawContent === "string"
         ? (JSON.parse(rawContent) as Record<string, unknown>)
         : (rawContent as Record<string, unknown>);
-    return deserializer(parsed);
+    return deserializer({ id: row?.id, occurredOnUtc: row?.occurred_on_utc, ...(normalizeEventPayload(parsed) as Record<string, unknown>) });
   }
 }
 
@@ -113,7 +129,7 @@ export async function insertOutboxMessages(
     await tx.client.query(
       `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
        VALUES ($1, $2, $3::jsonb, $4, $5)`,
-      [ev.id, ev.eventType, JSON.stringify(ev), traceParent, ev.occurredOnUtc],
+      [ev.id, canonicalDomainEventName(ev.eventType), JSON.stringify(ev), traceParent, ev.occurredOnUtc],
     );
   }
 
@@ -196,10 +212,7 @@ export class ModuleOutboxProcessor {
 
     while (!this.stopping) {
       try {
-        let processed = 0;
-        do {
-          processed = await this.processBatch();
-        } while (processed === ModuleOutboxProcessor.BATCH_SIZE && !this.stopping);
+        await this.processPending();
       } catch {
         // Retry on next poll cycle
       }
@@ -211,19 +224,29 @@ export class ModuleOutboxProcessor {
     }
   }
 
-  public async processBatch(): Promise<number> {
-    this.activityTracker.enterBatch();
+  public async processPending(): Promise<void> {
+    const deferred = new Set<string>();
+    let attempted: number;
+    do {
+      const previousFailures = deferred.size;
+      const delivered = await this.processBatch(deferred);
+      attempted = delivered + deferred.size - previousFailures;
+    } while (attempted === ModuleOutboxProcessor.BATCH_SIZE && !this.stopping);
+  }
+
+  public async processBatch(deferred: Set<string> = new Set()): Promise<number> {
     const client = await this.pool.connect();
+    this.activityTracker.enterBatch();
     try {
       await client.query("BEGIN");
       const res = await client.query<OutboxRow>(
         `SELECT id, type, content, trace_parent, occurred_on_utc
          FROM ${this.schemaName}.outbox_messages
-         WHERE processed_on_utc IS NULL
-         ORDER BY occurred_on_utc ASC
+         WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($2::uuid[])
+         ORDER BY (error IS NOT NULL), occurred_on_utc, id
          LIMIT $1
          FOR UPDATE SKIP LOCKED`,
-        [ModuleOutboxProcessor.BATCH_SIZE],
+        [ModuleOutboxProcessor.BATCH_SIZE, [...deferred]],
       );
 
       if (res.rows.length === 0) {
@@ -231,6 +254,7 @@ export class ModuleOutboxProcessor {
         return 0;
       }
 
+      let delivered = 0;
       for (const row of res.rows) {
         let errorMessage: string | null = null;
         try {
@@ -243,7 +267,7 @@ export class ModuleOutboxProcessor {
               "messaging.domain_event.type": row.type,
             },
             async () => {
-              const domainEvent = this.serializer.deserialize(row.type, row.content);
+              const domainEvent = this.serializer.deserialize(row.type, row.content, row);
               const handlers = this.handlersByEventType.get(domainEvent.eventType) ?? [];
 
               for (const handler of handlers) {
@@ -256,7 +280,7 @@ export class ModuleOutboxProcessor {
                   continue;
                 }
 
-                await handler.handle(domainEvent);
+                await outboxDelivery.run(true, () => handler.handle(domainEvent));
                 await client.query(
                   `INSERT INTO ${this.schemaName}.outbox_message_consumers (outbox_message_id, name)
                    VALUES ($1, $2)
@@ -271,16 +295,21 @@ export class ModuleOutboxProcessor {
           errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 2000);
         }
 
+        if (errorMessage === null) {
+          delivered++;
+        } else {
+          deferred.add(row.id);
+        }
         await client.query(
           `UPDATE ${this.schemaName}.outbox_messages
-           SET processed_on_utc = now(), error = $2
+           SET processed_on_utc = CASE WHEN $2::text IS NULL THEN now() END, error = $2
            WHERE id = $1`,
           [row.id, errorMessage],
         );
       }
 
       await client.query("COMMIT");
-      return res.rows.length;
+      return delivered;
     } catch (err) {
       try {
         await client.query("ROLLBACK");

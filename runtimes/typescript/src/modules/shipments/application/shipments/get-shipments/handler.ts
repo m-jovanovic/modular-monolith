@@ -32,11 +32,11 @@ export function createGetShipmentsQueryHandler(
           s.dispatched_at_utc,
           s.delivered_at_utc
         FROM shipments.shipments s
-        WHERE ($1::varchar IS NULL OR s.status = $1::varchar)
+        WHERE ($1::varchar IS NULL OR s.status = $1::varchar) AND ($2::uuid IS NULL OR s.customer_id = $2)
         ORDER BY s.created_at_utc DESC
         LIMIT 100
       `;
-      const heads = await db.query<ShipmentHeadSqlRow>(headSql, [status]);
+      const heads = await db.query<ShipmentHeadSqlRow>(headSql, [status, query.customerId ?? null]);
       if (heads.length === 0) {
         return Result.ok([]);
       }

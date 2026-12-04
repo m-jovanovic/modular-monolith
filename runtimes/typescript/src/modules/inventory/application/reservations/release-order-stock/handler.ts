@@ -10,6 +10,8 @@ export function createReleaseOrderStockCommandHandler(deps: {
   return {
     async handle(command: ReleaseOrderStockCommand): Promise<Result<void>> {
       return deps.unitOfWork.runInTransaction(async (repo) => {
+        await repo.lockOrder(command.orderId);
+        await repo.recordCancellation(command.orderId);
         const reservation = await repo.getReservationByOrderId(command.orderId);
         if (!reservation || reservation.status !== "Reserved") {
           return Result.ok();

@@ -7,6 +7,7 @@ export function createInventoryOutboxSerializer(): OutboxSerializerRegistry {
     id: String(raw["id"]),
     eventType: "Inventory.OrderStockReservedDomainEvent",
     occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+    customerId: typeof raw["customerId"] === "string" ? raw["customerId"] : null,
     orderId: String(raw["orderId"]),
     orderNumber: String(raw["orderNumber"]),
     recipientName: String(raw["recipientName"]),

@@ -40,6 +40,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<ProductPublishedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "inventory.product-published",
       innerHandler: createProductPublishedIntegrationEventHandler(deps.provisionStockItemHandler),
     });
   deps.subscriptionRegistry.subscribe<ProductPublishedIntegrationEvent>({
@@ -53,6 +54,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<ProductDiscontinuedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "inventory.product-discontinued",
       innerHandler: createProductDiscontinuedIntegrationEventHandler(
         deps.markStockDiscontinuedHandler,
       ),
@@ -67,6 +69,7 @@ export function registerInventoryInboxSubscriptions(deps: {
   const orderPlacedInbox = createIdempotentIntegrationEventHandler<OrderPlacedIntegrationEvent>({
     pool: deps.pool,
     schemaName: deps.schemaName,
+    subscriptionName: "inventory.order-placed",
     innerHandler: createOrderPlacedIntegrationEventHandler(deps.reserveOrderStockHandler),
   });
   deps.subscriptionRegistry.subscribe<OrderPlacedIntegrationEvent>({
@@ -80,6 +83,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<OrderCancelledIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "inventory.order-cancelled",
       innerHandler: createInventoryOrderCancelledIntegrationEventHandler(
         deps.releaseOrderStockHandler,
       ),
@@ -95,6 +99,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<ShipmentDispatchedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "inventory.shipment-dispatched",
       innerHandler: createInventoryShipmentDispatchedIntegrationEventHandler(
         deps.commitDispatchedStockHandler,
       ),

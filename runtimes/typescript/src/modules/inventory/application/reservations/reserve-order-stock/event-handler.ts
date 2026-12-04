@@ -19,6 +19,7 @@ export function createOrderStockReservedDomainEventHandler(deps: {
         createOrderStockReservedIntegrationEvent({
           id: domainEvent.id,
           occurredOnUtc: domainEvent.occurredOnUtc,
+          customerId: domainEvent.customerId ?? null,
           orderId: domainEvent.orderId,
           orderNumber: domainEvent.orderNumber,
           recipientName: domainEvent.recipientName,

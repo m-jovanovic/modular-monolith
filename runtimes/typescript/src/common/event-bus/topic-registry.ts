@@ -2,6 +2,7 @@ import type { IIntegrationEvent, IIntegrationEventHandler } from "../application
 import { BoundedAsyncChannel } from "./bounded-channel.js";
 
 export interface IntegrationEventEnvelope {
+  readonly acknowledge?: (error?: Error) => void;
   readonly event: IIntegrationEvent;
   readonly topicName: string;
   readonly traceParent: string | null;

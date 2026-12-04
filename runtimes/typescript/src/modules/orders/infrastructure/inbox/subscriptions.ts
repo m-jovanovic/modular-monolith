@@ -46,6 +46,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     {
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.user-registered",
       innerHandler: createOrdersUserRegisteredIntegrationEventHandler(deps.upsertCustomerHandler),
     },
   );
@@ -60,6 +61,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<UserProfileUpdatedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.user-profile-updated",
       innerHandler: createOrdersUserProfileUpdatedIntegrationEventHandler(deps.unitOfWork),
     });
   deps.subscriptionRegistry.subscribe<UserProfileUpdatedIntegrationEvent>({
@@ -73,6 +75,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<OrderStockReservedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.order-stock-reserved",
       innerHandler: createOrdersOrderStockReservedIntegrationEventHandler(
         deps.confirmOrderStockHandler,
       ),
@@ -88,6 +91,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<OrderStockRejectedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.order-stock-rejected",
       innerHandler: createOrdersOrderStockRejectedIntegrationEventHandler(
         deps.rejectOrderStockHandler,
       ),
@@ -103,6 +107,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<ShipmentDispatchedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.shipment-dispatched",
       innerHandler: createOrdersShipmentDispatchedIntegrationEventHandler(
         deps.markOrderShippedHandler,
       ),
@@ -118,6 +123,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<ShipmentDeliveredIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "orders.shipment-delivered",
       innerHandler: createOrdersShipmentDeliveredIntegrationEventHandler(
         deps.markOrderDeliveredHandler,
       ),

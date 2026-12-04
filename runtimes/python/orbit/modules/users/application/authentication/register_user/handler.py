@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID
 
 from orbit.common.application import Clock, Validator
@@ -53,7 +54,7 @@ class RegisterUserCommandHandler:
         if target_role is None:
             return Result.failure(UserErrors.invalid_role(command.role_name or ""))
 
-        pw_hash = self._hasher.hash_password(command.password)
+        pw_hash = await asyncio.to_thread(self._hasher.hash_password, command.password)
         created = User.create(
             email=normalized_email,
             first_name=command.first_name,

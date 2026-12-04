@@ -24,6 +24,7 @@ export function registerShipmentsInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<OrderStockReservedIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "shipments.order-stock-reserved",
       innerHandler: createShipmentsOrderStockReservedIntegrationEventHandler(
         deps.createShipmentForOrderHandler,
       ),
@@ -39,6 +40,7 @@ export function registerShipmentsInboxSubscriptions(deps: {
     createIdempotentIntegrationEventHandler<OrderCancelledIntegrationEvent>({
       pool: deps.pool,
       schemaName: deps.schemaName,
+      subscriptionName: "shipments.order-cancelled",
       innerHandler: createShipmentsOrderCancelledIntegrationEventHandler(
         deps.cancelShipmentByOrderHandler,
       ),

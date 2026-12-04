@@ -34,8 +34,8 @@ from orbit.modules.shipments.application.shipments import (
 
 @dataclass(frozen=True)
 class ShipmentsApplication:
-    get_shipments: Callable[[str | None], Awaitable[Result[list[ShipmentResponse]]]]
-    get_shipment_by_id: Callable[[UUID], Awaitable[Result[ShipmentResponse]]]
+    get_shipments: Callable[[str | None, UUID | None], Awaitable[Result[list[ShipmentResponse]]]]
+    get_shipment_by_id: Callable[[UUID, UUID | None], Awaitable[Result[ShipmentResponse]]]
     start_picking: Callable[[UUID], Awaitable[Result[None]]]
     mark_packed: Callable[[UUID], Awaitable[Result[None]]]
     dispatch_shipment: Callable[[DispatchShipmentCommand], Awaitable[Result[None]]]

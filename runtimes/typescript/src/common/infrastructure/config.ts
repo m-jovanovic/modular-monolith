@@ -139,10 +139,6 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     env["Database__ApplyMigrationsOnStartup"] ?? env["DATABASE_APPLY_MIGRATIONS"],
     true,
   );
-  const seedDemoData = parseBool(
-    env["Database__SeedDemoData"] ?? env["DATABASE_SEED_DEMO_DATA"],
-    true,
-  );
 
   const rawAuthMode = (env["Authentication__Mode"] ?? env["AUTH_MODE"] ?? "LocalJwt").trim();
   const isOidcMode = rawAuthMode.toLowerCase() === "oidc";
@@ -158,6 +154,12 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     .toLowerCase();
   const isDevelopment = envName === "development";
 
+  const seedDemoData = isDevelopment && !isOidcMode && parseBool(
+    env["Database__SeedDemoData"] ?? env["DATABASE_SEED_DEMO_DATA"], true,
+  );
+  if (!["localjwt", "oidc"].includes(rawAuthMode.toLowerCase())) {
+    throw new Error("Authentication:Mode must be LocalJwt or Oidc.");
+  }
   const oidc: OidcConfig = {
     authority: (env["Authentication__Oidc__Authority"] ?? env["AUTH_OIDC_AUTHORITY"] ?? "").trim(),
     audience: (env["Authentication__Oidc__Audience"] ?? env["AUTH_OIDC_AUDIENCE"] ?? "").trim(),
@@ -181,6 +183,9 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     fullNameClaimType: env["Authentication__Oidc__FullNameClaimType"] ?? "name",
   };
 
+  if (isOidcMode && !oidc.audience && oidc.authority) {
+    throw new Error("Authentication:Oidc:Audience is required in Oidc mode.");
+  }
   const configuredSecret = (env["Jwt__SecretKey"] ?? env["JWT_SECRET_KEY"] ?? "").trim();
   const resolvedSecret =
     configuredSecret.length > 0

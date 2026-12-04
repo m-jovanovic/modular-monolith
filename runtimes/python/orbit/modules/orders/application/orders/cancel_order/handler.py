@@ -24,7 +24,7 @@ class CancelOrderCommandHandler:
             return Result.failure(err)
 
         order = await self._repo.get_by_id(command.order_id)
-        if order is None:
+        if order is None or (command.customer_id is not None and command.customer_id != order.customer_id):
             return Result.failure(OrderErrors.not_found(command.order_id))
 
         res = order.cancel(command.reason, self._clock.now_utc())

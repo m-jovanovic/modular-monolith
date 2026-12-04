@@ -14,6 +14,9 @@ class ReserveOrderStockCommandHandler:
         self._uow = uow
 
     async def handle(self, command: ReserveOrderStockCommand) -> Result[None]:
+        await self._repo.lock_order(command.order_id)
+        if await self._repo.is_order_cancelled(command.order_id):
+            return Result.success()
         existing = await self._repo.get_reservation_by_order_id(command.order_id)
         if existing is not None:
             return Result.success()
@@ -63,6 +66,7 @@ class ReserveOrderStockCommandHandler:
             )
 
         reservation = StockReservation.create_reserved(
+            customer_id=command.customer_id,
             order_id=command.order_id,
             order_number=command.order_number,
             recipient_name=command.recipient_name,

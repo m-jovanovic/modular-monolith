@@ -17,7 +17,7 @@ export function createGetOrdersOverviewQueryHandler(
   db: DbQueryExecutor,
 ): QueryHandler<GetOrdersOverviewQuery, OrdersOverviewResponse> {
   return {
-    async handle(_query: GetOrdersOverviewQuery): Promise<Result<OrdersOverviewResponse>> {
+    async handle(query: GetOrdersOverviewQuery): Promise<Result<OrdersOverviewResponse>> {
       const sql = `
         SELECT
           COUNT(*)::int AS total_orders,
@@ -28,8 +28,9 @@ export function createGetOrdersOverviewQueryHandler(
           COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
           COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS confirmed_revenue
         FROM orders.orders
+        WHERE ($1::uuid IS NULL OR customer_id = $1)
       `;
-      const rows = await db.query<OverviewSqlRow>(sql);
+      const rows = await db.query<OverviewSqlRow>(sql, [query.customerId ?? null]);
       const r = rows[0];
       return Result.ok({
         totalOrders: Number(r?.total_orders ?? 0),
