@@ -28,15 +28,20 @@ export function validOrderQuantity(quantity: number): boolean {
   return Number.isInteger(quantity) && quantity > 0 && quantity <= 1_000_000;
 }
 
+export function validSupplier(supplier: unknown): boolean {
+  if (typeof supplier !== "string") return false;
+  const length = [...supplier.trim()].length;
+  return length > 0 && length <= 120;
+}
+
 export function openPurchaseOrder(productId: string, supplier: string, quantity: number, now: Date): Result<PurchaseOrder> {
-  const name = supplier.trim();
-  if (!validOrderQuantity(quantity) || !name || name.length > 120) {
+  if (!validOrderQuantity(quantity) || !validSupplier(supplier)) {
     return Result.fail(PurchaseOrderErrors.invalidOrder);
   }
   return Result.ok({
     id: newUuid(),
     productId,
-    supplier: name,
+    supplier: supplier.trim(),
     orderedQuantity: quantity,
     receivedQuantity: 0,
     status: "Open",

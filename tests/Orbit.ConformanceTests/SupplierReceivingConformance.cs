@@ -24,13 +24,14 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(HttpStatusCode.NotFound, await ReceiveAsync(warehouse, missing, 1, "Unknown order"));
         Assert.Equal(HttpStatusCode.NotFound, await CancelSupplierOrderAsync(warehouse, missing));
 
-        Guid first = await CreateSupplierOrderAsync(warehouse, item.ProductId, 7);
+        string supplier = new string('A', 119) + "\U0001F4E6";
+        Guid first = await CreateSupplierOrderAsync(warehouse, item.ProductId, $" {supplier} ", 7);
         PurchaseOrderDto opened = await ReadSupplierOrderAsync(warehouse, first);
         Assert.Equal("Open", opened.Status);
         Assert.Equal(item.ProductId, opened.ProductId);
         Assert.Equal(item.Sku, opened.Sku);
         Assert.False(string.IsNullOrWhiteSpace(opened.ProductName));
-        Assert.Equal("Northline", opened.Supplier);
+        Assert.Equal(supplier, opened.Supplier);
         Assert.Equal(7, opened.OrderedQuantity);
         Assert.Equal(0, opened.ReceivedQuantity);
         Assert.NotEqual(default, opened.CreatedAtUtc);
@@ -57,7 +58,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal("Cancelled", cancelled.Status);
         Assert.Equal(3, cancelled.ReceivedQuantity);
 
-        Guid second = await CreateSupplierOrderAsync(warehouse, item.ProductId, 2);
+        Guid second = await CreateSupplierOrderAsync(warehouse, item.ProductId, "Northline", 2);
         HttpStatusCode[] competing = await Task.WhenAll(
             ReceiveAsync(warehouse, second, 2, "Truck A"),
             ReceiveAsync(warehouse, second, 2, "Truck B"));
@@ -77,10 +78,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Single(movements, m => m.Reference is "Truck A" or "Truck B" && m.QuantityDelta == 2 && m.MovementType == "Restock");
     }
 
-    private static async Task<Guid> CreateSupplierOrderAsync(HttpClient warehouse, Guid productId, int quantity)
+    private static async Task<Guid> CreateSupplierOrderAsync(HttpClient warehouse, Guid productId, string supplier, int quantity)
     {
         using HttpResponseMessage created = await warehouse.PostAsJsonAsync(PurchaseOrdersPath,
-            new { productId, supplier = " Northline ", quantity });
+            new { productId, supplier, quantity });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         return (await created.Content.ReadFromJsonAsync<CreatedPurchaseOrderDto>())!.PurchaseOrderId;
     }

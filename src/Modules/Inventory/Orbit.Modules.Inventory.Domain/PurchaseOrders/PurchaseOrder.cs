@@ -19,10 +19,15 @@ public sealed class PurchaseOrder : Entity
     public DateTime CreatedAtUtc { get; private set; }
     public DateTime UpdatedAtUtc { get; private set; }
 
+    public static bool IsValidSupplier(string? supplier) =>
+        supplier?.Trim().EnumerateRunes().Count() is > 0 and <= SupplierMaxLength;
+
+    public static bool IsValidReceiptReference(string? reference) =>
+        reference?.Trim().EnumerateRunes().Count() is > 0 and <= ReferenceMaxLength;
+
     public static Result<PurchaseOrder> Open(Guid productId, string supplier, int quantity, DateTime utcNow)
     {
-        if (quantity is <= 0 or > MaxQuantity || string.IsNullOrWhiteSpace(supplier) ||
-            supplier.Trim().Length > SupplierMaxLength)
+        if (quantity is <= 0 or > MaxQuantity || !IsValidSupplier(supplier))
         {
             return PurchaseOrderErrors.InvalidOrder;
         }
@@ -46,8 +51,7 @@ public sealed class PurchaseOrder : Entity
             return PurchaseOrderErrors.Closed;
         }
 
-        if (quantity is <= 0 or > MaxQuantity || string.IsNullOrWhiteSpace(reference) ||
-            reference.Trim().Length > ReferenceMaxLength)
+        if (quantity is <= 0 or > MaxQuantity || !IsValidReceiptReference(reference))
         {
             return PurchaseOrderErrors.InvalidReceipt;
         }

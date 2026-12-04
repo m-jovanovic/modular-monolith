@@ -7,7 +7,8 @@ export function validateReceivePurchaseOrder(command: ReceivePurchaseOrderComman
   if (!validOrderQuantity(command.quantity)) {
     errors.push(Errors.validationItem("Quantity.Invalid", "Quantity must be between 1 and 1,000,000."));
   }
-  if (typeof command.receiptReference !== "string" || !command.receiptReference.trim() || command.receiptReference.trim().length > 100) {
+  const length = typeof command.receiptReference === "string" ? [...command.receiptReference.trim()].length : 0;
+  if (length < 1 || length > 100) {
     errors.push(Errors.validationItem("receiptReference.Invalid", "Receipt reference must be between 1 and 100 characters."));
   }
   return errors;

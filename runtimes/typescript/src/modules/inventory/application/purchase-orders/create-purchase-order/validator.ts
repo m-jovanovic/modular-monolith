@@ -1,6 +1,6 @@
 import { isValidUuid } from "../../../../../common/application/index.js";
 import { type DomainError, Errors } from "../../../../../common/domain/index.js";
-import { validOrderQuantity } from "../../../domain/index.js";
+import { validOrderQuantity, validSupplier } from "../../../domain/index.js";
 import type { CreatePurchaseOrderCommand } from "./command.js";
 
 export function validateCreatePurchaseOrder(command: CreatePurchaseOrderCommand): readonly DomainError[] {
@@ -11,7 +11,7 @@ export function validateCreatePurchaseOrder(command: CreatePurchaseOrderCommand)
   if (!validOrderQuantity(command.quantity)) {
     errors.push(Errors.validationItem("Quantity.Invalid", "Quantity must be between 1 and 1,000,000."));
   }
-  if (typeof command.supplier !== "string" || !command.supplier.trim() || command.supplier.trim().length > 120) {
+  if (!validSupplier(command.supplier)) {
     errors.push(Errors.validationItem("supplier.Invalid", "Supplier must be between 1 and 120 characters."));
   }
   return errors;

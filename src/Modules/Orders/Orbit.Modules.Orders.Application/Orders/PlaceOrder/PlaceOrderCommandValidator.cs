@@ -7,7 +7,7 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
     public PlaceOrderCommandValidator()
     {
         RuleFor(c => c.CustomerId).NotEmpty();
-        RuleFor(c => c.FallbackCustomerName).Must(name => name is null || name.Trim().Length <= 200)
+        RuleFor(c => c.FallbackCustomerName).Must(name => name is null || name.Trim().EnumerateRunes().Count() <= 200)
             .WithMessage("Recipient name must be at most 200 characters.");
         RuleFor(c => c.ShippingStreet).NotEmpty().MaximumLength(250);
         RuleFor(c => c.ShippingCity).NotEmpty().MaximumLength(100);
