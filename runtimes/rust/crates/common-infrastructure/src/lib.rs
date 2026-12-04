@@ -1093,6 +1093,109 @@ mod tests {
         let claims = verify_hs256_jwt(&cfg, &token).expect("token verified");
         assert_eq!(claims.sub, uid.to_string());
         assert_eq!(claims.email.as_deref(), Some("admin@orbit.io"));
+        assert!(!cfg.is_oidc_mode());
+        assert!(verify_hs256_jwt(&cfg, "not.a.valid.jwt").is_err());
+
+        let oidc_cfg = AuthConfig {
+            mode: "Oidc".into(),
+            ..cfg
+        };
+        assert!(oidc_cfg.is_oidc_mode());
+    }
+
+    #[tokio::test]
+    async fn cache_clock_wakeup_tracker_password_and_otlp_helpers_work() {
+        let clock = SystemDateTimeProvider;
+        let _ = clock.utc_now();
+        assert!(unix_time_nanos() > 0);
+        assert!(try_active_module_tx("users").is_none());
+
+        let cache = InMemoryCacheService::default();
+        assert!(cache.get_json("missing").await.is_none());
+        cache
+            .set_json("k1", serde_json::json!({"ok": true}), Duration::from_secs(10))
+            .await;
+        assert_eq!(cache.get_json("k1").await.unwrap()["ok"], true);
+        cache.remove("k1").await;
+        assert!(cache.get_json("k1").await.is_none());
+
+        cache
+            .set_json("exp", serde_json::json!(1), Duration::from_millis(1))
+            .await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(cache.get_json("exp").await.is_none());
+
+        let random_hash = hash_password_pbkdf2("MySecret!123");
+        assert!(verify_password_pbkdf2("MySecret!123", &random_hash));
+        assert!(!verify_password_pbkdf2("MySecret!123", "no-dash"));
+        assert!(!verify_password_pbkdf2("MySecret!123", "a-b-c"));
+        assert!(!verify_password_pbkdf2("MySecret!123", "zzzz-0001"));
+        assert!(!verify_password_pbkdf2("MySecret!123", "0001-zzzz"));
+        assert!(!verify_password_pbkdf2("MySecret!123", "0001-0001"));
+
+        let wakeup = OutboxWakeupSignal::default();
+        wakeup.pulse();
+        wakeup.wait_or_timeout(Duration::from_millis(50)).await;
+        wakeup.wait_or_timeout(Duration::from_millis(5)).await;
+
+        let tracker = OutboxActivityTracker::default();
+        assert!(!tracker.is_busy());
+        tracker.enter_batch();
+        assert!(tracker.is_busy());
+        tracker.exit_batch();
+        assert!(!tracker.is_busy());
+
+        assert!(OtlpHttpExporter::start("svc".into(), "   ").is_none());
+        let payload = build_otlp_json_payload(
+            "Orbit.Test",
+            &[
+                RecordedSpan {
+                    trace_id: "0123456789abcdef0123456789abcdef".into(),
+                    span_id: "0123456789abcdef".into(),
+                    parent_span_id: Some("fedcba9876543210".into()),
+                    name: "GET /health".into(),
+                    kind: SpanKind::Server,
+                    start_time_unix_nano: 100,
+                    end_time_unix_nano: 200,
+                    status_error: None,
+                    attributes: vec![("k".into(), "v".into())],
+                },
+                RecordedSpan {
+                    trace_id: "0123456789abcdef0123456789abcdef".into(),
+                    span_id: "fedcba9876543210".into(),
+                    parent_span_id: None,
+                    name: "err".into(),
+                    kind: SpanKind::Internal,
+                    start_time_unix_nano: 100,
+                    end_time_unix_nano: 200,
+                    status_error: Some("boom".into()),
+                    attributes: vec![],
+                },
+            ],
+        );
+        assert_eq!(
+            payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn connection_string_parser_covers_error_and_ssl_mode_branches() {
+        assert!(parse_pg_connect_options("   ").is_err());
+        assert!(parse_pg_connect_options("postgres://:bad-port").is_err());
+        assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
+        assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
+
+        for ssl in ["disable", "prefer", "require", "verify-ca", "verify-full", "other"] {
+            let conn = format!(
+                "Server=db.local;Initial Catalog=orbit;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
+            );
+            let opts = parse_pg_connect_options(&conn).expect("valid conn");
+            assert_eq!(opts.get_host(), "db.local");
+        }
     }
 }
 

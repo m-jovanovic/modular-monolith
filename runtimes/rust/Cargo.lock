@@ -1175,23 +1175,38 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "orbit-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "chrono",
+ "jsonwebtoken",
  "orbit-catalog-application",
  "orbit-catalog-infrastructure",
+ "orbit-catalog-integration-events",
  "orbit-catalog-presentation",
+ "orbit-catalog-public-api",
  "orbit-common-application",
+ "orbit-common-domain",
  "orbit-common-event-bus",
  "orbit-common-infrastructure",
  "orbit-common-presentation",
+ "orbit-inventory-application",
  "orbit-inventory-infrastructure",
+ "orbit-inventory-integration-events",
  "orbit-inventory-presentation",
+ "orbit-orders-application",
  "orbit-orders-infrastructure",
+ "orbit-orders-integration-events",
  "orbit-orders-presentation",
+ "orbit-shipments-application",
  "orbit-shipments-infrastructure",
+ "orbit-shipments-integration-events",
  "orbit-shipments-presentation",
  "orbit-users-application",
+ "orbit-users-domain",
  "orbit-users-infrastructure",
+ "orbit-users-integration-events",
  "orbit-users-presentation",
+ "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -1200,6 +1215,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1363,6 +1379,7 @@ dependencies = [
  "orbit-common-domain",
  "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 

@@ -1,0 +1,2340 @@
+use std::env;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
+use chrono::Utc;
+use orbit_api::{build_app, AppConfig, OrbitApp};
+use orbit_catalog_application::{CreateCategoryCommand, CreateProductCommand, UpdateProductDetailsCommand};
+use orbit_common_application::{RawIntegrationEvent, RecordedSpan, SpanSink, W3cTraceContext};
+use orbit_common_domain::{AppError, DomainEventEnvelope};
+use orbit_common_event_bus::TypedIntegrationEventHandler;
+use orbit_common_infrastructure::{
+    check_schema_health, define_module_messaging_sql, insert_outbox_events_in_tx, issue_hs256_jwt,
+    run_in_module_tx, spawn_module_outbox_processor, verify_zero_public_schema_tables, AuthConfig,
+    IdempotentInboxHandler, ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker,
+    OutboxWakeupSignal,
+};
+use orbit_inventory_application::{ReserveOrderStockCommand, ReserveOrderStockLine};
+use orbit_orders_application::{PlaceOrderCommand, PlaceOrderLineRequest};
+use orbit_shipments_application::CreateShipmentForOrderCommand;
+use orbit_users_application::{RegisterUserCommand, UpdateUserProfileCommand};
+use orbit_users_integration_events::UserRegisteredIntegrationEvent;
+use reqwest::Client;
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
+
+static DB_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+fn test_db_url() -> Option<String> {
+    env::var("ORBIT_TEST_DATABASE_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn default_test_config(database_url: String) -> AppConfig {
+    AppConfig {
+        port: 0,
+        database_url,
+        apply_migrations: true,
+        seed_demo_data: true,
+        auth_config: AuthConfig {
+            mode: "LocalJwt".into(),
+            oidc_authority: None,
+            oidc_audience: None,
+            oidc_auto_provision_users: true,
+            jwt_issuer: "orbit-api".into(),
+            jwt_audience: "orbit-web".into(),
+            jwt_secret_key: "orbit-local-development-jwt-signing-key-change-in-production!".into(),
+            jwt_expiration_minutes: 60,
+        },
+        channel_capacity: 256,
+        max_delivery_attempts: 2,
+        initial_retry_delay_ms: 10,
+        otel_service_name: "Orbit.IntegrationTest".into(),
+        otlp_endpoint: None,
+        expose_demo_personas: true,
+        allowed_origins: vec!["http://localhost:3000".into()],
+    }
+}
+
+async fn reset_all_schemas(pool: &sqlx::PgPool) {
+    for schema in ["shipments", "orders", "inventory", "catalog", "users"] {
+        let stmt = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+        sqlx::query(&stmt)
+            .execute(pool)
+            .await
+            .expect("drop schema");
+    }
+}
+
+async fn spawn_http_server(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+async fn wait_for_async_drain(app: &OrbitApp) {
+    let start = Instant::now();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    while start.elapsed() < Duration::from_secs(8) {
+        if !app.outbox_tracker.is_busy()
+            && app.bus_diagnostics.wait_for_idle(Duration::from_millis(150)).await
+        {
+            // Check no pending outbox messages remain across all 5 schemas
+            let mut pending_total: i64 = 0;
+            for schema in ["users", "catalog", "inventory", "orders", "shipments"] {
+                let sql = format!(
+                    "SELECT COUNT(*) FROM {schema}.outbox_messages WHERE processed_on_utc IS NULL"
+                );
+                let cnt: i64 = sqlx::query_scalar(&sql)
+                    .fetch_one(&app.pool)
+                    .await
+                    .unwrap_or(0);
+                pending_total += cnt;
+            }
+            if pending_total == 0
+                && !app.outbox_tracker.is_busy()
+                && app.bus_diagnostics.wait_for_idle(Duration::from_millis(80)).await
+            {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+async fn login(client: &Client, base: &str, email: &str, password: &str) -> (String, Uuid) {
+    let resp = client
+        .post(format!("{base}/api/users/login"))
+        .json(&json!({ "email": email, "password": password }))
+        .send()
+        .await
+        .expect("login request");
+    assert_eq!(resp.status(), StatusCode::OK, "login failed for {email}");
+    let body: Value = resp.json().await.expect("login json");
+    let token = body["accessToken"].as_str().expect("accessToken").to_string();
+    let user_id = Uuid::parse_str(body["userId"].as_str().expect("userId")).expect("uuid");
+    (token, user_id)
+}
+
+async fn poll_order_status(
+    client: &Client,
+    base: &str,
+    token: &str,
+    order_id: Uuid,
+    expected_status: &str,
+) -> Value {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        let resp = client
+            .get(format!("{base}/api/orders/{order_id}"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("get order");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = resp.json().await.expect("order json");
+        if body["status"].as_str() == Some(expected_status) {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    panic!("Timed out waiting for order {order_id} to reach status '{expected_status}'");
+}
+
+#[tokio::test]
+async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+
+    // Reset schemas cleanly before full E2E run
+    let init_pool = orbit_common_infrastructure::create_pg_pool(&db_url)
+        .await
+        .expect("connect test db");
+    reset_all_schemas(&init_pool).await;
+    init_pool.close().await;
+
+    // Spin up local mock OTLP collector to exercise OtlpHttpExporter + all SpanSink branches
+    let received_otlp: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let otlp_store = Arc::clone(&received_otlp);
+    let otlp_router = Router::new().route(
+        "/v1/traces",
+        post(move |Json(payload): Json<Value>| {
+            let store = Arc::clone(&otlp_store);
+            async move {
+                store.lock().unwrap().push(payload);
+                StatusCode::OK
+            }
+        }),
+    );
+    let (otlp_base, otlp_handle) = spawn_http_server(otlp_router).await;
+
+    let mut config = default_test_config(db_url.clone());
+    config.otlp_endpoint = Some(format!("{otlp_base}/v1/traces"));
+    let app = build_app(config).await.expect("build_app");
+    let (base, server_handle) = spawn_http_server(app.router.clone()).await;
+    let client = Client::new();
+
+    // -----------------------------------------------------------------------
+    // 1. System, Health, Readiness, OpenAPI, Architecture, Demo Personas
+    // -----------------------------------------------------------------------
+    let incoming_tp = W3cTraceContext::generate_root();
+    let health_resp = client
+        .get(format!("{base}/health"))
+        .header("traceparent", incoming_tp.to_traceparent())
+        .send()
+        .await
+        .expect("health");
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let resp_tp = health_resp
+        .headers()
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .expect("traceparent header");
+    assert!(resp_tp.contains(&incoming_tp.trace_id));
+
+    let ready_resp = client.get(format!("{base}/ready")).send().await.expect("ready");
+    assert_eq!(ready_resp.status(), StatusCode::OK);
+    let ready_json: Value = ready_resp.json().await.expect("ready json");
+    assert_eq!(ready_json["status"], "Healthy");
+    assert_eq!(ready_json["checks"].as_array().unwrap().len(), 5);
+
+    let openapi_resp = client
+        .get(format!("{base}/openapi/v1.json"))
+        .send()
+        .await
+        .expect("openapi");
+    assert_eq!(openapi_resp.status(), StatusCode::OK);
+    let openapi_json: Value = openapi_resp.json().await.expect("openapi json");
+    assert_eq!(openapi_json["openapi"], "3.1.0");
+
+    let arch_resp = client
+        .get(format!("{base}/api/system/architecture"))
+        .send()
+        .await
+        .expect("architecture");
+    assert_eq!(arch_resp.status(), StatusCode::OK);
+    let arch_json: Value = arch_resp.json().await.expect("arch json");
+    assert_eq!(arch_json["modules"].as_array().unwrap().len(), 5);
+    assert_eq!(arch_json["openTelemetry"]["otlpExporterEnabled"], true);
+
+    let personas_resp = client
+        .get(format!("{base}/api/system/demo-personas"))
+        .send()
+        .await
+        .expect("personas");
+    assert_eq!(personas_resp.status(), StatusCode::OK);
+    assert_eq!(personas_resp.json::<Value>().await.unwrap().as_array().unwrap().len(), 4);
+
+    // -----------------------------------------------------------------------
+    // 2. Users Module: Auth, RBAC, Registration, Profile Update, Role Change
+    // -----------------------------------------------------------------------
+    let (admin_token, _admin_id) = login(&client, &base, "admin@orbit.io", "Orbit!Admin123").await;
+    let (catalog_token, _) = login(&client, &base, "catalog@orbit.io", "Orbit!Catalog123").await;
+    let (warehouse_token, _) =
+        login(&client, &base, "warehouse@orbit.io", "Orbit!Warehouse123").await;
+    let (buyer_token, buyer_id) = login(&client, &base, "buyer@orbit.io", "Orbit!Buyer123").await;
+
+    // Dead-letter replay RBAC & error paths
+    assert_eq!(
+        client
+            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/system/event-bus/dead-letters/not-a-uuid/replay"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Login error cases & header edge cases
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/login"))
+            .body("{bad-json")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/login"))
+            .json(&json!({ "email": "admin@orbit.io", "password": "WrongPassword!" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/login"))
+            .json(&json!({ "email": "nobody@orbit.io", "password": "SomePassword!1" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Auth middleware header variants (no auth, Basic, invalid Bearer, lowercase bearer)
+    assert_eq!(
+        client.get(format!("{base}/api/users/me")).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .header("Authorization", "Basic dXNlcjpwYXNz")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .header("Authorization", "Bearer bad.token.here")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let me_resp = client
+        .get(format!("{base}/api/users/me"))
+        .header("Authorization", format!("bearer {buyer_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    // Second call exercises permission cache hit
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // Register user + duplicate conflict + validation error
+    let reg_resp = client
+        .post(format!("{base}/api/users/register"))
+        .json(&json!({
+            "email": "new.ops@orbit.io",
+            "password": "Orbit!NewOps123",
+            "firstName": "Nova",
+            "lastName": "Sterling"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_resp.status(), StatusCode::CREATED);
+    let new_user_id = Uuid::parse_str(
+        reg_resp.json::<Value>().await.unwrap()["userId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/register"))
+            .json(&json!({
+                "email": "new.ops@orbit.io",
+                "password": "Orbit!NewOps123",
+                "firstName": "Nova",
+                "lastName": "Sterling"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/register"))
+            .json(&json!({ "email": "bad", "password": "123", "firstName": "", "lastName": "" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // List users RBAC
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let users_list = client
+        .get(format!("{base}/api/users"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(users_list.status(), StatusCode::OK);
+    assert!(users_list.json::<Value>().await.unwrap().as_array().unwrap().len() >= 5);
+
+    // Update profile -> triggers UserProfileUpdatedIntegrationEvent -> Orders customer projection
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/me/profile"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "firstName": "", "lastName": "" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/me/profile"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "firstName": "Liam", "lastName": "O'Connor-Updated" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Change user role + error paths
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/{new_user_id}/role"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "roleName": "Admin" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/bad-uuid/role"))
+            .bearer_auth(&admin_token)
+            .json(&json!({ "roleName": "Admin" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/{}/role", Uuid::new_v4()))
+            .bearer_auth(&admin_token)
+            .json(&json!({ "roleName": "Admin" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/{new_user_id}/role"))
+            .bearer_auth(&admin_token)
+            .json(&json!({ "roleName": "NonExistentRole" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/users/{new_user_id}/role"))
+            .bearer_auth(&admin_token)
+            .json(&json!({ "roleName": "WarehouseOperator" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Deactivated user login & token rejection
+    let (new_ops_token, _) = login(&client, &base, "new.ops@orbit.io", "Orbit!NewOps123").await;
+    sqlx::query("UPDATE users.users SET is_active = FALSE WHERE id = $1")
+        .bind(new_user_id)
+        .execute(&app.pool)
+        .await
+        .expect("deactivate user");
+    app.cache
+        .remove(&format!("auth:permissions:{new_user_id}"))
+        .await;
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/login"))
+            .json(&json!({ "email": "new.ops@orbit.io", "password": "Orbit!NewOps123" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&new_ops_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // -----------------------------------------------------------------------
+    // 3. Catalog Module: Categories, Products, Search, Details, Price, Publish, Discontinue
+    // -----------------------------------------------------------------------
+    let cats: Value = client
+        .get(format!("{base}/api/catalog/categories"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cats.as_array().unwrap().len(), 3);
+
+    // Create category RBAC, validation, success, conflict
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/categories"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "slug": "storage", "name": "Storage" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/categories"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "slug": "bad slug!", "name": "" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let cat_resp = client
+        .post(format!("{base}/api/catalog/categories"))
+        .bearer_auth(&catalog_token)
+        .json(&json!({
+            "slug": "nvme-storage",
+            "name": "NVMe Storage Arrays",
+            "description": "High-IOPS enterprise arrays"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cat_resp.status(), StatusCode::CREATED);
+    let custom_cat_id = Uuid::parse_str(
+        cat_resp.json::<Value>().await.unwrap()["categoryId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/categories"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "slug": "nvme-storage", "name": "Dup" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // Search products (filters & invalid categoryId)
+    assert_eq!(
+        client
+            .get(format!("{base}/api/catalog/products?categoryId=not-a-uuid"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let search_res: Value = client
+        .get(format!("{base}/api/catalog/products?search=BLADE&status=Active&page=1&pageSize=10"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let blade_product_id = Uuid::parse_str(
+        search_res["items"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+
+    let gpu_search: Value = client
+        .get(format!("{base}/api/catalog/products?search=GPU-MOD-H200"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let gpu_product_id = Uuid::parse_str(
+        gpu_search["items"][0]["id"].as_str().unwrap(),
+    )
+    .unwrap();
+
+    // Get product by ID + error paths
+    assert_eq!(
+        client
+            .get(format!("{base}/api/catalog/products/bad-id"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/catalog/products/{}", Uuid::new_v4()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/catalog/products/{blade_product_id}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // Create product RBAC, validation, nonexistent category, duplicate SKU
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "NVME-1",
+                "name": "NVMe",
+                "unitPrice": 100.0,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": Uuid::new_v4(),
+                "sku": "NVME-MISS",
+                "name": "NVMe",
+                "unitPrice": 100.0,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "SRV-BLADE-X2",
+                "name": "Duplicate SKU",
+                "unitPrice": 100.0,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // Create Draft product, update details, publish, update price, discontinue
+    let draft_resp = client
+        .post(format!("{base}/api/catalog/products"))
+        .bearer_auth(&catalog_token)
+        .json(&json!({
+            "categoryId": custom_cat_id,
+            "sku": "NVME-ARRAY-100",
+            "name": "NVMe Array 100TB",
+            "description": "Draft unit",
+            "unitPrice": 2500.0,
+            "currency": "USD",
+            "weightGrams": 4200,
+            "initialStockQuantity": 10,
+            "reorderThreshold": 4,
+            "publishImmediately": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(draft_resp.status(), StatusCode::CREATED);
+    let nvme_id = Uuid::parse_str(
+        draft_resp.json::<Value>().await.unwrap()["productId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Update product details + errors
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/{nvme_id}"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "name": "X", "weightGrams": 100 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/bad-id"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "name": "X", "weightGrams": 100 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/{nvme_id}"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "name": "NVMe Array 100TB Gen2", "description": "Updated", "weightGrams": 4300 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Publish + duplicate publish conflict
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/bad-id/publish"))
+            .bearer_auth(&catalog_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
+            .bearer_auth(&catalog_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
+            .bearer_auth(&catalog_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // Update price (triggers ProductPriceUpdatedIntegrationEvent!)
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "unitPrice": 2700.0 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "unitPrice": 0.0 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({ "unitPrice": 2750.0 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Create EUR product for mixed currency check + a product to discontinue
+    let eur_id = Uuid::parse_str(
+        client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "EUR-NODE-01",
+                "name": "EU Node",
+                "unitPrice": 500.0,
+                "currency": "EUR",
+                "weightGrams": 1200,
+                "initialStockQuantity": 5,
+                "reorderThreshold": 2,
+                "publishImmediately": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["productId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Wait for Inventory to provision nvme_id and eur_id
+    wait_for_async_drain(&app).await;
+
+    // -----------------------------------------------------------------------
+    // 4. Inventory Module: Stock queries, Restock, Adjust (Low Stock), Discontinue, Movements
+    // -----------------------------------------------------------------------
+    let all_stock: Value = client
+        .get(format!("{base}/api/inventory/stock"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(all_stock.as_array().unwrap().len() >= 7);
+
+    let low_stock: Value = client
+        .get(format!("{base}/api/inventory/stock?lowStockOnly=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!low_stock.as_array().unwrap().is_empty());
+
+    assert_eq!(
+        client
+            .get(format!("{base}/api/inventory/stock/bad-id"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/inventory/stock/{}", Uuid::new_v4()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let nvme_stock: Value = client
+        .get(format!("{base}/api/inventory/stock/{nvme_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nvme_stock["quantityOnHand"], 10);
+
+    // Restock + error paths
+    assert_eq!(
+        client
+            .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "quantity": 5 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/inventory/stock/bad-id/restock"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantity": 5 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantity": 0 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantity": 5, "reference": "PO-2026-01" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Adjust stock down to low-stock threshold (triggers LowStockDetectedDomainEvent -> Outbox!)
+    assert_eq!(
+        client
+            .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "quantityDelta": -1, "reason": "test" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantityDelta": -100, "reason": "too much" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Movements queries & error paths
+    assert_eq!(
+        client
+            .get(format!("{base}/api/inventory/movements"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/inventory/movements?productId=bad"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let movs: Value = client
+        .get(format!("{base}/api/inventory/movements?productId={nvme_id}&limit=10"))
+        .bearer_auth(&warehouse_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(movs.as_array().unwrap().len() >= 3);
+
+    // Discontinue nvme_id -> Inventory marks stock discontinued -> restock fails
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/{nvme_id}/discontinue"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/catalog/products/{nvme_id}/discontinue"))
+            .bearer_auth(&catalog_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_for_async_drain(&app).await;
+    assert_eq!(
+        client
+            .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantity": 5, "reference": "Blocked" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // CatalogPublicApi empty slice & active filter check
+    assert!(app.catalog_public_api.get_active_products_by_ids(&[]).await.unwrap().is_empty());
+    let snap_map = app
+        .catalog_public_api
+        .get_active_products_by_ids(&[blade_product_id, nvme_id])
+        .await
+        .unwrap();
+    assert!(snap_map.contains_key(&blade_product_id));
+    assert!(!snap_map.contains_key(&nvme_id));
+
+    // -----------------------------------------------------------------------
+    // 5. Orders + Shipments Sagas (Happy Path, StockRejected, Cancel, Concurrency)
+    // -----------------------------------------------------------------------
+    // Order validation & RBAC & business rule errors
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "shippingStreet": "",
+                "shippingCity": "",
+                "shippingCountry": "",
+                "shippingPostalCode": "",
+                "items": []
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Unavailable/discontinued product
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "shippingStreet": "100 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{ "productId": nvme_id, "quantity": 1 }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    // Mixed currencies (USD + EUR)
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "shippingStreet": "100 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [
+                    { "productId": blade_product_id, "quantity": 1 },
+                    { "productId": eur_id, "quantity": 1 }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Saga A: Happy path with duplicate product_id consolidation -> Confirmed -> Shipment -> Delivered
+    let order_a_resp = client
+        .post(format!("{base}/api/orders"))
+        .bearer_auth(&buyer_token)
+        .json(&json!({
+            "recipientName": "Receiving Dock A",
+            "shippingStreet": "742 Evergreen Terrace",
+            "shippingCity": "Austin",
+            "shippingCountry": "USA",
+            "shippingPostalCode": "78701",
+            "items": [
+                { "productId": blade_product_id, "quantity": 1 },
+                { "productId": blade_product_id, "quantity": 2 }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(order_a_resp.status(), StatusCode::CREATED);
+    let order_a_id = Uuid::parse_str(
+        order_a_resp.json::<Value>().await.unwrap()["orderId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let confirmed_order =
+        poll_order_status(&client, &base, &buyer_token, order_a_id, "Confirmed").await;
+    assert_eq!(confirmed_order["items"].as_array().unwrap().len(), 1);
+    assert_eq!(confirmed_order["items"][0]["quantity"], 3);
+
+    // Orders list, filters, overview, error paths
+    assert_eq!(
+        client.get(format!("{base}/api/orders")).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/orders?mineOnly=false&status=Confirmed"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let empty_orders: Value = client
+        .get(format!("{base}/api/orders?status=Delivered"))
+        .bearer_auth(&buyer_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_orders["items"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        client
+            .get(format!("{base}/api/orders/bad-id"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/orders/{}", Uuid::new_v4()))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let overview: Value = client
+        .get(format!("{base}/api/orders/overview"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(overview["confirmedCount"].as_i64().unwrap() >= 1);
+
+    // Wait for shipment creation & drive Picking -> Packed -> Dispatched -> Delivered
+    wait_for_async_drain(&app).await;
+    let shipments: Value = client
+        .get(format!("{base}/api/shipments?status=Pending"))
+        .bearer_auth(&warehouse_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shipment_a = shipments
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["orderId"].as_str() == Some(&order_a_id.to_string()))
+        .expect("shipment created for order A");
+    let shipment_a_id = Uuid::parse_str(shipment_a["id"].as_str().unwrap()).unwrap();
+
+    // Shipment read + RBAC + error paths
+    assert_eq!(
+        client.get(format!("{base}/api/shipments")).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/shipments/bad-id"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/shipments/{}", Uuid::new_v4()))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/shipments/{shipment_a_id}"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/start-picking"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Deliver before dispatch -> 409 Conflict
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/deliver"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/start-picking"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/pack"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/dispatch"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "carrier": "" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/dispatch"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "carrier": "FedEx Freight", "trackingCode": "fx-998877" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let shipped_order =
+        poll_order_status(&client, &base, &buyer_token, order_a_id, "Shipped").await;
+    assert_eq!(shipped_order["carrier"], "FedEx Freight");
+    assert_eq!(shipped_order["trackingCode"], "FX-998877");
+
+    // Cancelling shipped order fails with 409 Conflict
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders/{order_a_id}/cancel"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({ "reason": "Too late" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/shipments/{shipment_a_id}/deliver"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    poll_order_status(&client, &base, &buyer_token, order_a_id, "Delivered").await;
+
+    // Verify stock was committed on dispatch (18 -> 15 on hand, 0 reserved)
+    wait_for_async_drain(&app).await;
+    let blade_stock: Value = client
+        .get(format!("{base}/api/inventory/stock/{blade_product_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(blade_stock["quantityOnHand"], 15);
+    assert_eq!(blade_stock["quantityReserved"], 0);
+
+    // Saga B: Stock Shortage Rejection
+    let order_b_id = Uuid::parse_str(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "shippingStreet": "100 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{ "productId": gpu_product_id, "quantity": 50 }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["orderId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let rejected_order =
+        poll_order_status(&client, &base, &buyer_token, order_b_id, "StockRejected").await;
+    assert!(rejected_order["rejectionReason"].as_str().unwrap().contains("GPU-MOD-H200"));
+
+    // Saga C: Order Cancellation with empty body (OptionalJson) -> Releases stock & cancels shipment
+    let order_c_id = Uuid::parse_str(
+        client
+            .post(format!("{base}/api/orders"))
+            .bearer_auth(&buyer_token)
+            .json(&json!({
+                "shippingStreet": "100 Main",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{ "productId": blade_product_id, "quantity": 2 }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["orderId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    poll_order_status(&client, &base, &buyer_token, order_c_id, "Confirmed").await;
+    wait_for_async_drain(&app).await;
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders/{order_c_id}/cancel"))
+            .bearer_auth(&warehouse_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders/bad-id/cancel"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/orders/{order_c_id}/cancel"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    wait_for_async_drain(&app).await;
+
+    let blade_stock_after_cancel: Value = client
+        .get(format!("{base}/api/inventory/stock/{blade_product_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(blade_stock_after_cancel["quantityReserved"], 0);
+
+    let cancelled_shipments: Value = client
+        .get(format!("{base}/api/shipments?status=Cancelled"))
+        .bearer_auth(&warehouse_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(cancelled_shipments
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["orderId"].as_str() == Some(&order_c_id.to_string())));
+
+    // Saga D: Fallback customer creation when orders.customers projection row is missing
+    sqlx::query("DELETE FROM orders.customers WHERE id = $1")
+        .bind(buyer_id)
+        .execute(&app.pool)
+        .await
+        .expect("delete customer projection");
+    let order_d_resp = client
+        .post(format!("{base}/api/orders"))
+        .bearer_auth(&buyer_token)
+        .json(&json!({
+            "shippingStreet": "100 Main",
+            "shippingCity": "Austin",
+            "shippingCountry": "USA",
+            "shippingPostalCode": "78701",
+            "items": [{ "productId": blade_product_id, "quantity": 1 }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(order_d_resp.status(), StatusCode::CREATED);
+
+    // Saga E: Concurrent FOR UPDATE reservation contention (3 stock, 5 orders x 2 qty -> 1 Confirmed, 4 StockRejected)
+    let scarce_id = Uuid::parse_str(
+        client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "SCARCE-LOCK-01",
+                "name": "Scarce Lock Node",
+                "unitPrice": 1000.0,
+                "currency": "USD",
+                "weightGrams": 1000,
+                "initialStockQuantity": 3,
+                "reorderThreshold": 1,
+                "publishImmediately": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["productId"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    wait_for_async_drain(&app).await;
+
+    let mut futs = Vec::new();
+    for _ in 0..5 {
+        let c = client.clone();
+        let b = base.clone();
+        let tok = buyer_token.clone();
+        futs.push(tokio::spawn(async move {
+            let r = c
+                .post(format!("{b}/api/orders"))
+                .bearer_auth(&tok)
+                .json(&json!({
+                    "shippingStreet": "500 Concurrency Way",
+                    "shippingCity": "Austin",
+                    "shippingCountry": "USA",
+                    "shippingPostalCode": "78701",
+                    "items": [{ "productId": scarce_id, "quantity": 2 }]
+                }))
+                .send()
+                .await
+                .expect("concurrent order");
+            assert_eq!(r.status(), StatusCode::CREATED);
+            Uuid::parse_str(r.json::<Value>().await.unwrap()["orderId"].as_str().unwrap()).unwrap()
+        }));
+    }
+    let mut concurrent_ids = Vec::new();
+    for f in futs {
+        concurrent_ids.push(f.await.unwrap());
+    }
+    wait_for_async_drain(&app).await;
+
+    let mut confirmed = 0;
+    let mut rejected = 0;
+    for oid in concurrent_ids {
+        let o: Value = client
+            .get(format!("{base}/api/orders/{oid}"))
+            .bearer_auth(&buyer_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        match o["status"].as_str() {
+            Some("Confirmed") => confirmed += 1,
+            Some("StockRejected") => rejected += 1,
+            other => panic!("Unexpected concurrent order status: {other:?}"),
+        }
+    }
+    assert_eq!(confirmed, 1);
+    assert_eq!(rejected, 4);
+
+    let scarce_stock: Value = client
+        .get(format!("{base}/api/inventory/stock/{scarce_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(scarce_stock["availableQuantity"], 1);
+    assert_eq!(scarce_stock["quantityReserved"], 2);
+
+    // Verify mock OTLP collector received exported trace batches
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !received_otlp.lock().unwrap().is_empty(),
+        "Expected OtlpHttpExporter to ship recorded spans to mock /v1/traces"
+    );
+
+    server_handle.abort();
+    otlp_handle.abort();
+    app.abort_background_tasks();
+}
+
+#[tokio::test]
+async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay() {
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+
+    // Boot OIDC app against existing migrated/seeded DB (also exercises idempotent re-seed early return!)
+    let mut cfg = default_test_config(db_url);
+    cfg.auth_config.mode = "Oidc".into();
+    cfg.auth_config.oidc_authority = Some("https://idp.orbit.io".into());
+    cfg.auth_config.oidc_audience = Some("orbit-api".into());
+    cfg.auth_config.oidc_auto_provision_users = true;
+    cfg.expose_demo_personas = false;
+
+    let app = build_app(cfg).await.expect("build OIDC app");
+    let (base, server_handle) = spawn_http_server(app.router.clone()).await;
+    let client = Client::new();
+
+    // Demo personas disabled when expose_demo_personas == false
+    assert_eq!(
+        client
+            .get(format!("{base}/api/system/demo-personas"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let arch: Value = client
+        .get(format!("{base}/api/system/architecture"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(arch["authentication"]["mode"], "Oidc");
+    assert_eq!(arch["authentication"]["oidcAuthority"], "https://idp.orbit.io");
+
+    // Local auth endpoints disabled in OIDC mode
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/register"))
+            .json(&json!({
+                "email": "blocked@orbit.io",
+                "password": "Password!123",
+                "firstName": "No",
+                "lastName": "Local"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/users/login"))
+            .json(&json!({ "email": "admin@orbit.io", "password": "Orbit!Admin123" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Invalid token in OIDC mode -> 401
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth("invalid.jwt.token")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // JIT auto-provisioning for brand new external identity
+    let ext_sub = format!("oidc|{}", Uuid::new_v4());
+    let ext_email = format!("jit-{}@orbit.io", Uuid::new_v4().simple());
+    let ext_token = issue_hs256_jwt(
+        &app.auth_config,
+        Uuid::new_v4(),
+        &ext_sub,
+        &ext_email,
+        &["Customer".to_string()],
+    )
+    .expect("issue token");
+    // Re-encode with sub = ext_sub so OIDC middleware uses sub directly
+    let oidc_claims = orbit_common_infrastructure::JwtClaims {
+        sub: ext_sub.clone(),
+        orbit_uid: None,
+        nameid: None,
+        email: Some(ext_email.clone()),
+        given_name: Some("External".into()),
+        family_name: Some("Buyer".into()),
+        name: None,
+        jti: Uuid::new_v4().to_string(),
+        iss: app.auth_config.jwt_issuer.clone(),
+        aud: Value::String(app.auth_config.jwt_audience.clone()),
+        iat: Utc::now().timestamp() as usize,
+        exp: (Utc::now().timestamp() + 3600) as usize,
+        roles: vec![],
+    };
+    let _ = ext_token;
+    let oidc_jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &oidc_claims,
+        &jsonwebtoken::EncodingKey::from_secret(app.auth_config.jwt_secret_key.as_bytes()),
+    )
+    .expect("encode oidc jwt");
+
+    let me_jit = client
+        .get(format!("{base}/api/users/me"))
+        .bearer_auth(&oidc_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me_jit.status(), StatusCode::OK);
+    let me_jit_json: Value = me_jit.json().await.unwrap();
+    assert_eq!(me_jit_json["email"], ext_email);
+
+    // Clear cache and call again -> hits existing identity lookup in provision_external_user
+    app.cache.remove(&format!("auth:permissions:{ext_sub}")).await;
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&oidc_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // Link existing email (admin@orbit.io) to a new external identity sub
+    let admin_sub = format!("oidc|admin-{}", Uuid::new_v4().simple());
+    let admin_claims = orbit_common_infrastructure::JwtClaims {
+        sub: admin_sub.clone(),
+        orbit_uid: None,
+        nameid: None,
+        email: Some("admin@orbit.io".into()),
+        given_name: None,
+        family_name: None,
+        name: None,
+        jti: Uuid::new_v4().to_string(),
+        iss: app.auth_config.jwt_issuer.clone(),
+        aud: Value::String(app.auth_config.jwt_audience.clone()),
+        iat: Utc::now().timestamp() as usize,
+        exp: (Utc::now().timestamp() + 3600) as usize,
+        roles: vec![],
+    };
+    let admin_oidc_jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &admin_claims,
+        &jsonwebtoken::EncodingKey::from_secret(app.auth_config.jwt_secret_key.as_bytes()),
+    )
+    .expect("encode admin oidc jwt");
+
+    let linked_me = client
+        .get(format!("{base}/api/users/me"))
+        .bearer_auth(&admin_oidc_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(linked_me.status(), StatusCode::OK);
+    assert_eq!(linked_me.json::<Value>().await.unwrap()["email"], "admin@orbit.io");
+
+    // Force a dead-letter entry and replay it via HTTP endpoint (204 No Content!)
+    app.event_bus
+        .publish_raw(RawIntegrationEvent {
+            id: Uuid::new_v4(),
+            event_type_name: "OrderPlacedIntegrationEvent".into(),
+            topic_name: "order-placed".into(),
+            occurred_on_utc: Utc::now(),
+            payload: json!({ "corrupted": true }),
+            trace_parent: None,
+        })
+        .await
+        .expect("publish malformed");
+    assert!(app.bus_diagnostics.wait_for_idle(Duration::from_secs(5)).await);
+    let dl_id = app.bus_diagnostics.get_snapshot().dead_letters[0].id;
+    let replay_resp = client
+        .post(format!("{base}/api/system/event-bus/dead-letters/{dl_id}/replay"))
+        .bearer_auth(&admin_oidc_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::NO_CONTENT);
+
+    server_handle.abort();
+    app.abort_background_tasks();
+
+    // Test OIDC with auto_provision = false rejects unknown external identity
+    let mut no_jit_cfg = default_test_config(test_db_url().unwrap());
+    no_jit_cfg.apply_migrations = false;
+    no_jit_cfg.seed_demo_data = false;
+    no_jit_cfg.auth_config.mode = "Oidc".into();
+    no_jit_cfg.auth_config.oidc_authority = Some("https://idp.orbit.io".into());
+    no_jit_cfg.auth_config.oidc_auto_provision_users = false;
+    let no_jit_app = build_app(no_jit_cfg).await.expect("build no-jit app");
+    let (no_jit_base, no_jit_handle) = spawn_http_server(no_jit_app.router.clone()).await;
+
+    let unknown_claims = orbit_common_infrastructure::JwtClaims {
+        sub: format!("oidc|unknown-{}", Uuid::new_v4()),
+        orbit_uid: None,
+        nameid: None,
+        email: None,
+        given_name: None,
+        family_name: None,
+        name: None,
+        jti: Uuid::new_v4().to_string(),
+        iss: no_jit_app.auth_config.jwt_issuer.clone(),
+        aud: Value::String(no_jit_app.auth_config.jwt_audience.clone()),
+        iat: Utc::now().timestamp() as usize,
+        exp: (Utc::now().timestamp() + 3600) as usize,
+        roles: vec![],
+    };
+    let unknown_jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &unknown_claims,
+        &jsonwebtoken::EncodingKey::from_secret(no_jit_app.auth_config.jwt_secret_key.as_bytes()),
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{no_jit_base}/api/users/me"))
+            .bearer_auth(&unknown_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    no_jit_handle.abort();
+    no_jit_app.abort_background_tasks();
+}
+
+#[tokio::test]
+async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+
+    let mut cfg = default_test_config(db_url.clone());
+    cfg.seed_demo_data = false;
+    let app = build_app(cfg).await.expect("build app");
+
+    // 1. Schema health & public schema isolation verification (both Ok and Err paths)
+    assert!(check_schema_health(&app.pool, "nonexistent_schema_xyz").await.is_err());
+    verify_zero_public_schema_tables(&app.pool)
+        .await
+        .expect("0 public tables");
+
+    sqlx::query("CREATE TABLE IF NOT EXISTS public._orbit_isolation_probe (id int PRIMARY KEY)")
+        .execute(&app.pool)
+        .await
+        .expect("create temp probe table");
+    let probe_err = verify_zero_public_schema_tables(&app.pool).await;
+    sqlx::query("DROP TABLE IF EXISTS public._orbit_isolation_probe")
+        .execute(&app.pool)
+        .await
+        .expect("drop temp probe table");
+    assert!(probe_err.is_err());
+    verify_zero_public_schema_tables(&app.pool)
+        .await
+        .expect("clean again");
+
+    // 2. Active module transaction branches across all 5 module repositories + rollback + nested reuse
+    let wakeup = OutboxWakeupSignal::new();
+
+    // Users inside active tx (insert in tx, then nested tx update)
+    let tx_user_id = run_in_module_tx(&app.pool, "users", &wakeup, async {
+        app.users_api
+            .register_user(RegisterUserCommand {
+                email: format!("tx-{}@orbit.io", Uuid::new_v4().simple()),
+                password: "Password!123".into(),
+                first_name: "Tx".into(),
+                last_name: "User".into(),
+                role_name: Some("Customer".into()),
+            })
+            .await
+    })
+    .await
+    .expect("users insert tx");
+
+    run_in_module_tx(&app.pool, "users", &wakeup, async {
+        run_in_module_tx(&app.pool, "users", &wakeup, async {
+            app.users_api
+                .update_profile(UpdateUserProfileCommand {
+                    user_id: tx_user_id,
+                    first_name: "TxUpdated".into(),
+                    last_name: "User".into(),
+                })
+                .await
+        })
+        .await
+    })
+    .await
+    .expect("users update tx");
+    assert!(app.users_api.get_user(tx_user_id).await.is_ok());
+
+    // Rollback branch of run_in_module_tx
+    let rollback_res: Result<(), AppError> =
+        run_in_module_tx(&app.pool, "users", &wakeup, async {
+            Err(AppError::problem("Test.Rollback", "force rollback"))
+        })
+        .await;
+    assert!(rollback_res.is_err());
+
+    // Catalog inside active tx (insert in tx, then update in tx)
+    let tx_cat_id = app
+        .catalog_api
+        .create_category(CreateCategoryCommand {
+            slug: format!("tx-cat-{}", Uuid::new_v4().simple()),
+            name: "Tx Cat".into(),
+            description: "Desc".into(),
+        })
+        .await
+        .expect("tx cat");
+    let tx_prod_id = run_in_module_tx(&app.pool, "catalog", &wakeup, async {
+        app.catalog_api
+            .create_product(CreateProductCommand {
+                category_id: tx_cat_id,
+                sku: format!("TX-SKU-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                name: "Tx Prod".into(),
+                description: "Desc".into(),
+                unit_price: Decimal::new(9900, 2),
+                currency: "USD".into(),
+                weight_grams: 500,
+                initial_stock_quantity: 5,
+                reorder_threshold: 2,
+                publish_immediately: true,
+            })
+            .await
+    })
+    .await
+    .expect("catalog insert tx");
+
+    run_in_module_tx(&app.pool, "catalog", &wakeup, async {
+        app.catalog_api
+            .update_product_details(UpdateProductDetailsCommand {
+                product_id: tx_prod_id,
+                name: "Tx Prod Renamed".into(),
+                description: "Desc2".into(),
+                weight_grams: 600,
+            })
+            .await
+    })
+    .await
+    .expect("catalog update tx");
+
+    // Inventory direct (non-tx) & edge cases: provision, duplicate provision, reserve unprovisioned,
+    // reserve valid, duplicate reserve, release, commit, discontinue missing
+    let direct_prod_id = Uuid::new_v4();
+    app.inventory_api
+        .provision_stock_item(direct_prod_id, "DIRECT-SKU", "Direct Item", 4, 1)
+        .await
+        .expect("provision");
+    app.inventory_api
+        .provision_stock_item(direct_prod_id, "DIRECT-SKU", "Direct Item", 4, 1)
+        .await
+        .expect("idempotent provision");
+    app.inventory_api
+        .mark_stock_discontinued(Uuid::new_v4())
+        .await
+        .expect("missing discontinue noop");
+
+    let unprov_order_id = Uuid::new_v4();
+    app.inventory_api
+        .reserve_order_stock(ReserveOrderStockCommand {
+            order_id: unprov_order_id,
+            order_number: "ORB-UNPROV".into(),
+            recipient_name: "Test".into(),
+            shipping_street: "1".into(),
+            shipping_city: "C".into(),
+            shipping_country: "US".into(),
+            shipping_postal_code: "10001".into(),
+            lines: vec![ReserveOrderStockLine {
+                product_id: Uuid::new_v4(),
+                sku: "MISSING-SKU".into(),
+                product_name: "Missing".into(),
+                quantity: 1,
+            }],
+        })
+        .await
+        .expect("reject unprovisioned");
+
+    let direct_order_id = Uuid::new_v4();
+    let reserve_cmd = ReserveOrderStockCommand {
+        order_id: direct_order_id,
+        order_number: "ORB-DIRECT".into(),
+        recipient_name: "Test".into(),
+        shipping_street: "1".into(),
+        shipping_city: "C".into(),
+        shipping_country: "US".into(),
+        shipping_postal_code: "10001".into(),
+        lines: vec![ReserveOrderStockLine {
+            product_id: direct_prod_id,
+            sku: "DIRECT-SKU".into(),
+            product_name: "Direct Item".into(),
+            quantity: 2,
+        }],
+    };
+    app.inventory_api
+        .reserve_order_stock(reserve_cmd.clone())
+        .await
+        .expect("reserve outside tx");
+    // Idempotent second reserve
+    app.inventory_api
+        .reserve_order_stock(reserve_cmd)
+        .await
+        .expect("idempotent reserve");
+    app.inventory_api
+        .release_order_stock(Uuid::new_v4(), "ORB-NONE")
+        .await
+        .expect("release missing noop");
+    app.inventory_api
+        .release_order_stock(direct_order_id, "ORB-DIRECT")
+        .await
+        .expect("release outside tx");
+    app.inventory_api
+        .release_order_stock(direct_order_id, "ORB-DIRECT")
+        .await
+        .expect("release already released noop");
+    app.inventory_api
+        .commit_dispatched_stock(Uuid::new_v4(), "SHP-NONE")
+        .await
+        .expect("commit missing noop");
+    app.inventory_api
+        .commit_dispatched_stock(direct_order_id, "SHP-NONE")
+        .await
+        .expect("commit non-reserved noop");
+
+    // Orders direct & inside tx edge cases
+    let direct_cust_id = Uuid::new_v4();
+    app.orders_api
+        .upsert_customer(direct_cust_id, "direct@orbit.io", "Direct", "Buyer")
+        .await
+        .expect("insert customer outside tx");
+    app.orders_api
+        .upsert_customer(direct_cust_id, "direct@orbit.io", "Direct2", "Buyer2")
+        .await
+        .expect("update customer outside tx");
+    assert!(app
+        .orders_api
+        .place_order(PlaceOrderCommand {
+            customer_id: Uuid::new_v4(),
+            fallback_email: None,
+            recipient_name: None,
+            shipping_street: "1".into(),
+            shipping_city: "C".into(),
+            shipping_country: "US".into(),
+            shipping_postal_code: "10001".into(),
+            items: vec![PlaceOrderLineRequest {
+                product_id: tx_prod_id,
+                quantity: 1,
+            }],
+        })
+        .await
+        .is_err());
+
+    let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
+        let oid = app
+            .orders_api
+            .place_order(PlaceOrderCommand {
+                customer_id: direct_cust_id,
+                fallback_email: None,
+                recipient_name: None,
+                shipping_street: "1".into(),
+                shipping_city: "C".into(),
+                shipping_country: "US".into(),
+                shipping_postal_code: "10001".into(),
+                items: vec![PlaceOrderLineRequest {
+                    product_id: tx_prod_id,
+                    quantity: 1,
+                }],
+            })
+            .await?;
+        app.orders_api.confirm_order_stock(oid).await?;
+        Ok(oid)
+    })
+    .await
+    .expect("orders inside tx");
+    app.orders_api.confirm_order_stock(Uuid::new_v4()).await.expect("noop");
+    app.orders_api.reject_order_stock(Uuid::new_v4(), "x").await.expect("noop");
+    app.orders_api.mark_order_shipped(Uuid::new_v4(), "UPS", "T").await.expect("noop");
+    app.orders_api.mark_order_delivered(Uuid::new_v4()).await.expect("noop");
+
+    // Shipments direct (outside tx) & inside tx edge cases
+    let direct_shp_id = app
+        .shipments_api
+        .create_shipment_for_order(CreateShipmentForOrderCommand {
+            order_id: tx_order_id,
+            order_number: "ORB-TX".into(),
+            recipient_name: "Direct".into(),
+            shipping_street: "1".into(),
+            shipping_city: "C".into(),
+            shipping_country: "US".into(),
+            shipping_postal_code: "10001".into(),
+            items: vec![],
+        })
+        .await
+        .expect("create shipment outside tx");
+    // Idempotent create returns same ID
+    let dup_shp_id = app
+        .shipments_api
+        .create_shipment_for_order(CreateShipmentForOrderCommand {
+            order_id: tx_order_id,
+            order_number: "ORB-TX".into(),
+            recipient_name: "Direct".into(),
+            shipping_street: "1".into(),
+            shipping_city: "C".into(),
+            shipping_country: "US".into(),
+            shipping_postal_code: "10001".into(),
+            items: vec![],
+        })
+        .await
+        .expect("idempotent create shipment");
+    assert_eq!(direct_shp_id, dup_shp_id);
+    app.shipments_api
+        .cancel_shipment_by_order(Uuid::new_v4())
+        .await
+        .expect("cancel missing shipment noop");
+    run_in_module_tx(&app.pool, "shipments", &wakeup, async {
+        app.shipments_api.start_picking(direct_shp_id).await?;
+        app.shipments_api
+            .dispatch_shipment(orbit_shipments_application::DispatchShipmentCommand {
+                shipment_id: direct_shp_id,
+                carrier: "DHL".into(),
+                tracking_code: None,
+            })
+            .await?;
+        // Cancelling already-dispatched shipment returns Ok(()) preserving warehouse integrity
+        app.shipments_api.cancel_shipment_by_order(tx_order_id).await
+    })
+    .await
+    .expect("shipments inside tx");
+
+    // 3. IdempotentInboxHandler duplicate-skip + failure-rollback + SpanSink branches
+    struct RecordingSink(Mutex<Vec<RecordedSpan>>);
+    impl SpanSink for RecordingSink {
+        fn record_span(&self, span: RecordedSpan) {
+            self.0.lock().unwrap().push(span);
+        }
+    }
+    struct ToggleConsumer {
+        should_fail: bool,
+    }
+    #[async_trait]
+    impl TypedIntegrationEventHandler<UserRegisteredIntegrationEvent> for ToggleConsumer {
+        async fn handle(&self, _ev: UserRegisteredIntegrationEvent) -> Result<(), String> {
+            if self.should_fail {
+                Err("simulated inbox failure".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    const USERS_MSG_SQL: ModuleMessagingSql =
+        define_module_messaging_sql!("users", "UsersDbContext");
+    let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+    let ok_inbox = IdempotentInboxHandler::new(
+        app.pool.clone(),
+        USERS_MSG_SQL,
+        OutboxWakeupSignal::new(),
+        "Test.IdempotentConsumer",
+        Arc::new(ToggleConsumer { should_fail: false }),
+        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+    );
+    let sample_ev = UserRegisteredIntegrationEvent {
+        id: Uuid::new_v4(),
+        occurred_on_utc: Utc::now(),
+        user_id: Uuid::new_v4(),
+        email: "inbox@orbit.io".into(),
+        first_name: "In".into(),
+        last_name: "Box".into(),
+    };
+    ok_inbox.handle(sample_ev.clone()).await.expect("first consume");
+    // Second delivery hits duplicate skip branch + records duplicate_skipped span
+    ok_inbox.handle(sample_ev).await.expect("duplicate skipped");
+
+    let fail_inbox = IdempotentInboxHandler::new(
+        app.pool.clone(),
+        USERS_MSG_SQL,
+        OutboxWakeupSignal::new(),
+        "Test.FailingConsumer",
+        Arc::new(ToggleConsumer { should_fail: true }),
+        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+    );
+    let fail_res = fail_inbox
+        .handle(UserRegisteredIntegrationEvent {
+            id: Uuid::new_v4(),
+            occurred_on_utc: Utc::now(),
+            user_id: Uuid::new_v4(),
+            email: "fail@orbit.io".into(),
+            first_name: "Fail".into(),
+            last_name: "Box".into(),
+        })
+        .await;
+    assert!(fail_res.is_err());
+
+    // 4. Outbox error & >1950-char truncation + empty insert_outbox_events_in_tx
+    struct LongErrorDispatcher;
+    #[async_trait]
+    impl ModuleOutboxDispatcher for LongErrorDispatcher {
+        fn handlers_for(&self, event_type: &str) -> Vec<&'static str> {
+            if event_type == "SyntheticLongErrorEvent" {
+                vec!["LongErrorHandler"]
+            } else {
+                vec![]
+            }
+        }
+        async fn dispatch(
+            &self,
+            _handler_name: &str,
+            _event_id: Uuid,
+            _event_type: &str,
+            _occurred_on_utc: chrono::DateTime<Utc>,
+            _content: &Value,
+        ) -> orbit_common_domain::OrbitResult<()> {
+            Err(AppError::failure("Outbox.HugeErr", "x".repeat(2500)))
+        }
+    }
+
+    let mut tx = app.pool.begin().await.unwrap();
+    assert!(!insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[]).await.unwrap());
+    let env = DomainEventEnvelope::new("SyntheticLongErrorEvent", Utc::now(), &json!({ "a": 1 }));
+    let env_id = env.id;
+    assert!(insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[env]).await.unwrap());
+    tx.commit().await.unwrap();
+
+    let err_wakeup = OutboxWakeupSignal::new();
+    let err_tracker = Arc::new(OutboxActivityTracker::default());
+    let err_handle = spawn_module_outbox_processor(
+        app.pool.clone(),
+        USERS_MSG_SQL,
+        err_wakeup.clone(),
+        err_tracker,
+        Arc::new(LongErrorDispatcher),
+        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+    );
+    err_wakeup.pulse();
+    let start = Instant::now();
+    let mut stored_err: Option<String> = None;
+    while start.elapsed() < Duration::from_secs(5) {
+        let row: Option<(Option<chrono::DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+            "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = $1",
+        )
+        .bind(env_id)
+        .fetch_optional(&app.pool)
+        .await
+        .unwrap();
+        if let Some((Some(_), err_opt)) = row {
+            stored_err = err_opt;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    err_handle.abort();
+    assert_eq!(stored_err.as_deref().map(str::len), Some(1950));
+
+    // 5. Ready endpoint returns 503 Service Unavailable when pool is closed
+    let (base, server_handle) = spawn_http_server(app.router.clone()).await;
+    app.abort_background_tasks();
+    app.pool.close().await;
+    let unhealthy_resp = Client::new()
+        .get(format!("{base}/ready"))
+        .send()
+        .await
+        .expect("ready on closed pool");
+    assert_eq!(unhealthy_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let unhealthy_json: Value = unhealthy_resp.json().await.unwrap();
+    assert_eq!(unhealthy_json["status"], "Unhealthy");
+    server_handle.abort();
+}

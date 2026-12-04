@@ -182,3 +182,132 @@ pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
 }
 
 pub type RawIdPath = Path<String>;
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct SampleBody {
+        name: String,
+    }
+
+    #[test]
+    fn auth_guards_and_problem_details_and_uuid_parser_cover_all_branches() {
+        let mut perms = HashSet::new();
+        perms.insert("orders:read".to_string());
+        let principal = AuthenticatedPrincipal {
+            user_id: Uuid::new_v4(),
+            identity_id: "id-1".into(),
+            email: Some("a@b.io".into()),
+            permissions: perms,
+        };
+        assert!(principal.has_permission("orders:read"));
+        assert!(!principal.has_permission("orders:manage"));
+
+        assert_eq!(
+            require_authenticated(None).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            require_authenticated(Some(&AuthOutcome::Anonymous))
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            require_authenticated(Some(&AuthOutcome::InvalidToken))
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let authed = AuthOutcome::Authenticated(principal);
+        assert!(require_permission(Some(&authed), "orders:read").is_ok());
+        assert_eq!(
+            require_permission(Some(&authed), "orders:manage")
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        assert_eq!(
+            api_problem(AppError::single_validation("F", "bad")).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            api_problem(AppError::problem("P", "bad")).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            api_problem(AppError::not_found("NF", "missing")).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            api_problem(AppError::conflict("CF", "dup")).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            api_problem(AppError::failure("FL", "err")).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+
+        let valid_id = Uuid::new_v4();
+        assert_eq!(
+            parse_uuid_param(&valid_id.to_string(), "id").unwrap(),
+            valid_id
+        );
+        assert_eq!(
+            parse_uuid_param("not-a-uuid", "id").unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn api_json_and_optional_json_extractors_handle_valid_empty_null_and_invalid() {
+        let req_ok = Request::builder()
+            .body(Body::from(r#"{"name":"orbit"}"#))
+            .unwrap();
+        let ApiJson(parsed) = ApiJson::<SampleBody>::from_request(req_ok, &())
+            .await
+            .expect("valid json");
+        assert_eq!(parsed.name, "orbit");
+
+        let req_bad = Request::builder().body(Body::from("{bad")).unwrap();
+        let err_resp = ApiJson::<SampleBody>::from_request(req_bad, &())
+            .await
+            .err()
+            .expect("invalid json");
+        assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
+
+        let opt_empty = Request::builder().body(Body::from("   ")).unwrap();
+        let OptionalJson(none_empty) = OptionalJson::<SampleBody>::from_request(opt_empty, &())
+            .await
+            .expect("empty optional");
+        assert!(none_empty.is_none());
+
+        let opt_null = Request::builder().body(Body::from("null")).unwrap();
+        let OptionalJson(none_null) = OptionalJson::<SampleBody>::from_request(opt_null, &())
+            .await
+            .expect("null optional");
+        assert!(none_null.is_none());
+
+        let opt_some = Request::builder()
+            .body(Body::from(r#"{"name":"x"}"#))
+            .unwrap();
+        let OptionalJson(some_val) = OptionalJson::<SampleBody>::from_request(opt_some, &())
+            .await
+            .expect("some optional");
+        assert_eq!(some_val, Some(SampleBody { name: "x".into() }));
+
+        let opt_bad = Request::builder().body(Body::from("{invalid")).unwrap();
+        let opt_err = OptionalJson::<SampleBody>::from_request(opt_bad, &())
+            .await
+            .err()
+            .expect("bad optional");
+        assert_eq!(opt_err.status(), StatusCode::BAD_REQUEST);
+    }
+}

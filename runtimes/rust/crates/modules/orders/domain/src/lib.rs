@@ -450,4 +450,110 @@ mod tests {
         order.mark_delivered(now);
         assert_eq!(order.status, OrderStatus::Delivered);
     }
+
+    #[test]
+    fn order_and_customer_edge_cases_cover_all_branches() {
+        let now = Utc::now();
+        for (st, raw) in [
+            (OrderStatus::PendingStock, "PendingStock"),
+            (OrderStatus::Confirmed, "Confirmed"),
+            (OrderStatus::Shipped, "Shipped"),
+            (OrderStatus::Delivered, "Delivered"),
+            (OrderStatus::StockRejected, "StockRejected"),
+            (OrderStatus::Cancelled, "Cancelled"),
+        ] {
+            assert_eq!(st.as_str(), raw);
+            assert_eq!(OrderStatus::parse(raw), st);
+        }
+
+        let mut customer = Customer::create(Uuid::new_v4(), " A@B.IO ", " Ada ", " Lovelace ", now);
+        assert_eq!(customer.email, "a@b.io");
+        assert_eq!(customer.full_name(), "Ada Lovelace");
+        customer.update_name("Grace", "Hopper");
+        assert_eq!(customer.full_name(), "Grace Hopper");
+
+        // Empty order error
+        assert!(Order::create(
+            customer.id,
+            "Grace Hopper",
+            Some("Dock B"),
+            &customer.email,
+            "1 Main",
+            "NYC",
+            "US",
+            "10001",
+            "usd",
+            vec![],
+            now
+        )
+        .is_err());
+
+        let mut o = Order::create(
+            customer.id,
+            "Grace Hopper",
+            Some("Dock B"),
+            &customer.email,
+            "1 Main",
+            "NYC",
+            "US",
+            "10001",
+            "usd",
+            vec![OrderLineSnapshot {
+                product_id: Uuid::new_v4(),
+                sku: "SKU-1".into(),
+                product_name: "Item".into(),
+                quantity: 1,
+                unit_price: Decimal::new(5000, 2),
+            }],
+            now,
+        )
+        .expect("order");
+        let _ = o.take_domain_events();
+        // mark_delivered on PendingStock is noop
+        o.mark_delivered(now);
+        assert_eq!(o.status, OrderStatus::PendingStock);
+
+        // cancel with empty reason uses default
+        o.cancel("  ", now).expect("cancelled");
+        assert_eq!(
+            o.cancellation_reason.as_deref(),
+            Some("Customer requested cancellation")
+        );
+        assert_eq!(o.take_domain_events().len(), 1);
+        // Noops on cancelled order
+        o.confirm_stock(now);
+        o.reject_no_stock("ignored", now);
+        o.mark_shipped("UPS", "TRK", now);
+        assert_eq!(o.status, OrderStatus::Cancelled);
+
+        let mut rejected = Order::rehydrate(
+            Uuid::new_v4(),
+            "ORB-20261203-11111111".into(),
+            customer.id,
+            "Grace".into(),
+            "a@b.io".into(),
+            "1".into(),
+            "NYC".into(),
+            "US".into(),
+            "10001".into(),
+            "USD".into(),
+            Decimal::new(5000, 2),
+            OrderStatus::PendingStock,
+            None,
+            None,
+            None,
+            None,
+            now,
+            now,
+            vec![],
+        );
+        rejected.reject_no_stock("Out of stock", now);
+        assert_eq!(rejected.status, OrderStatus::StockRejected);
+        assert_eq!(rejected.rejection_reason.as_deref(), Some("Out of stock"));
+
+        let _ = OrderErrors::not_found(o.id);
+        let _ = OrderErrors::customer_not_found(customer.id);
+        let _ = OrderErrors::product_unavailable(Uuid::new_v4());
+        let _ = OrderErrors::mixed_currencies();
+    }
 }

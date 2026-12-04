@@ -631,4 +631,111 @@ mod tests {
         assert_eq!(item.quantity_reserved, 0);
         assert_eq!(item.available_quantity(), 3);
     }
+
+    #[test]
+    fn stock_item_adjust_restock_discontinue_and_reservation_cover_all_branches() {
+        let now = Utc::now();
+        for mt in [
+            StockMovementType::InitialStock,
+            StockMovementType::Restock,
+            StockMovementType::Adjustment,
+            StockMovementType::Reserved,
+            StockMovementType::Released,
+            StockMovementType::Dispatched,
+        ] {
+            assert!(!mt.as_str().is_empty());
+        }
+        for (st, raw) in [
+            (ReservationStatus::Reserved, "Reserved"),
+            (ReservationStatus::Committed, "Committed"),
+            (ReservationStatus::Released, "Released"),
+            (ReservationStatus::Rejected, "Rejected"),
+        ] {
+            assert_eq!(st.as_str(), raw);
+            assert_eq!(ReservationStatus::parse(raw), st);
+        }
+
+        let product_id = Uuid::new_v4();
+        let (mut item, no_mov) = StockItem::provision(product_id, "sku-zero", "Zero", 0, 2, now);
+        assert!(no_mov.is_none());
+        assert!(item.reserve(0, "ORB-0", now).is_err());
+        assert!(item.restock(0, "", now).is_err());
+
+        let m_default = item.restock(10, "  ", now).expect("restock default ref");
+        assert_eq!(m_default.reference, "Manual warehouse restock");
+        let m_custom = item.restock(5, "PO-99", now).expect("restock custom ref");
+        assert_eq!(m_custom.reference, "PO-99");
+        assert_eq!(item.quantity_on_hand, 15);
+
+        assert!(item.adjust(-20, None, "shrinkage", now).is_err());
+        let adj_def = item.adjust(-13, Some(3), "  ", now).expect("adjust default");
+        assert_eq!(adj_def.reference, "Inventory cycle count adjustment");
+        assert_eq!(item.reorder_threshold, 3);
+        assert_eq!(item.take_domain_events().len(), 1);
+
+        let adj_custom = item.adjust(5, None, "found box", now).expect("adjust custom");
+        assert_eq!(adj_custom.reference, "found box");
+
+        item.mark_discontinued(now);
+        assert!(item.restock(1, "blocked", now).is_err());
+
+        let rehydrated = StockItem::rehydrate(
+            item.id,
+            item.product_id,
+            item.sku.clone(),
+            item.product_name.clone(),
+            5,
+            1,
+            2,
+            false,
+            now,
+        );
+        assert_eq!(rehydrated.available_quantity(), 4);
+
+        let mut res = StockReservation::create_reserved(
+            Uuid::new_v4(),
+            "ORB-100".into(),
+            "Buyer".into(),
+            "Street".into(),
+            "City".into(),
+            "US".into(),
+            "10001".into(),
+            vec![ReservedLineSnapshot {
+                product_id,
+                sku: "SKU-ZERO".into(),
+                product_name: "Zero".into(),
+                quantity: 1,
+            }],
+            now,
+        );
+        assert_eq!(res.take_domain_events().len(), 1);
+        assert!(res.mark_released(now));
+        assert!(!res.mark_released(now));
+        assert!(!res.mark_committed(now));
+
+        let mut res2 = StockReservation::rehydrate(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "ORB-101".into(),
+            "Buyer".into(),
+            "Street".into(),
+            "City".into(),
+            "US".into(),
+            "10001".into(),
+            ReservationStatus::Reserved,
+            None,
+            now,
+            now,
+            vec![],
+        );
+        assert!(res2.mark_committed(now));
+        assert!(!res2.mark_committed(now));
+
+        let mut rejected =
+            StockReservation::create_rejected(Uuid::new_v4(), "ORB-102".into(), "Buyer".into(), "Out".into(), now);
+        assert_eq!(rejected.status, ReservationStatus::Rejected);
+        assert_eq!(rejected.take_domain_events().len(), 1);
+
+        let _ = InventoryErrors::stock_item_not_found(product_id);
+    }
 }
