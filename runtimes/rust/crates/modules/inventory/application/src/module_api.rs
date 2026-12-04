@@ -60,6 +60,22 @@ impl InventoryModuleApi {
         }
     }
 
+    pub async fn open_purchase_order(&self, product_id: Uuid, supplier: &str, quantity: i32) -> OrbitResult<Uuid> {
+        crate::purchase_orders::open_purchase_order::handle(self.repo.as_ref(), self.clock.as_ref(), product_id, supplier, quantity).await
+    }
+
+    pub async fn receive_purchase_order(&self, id: Uuid, quantity: i32, reference: &str) -> OrbitResult<()> {
+        crate::purchase_orders::receive_purchase_order::handle(self.repo.as_ref(), self.clock.as_ref(), id, quantity, reference).await
+    }
+
+    pub async fn cancel_purchase_order(&self, id: Uuid) -> OrbitResult<()> {
+        crate::purchase_orders::cancel_purchase_order::handle(self.repo.as_ref(), self.clock.as_ref(), id).await
+    }
+
+    pub async fn get_purchase_orders(&self) -> OrbitResult<Vec<crate::PurchaseOrderResponse>> {
+        crate::purchase_orders::get_purchase_orders::handle(self.read_repo.as_ref()).await
+    }
+
     pub async fn provision_stock_item(
         &self,
         product_id: Uuid,

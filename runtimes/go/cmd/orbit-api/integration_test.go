@@ -627,6 +627,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		discProdID := discOut["productId"]
 		flushAllOutboxesAndBus(t, ctx, app)
 
+		testSupplierReceiving(t, app.Handler, warehouseAuth.AccessToken, buyerAuth.AccessToken, discProdID)
+
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/"+discProdID+"/discontinue", catalogAuth.AccessToken, nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 discontinue, got %d", rec.Code)
 		}

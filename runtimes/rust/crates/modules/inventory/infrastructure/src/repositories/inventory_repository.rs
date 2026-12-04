@@ -24,7 +24,7 @@ pub(crate) struct PgInventoryRepository {
 impl InventoryRepository for PgInventoryRepository {
     async fn get_by_product_id(&self, product_id: Uuid) -> OrbitResult<Option<StockItem>> {
         let sql = r#"SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
-                            reorder_threshold, is_discontinued, updated_at_utc
+                            reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS xmin_token
                      FROM inventory.stock_items
                      WHERE product_id = $1"#;
 
@@ -305,8 +305,8 @@ impl InventoryRepository for PgInventoryRepository {
     }
 }
 
-fn map_stock_item(r: &sqlx::postgres::PgRow) -> StockItem {
-    StockItem::rehydrate(
+pub(super) fn map_stock_item(r: &sqlx::postgres::PgRow) -> StockItem {
+    let mut item = StockItem::rehydrate(
         r.get("id"),
         r.get("product_id"),
         r.get("sku"),
@@ -316,7 +316,9 @@ fn map_stock_item(r: &sqlx::postgres::PgRow) -> StockItem {
         r.get("reorder_threshold"),
         r.get("is_discontinued"),
         r.get("updated_at_utc"),
-    )
+    );
+    item.version = Some(r.get("xmin_token"));
+    item
 }
 
 fn map_reservation(
@@ -385,18 +387,18 @@ async fn write_provision_stock(
     Ok(())
 }
 
-async fn write_stock_update(
+pub(super) async fn write_stock_update(
     tx: &mut Transaction<'_, Postgres>,
     item: &StockItem,
 ) -> OrbitResult<()> {
-    sqlx::query(
+    let result = sqlx::query(
         r#"UPDATE inventory.stock_items
            SET quantity_on_hand = $2,
                quantity_reserved = $3,
                reorder_threshold = $4,
                is_discontinued = $5,
                updated_at_utc = $6
-           WHERE id = $1"#,
+           WHERE id = $1 AND xmin::text = $7"#,
     )
     .bind(item.id)
     .bind(item.quantity_on_hand)
@@ -404,13 +406,17 @@ async fn write_stock_update(
     .bind(item.reorder_threshold)
     .bind(item.is_discontinued)
     .bind(item.updated_at_utc)
+    .bind(&item.version)
     .execute(&mut **tx)
     .await
     .map_err(|e| AppError::failure("Inventory.StockUpdateFailed", e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::conflict("Inventory.StockChanged", "Stock changed during this operation. Retry the request."));
+    }
     Ok(())
 }
 
-async fn write_movement_insert(
+pub(super) async fn write_movement_insert(
     tx: &mut Transaction<'_, Postgres>,
     mov: &StockMovement,
 ) -> OrbitResult<()> {

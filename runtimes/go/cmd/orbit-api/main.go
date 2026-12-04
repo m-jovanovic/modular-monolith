@@ -577,11 +577,14 @@ func buildOpenAPISpec() map[string]any {
 			"/api/catalog/products/{id}/price":       map[string]any{"put": op("Update product price", "Catalog")},
 			"/api/catalog/products/{id}/discontinue": map[string]any{"post": op("Discontinue product", "Catalog")},
 
-			"/api/inventory/stock":                     map[string]any{"get": op("List warehouse stock items", "Inventory")},
-			"/api/inventory/stock/{productId}":         map[string]any{"get": op("Get stock item by product ID", "Inventory")},
-			"/api/inventory/stock/{productId}/restock": map[string]any{"post": op("Restock warehouse SKU", "Inventory")},
-			"/api/inventory/stock/{productId}/adjust":  map[string]any{"put": op("Adjust stock quantity and reorder threshold", "Inventory")},
-			"/api/inventory/movements":                 map[string]any{"get": op("List stock ledger movements", "Inventory")},
+			"/api/inventory/stock":                        map[string]any{"get": op("List warehouse stock items", "Inventory")},
+			"/api/inventory/stock/{productId}":            map[string]any{"get": op("Get stock item by product ID", "Inventory")},
+			"/api/inventory/stock/{productId}/restock":    map[string]any{"post": op("Restock warehouse SKU", "Inventory")},
+			"/api/inventory/stock/{productId}/adjust":     map[string]any{"put": op("Adjust stock quantity and reorder threshold", "Inventory")},
+			"/api/inventory/purchase-orders":              map[string]any{"get": op("List supplier purchase orders", "Inventory"), "post": op("Open supplier purchase order", "Inventory")},
+			"/api/inventory/purchase-orders/{id}/receive": map[string]any{"post": op("Receive supplier delivery", "Inventory")},
+			"/api/inventory/purchase-orders/{id}/cancel":  map[string]any{"post": op("Cancel outstanding purchase order quantity", "Inventory")},
+			"/api/inventory/movements":                    map[string]any{"get": op("List stock ledger movements", "Inventory")},
 
 			"/api/orders": map[string]any{
 				"get":  op("List paginated orders", "Orders"),
