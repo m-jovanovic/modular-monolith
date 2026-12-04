@@ -426,8 +426,9 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
           });
     assert.equal(res.status, 0, `npm pack failed: ${res.stderr}`);
     const parsed = JSON.parse(res.stdout);
-    assert.equal(Array.isArray(parsed), true);
-    const paths = new Set(parsed[0].files.map((f) => f.path));
+    const pkgInfo = Array.isArray(parsed) ? parsed[0] : parsed;
+    assert.ok(Array.isArray(pkgInfo?.files), `Expected files array in npm pack JSON: ${res.stdout}`);
+    const paths = new Set(pkgInfo.files.map((f) => f.path));
     assert.equal(paths.has("bin/create-modular-monolith.mjs"), true, "bin entrypoint missing from npm tarball");
     assert.equal(paths.has("package.json"), true);
     assert.equal(paths.has("README.md"), true);
