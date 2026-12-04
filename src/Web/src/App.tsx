@@ -515,8 +515,10 @@ export default function App() {
     }
   }
 
+  const canRunRace = hasPermission('catalog:modify') && hasPermission('orders:create');
+
   async function runConcurrencyRaceDemo() {
-    if (!session || categories.length === 0) return;
+    if (!session || !canRunRace || categories.length === 0) return;
     setRaceRunning(true);
     setRaceResults(null);
     try {
@@ -804,7 +806,8 @@ export default function App() {
 
                 <button
                   onClick={() => void runConcurrencyRaceDemo()}
-                  disabled={raceRunning}
+                  disabled={raceRunning || !canRunRace}
+                  title={canRunRace ? undefined : 'Requires permission to create products and orders'}
                   className="shrink-0 inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2.5 text-sm font-medium text-white shadow-lg shadow-indigo-600/20 transition cursor-pointer disabled:opacity-50"
                 >
                   <Zap className="w-4 h-4" />

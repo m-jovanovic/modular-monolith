@@ -864,8 +864,22 @@ describe('Orbit Operations Console (App)', () => {
       ).toBeInTheDocument();
     });
 
-    it('runs the race under the signed-in identity and handles API errors', async () => {
+    it('keeps the race disabled for a customer without catalog write access', async () => {
       localStorage.setItem(SESSION_KEY, JSON.stringify(CUSTOMER_SESSION));
+      const requests = installFetchMock();
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByText('customer@orbit.io');
+      const button = screen.getByRole('button', { name: /Run Concurrency Race/i });
+      expect(button).toBeDisabled();
+      await user.click(button);
+      expect(requests.mock.calls.some(([url, options]) => String(url) === '/api/catalog/products' && options?.method === 'POST')).toBe(false);
+    });
+
+    it('runs the race under the signed-in identity and handles API errors', async () => {
+      localStorage.setItem(SESSION_KEY, JSON.stringify({
+        ...CUSTOMER_SESSION, permissions: [...CUSTOMER_SESSION.permissions, 'catalog:modify']
+      }));
       let failCreate = false;
       let custRaceIdx = 0;
 

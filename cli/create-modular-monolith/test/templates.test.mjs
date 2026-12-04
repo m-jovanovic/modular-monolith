@@ -201,6 +201,8 @@ describe("templates module", () => {
     });
     assert.ok(readmeKeycloak.includes("Keycloak OIDC Identity Provider"));
     assert.ok(readmeKeycloak.includes("infra/keycloak/orbit-realm.json"));
+    assert.ok(readmeKeycloak.includes("authorization code and PKCE"));
+    assert.ok(readmeKeycloak.includes("starts as a Customer"));
 
     const readmeClerk = buildProjectReadme({
       projectName: "acme",

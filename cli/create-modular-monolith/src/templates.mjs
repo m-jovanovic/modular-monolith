@@ -648,18 +648,12 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-Keycloak starts automatically via \`docker-compose.yml\` with the pre-imported [\`infra/keycloak/orbit-realm.json\`](./infra/keycloak/orbit-realm.json) realm (\`aud: "orbit-api"\`) and pre-seeded demo users:
+This local Compose profile imports the [development realm](./infra/keycloak/orbit-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned Orbit account starts as a Customer. Use a verified Orbit administrator to grant staff roles.
 
-- \`admin@orbit.io\` / \`Orbit!Admin123\` (\`Admin\`)
-- \`catalog@orbit.io\` / \`Orbit!Catalog123\` (\`CatalogManager\`)
-- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\` (\`WarehouseOperator\`)
-- \`buyer@orbit.io\` / \`Orbit!Buyer123\` (\`Customer\`)
-
-Fetch an access token and call the API via Traefik:
-
-\`\`\`sh
-# Open the console and select Sign In to authenticate through Keycloak with PKCE.
-\`\`\`
+- \`admin@orbit.io\` / \`Orbit!Admin123\`
+- \`catalog@orbit.io\` / \`Orbit!Catalog123\`
+- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\`
+- \`buyer@orbit.io\` / \`Orbit!Buyer123\`
 `
     : provider
       ? `

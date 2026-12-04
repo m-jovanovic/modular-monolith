@@ -462,11 +462,16 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    - Saves `Order` in `"PendingStock"` + `OrderPlacedDomainEvent` in `orders.outbox_messages`.
    - Returns `201 Created` `{ "orderId": "..." }`.
 2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.
+Detail, overview and cancellation use the same customer scope as the order list. Foreign order IDs return 404. Managers with `orders:manage` may access all orders.
+
 3. `GET /api/orders/{id}` (`orders:read`) -> `200 OK` `OrderResponse` or `404`.
 4. `GET /api/orders/overview` (`orders:read`) -> `200 OK` `{ totalOrders, pendingStockCount, confirmedCount, shippedCount, deliveredCount, rejectedOrCancelledCount, confirmedRevenue }` (`confirmedRevenue` sums `total_amount` where `status IN ('Confirmed', 'Shipped', 'Delivered')`).
 5. `POST /api/orders/{id}/cancel` (`orders:create`) -> optional `{ reason? }` -> `204 No Content` (`404`, `409` if status not `PendingStock` or `Confirmed`). Transitions to `"Cancelled"` and raises `OrderCancelledDomainEvent`.
 
 ### 5.7 Shipments (6 Endpoints)
+
+Shipment detail and listing use the purchaser ID propagated from the order. Staff with `shipments:manage` can access all records, including historical shipments without a known purchaser. Other callers receive 404 for foreign shipment IDs.
+
 1. `GET /api/shipments` (`shipments:read`) -> `?status=` -> `200 OK` `ShipmentResponse[]` (ordered by `created_at_utc DESC`, limit 100).
 2. `GET /api/shipments/{id}` (`shipments:read`) -> `200 OK` `ShipmentResponse` or `404`.
 3. `POST /api/shipments/{id}/start-picking` (`shipments:manage`) -> `Pending -> Picking` -> `204 No Content` (`404`, `409`).
