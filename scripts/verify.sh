@@ -26,9 +26,13 @@ cd "$REPO_ROOT"
 
 DOTNET_COVERAGE_DIR=""
 CLEANUP_DOTNET_COVERAGE_DIR=false
+PARALLEL_LOG_DIR=""
 cleanup() {
   if [ "$CLEANUP_DOTNET_COVERAGE_DIR" = true ] && [ -n "$DOTNET_COVERAGE_DIR" ] && [ -d "$DOTNET_COVERAGE_DIR" ]; then
     rm -rf "$DOTNET_COVERAGE_DIR" || true
+  fi
+  if [ -n "$PARALLEL_LOG_DIR" ] && [ -d "$PARALLEL_LOG_DIR" ]; then
+    rm -rf "$PARALLEL_LOG_DIR" || true
   fi
 }
 trap cleanup EXIT
@@ -44,16 +48,31 @@ for r in "${RUNTIMES[@]}"; do
   if [ "$r" = "dotnet" ]; then contains_dotnet=true; fi
 done
 
-if [ "$contains_dotnet" = true ] || [ "$CONFORMANCE" = true ]; then
-  echo "==> [.NET 11] Restoring & compiling Orbit.slnx (TreatWarningsAsErrors=true)..."
-  dotnet build Orbit.slnx
+PREPULL_PIDS=()
+if [ "$FAST" = false ] && { [ "$contains_dotnet" = true ] || [ "$CONFORMANCE" = true ]; } && command -v docker >/dev/null 2>&1; then
+  for img in "postgres:18-alpine" "testcontainers/ryuk:0.14.0"; do
+    if ! docker image inspect "$img" >/dev/null 2>&1; then
+      docker pull -q "$img" >/dev/null 2>&1 &
+      PREPULL_PIDS+=($!)
+    fi
+  done
 fi
 
 if [ "$contains_dotnet" = true ]; then
-  echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-  dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+  echo "==> [.NET 11] Restoring & compiling Orbit.slnx (TreatWarningsAsErrors=true)..."
+  dotnet build Orbit.slnx
+elif [ "$CONFORMANCE" = true ]; then
+  echo "==> [.NET 11] Restoring & compiling Orbit.ConformanceTests..."
+  dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj
+fi
 
+RAN_SQL_AUDIT=false
+
+if [ "$contains_dotnet" = true ]; then
   if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
+    echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
+    dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+
     echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..."
     dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
   else
@@ -66,21 +85,75 @@ if [ "$contains_dotnet" = true ]; then
     fi
     mkdir -p "$DOTNET_COVERAGE_DIR"
 
-    echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..."
-    dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
-      --settings tests/coverage.runsettings \
-      --collect:"XPlat Code Coverage" \
-      --results-directory "$DOTNET_COVERAGE_DIR/unit"
-
     if [ "$FAST" = false ]; then
-      echo "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests with coverage..."
+      for pid in "${PREPULL_PIDS[@]}"; do
+        wait "$pid" 2>/dev/null || true
+      done
+      PREPULL_PIDS=()
+
+      PARALLEL_LOG_DIR="$(mktemp -d)"
+      echo "==> [.NET 11] Running Architecture, Unit (coverage), Integration (coverage) & SQL Audit in parallel..."
+
+      dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build \
+        > "$PARALLEL_LOG_DIR/arch.log" 2>&1 &
+      PID_ARCH=$!
+
+      dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
+        --settings tests/coverage.runsettings \
+        --collect:"XPlat Code Coverage" \
+        --results-directory "$DOTNET_COVERAGE_DIR/unit" \
+        > "$PARALLEL_LOG_DIR/unit.log" 2>&1 &
+      PID_UNIT=$!
+
       dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build \
         --settings tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
-        --results-directory "$DOTNET_COVERAGE_DIR/integration"
+        --results-directory "$DOTNET_COVERAGE_DIR/integration" \
+        > "$PARALLEL_LOG_DIR/integration.log" 2>&1 &
+      PID_INTEG=$!
+
+      PID_SQL=""
+      if [ "$RUNTIME" = "dotnet" ]; then
+        dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime dotnet \
+          > "$PARALLEL_LOG_DIR/sql.log" 2>&1 &
+        PID_SQL=$!
+        RAN_SQL_AUDIT=true
+      fi
+
+      FAIL=0
+      wait "$PID_ARCH" || FAIL=1
+      echo "--- [.NET 11] Architecture & Schema-per-Module Guardrails ---"
+      cat "$PARALLEL_LOG_DIR/arch.log"
+
+      wait "$PID_UNIT" || FAIL=1
+      echo "--- [.NET 11] Domain & Channels Pub/Sub Unit Tests ---"
+      cat "$PARALLEL_LOG_DIR/unit.log"
+
+      wait "$PID_INTEG" || FAIL=1
+      echo "--- [.NET 11] PostgreSQL Testcontainers Integration Tests ---"
+      cat "$PARALLEL_LOG_DIR/integration.log"
+
+      if [ -n "$PID_SQL" ]; then
+        wait "$PID_SQL" || FAIL=1
+        echo "--- [Polyglot SQL Gate] ---"
+        cat "$PARALLEL_LOG_DIR/sql.log"
+      fi
+
+      if [ "$FAIL" -ne 0 ]; then
+        exit 1
+      fi
 
       echo "==> [.NET 11] Enforcing >= 90% merged line coverage gate..."
       dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 90
+    else
+      echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
+      dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+
+      echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..."
+      dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
+        --settings tests/coverage.runsettings \
+        --collect:"XPlat Code Coverage" \
+        --results-directory "$DOTNET_COVERAGE_DIR/unit"
     fi
   fi
 fi
@@ -97,10 +170,15 @@ for r in "${RUNTIMES[@]}"; do
   fi
 done
 
-echo "==> [Polyglot SQL Gate] Auditing module SQL schema isolation across selected runtime(s)..."
-dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$RUNTIME"
+if [ "$RAN_SQL_AUDIT" = false ]; then
+  echo "==> [Polyglot SQL Gate] Auditing module SQL schema isolation across selected runtime(s)..."
+  dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$RUNTIME"
+fi
 
 if [ "$CONFORMANCE" = true ]; then
+  for pid in "${PREPULL_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
   CONF_LIST="$(IFS=,; echo "${RUNTIMES[*]}")"
   echo "==> [Black-Box Conformance] Verifying runtime container(s) [$CONF_LIST] against PostgreSQL 18..."
   ORBIT_CONFORMANCE_RUNTIMES="$CONF_LIST" dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"

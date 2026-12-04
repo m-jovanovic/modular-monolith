@@ -58,11 +58,11 @@ find_ruff() {
 
 wait_postgres_ready() {
     local container_name="$1"
-    for _ in $(seq 1 60); do
+    for _ in $(seq 1 150); do
         if docker exec "$container_name" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
             return 0
         fi
-        sleep 0.5
+        sleep 0.2
     done
     echo "PostgreSQL container '$container_name' did not become ready in time." >&2
     return 1
@@ -151,22 +151,22 @@ RUN_ID="$(date +%s)-$$"
 if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
     echo "==> Local Python environment has fastapi, psycopg, coverage, and httpx; running locally..."
 
+    PG_START_PID=""
     if [ -z "${ORBIT_TEST_DATABASE_URL:-}" ]; then
         if ! command -v docker >/dev/null 2>&1; then
             echo "Docker is required to start ephemeral PostgreSQL 18 when ORBIT_TEST_DATABASE_URL is not set." >&2
             exit 1
         fi
         PG_CONTAINER="orbit-py-verify-pg-${RUN_ID}"
-        echo "==> Starting ephemeral postgres:18-alpine container '${PG_CONTAINER}'..."
+        echo "==> Starting ephemeral postgres:18-alpine container '${PG_CONTAINER}' in background..."
         docker run -d --name "$PG_CONTAINER" \
             -p "127.0.0.1::5432" \
             -e "POSTGRES_USER=orbit" \
             -e "POSTGRES_PASSWORD=orbit_test_password" \
             -e "POSTGRES_DB=orbit_test" \
-            postgres:18-alpine >/dev/null
-        wait_postgres_ready "$PG_CONTAINER"
-        HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
-        export ORBIT_TEST_DATABASE_URL="postgresql://orbit:orbit_test_password@127.0.0.1:${HOST_PORT}/orbit_test"
+            postgres:18-alpine \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+        PG_START_PID=$!
     fi
 
     echo "==> [1/4] Compiling Orbit Python modules & tests..."
@@ -177,6 +177,13 @@ if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
         "$RUFF_BIN" check orbit tests
     else
         "$PYTHON_BIN" -m ruff check orbit tests
+    fi
+
+    if [ -n "$PG_START_PID" ]; then
+        wait "$PG_START_PID"
+        wait_postgres_ready "$PG_CONTAINER"
+        HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+        export ORBIT_TEST_DATABASE_URL="postgresql://orbit:orbit_test_password@127.0.0.1:${HOST_PORT}/orbit_test"
     fi
 
     echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."

@@ -31,6 +31,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
         .WithDatabase("orbit_integration_tests")
         .WithUsername("orbit_test")
         .WithPassword("orbit_test_pw")
+        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
         .Build();
 
     public string ConnectionString => _postgres.GetConnectionString();
@@ -121,11 +122,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
     }
 }
 
-[CollectionDefinition("PostgresIntegration")]
-public sealed class PostgresIntegrationCollection : ICollectionFixture<OrbitWebAppFactory>;
-
-[Collection("PostgresIntegration")]
-public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory factory)
+public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory factory) : IClassFixture<OrbitWebAppFactory>
 {
     [Fact]
     public async Task Database_EnforcesStrictSchemaPerModule_ZeroPublicTables_AndHealthyReadiness()

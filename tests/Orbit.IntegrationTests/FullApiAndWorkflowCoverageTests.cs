@@ -47,8 +47,7 @@ using Xunit;
 
 namespace Orbit.IntegrationTests;
 
-[Collection("PostgresIntegration")]
-public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory)
+public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) : IClassFixture<OrbitWebAppFactory>
 {
     [Fact]
     public async Task SystemEndpoints_ReturnArchitectureDemoPersonasAndEnforceRbacOnDeadLetterReplay()

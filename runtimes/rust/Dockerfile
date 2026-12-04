@@ -1,19 +1,27 @@
 # syntax=docker/dockerfile:1
-FROM rust:1-trixie AS build
+FROM lukemathwalker/cargo-chef:latest-rust-1-trixie AS chef
 WORKDIR /src/runtimes/rust
+
+FROM chef AS planner
+COPY runtimes/rust/Cargo.toml ./Cargo.toml
+COPY runtimes/rust/Cargo.lock* ./
+COPY runtimes/rust/crates ./crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+ARG CARGO_PROFILE=release
+COPY --from=planner /src/runtimes/rust/recipe.json recipe.json
+RUN cargo chef cook --profile "${CARGO_PROFILE}" --recipe-path recipe.json -p orbit-api
 
 COPY runtimes/rust/Cargo.toml ./Cargo.toml
 COPY runtimes/rust/Cargo.lock* ./
 COPY runtimes/rust/crates ./crates
-
-# A checkout can have older timestamps than artifacts cached from another worktree.
-# Recheck workspace crates while retaining compiled third-party dependencies.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/runtimes/rust/target,sharing=locked \
-    find crates -type f -exec touch {} + && \
-    cargo build --release -p orbit-api && \
-    cp /src/runtimes/rust/target/release/orbit-api /usr/local/bin/orbit-api
+# A checkout can have older timestamps than cached artifacts; recheck workspace crates.
+RUN find crates -type f -exec touch {} + && \
+    cargo build --profile "${CARGO_PROFILE}" -p orbit-api && \
+    PROFILE_DIR="${CARGO_PROFILE}" && \
+    if [ "${PROFILE_DIR}" = "dev" ]; then PROFILE_DIR="debug"; fi && \
+    cp "/src/runtimes/rust/target/${PROFILE_DIR}/orbit-api" /usr/local/bin/orbit-api
 
 FROM debian:trixie-slim AS final
 RUN apt-get update && \

@@ -34,11 +34,11 @@ trap cleanup EXIT
 
 wait_for_postgres() {
     local container_name="$1"
-    for _ in $(seq 1 45); do
+    for _ in $(seq 1 150); do
         if docker exec "$container_name" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
             return 0
         fi
-        sleep 1
+        sleep 0.2
     done
     echo "Timed out waiting for ephemeral PostgreSQL container '$container_name' to become ready." >&2
     return 1
@@ -46,6 +46,46 @@ wait_for_postgres() {
 
 if command -v cargo >/dev/null 2>&1; then
     cd "$RUST_ROOT"
+
+    PG_START_PID=""
+    TOOLS_PID=""
+    CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
+    export PATH="${CARGO_BIN_DIR}:$PATH"
+
+    if [[ "$FAST" != "true" ]]; then
+        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+            SUFFIX="$(date +%s)-$$"
+            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
+            echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER}) in background..."
+            docker run -d --rm \
+                --name "$PG_CONTAINER" \
+                -p 127.0.0.1::5432 \
+                -e POSTGRES_USER=orbit \
+                -e POSTGRES_PASSWORD=orbit_test_pw \
+                -e POSTGRES_DB=orbit_test \
+                postgres:18-alpine \
+                postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+            PG_START_PID=$!
+        fi
+
+        (
+            if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+                mkdir -p "$CARGO_BIN_DIR"
+                if [[ "$(uname -s)" == "Linux" ]]; then
+                    ARCH="$(uname -m)"
+                    echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
+                    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C "$CARGO_BIN_DIR"; then
+                        echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
+                        cargo install cargo-llvm-cov --locked
+                    fi
+                else
+                    cargo install cargo-llvm-cov --locked
+                fi
+            fi
+        ) &
+        TOOLS_PID=$!
+    fi
+
     echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
     cargo clippy --workspace --all-targets -- -D warnings
 
@@ -53,41 +93,18 @@ if command -v cargo >/dev/null 2>&1; then
         echo "==> [Rust] Running fast test suite (cargo test --workspace)..."
         cargo test --workspace
     else
-        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
-            SUFFIX="$(date +%s)-$$"
-            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
-            echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER})..."
-            docker run -d --rm \
-                --name "$PG_CONTAINER" \
-                -p 127.0.0.1::5432 \
-                -e POSTGRES_USER=orbit \
-                -e POSTGRES_PASSWORD=orbit_test_pw \
-                -e POSTGRES_DB=orbit_test \
-                postgres:18-alpine >/dev/null
-            wait_for_postgres "$PG_CONTAINER"
-            HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
-            export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_pw@127.0.0.1:${HOST_PORT}/orbit_test"
-        fi
-
         if ! rustup component list --installed | grep -q llvm-tools; then
             echo "==> [Rust] Installing rustup component llvm-tools-preview..."
             rustup component add llvm-tools-preview
         fi
-
-        if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
-            CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
-            mkdir -p "$CARGO_BIN_DIR"
-            export PATH="${CARGO_BIN_DIR}:$PATH"
-            if [[ "$(uname -s)" == "Linux" ]]; then
-                ARCH="$(uname -m)"
-                echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
-                if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C "$CARGO_BIN_DIR"; then
-                    echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
-                    cargo install cargo-llvm-cov --locked
-                fi
-            else
-                cargo install cargo-llvm-cov --locked
-            fi
+        if [[ -n "$PG_START_PID" ]]; then
+            wait "$PG_START_PID"
+            wait_for_postgres "$PG_CONTAINER"
+            HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+            export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_pw@127.0.0.1:${HOST_PORT}/orbit_test"
+        fi
+        if [[ -n "$TOOLS_PID" ]]; then
+            wait "$TOOLS_PID"
         fi
 
         echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."

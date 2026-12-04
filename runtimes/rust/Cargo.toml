@@ -102,3 +102,22 @@ orbit-shipments-integration-events = { path = "crates/modules/shipments/integrat
 orbit-shipments-application = { path = "crates/modules/shipments/application" }
 orbit-shipments-presentation = { path = "crates/modules/shipments/presentation" }
 orbit-shipments-infrastructure = { path = "crates/modules/shipments/infrastructure" }
+
+# Keep Argon2id hashing fast in debug/test & CI conformance builds without weakening parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+# Fast unoptimized profile for CI black-box conformance containers (default Dockerfile build still uses --profile release).
+[profile.ci]
+inherits = "dev"
+debug = 0
+incremental = false
+
+[profile.ci.package.argon2]
+opt-level = 3
+
+[profile.ci.package.blake2]
+opt-level = 3
