@@ -27,12 +27,7 @@ def to_money(value: Decimal | float | int) -> float:
 
 
 def problem_response(error: Error) -> JSONResponse:
-    if error.error_type == ErrorType.VALIDATION:
-        status_code = 400
-        rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.5.1"
-        title = error.code
-        detail = error.description
-    elif error.error_type == ErrorType.PROBLEM:
+    if error.error_type in (ErrorType.VALIDATION, ErrorType.PROBLEM):
         status_code = 400
         rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.5.1"
         title = error.code

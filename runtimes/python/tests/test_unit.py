@@ -1,27 +1,134 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
+import os
+import re
+import time
 import unittest
+import urllib.request
 from dataclasses import dataclass
 from decimal import Decimal
-from uuid import uuid4
+from typing import Any
+from unittest.mock import patch
+from uuid import UUID, uuid4
 
-from orbit.common.application import IntegrationEvent, trace_span
-from orbit.common.domain import utc_now
+from orbit.common.application import (
+    IntegrationEvent,
+    OrbitException,
+    PagedList,
+    SpanRecord,
+    SystemClock,
+    Validator,
+    current_trace_context,
+    current_traceparent,
+    parse_traceparent,
+    set_span_sink,
+    trace_span,
+)
+from orbit.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from orbit.common.event_bus import (
     ChannelEventBus,
     TopicSubscriptionRegistry,
     build_topic_name,
 )
 from orbit.common.infrastructure import (
+    ActiveUnitOfWorkScope,
     Hs256JwtProvider,
+    InMemoryCacheService,
+    OrbitSettings,
+    OtlpHttpSpanExporter,
+    OutboxWakeupSignal,
     Pbkdf2PasswordHasher,
+    _parse_bool,
+    _parse_int,
     parse_database_dsn,
 )
-from orbit.modules.catalog.domain import Product, ProductStatus
-from orbit.modules.inventory.domain import StockItem
-from orbit.modules.orders.domain import Order, OrderLineSnapshot, OrderStatus
-from orbit.modules.shipments.domain import Shipment, ShipmentItemInput, ShipmentStatus
-from orbit.modules.users.domain import Role, User
+from orbit.modules.catalog.application import (
+    CatalogPublicApiService,
+    ProductDiscontinuedDomainEventHandler,
+    ProductPriceUpdatedDomainEventHandler,
+    ProductPublishedDomainEventHandler,
+)
+from orbit.modules.catalog.domain import (
+    CatalogErrors,
+    Category,
+    Product,
+    ProductDiscontinuedDomainEvent,
+    ProductPriceUpdatedDomainEvent,
+    ProductPublishedDomainEvent,
+    ProductStatus,
+)
+from orbit.modules.catalog.integration_events import (
+    ProductDiscontinuedIntegrationEvent,
+    ProductPublishedIntegrationEvent,
+)
+from orbit.modules.inventory.application import (
+    OrderCancelledIntegrationEventHandler as InvOrderCancelledHandler,
+)
+from orbit.modules.inventory.application import (
+    OrderPlacedIntegrationEventHandler as InvOrderPlacedHandler,
+)
+from orbit.modules.inventory.application import (
+    ProductDiscontinuedIntegrationEventHandler as InvProductDiscontinuedHandler,
+)
+from orbit.modules.inventory.application import (
+    ProductPublishedIntegrationEventHandler as InvProductPublishedHandler,
+)
+from orbit.modules.inventory.application import (
+    ShipmentDispatchedIntegrationEventHandler as InvShipmentDispatchedHandler,
+)
+from orbit.modules.inventory.domain import (
+    InventoryErrors,
+    ReservationStatus,
+    ReservedLineSnapshot,
+    StockItem,
+    StockReservation,
+)
+from orbit.modules.inventory.integration_events import (
+    OrderStockRejectedIntegrationEvent,
+    OrderStockReservedIntegrationEvent,
+)
+from orbit.modules.orders.application import (
+    GetOrdersOverviewQueryHandler,
+    OrderStockRejectedIntegrationEventHandler,
+    OrderStockReservedIntegrationEventHandler,
+    ShipmentDeliveredIntegrationEventHandler,
+    ShipmentDispatchedIntegrationEventHandler,
+    UserRegisteredIntegrationEventHandler,
+)
+from orbit.modules.orders.domain import (
+    Customer,
+    Order,
+    OrderErrors,
+    OrderLineSnapshot,
+    OrderStatus,
+)
+from orbit.modules.orders.integration_events import (
+    OrderCancelledIntegrationEvent,
+    OrderLineItemContract,
+    OrderPlacedIntegrationEvent,
+)
+from orbit.modules.shipments.application import (
+    OrderCancelledIntegrationEventHandler as ShipOrderCancelledHandler,
+)
+from orbit.modules.shipments.application import (
+    OrderStockReservedIntegrationEventHandler as ShipOrderStockReservedHandler,
+)
+from orbit.modules.shipments.domain import (
+    Shipment,
+    ShipmentErrors,
+    ShipmentItemInput,
+    ShipmentStatus,
+)
+from orbit.modules.shipments.integration_events import (
+    ShipmentDeliveredIntegrationEvent,
+    ShipmentDispatchedIntegrationEvent,
+)
+from orbit.modules.users.application import UserRegisteredDomainEventHandler
+from orbit.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
+from orbit.modules.users.integration_events import UserRegisteredIntegrationEvent
 
 
 @dataclass(frozen=True)
@@ -32,6 +139,141 @@ class SampleOrderPlacedIntegrationEvent(IntegrationEvent):
 @dataclass(frozen=True)
 class UnsubscribedCatalogUpdatedIntegrationEvent(IntegrationEvent):
     sku: str
+
+
+class _FailingHandlerStub:
+    def __init__(self, error: Error) -> None:
+        self._error = error
+
+    async def handle(self, *_args: Any, **_kwargs: Any) -> Result[Any]:
+        return Result.failure(self._error)
+
+
+class _RecordingEventBus:
+    def __init__(self) -> None:
+        self.events: list[IntegrationEvent] = []
+
+    async def publish(self, integration_event: IntegrationEvent) -> None:
+        self.events.append(integration_event)
+
+
+class _EmptyDbExecutor:
+    async def fetch_all(self, _sql: str, _params: Any = ()) -> list[dict[str, Any]]:
+        return []
+
+    async def fetch_one(self, _sql: str, _params: Any = ()) -> dict[str, Any] | None:
+        return None
+
+    async def fetch_val(self, _sql: str, _params: Any = ()) -> Any:
+        return None
+
+
+class CommonDomainAndApplicationTests(unittest.TestCase):
+    def test_result_error_types_and_failed_value_access(self) -> None:
+        err_fail = Error.failure("F.Code", "Failure desc")
+        err_val = Error.validation("V.Code", "Validation desc")
+        err_prob = Error.problem("P.Code", "Problem desc")
+        err_nf = Error.not_found("N.Code", "NotFound desc")
+        err_conf = Error.conflict("C.Code", "Conflict desc")
+
+        self.assertEqual(ErrorType.FAILURE, err_fail.error_type)
+        self.assertEqual(ErrorType.VALIDATION, err_val.error_type)
+        self.assertEqual(ErrorType.PROBLEM, err_prob.error_type)
+        self.assertEqual(ErrorType.NOT_FOUND, err_nf.error_type)
+        self.assertEqual(ErrorType.CONFLICT, err_conf.error_type)
+
+        ve = ValidationError.create([err_val])
+        self.assertEqual("General.Validation", ve.code)
+        self.assertEqual(1, len(ve.errors))
+
+        ok = Result.success(42)
+        self.assertTrue(ok.is_success)
+        self.assertFalse(ok.is_failure)
+        self.assertEqual(42, ok.value)
+
+        failed: Result[int] = Result.failure(err_prob)
+        self.assertTrue(failed.is_failure)
+        self.assertEqual(err_prob, failed.error)
+        with self.assertRaises(RuntimeError):
+            _ = failed.value
+
+        exc = OrbitException("TestOp", err_nf)
+        self.assertEqual("TestOp", exc.operation)
+        self.assertEqual(err_nf, exc.error)
+        self.assertIn("N.Code", str(exc))
+
+    def test_clock_and_paged_list_helpers(self) -> None:
+        clock = SystemClock()
+        self.assertIsNotNone(clock.now_utc().tzinfo)
+
+        page1 = PagedList(items=[1, 2], page=1, page_size=2, total_count=5)
+        self.assertTrue(page1.has_next_page)
+        self.assertFalse(page1.has_previous_page)
+
+        page3 = PagedList(items=[5], page=3, page_size=2, total_count=5)
+        self.assertFalse(page3.has_next_page)
+        self.assertTrue(page3.has_previous_page)
+
+    def test_validator_covers_all_validation_rules(self) -> None:
+        clean = (
+            Validator()
+            .not_empty("Name", "Orbit")
+            .max_length("Name", "Orbit", 10)
+            .min_length("Password", "12345678", 8)
+            .exact_length("Currency", "USD", 3)
+            .email("Email", "ops@orbit.io")
+            .matches("Slug", "valid-slug", re.compile(r"^[a-z-]+$"))
+            .greater_than("Price", Decimal("1.00"), Decimal("0"))
+            .greater_than_or_equal("Stock", 0, 0)
+            .less_than_or_equal("Qty", 10, 100)
+            .not_empty_uuid("Id", uuid4())
+            .not_empty_collection("Items", [1])
+            .build_error()
+        )
+        self.assertIsNone(clean)
+
+        invalid = (
+            Validator()
+            .not_empty("Name", "   ")
+            .max_length("Name", "abcdefghijk", 5)
+            .min_length("Password", "short", 8)
+            .exact_length("Currency", "US", 3)
+            .email("Email", "not-an-email")
+            .matches("Slug", "INVALID SLUG!", re.compile(r"^[a-z-]+$"))
+            .greater_than("Price", Decimal("0"), Decimal("0"))
+            .greater_than_or_equal("Stock", -1, 0)
+            .less_than_or_equal("Qty", 101, 100)
+            .not_empty_uuid("Id", UUID(int=0))
+            .not_empty_collection("Items", [])
+            .build_error()
+        )
+        self.assertIsNotNone(invalid)
+        assert invalid is not None
+        self.assertEqual(11, len(invalid.errors))
+
+    def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
+        self.assertIsNone(parse_traceparent(None))
+        self.assertIsNone(parse_traceparent("invalid"))
+        self.assertIsNone(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))
+        self.assertIsNone(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
+        self.assertIsNone(current_trace_context())
+        self.assertIsNone(current_traceparent())
+
+        recorded: list[SpanRecord] = []
+        set_span_sink(recorded.append)
+        try:
+            with trace_span("root", kind=2, attributes={"k": "v"}) as ctx:
+                self.assertEqual(ctx, current_trace_context())
+                self.assertEqual(ctx.to_traceparent(), current_traceparent())
+
+            with self.assertRaises(ValueError), trace_span("failing", kind=1):
+                raise ValueError("boom")
+        finally:
+            set_span_sink(None)
+
+        self.assertEqual(2, len(recorded))
+        self.assertIsNone(recorded[0].status_error)
+        self.assertEqual("boom", recorded[1].status_error)
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
@@ -47,12 +289,18 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertTrue(hasher.verify_password("Orbit!Admin123", expected))
         self.assertFalse(hasher.verify_password("WrongPassword123", expected))
         self.assertFalse(hasher.verify_password("Orbit!Admin123", "malformed-hash"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "not-hex-parts-here"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "ZZZZ-YYYY"))
 
-    def test_hs256_jwt_sign_and_verify_roundtrip(self) -> None:
+        random_hash = hasher.hash_password("Orbit!Random123")
+        self.assertTrue(hasher.verify_password("Orbit!Random123", random_hash))
+
+    def test_hs256_jwt_sign_and_verify_roundtrip_and_failure_cases(self) -> None:
+        secret = "unit-test-super-secret-jwt-signing-key-2026!"
         provider = Hs256JwtProvider(
             issuer="orbit-api",
             audience="orbit-web",
-            secret_key="unit-test-super-secret-jwt-signing-key-2026!",
+            secret_key=secret,
             expiration_minutes=60,
         )
         uid = uuid4()
@@ -65,6 +313,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertEqual("orbit-api", claims["iss"])
         self.assertEqual("orbit-web", claims["aud"])
 
+        # Wrong secret
         wrong_provider = Hs256JwtProvider(
             issuer="orbit-api",
             audience="orbit-web",
@@ -72,18 +321,101 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         )
         self.assertIsNone(wrong_provider.verify_token(token))
 
-    def test_parse_database_dsn_handles_postgres_url_and_adonet_string(self) -> None:
+        # Wrong part count & invalid base64/json
+        self.assertIsNone(provider.verify_token("only.two"))
+        self.assertIsNone(provider.verify_token("!!!.@@@.###"))
+
+        # Helper to craft custom signed JWT
+        def _sign(header: Any, payload: Any) -> str:
+            import hashlib
+            import hmac
+
+            h = base64.urlsafe_b64encode(json.dumps(header).encode()).rstrip(b"=").decode()
+            p = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
+            sig = hmac.new(secret.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
+            s = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+            return f"{h}.{p}.{s}"
+
+        future = int(time.time()) + 3600
+        # Wrong algorithm
+        tok_rs = _sign({"alg": "RS256"}, {"iss": "orbit-api", "aud": "orbit-web", "exp": future})
+        self.assertIsNone(provider.verify_token(tok_rs))
+        # Non-dict payload
+        self.assertIsNone(provider.verify_token(_sign({"alg": "HS256"}, ["not-a-dict"])))
+        # Wrong issuer
+        tok_iss = _sign({"alg": "HS256"}, {"iss": "other", "aud": "orbit-web", "exp": future})
+        self.assertIsNone(provider.verify_token(tok_iss))
+        # Audience mismatches (str, list miss, non-str/list) and list hit
+        tok_aud_str = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": "other", "exp": future})
+        tok_aud_list_miss = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": ["a", "b"], "exp": future})
+        tok_aud_int = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": 123, "exp": future})
+        tok_aud_list_hit = _sign(
+            {"alg": "HS256"},
+            {"iss": "orbit-api", "aud": ["orbit-web", "other"], "exp": future},
+        )
+        self.assertIsNone(provider.verify_token(tok_aud_str))
+        self.assertIsNone(provider.verify_token(tok_aud_list_miss))
+        self.assertIsNone(provider.verify_token(tok_aud_int))
+        self.assertIsNotNone(provider.verify_token(tok_aud_list_hit))
+        # Expired token
+        tok_exp = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) - 100})
+        self.assertIsNone(provider.verify_token(tok_exp))
+
+    def test_parse_helpers_dsn_and_settings_from_env(self) -> None:
+        self.assertTrue(_parse_bool(None, True))
+        self.assertFalse(_parse_bool("   ", False))
+        self.assertTrue(_parse_bool("yes", False))
+        self.assertFalse(_parse_bool("no", True))
+        self.assertEqual(42, _parse_int(None, 42))
+        self.assertEqual(42, _parse_int("not-int", 42))
+        self.assertEqual(99, _parse_int("99", 42))
+
         url = "postgres://orbit:pw@db:5432/orbit"
         self.assertEqual(url, parse_database_dsn(url, "Host=ignored;Database=ignored"))
+        self.assertEqual(url, parse_database_dsn(None, url))
 
-        ado = "Host=postgres;Port=5432;Database=orbit_db;Username=orbit_u;Password=secret;Include Error Detail=true"
+        ado = (
+            "Host=postgres;Port=5432;Database=orbit_db;Username=orbit_u;"
+            "Password=sec'ret\\x;SSL Mode=VerifyCA;IgnoredNoEquals;Include Error Detail=true"
+        )
         dsn = parse_database_dsn(None, ado)
         self.assertIn("host='postgres'", dsn)
         self.assertIn("port='5432'", dsn)
         self.assertIn("dbname='orbit_db'", dsn)
         self.assertIn("user='orbit_u'", dsn)
-        self.assertIn("password='secret'", dsn)
+        self.assertIn("sslmode='verify-ca'", dsn)
         self.assertNotIn("Include Error Detail", dsn)
+
+        ado_full = "Server=pg;Initial Catalog=db;User ID=u;Pwd=p;SslMode=VerifyFull"
+        self.assertIn("sslmode='verify-full'", parse_database_dsn(None, ado_full))
+        self.assertEqual("postgresql://orbit:orbit_dev_password@localhost:5432/orbit", parse_database_dsn(None, None))
+
+        custom_env = {
+            "PORT": "http://+:9095",
+            "DATABASE_URL": "postgresql://u:p@h:5432/db",
+            "Database__ApplyMigrationsOnStartup": "false",
+            "Database__SeedDemoData": "false",
+            "Authentication__Mode": "LocalJwt",
+            "Jwt__SecretKey": "12345678901234567890123456789012",
+            "Cors__AllowedOrigins__0": "https://app.orbit.io",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+        }
+        with patch.dict(os.environ, custom_env, clear=True):
+            cfg = OrbitSettings.from_env()
+            self.assertEqual(9095, cfg.port)
+            self.assertFalse(cfg.apply_migrations_on_startup)
+            self.assertFalse(cfg.seed_demo_data)
+            self.assertFalse(cfg.is_oidc_mode)
+            self.assertEqual(["https://app.orbit.io"], cfg.cors_allowed_origins)
+            self.assertEqual("http://otel:4318", cfg.otlp_http_endpoint)
+
+        with patch.dict(os.environ, {"Jwt__SecretKey": "too-short"}, clear=True), self.assertRaises(ValueError):
+            OrbitSettings.from_env()
+
+        with patch.dict(os.environ, {"Authentication__Mode": "Oidc", "Jwt__SecretKey": "short"}, clear=True):
+            oidc_cfg = OrbitSettings.from_env()
+            self.assertTrue(oidc_cfg.is_oidc_mode)
 
     def test_w3c_traceparent_context_propagation(self) -> None:
         incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -94,9 +426,99 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 self.assertEqual(server_ctx.trace_id, child_ctx.trace_id)
 
 
+class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
+        cache = InMemoryCacheService()
+        self.assertIsNone(await cache.get("missing"))
+        await cache.set("k1", "v1", ttl_seconds=60)
+        self.assertEqual("v1", await cache.get("k1"))
+        await cache.remove("k1")
+        self.assertIsNone(await cache.get("k1"))
+
+        await cache.set("expiring", "v2", ttl_seconds=0)
+        self.assertIsNone(await cache.get("expiring"))
+
+    async def test_outbox_wakeup_signal_pulse_and_timeout(self) -> None:
+        sig = OutboxWakeupSignal()
+        sig.pulse()
+        sig.pulse()  # hits QueueFull safely
+        await sig.wait_or_timeout(0.2)
+        await sig.wait_or_timeout(0.02)  # hits TimeoutError safely
+
+        scope = ActiveUnitOfWorkScope(conn=object())
+        scope.stage(lambda _c: asyncio.sleep(0))
+        self.assertEqual(1, len(scope.staged_ops))
+
+    async def test_otlp_http_span_exporter_disabled_and_enabled_flush(self) -> None:
+        disabled = OtlpHttpSpanExporter("Orbit.Test", None)
+        span = SpanRecord(
+            trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id="00f067aa0ba902b7",
+            parent_span_id="11f067aa0ba902b7",
+            name="test-span",
+            kind=2,
+            start_time_unix_nano=1000,
+            end_time_unix_nano=2000,
+            attributes={"flag": True, "count": 3, "label": "ok"},
+            status_error="err",
+        )
+        disabled.enqueue(span)
+        await disabled.start()
+        await disabled.stop()
+
+        posted: list[bytes] = []
+
+        class _FakeResponse:
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+        def _fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            assert timeout > 0
+            assert req.data is not None
+            posted.append(bytes(req.data))
+            return _FakeResponse()
+
+        exporter = OtlpHttpSpanExporter("Orbit.Test", "http://127.0.0.1:4318")
+        with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            await exporter.start()
+            exporter.enqueue(span)
+            exporter.enqueue(
+                SpanRecord(
+                    trace_id=span.trace_id,
+                    span_id="22f067aa0ba902b7",
+                    parent_span_id=None,
+                    name="child-ok",
+                    kind=1,
+                    start_time_unix_nano=2000,
+                    end_time_unix_nano=3000,
+                )
+            )
+            await asyncio.sleep(0.05)
+            await exporter.stop()
+
+        self.assertGreaterEqual(len(posted), 1)
+        payload = json.loads(posted[0].decode("utf-8"))
+        self.assertEqual("Orbit.Test", payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"])
+
+        # QueueFull + HTTP error swallow
+        exporter2 = OtlpHttpSpanExporter("Orbit.Test", "http://127.0.0.1:4318/v1/traces")
+        for _ in range(2050):
+            exporter2.enqueue(span)
+        with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")):
+            await exporter2._flush_batch([span])
+            await exporter2._flush_batch([])
+
+
 class DomainInvariantsTests(unittest.TestCase):
-    def test_user_creation_and_profile_update_domain_events(self) -> None:
+    def test_user_creation_external_identity_and_profile_update_domain_events(self) -> None:
         now = utc_now()
+        bad_user = User.create("   ", "Elena", "Vance", "HASH", Role.ADMIN, now)
+        self.assertTrue(bad_user.is_failure)
+        self.assertEqual("Users.InvalidEmail", bad_user.error.code)
+
         res = User.create("  ADMIN@Orbit.IO ", " Elena ", " Vance ", "HASH", Role.ADMIN, now)
         self.assertTrue(res.is_success)
         user = res.value
@@ -111,17 +533,55 @@ class DomainInvariantsTests(unittest.TestCase):
         user.update_profile("Augusta", "King")
         self.assertEqual(1, len(user.domain_events))
 
-    def test_catalog_product_lifecycle_transitions_and_guards(self) -> None:
+        user.set_single_role(Role.CUSTOMER)
+        self.assertEqual((Role.CUSTOMER,), user.roles)
+        self.assertIsNone(Role.from_name("UnknownRole"))
+
+        bad_ext_id = User.create_from_external_identity("", "a@b.io", "A", "B", Role.CUSTOMER, now)
+        self.assertEqual("Users.InvalidIdentityId", bad_ext_id.error.code)
+        bad_ext_email = User.create_from_external_identity("sub-1", "", "A", "B", Role.CUSTOMER, now)
+        self.assertEqual("Users.InvalidEmail", bad_ext_email.error.code)
+
+        ext_res = User.create_from_external_identity("auth0|123", "EXT@Orbit.IO", "Ada", "Lovelace", Role.CUSTOMER, now)
+        self.assertTrue(ext_res.is_success)
+        ext_user = ext_res.value
+        self.assertIsNone(ext_user.password_hash)
+        self.assertEqual("auth0|123", ext_user.identity_id)
+        ext_user.link_external_identity("auth0|456")
+        self.assertEqual("auth0|456", ext_user.identity_id)
+        ext_user.link_external_identity("   ")
+        self.assertEqual("auth0|456", ext_user.identity_id)
+
+    def test_catalog_category_and_product_lifecycle_transitions_and_guards(self) -> None:
         now = utc_now()
+        bad_cat = Category.create("", "Name", "", now)
+        self.assertTrue(bad_cat.is_failure)
+        good_cat = Category.create(" Edge-AI ", " Edge AI ", " Desc ", now)
+        self.assertTrue(good_cat.is_success)
+        self.assertEqual("edge-ai", good_cat.value.slug)
+
         bad = Product.create_draft(uuid4(), "SKU-1", "Node", "", Decimal("0"), "USD", 500, 10, 2, now)
         self.assertTrue(bad.is_failure)
         self.assertEqual("Catalog.NonPositivePrice", bad.error.code)
 
-        draft_res = Product.create_draft(uuid4(), " sku-1 ", "Node", "", Decimal("1250.5"), "usd", 500, 10, 2, now)
+        draft_res = Product.create_draft(uuid4(), " sku-1 ", "Node", "", Decimal("1250.5"), "", 500, 10, 2, now)
         self.assertTrue(draft_res.is_success)
         product = draft_res.value
         self.assertEqual(ProductStatus.DRAFT, product.status)
         self.assertEqual("SKU-1", product.sku)
+        self.assertEqual("USD", product.currency)
+
+        # Price update on draft does not raise domain event; same price is no-op
+        self.assertTrue(product.update_price(Decimal("1250.50"), now).is_success)
+        self.assertEqual(0, len(product.domain_events))
+        self.assertTrue(product.update_price(Decimal("1260.00"), now).is_success)
+        self.assertEqual(0, len(product.domain_events))
+        self.assertEqual("Catalog.NonPositivePrice", product.update_price(Decimal("0"), now).error.code)
+
+        # Corrupt unit_price <= 0 guard inside publish
+        product.unit_price = Decimal("0")
+        self.assertEqual("Catalog.NonPositivePrice", product.publish(now).error.code)
+        product.unit_price = Decimal("1260.00")
 
         self.assertTrue(product.publish(now).is_success)
         self.assertEqual(ProductStatus.ACTIVE, product.status)
@@ -130,19 +590,32 @@ class DomainInvariantsTests(unittest.TestCase):
         product.clear_domain_events()
         self.assertTrue(product.update_price(Decimal("1300.00"), now).is_success)
         self.assertEqual(1, len(product.domain_events))
+        self.assertTrue(product.update_details("Node v2", "Updated", 600, now).is_success)
 
         self.assertTrue(product.discontinue(now).is_success)
         self.assertEqual(ProductStatus.DISCONTINUED, product.status)
+        self.assertEqual("Catalog.NotActive", product.discontinue(now).error.code)
         self.assertEqual("Catalog.CannotPublishDiscontinued", product.publish(now).error.code)
         self.assertEqual("Catalog.ProductDiscontinued", product.update_details("X", "", 100, now).error.code)
+        self.assertEqual("Catalog.ProductDiscontinued", product.update_price(Decimal("50"), now).error.code)
+
+        # Discontinuing a draft does not emit ProductDiscontinuedDomainEvent
+        draft2 = Product.create_draft(uuid4(), "SKU-2", "Draft", "", Decimal("10"), "USD", 100, 0, 0, now).value
+        self.assertTrue(draft2.discontinue(now).is_success)
+        self.assertEqual(0, len(draft2.domain_events))
 
     def test_inventory_stock_reservation_low_stock_release_and_commit(self) -> None:
         now = utc_now()
+        zero_item, zero_mov = StockItem.provision(uuid4(), "ZERO-1", "Zero Stock", 0, 1, now)
+        self.assertIsNone(zero_mov)
+        self.assertEqual(0, zero_item.available_quantity)
+
         item, init_mov = StockItem.provision(uuid4(), "GPU-H200", "Tensor Card", 4, 2, now)
         self.assertIsNotNone(init_mov)
         self.assertEqual(4, item.available_quantity)
 
-        # Over-reservation fails
+        # Reserve invalid qty and over-reservation
+        self.assertEqual("Inventory.InvalidQuantity", item.reserve(0, "ORB-1", now).error.code)
         over = item.reserve(5, "ORB-1", now)
         self.assertTrue(over.is_failure)
         self.assertEqual("Inventory.InsufficientStock", over.error.code)
@@ -158,17 +631,70 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertTrue(bad_adj.is_failure)
         self.assertEqual("Inventory.NegativeOnHand", bad_adj.error.code)
 
-        # Commit 2 dispatched -> 2 on hand, 1 reserved; release 1 -> 2 on hand, 0 reserved
+        # Valid adjust with new reorder threshold and default reason
+        good_adj = item.adjust(1, 3, "", now)
+        self.assertTrue(good_adj.is_success)
+        self.assertEqual(3, item.reorder_threshold)
+        self.assertEqual("Inventory cycle count adjustment", good_adj.value.reference)
+
+        # Restock invalid qty and valid restock with default ref
+        self.assertEqual("Inventory.InvalidQuantity", item.restock(0, "", now).error.code)
+        restock_ok = item.restock(2, "", now)
+        self.assertTrue(restock_ok.is_success)
+        self.assertEqual("Manual warehouse restock", restock_ok.value.reference)
+
+        # Commit 2 dispatched -> 5 on hand, 1 reserved; release 1 -> 5 on hand, 0 reserved
         item.commit_dispatch(2, "SHP-1", now)
-        self.assertEqual(2, item.quantity_on_hand)
+        self.assertEqual(5, item.quantity_on_hand)
         self.assertEqual(1, item.quantity_reserved)
 
         item.release_reservation(1, "ORB-1", now)
-        self.assertEqual(2, item.available_quantity)
+        self.assertEqual(5, item.available_quantity)
 
-    def test_order_and_shipment_state_machines(self) -> None:
+        # Discontinued cannot be restocked
+        item.mark_discontinued(now)
+        self.assertEqual("Inventory.DiscontinuedProduct", item.restock(5, "PO-1", now).error.code)
+
+        # StockReservation state transitions
+        resv = StockReservation.create_reserved(
+            uuid4(),
+            "ORB-2",
+            "Alice",
+            "1 Main St",
+            "Austin",
+            "USA",
+            "78701",
+            [ReservedLineSnapshot(item.product_id, item.sku, item.product_name, 1)],
+            now,
+        )
+        self.assertEqual(ReservationStatus.RESERVED, resv.status)
+        self.assertEqual(1, len(resv.lines))
+        self.assertTrue(resv.mark_released(now))
+        self.assertFalse(resv.mark_released(now))
+        self.assertFalse(resv.mark_committed(now))
+
+        resv2 = StockReservation.create_reserved(
+            uuid4(), "ORB-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now
+        )
+        self.assertTrue(resv2.mark_committed(now))
+        self.assertFalse(resv2.mark_committed(now))
+
+        rej = StockReservation.create_rejected(uuid4(), "ORB-4", "Bob", "Out of stock", now)
+        self.assertEqual(ReservationStatus.REJECTED, rej.status)
+        self.assertEqual("Inventory.ReservationNotFound", InventoryErrors.reservation_not_found(uuid4()).code)
+
+    def test_order_and_shipment_state_machines_and_edge_cases(self) -> None:
         now = utc_now()
         pid = uuid4()
+
+        cust = Customer.create(uuid4(), " BUYER@Orbit.IO ", " Liam ", " O'Connor ", now)
+        self.assertEqual("Liam O'Connor", cust.full_name)
+        cust.update_name("William", "O'Connor")
+        self.assertEqual("William O'Connor", cust.full_name)
+
+        empty_order = Order.create(uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD", [], now)
+        self.assertEqual(OrderErrors.EMPTY_ITEMS, empty_order.error)
+
         order_res = Order.create(
             customer_id=uuid4(),
             customer_name="Liam O'Connor",
@@ -180,6 +706,7 @@ class DomainInvariantsTests(unittest.TestCase):
             currency="USD",
             line_snapshots=[OrderLineSnapshot(pid, "SW-400G", "Switch", 2, Decimal("1250.00"))],
             utc_now=now,
+            recipient_name="Receiving Dock B",
         )
         self.assertTrue(order_res.is_success)
         order = order_res.value
@@ -187,8 +714,34 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(Decimal("2500.00"), order.total_amount)
         self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
 
+        # Delivered from PENDING_STOCK is a no-op
+        order.mark_delivered(now)
+        self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
+
         order.confirm_stock(now)
         self.assertEqual(OrderStatus.CONFIRMED, order.status)
+        # Second confirm_stock / reject_no_stock after CONFIRMED are no-ops
+        order.confirm_stock(now)
+        order.reject_no_stock("late", now)
+        self.assertEqual(OrderStatus.CONFIRMED, order.status)
+
+        # Separate rejected order checks
+        order_rej = Order.create(
+            uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD",
+            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))], now,
+        ).value
+        order_rej.reject_no_stock("No stock", now)
+        self.assertEqual(OrderStatus.STOCK_REJECTED, order_rej.status)
+        order_rej.mark_shipped("UPS", "TRK-1", now)
+        self.assertEqual(OrderStatus.STOCK_REJECTED, order_rej.status)
+
+        # Cancel with empty reason defaults cleanly
+        order_can = Order.create(
+            uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD",
+            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))], now,
+        ).value
+        self.assertTrue(order_can.cancel("", now).is_success)
+        self.assertEqual("Customer requested cancellation", order_can.cancellation_reason)
 
         shipment = Shipment.create(
             order_id=order.id,
@@ -202,17 +755,28 @@ class DomainInvariantsTests(unittest.TestCase):
             utc_now=now,
         )
         self.assertTrue(shipment.shipment_number.startswith("SHP-"))
+        # Cannot deliver before dispatch
+        self.assertEqual("Shipments.InvalidTransition", shipment.confirm_delivery(now).error.code)
         self.assertTrue(shipment.start_picking(now).is_success)
+        self.assertEqual("Shipments.InvalidTransition", shipment.start_picking(now).error.code)
         self.assertTrue(shipment.mark_packed(now).is_success)
         self.assertTrue(shipment.dispatch("DHL Express", None, now).is_success)
         self.assertEqual(ShipmentStatus.DISPATCHED, shipment.status)
         assert shipment.tracking_code is not None
         self.assertTrue(shipment.tracking_code.startswith("TRK-"))
+        self.assertEqual("Shipments.InvalidTransition", shipment.mark_packed(now).error.code)
+        self.assertEqual("Shipments.InvalidTransition", shipment.dispatch("UPS", "T1", now).error.code)
 
         # Dispatched shipment cannot be cancelled
         self.assertTrue(shipment.cancel_before_dispatch(now).is_failure)
         self.assertTrue(shipment.confirm_delivery(now).is_success)
         self.assertEqual(ShipmentStatus.DELIVERED, shipment.status)
+
+        # Cancel pending shipment is idempotent
+        ship_cancel = Shipment.create(order.id, order.order_number, "A", "S", "C", "US", "1", [], now)
+        self.assertTrue(ship_cancel.cancel_before_dispatch(now).is_success)
+        self.assertTrue(ship_cancel.cancel_before_dispatch(now).is_success)
+        self.assertEqual("Shipments.NotFound", ShipmentErrors.not_found(uuid4()).code)
 
         order.mark_shipped("DHL Express", shipment.tracking_code, now)
         self.assertTrue(order.cancel("Too late", now).is_failure)
@@ -220,11 +784,110 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(OrderStatus.DELIVERED, order.status)
 
 
+class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_integration_and_domain_event_handlers_raise_orbit_exception_on_failure(self) -> None:
+        now = utc_now()
+        err = Error.failure("Test.Boom", "Simulated failure")
+        stub = _FailingHandlerStub(err)
+        bus = _RecordingEventBus()
+
+        with self.assertRaises(OrbitException):
+            await UserRegisteredDomainEventHandler(stub, bus).handle(  # type: ignore[arg-type]
+                UserRegisteredDomainEvent(user_id=uuid4())
+            )
+
+        # Catalog domain event handlers publish to bus
+        await ProductPublishedDomainEventHandler(bus).handle(
+            ProductPublishedDomainEvent(
+                product_id=uuid4(), sku="S1", name="N1", unit_price=Decimal("10"),
+                currency="USD", initial_stock_quantity=5, reorder_threshold=1,
+            )
+        )
+        await ProductPriceUpdatedDomainEventHandler(bus).handle(
+            ProductPriceUpdatedDomainEvent(
+                product_id=uuid4(), sku="S1", previous_unit_price=Decimal("10"),
+                new_unit_price=Decimal("12"), currency="USD",
+            )
+        )
+        await ProductDiscontinuedDomainEventHandler(bus).handle(
+            ProductDiscontinuedDomainEvent(product_id=uuid4(), sku="S1")
+        )
+        self.assertEqual(3, len(bus.events))
+
+        # Empty catalog public api + empty orders overview
+        self.assertEqual({}, await CatalogPublicApiService(_EmptyDbExecutor()).get_active_products_by_ids([]))
+        ov = await GetOrdersOverviewQueryHandler(_EmptyDbExecutor()).handle()
+        self.assertTrue(ov.is_success)
+        self.assertEqual(0, ov.value.total_orders)
+
+        # Inventory IE handlers raise OrbitException when inner command fails
+        with self.assertRaises(OrbitException):
+            await InvProductPublishedHandler(stub).handle(  # type: ignore[arg-type]
+                ProductPublishedIntegrationEvent(uuid4(), now, uuid4(), "S", "N", Decimal("1"), "USD", 1, 1)
+            )
+        with self.assertRaises(OrbitException):
+            await InvProductDiscontinuedHandler(stub).handle(  # type: ignore[arg-type]
+                ProductDiscontinuedIntegrationEvent(uuid4(), now, uuid4(), "S")
+            )
+        with self.assertRaises(OrbitException):
+            await InvOrderPlacedHandler(stub).handle(  # type: ignore[arg-type]
+                OrderPlacedIntegrationEvent(
+                    uuid4(), now, uuid4(), "O1", uuid4(), "C", "c@b.io", "S", "C", "US", "1",
+                    (OrderLineItemContract(uuid4(), "S", "N", 1, Decimal("1")),),
+                )
+            )
+        with self.assertRaises(OrbitException):
+            await InvOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
+                OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
+            )
+        with self.assertRaises(OrbitException):
+            await InvShipmentDispatchedHandler(stub).handle(  # type: ignore[arg-type]
+                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
+            )
+
+        # Orders IE handlers raise OrbitException when inner command fails
+        with self.assertRaises(OrbitException):
+            await UserRegisteredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
+            )
+        with self.assertRaises(OrbitException):
+            await OrderStockReservedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
+            )
+        with self.assertRaises(OrbitException):
+            await OrderStockRejectedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                OrderStockRejectedIntegrationEvent(uuid4(), now, uuid4(), "O1", "shortage")
+            )
+        with self.assertRaises(OrbitException):
+            await ShipmentDispatchedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
+            )
+        with self.assertRaises(OrbitException):
+            await ShipmentDeliveredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                ShipmentDeliveredIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), now)
+            )
+
+        # Shipments IE handlers raise OrbitException when inner command fails
+        with self.assertRaises(OrbitException):
+            await ShipOrderStockReservedHandler(stub).handle(  # type: ignore[arg-type]
+                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
+            )
+        with self.assertRaises(OrbitException):
+            await ShipOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
+                OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
+            )
+
+        # Reference error helpers
+        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)
+        self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
+
+
 class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
         self.assertEqual("user-registered", build_topic_name("UserRegisteredIntegrationEvent"))
+        self.assertEqual("custom-event", build_topic_name("CustomEvent"))
 
     async def test_topic_isolation_retries_and_dead_letter_replay(self) -> None:
         registry = TopicSubscriptionRegistry()
@@ -247,7 +910,12 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             if poison_fail:
                 raise RuntimeError("Downstream schema unavailable")
 
+        with self.assertRaises(ValueError):
+            registry.subscribe(SampleOrderPlacedIntegrationEvent, "   ", "EmptySub", _healthy_sub)
+
         registry.subscribe(SampleOrderPlacedIntegrationEvent, "orders.healthy", "HealthyHandler", _healthy_sub)
+        # Duplicate subscription name on same event type is ignored idempotently
+        registry.subscribe(SampleOrderPlacedIntegrationEvent, "ORDERS.HEALTHY", "HealthyHandler", _healthy_sub)
         registry.subscribe(SampleOrderPlacedIntegrationEvent, "inventory.flaky", "FlakyHandler", _flaky_sub)
         registry.subscribe(SampleOrderPlacedIntegrationEvent, "shipments.poison", "PoisonHandler", _poison_sub)
 
@@ -258,13 +926,16 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             initial_retry_delay_ms=5,
         )
         await bus.start()
+        await bus.start()  # idempotent start
         try:
             # Registry is now frozen -> late registration must raise
             with self.assertRaises(RuntimeError):
                 registry.subscribe(SampleOrderPlacedIntegrationEvent, "late.sub", "LateHandler", _healthy_sub)
 
             # Unsubscribed topic publishes cleanly with 0 fan-out
-            await bus.publish(UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X"))
+            await bus.publish(
+                UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
+            )
             await bus.publish(
                 SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
             )
@@ -279,6 +950,9 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, snap.total_dead_lettered)
             self.assertEqual(1, len(snap.dead_letters))
 
+            # Unknown dead-letter replay returns False
+            self.assertFalse(await bus.replay_dead_letter(uuid4()))
+
             # Fix poison handler and replay dead-letter
             poison_fail = False
             dl_id = snap.dead_letters[0].id
@@ -289,6 +963,27 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(0, len(after_replay.dead_letters))
             self.assertEqual(3, after_replay.total_delivered)
         finally:
+            await bus.stop()
+
+    async def test_wait_for_idle_returns_false_when_handler_still_in_flight(self) -> None:
+        registry = TopicSubscriptionRegistry()
+        gate = asyncio.Event()
+
+        async def _slow(_ev: IntegrationEvent) -> None:
+            await gate.wait()
+
+        registry.subscribe(SampleOrderPlacedIntegrationEvent, "slow.sub", "SlowHandler", _slow)
+        bus = ChannelEventBus(registry=registry, channel_capacity=16, max_delivery_attempts=1, initial_retry_delay_ms=5)
+        await bus.start()
+        try:
+            await bus.publish(
+                SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-SLOW")
+            )
+            self.assertFalse(await bus.wait_for_idle(0.05))
+            gate.set()
+            self.assertTrue(await bus.wait_for_idle(2.0))
+        finally:
+            gate.set()
             await bus.stop()
 
 

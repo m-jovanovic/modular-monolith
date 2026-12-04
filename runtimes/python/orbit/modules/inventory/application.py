@@ -532,7 +532,10 @@ class GetStockItemsQueryHandler:
             s.quantity_reserved,
             (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
             s.reorder_threshold,
-            ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
+            (
+                (s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold
+                AND NOT s.is_discontinued
+            ) AS is_low_stock,
             s.is_discontinued,
             s.updated_at_utc
         FROM inventory.stock_items s
@@ -559,7 +562,10 @@ class GetStockByProductQueryHandler:
             s.quantity_reserved,
             (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
             s.reorder_threshold,
-            ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
+            (
+                (s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold
+                AND NOT s.is_discontinued
+            ) AS is_low_stock,
             s.is_discontinued,
             s.updated_at_utc
         FROM inventory.stock_items s

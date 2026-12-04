@@ -11,10 +11,9 @@ import secrets
 import time
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -28,6 +27,14 @@ from orbit.common.application import (
 from orbit.common.domain import DomainEvent, Entity, utc_now
 
 logger = logging.getLogger("orbit.infrastructure")
+
+
+def _env(*names: str) -> str | None:
+    for name in names:
+        val = os.getenv(name)
+        if val:
+            return val
+    return None
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -124,46 +131,41 @@ class OrbitSettings:
         port = _parse_int(raw_port.split(";")[0], 8080)
 
         dsn = parse_database_dsn(
-            os.getenv("DATABASE_URL"),
-            os.getenv("ConnectionStrings__Database"),
+            _env("DATABASE_URL"),
+            _env("ConnectionStrings__Database"),
         )
         apply_migrations = _parse_bool(
-            os.getenv("Database__ApplyMigrationsOnStartup") or os.getenv("DATABASE_APPLY_MIGRATIONS"),
+            _env("Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
             True,
         )
         seed_demo = _parse_bool(
-            os.getenv("Database__SeedDemoData") or os.getenv("DATABASE_SEED_DEMO_DATA"),
+            _env("Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"),
             True,
         )
-        auth_mode = (os.getenv("Authentication__Mode") or os.getenv("AUTH_MODE") or "LocalJwt").strip()
-        oidc_authority = (
-            os.getenv("Authentication__Oidc__Authority") or os.getenv("AUTH_OIDC_AUTHORITY") or ""
-        ).strip() or None
-        oidc_audience = (
-            os.getenv("Authentication__Oidc__Audience") or os.getenv("AUTH_OIDC_AUDIENCE") or ""
-        ).strip() or None
+        auth_mode = (_env("Authentication__Mode", "AUTH_MODE") or "LocalJwt").strip()
+        oidc_authority = (_env("Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY") or "").strip() or None
+        oidc_audience = (_env("Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE") or "").strip() or None
         oidc_auto_provision = _parse_bool(
-            os.getenv("Authentication__Oidc__AutoProvisionUsers") or os.getenv("AUTH_OIDC_AUTO_PROVISION_USERS"),
+            _env("Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
             True,
         )
 
-        jwt_issuer = (os.getenv("Jwt__Issuer") or os.getenv("JWT_ISSUER") or "orbit-api").strip()
-        jwt_audience = (os.getenv("Jwt__Audience") or os.getenv("JWT_AUDIENCE") or "orbit-web").strip()
+        jwt_issuer = (_env("Jwt__Issuer", "JWT_ISSUER") or "orbit-api").strip()
+        jwt_audience = (_env("Jwt__Audience", "JWT_AUDIENCE") or "orbit-web").strip()
         jwt_secret = (
-            os.getenv("Jwt__SecretKey")
-            or os.getenv("JWT_SECRET_KEY")
+            _env("Jwt__SecretKey", "JWT_SECRET_KEY")
             or "orbit-local-development-jwt-signing-key-change-in-production!"
         )
         if auth_mode.lower() != "oidc" and len(jwt_secret) < 32:
             raise ValueError("Jwt__SecretKey must be at least 32 characters in LocalJwt mode.")
         jwt_exp = _parse_int(
-            os.getenv("Jwt__ExpirationInMinutes") or os.getenv("JWT_EXPIRATION_MINUTES"),
+            _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
             480,
         )
 
-        bus_cap = max(16, _parse_int(os.getenv("EventBus__ChannelCapacity"), 1024))
-        bus_attempts = max(1, _parse_int(os.getenv("EventBus__MaxDeliveryAttempts"), 3))
-        bus_delay = max(1, _parse_int(os.getenv("EventBus__InitialRetryDelayMs"), 75))
+        bus_cap = max(16, _parse_int(_env("EventBus__ChannelCapacity"), 1024))
+        bus_attempts = max(1, _parse_int(_env("EventBus__MaxDeliveryAttempts"), 3))
+        bus_delay = max(1, _parse_int(_env("EventBus__InitialRetryDelayMs"), 75))
 
         cors_origins: list[str] = []
         for idx in range(10):
@@ -372,10 +374,8 @@ class OtlpHttpSpanExporter:
     def enqueue(self, span: SpanRecord) -> None:
         if self._traces_url is None:
             return
-        try:
+        with suppress(asyncio.QueueFull):
             self._queue.put_nowait(span)
-        except asyncio.QueueFull:
-            pass
 
     async def start(self) -> None:
         if self._traces_url is None or self._task is not None:
@@ -454,10 +454,8 @@ class OtlpHttpSpanExporter:
             with urllib.request.urlopen(req, timeout=2.0):
                 pass
 
-        try:
+        with suppress(Exception):
             await asyncio.to_thread(_post)
-        except Exception:
-            pass
 
 
 def create_async_pool(dsn: str) -> Any:
@@ -552,10 +550,8 @@ class OutboxWakeupSignal:
         self._queue: asyncio.Queue[bool] = asyncio.Queue(maxsize=1)
 
     def pulse(self) -> None:
-        try:
+        with suppress(asyncio.QueueFull):
             self._queue.put_nowait(True)
-        except asyncio.QueueFull:
-            pass
 
     async def wait_or_timeout(self, timeout_seconds: float = 2.0) -> None:
         try:

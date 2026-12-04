@@ -269,7 +269,9 @@ class Validator:
             self.add(f"{field_name}.InvalidFormat", f"'{field_name}' has an invalid format.")
         return self
 
-    def greater_than(self, field_name: str, value: int | float | Decimal, threshold: int | float | Decimal) -> Validator:
+    def greater_than(
+        self, field_name: str, value: int | float | Decimal, threshold: int | float | Decimal
+    ) -> Validator:
         if value <= threshold:
             self.add(f"{field_name}.GreaterThan", f"'{field_name}' must be greater than {threshold}.")
         return self

@@ -644,7 +644,10 @@ class GetOrdersOverviewQueryHandler:
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
             COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
-            COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS confirmed_revenue
+            COALESCE(
+                SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')),
+                0
+            ) AS confirmed_revenue
         FROM orders.orders
     """
 
