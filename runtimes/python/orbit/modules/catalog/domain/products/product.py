@@ -1,119 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
-from typing import Protocol
 from uuid import UUID, uuid4
 
-from orbit.common.domain import DomainEvent, Entity, Error, Result
+from orbit.common.domain import Entity, Result
+from orbit.modules.catalog.domain.products.catalog_errors import CatalogErrors
+from orbit.modules.catalog.domain.products.product_discontinued_domain_event import ProductDiscontinuedDomainEvent
+from orbit.modules.catalog.domain.products.product_price_updated_domain_event import ProductPriceUpdatedDomainEvent
+from orbit.modules.catalog.domain.products.product_published_domain_event import ProductPublishedDomainEvent
+from orbit.modules.catalog.domain.products.product_status import ProductStatus
 
 
 def _round_money(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
-
-
-class ProductStatus(StrEnum):
-    DRAFT = "Draft"
-    ACTIVE = "Active"
-    DISCONTINUED = "Discontinued"
-
-
-@dataclass(frozen=True)
-class ProductPublishedDomainEvent(DomainEvent):
-    product_id: UUID
-    sku: str
-    name: str
-    unit_price: Decimal
-    currency: str
-    initial_stock_quantity: int
-    reorder_threshold: int
-
-
-@dataclass(frozen=True)
-class ProductPriceUpdatedDomainEvent(DomainEvent):
-    product_id: UUID
-    sku: str
-    previous_unit_price: Decimal
-    new_unit_price: Decimal
-    currency: str
-
-
-@dataclass(frozen=True)
-class ProductDiscontinuedDomainEvent(DomainEvent):
-    product_id: UUID
-    sku: str
-
-
-class CatalogErrors:
-    CATEGORY_SLUG_EXISTS = Error.conflict(
-        "Catalog.CategorySlugExists",
-        "A category with the same slug already exists.",
-    )
-    NON_POSITIVE_PRICE = Error.problem(
-        "Catalog.NonPositivePrice",
-        "Unit price must be greater than zero.",
-    )
-    CANNOT_PUBLISH_DISCONTINUED = Error.problem(
-        "Catalog.CannotPublishDiscontinued",
-        "A discontinued product cannot be republished.",
-    )
-    ALREADY_PUBLISHED = Error.conflict(
-        "Catalog.AlreadyPublished",
-        "Product is already active in the catalog.",
-    )
-    PRODUCT_DISCONTINUED = Error.problem(
-        "Catalog.ProductDiscontinued",
-        "Discontinued products cannot be modified.",
-    )
-    NOT_ACTIVE = Error.problem(
-        "Catalog.NotActive",
-        "Only active or draft products can be discontinued.",
-    )
-
-    @staticmethod
-    def category_not_found(category_id: UUID) -> Error:
-        return Error.not_found("Catalog.CategoryNotFound", f"Category '{category_id}' was not found.")
-
-    @staticmethod
-    def product_not_found(product_id: UUID) -> Error:
-        return Error.not_found("Catalog.ProductNotFound", f"Product '{product_id}' was not found.")
-
-    @staticmethod
-    def duplicate_sku(sku: str) -> Error:
-        return Error.conflict("Catalog.DuplicateSku", f"A product with SKU '{sku}' already exists.")
-
-
-class Category(Entity):
-    def __init__(
-        self,
-        category_id: UUID,
-        slug: str,
-        name: str,
-        description: str,
-        created_at_utc: datetime,
-    ) -> None:
-        super().__init__()
-        self.id = category_id
-        self.slug = slug
-        self.name = name
-        self.description = description
-        self.created_at_utc = created_at_utc
-
-    @staticmethod
-    def create(slug: str, name: str, description: str, created_at_utc: datetime) -> Result[Category]:
-        if not slug or not slug.strip() or not name or not name.strip():
-            return Result.failure(Error.problem("Catalog.InvalidCategory", "Category slug and name are required."))
-        return Result.success(
-            Category(
-                category_id=uuid4(),
-                slug=slug.strip().lower(),
-                name=name.strip(),
-                description=description.strip(),
-                created_at_utc=created_at_utc,
-            )
-        )
 
 
 class Product(Entity):
@@ -248,20 +148,3 @@ class Product(Entity):
         if was_active:
             self._raise(ProductDiscontinuedDomainEvent(product_id=self.id, sku=self.sku))
         return Result.success()
-
-
-class CategoryRepository(Protocol):
-    async def get_by_id(self, category_id: UUID) -> Category | None: ...
-    async def exists_by_slug(self, slug: str) -> bool: ...
-    def insert(self, category: Category) -> None: ...
-
-
-class ProductRepository(Protocol):
-    async def get_by_id(self, product_id: UUID) -> Product | None: ...
-    async def exists_by_sku(self, sku: str) -> bool: ...
-    def insert(self, product: Product) -> None: ...
-    def update(self, product: Product) -> None: ...
-
-
-class CatalogUnitOfWork(Protocol):
-    async def save_changes(self) -> int: ...
