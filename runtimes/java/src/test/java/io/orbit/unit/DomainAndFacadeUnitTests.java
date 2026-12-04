@@ -60,8 +60,8 @@ import io.orbit.modules.orders.integrationevents.OrderCancelledIntegrationEvent;
 import io.orbit.modules.orders.integrationevents.OrderLineItemContract;
 import io.orbit.modules.orders.integrationevents.OrderPlacedIntegrationEvent;
 import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
-import io.orbit.modules.shipments.domain.Shipment;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentItemInput;
+import io.orbit.modules.shipments.domain.shipments.Shipment;
+import io.orbit.modules.shipments.domain.shipments.ShipmentItemInput;
 import io.orbit.modules.shipments.integrationevents.ShipmentDeliveredIntegrationEvent;
 import io.orbit.modules.shipments.integrationevents.ShipmentDispatchedIntegrationEvent;
 import io.orbit.modules.users.application.UsersApplicationFacade;
@@ -383,11 +383,13 @@ class DomainAndFacadeUnitTests {
         ShipmentsApplicationFacade shpFacade = mock(ShipmentsApplicationFacade.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
         when(shpFacade.cancelByOrder(any())).thenReturn(fail);
-        assertThrows(OrbitException.class, () -> new ShipmentsApplicationFacade.OrderStockReservedHandler(shpFacade)
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.createshipmentfororder.OrderStockReservedIntegrationEventHandler(
+                        shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(OrbitException.class, () -> new ShipmentsApplicationFacade.OrderCancelledHandler(shpFacade)
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.cancelshipmentbyorder.OrderCancelledIntegrationEventHandler(
+                        cmd -> shpFacade.cancelByOrder(cmd.orderId()))
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
 
         // Verify unused helper references compile cleanly

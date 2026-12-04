@@ -34,9 +34,9 @@ import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegratio
 import io.orbit.modules.orders.domain.orders.Order;
 import io.orbit.modules.orders.domain.orders.OrderLineSnapshot;
 import io.orbit.modules.orders.domain.orders.OrderStatus;
-import io.orbit.modules.shipments.domain.Shipment;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentItemInput;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentStatus;
+import io.orbit.modules.shipments.domain.shipments.Shipment;
+import io.orbit.modules.shipments.domain.shipments.ShipmentItemInput;
+import io.orbit.modules.shipments.domain.shipments.ShipmentStatus;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;

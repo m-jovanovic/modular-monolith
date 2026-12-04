@@ -1,12 +1,12 @@
-package io.orbit.modules.shipments.infrastructure;
+package io.orbit.modules.shipments.infrastructure.database;
 
 import io.orbit.common.infrastructure.ModuleMessagingSql;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-final class ShipmentsSchemaMigration implements ModuleSchemaMigration {
-    static final ModuleMessagingSql MESSAGING_SQL = new ModuleMessagingSql(
+public final class ShipmentsSchemaMigration implements ModuleSchemaMigration {
+    public static final ModuleMessagingSql MESSAGING_SQL = new ModuleMessagingSql(
             "INSERT INTO shipments.outbox_messages (id, type, content, trace_parent, occurred_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?)",
             "SELECT id, type, content, trace_parent, occurred_on_utc FROM shipments.outbox_messages WHERE processed_on_utc IS NULL ORDER BY occurred_on_utc ASC LIMIT ?",
             "SELECT EXISTS(SELECT 1 FROM shipments.outbox_message_consumers WHERE outbox_message_id = ? AND name = ?)",
@@ -17,7 +17,7 @@ final class ShipmentsSchemaMigration implements ModuleSchemaMigration {
 
     private final JdbcTemplate jdbc;
 
-    ShipmentsSchemaMigration(JdbcTemplate jdbc) {
+    public ShipmentsSchemaMigration(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 

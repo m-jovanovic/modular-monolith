@@ -1,12 +1,7 @@
-package io.orbit.modules.shipments.domain;
+package io.orbit.modules.shipments.domain.shipments;
 
 import io.orbit.common.domain.Entity;
 import io.orbit.common.domain.Result;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentDeliveredDomainEvent;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentDispatchedDomainEvent;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentErrors;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentItemInput;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentStatus;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;

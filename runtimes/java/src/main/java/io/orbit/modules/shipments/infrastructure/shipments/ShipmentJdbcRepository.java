@@ -1,28 +1,19 @@
-package io.orbit.modules.shipments.infrastructure;
+package io.orbit.modules.shipments.infrastructure.shipments;
 
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
-import io.orbit.modules.shipments.application.ShipmentsContracts.IShipmentsReadQueries;
-import io.orbit.modules.shipments.application.ShipmentsContracts.ShipmentItemResponse;
-import io.orbit.modules.shipments.application.ShipmentsContracts.ShipmentResponse;
-import io.orbit.modules.shipments.domain.Shipment;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.IShipmentRepository;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentStatus;
-import java.sql.Array;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
+import io.orbit.modules.shipments.domain.shipments.IShipmentRepository;
+import io.orbit.modules.shipments.domain.shipments.Shipment;
+import io.orbit.modules.shipments.domain.shipments.ShipmentStatus;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-final class ShipmentsJdbcStore implements IShipmentRepository, IShipmentsReadQueries {
+public final class ShipmentJdbcRepository implements IShipmentRepository {
     private record HeadRow(
             UUID id,
             String shipmentNumber,
@@ -45,7 +36,7 @@ final class ShipmentsJdbcStore implements IShipmentRepository, IShipmentsReadQue
     private final JdbcTemplate jdbc;
     private final ModuleOutboxSupport outbox;
 
-    ShipmentsJdbcStore(JdbcTemplate jdbc, ModuleOutboxSupport outbox) {
+    public ShipmentJdbcRepository(JdbcTemplate jdbc, ModuleOutboxSupport outbox) {
         this.jdbc = jdbc;
         this.outbox = outbox;
     }
@@ -126,78 +117,6 @@ final class ShipmentsJdbcStore implements IShipmentRepository, IShipmentsReadQue
         outbox.persistDomainEvents(List.of(s));
     }
 
-    @Override
-    public List<ShipmentResponse> findShipments(String status) {
-        List<Object> params = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(
-                "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments");
-        if (status != null) {
-            sql.append(" WHERE status = ?");
-            params.add(status);
-        }
-        sql.append(" ORDER BY created_at_utc DESC LIMIT 100");
-
-        List<HeadRow> heads = jdbc.query(sql.toString(), (rs, n) -> mapHead(rs), params.toArray());
-        if (heads.isEmpty()) {
-            return List.of();
-        }
-        UUID[] shipmentIds = heads.stream().map(HeadRow::id).toArray(UUID[]::new);
-        Map<UUID, List<ShipmentItemResponse>> itemsMap = fetchItemsByShipmentIds(shipmentIds);
-        return heads.stream()
-                .map(h -> toResponse(h, itemsMap.getOrDefault(h.id(), List.of())))
-                .toList();
-    }
-
-    @Override
-    public Optional<ShipmentResponse> findShipmentById(UUID shipmentId) {
-        List<HeadRow> heads = jdbc.query(
-                "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments WHERE id = ?",
-                (rs, n) -> mapHead(rs),
-                shipmentId);
-        if (heads.isEmpty()) {
-            return Optional.empty();
-        }
-        List<ShipmentItemResponse> items = jdbc.query(
-                "SELECT id, product_id, sku, product_name, quantity "
-                        + "FROM shipments.shipment_items WHERE shipment_id = ? ORDER BY sku ASC",
-                (rs, n) -> new ShipmentItemResponse(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("product_id", UUID.class),
-                        rs.getString("sku"),
-                        rs.getString("product_name"),
-                        rs.getInt("quantity")),
-                shipmentId);
-        return Optional.of(toResponse(heads.get(0), items));
-    }
-
-    private Map<UUID, List<ShipmentItemResponse>> fetchItemsByShipmentIds(UUID[] shipmentIds) {
-        return jdbc.execute((Connection conn) -> {
-            Array arr = conn.createArrayOf("uuid", shipmentIds);
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT shipment_id, id, product_id, sku, product_name, quantity "
-                            + "FROM shipments.shipment_items WHERE shipment_id = ANY(?) ORDER BY sku ASC")) {
-                ps.setArray(1, arr);
-                try (ResultSet rs = ps.executeQuery()) {
-                    Map<UUID, List<ShipmentItemResponse>> map = new LinkedHashMap<>();
-                    while (rs.next()) {
-                        UUID sid = rs.getObject("shipment_id", UUID.class);
-                        map.computeIfAbsent(sid, k -> new ArrayList<>()).add(new ShipmentItemResponse(
-                                rs.getObject("id", UUID.class),
-                                rs.getObject("product_id", UUID.class),
-                                rs.getString("sku"),
-                                rs.getString("product_name"),
-                                rs.getInt("quantity")));
-                    }
-                    return map;
-                }
-            } finally {
-                arr.free();
-            }
-        });
-    }
-
     private static HeadRow mapHead(ResultSet rs) throws SQLException {
         Timestamp disp = rs.getTimestamp("dispatched_at_utc");
         Timestamp deliv = rs.getTimestamp("delivered_at_utc");
@@ -218,12 +137,5 @@ final class ShipmentsJdbcStore implements IShipmentRepository, IShipmentsReadQue
                 rs.getTimestamp("updated_at_utc").toInstant(),
                 disp != null ? disp.toInstant() : null,
                 deliv != null ? deliv.toInstant() : null);
-    }
-
-    private static ShipmentResponse toResponse(HeadRow h, List<ShipmentItemResponse> items) {
-        return new ShipmentResponse(
-                h.id(), h.shipmentNumber(), h.orderId(), h.orderNumber(), h.recipientName(),
-                h.street(), h.city(), h.country(), h.postal(), h.status(), h.carrier(), h.trackingCode(),
-                h.createdAtUtc(), h.dispatchedAtUtc(), h.deliveredAtUtc(), items);
     }
 }
