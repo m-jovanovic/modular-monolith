@@ -61,12 +61,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
     public async Task Runtime_SatisfiesFullOrbitModularMonolithContract(string runtime)
     {
         string repoRoot = FindRepositoryRoot();
-        string dockerfileRelative = Path.Combine("runtimes", runtime, "Dockerfile");
-        string dockerfileFull = Path.Combine(repoRoot, dockerfileRelative);
-        Assert.True(File.Exists(dockerfileFull), $"Missing Dockerfile for runtime '{runtime}' at {dockerfileFull}");
-
-        string imageTag = $"orbit-api-{runtime}:dev";
-        await EnsureRuntimeImageBuiltAsync(repoRoot, dockerfileRelative, imageTag);
+        string imageTag = await EnsureRuntimeImageBuiltAsync(repoRoot, runtime);
 
         string networkAlias = $"postgres-{runtime}-{Guid.NewGuid().ToString("N")[..6]}";
         const string dbName = "orbit_conformance";
@@ -93,10 +88,10 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         string internalDbUrl =
             $"postgres://{dbUser}:{dbPass}@{networkAlias}:5432/{dbName}";
 
-        await using IContainer apiContainer = new ContainerBuilder(imageTag)
+        IContainer CreateApiContainer(string hostRuntime, string hostImage) => new ContainerBuilder(hostImage)
             .WithNetwork(network)
             .WithPortBinding(8080, true)
-            .WithEnvironment("ORBIT_RUNTIME", runtime)
+            .WithEnvironment("ORBIT_RUNTIME", hostRuntime)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
             .WithEnvironment("ASPNETCORE_HTTP_PORTS", "8080")
             .WithEnvironment("PORT", "8080")
@@ -112,13 +107,15 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
             .WithEnvironment("EventBus__ChannelCapacity", "1024")
             .WithEnvironment("EventBus__MaxDeliveryAttempts", "3")
             .WithEnvironment("EventBus__InitialRetryDelayMs", "75")
-            .WithEnvironment("OTEL_SERVICE_NAME", $"Orbit.Api.{runtime}")
+            .WithEnvironment("OTEL_SERVICE_NAME", $"Orbit.Api.{hostRuntime}")
             .WithWaitStrategy(Wait.ForUnixContainer()
                 .UntilHttpRequestIsSucceeded(req => req
                     .ForPort(8080)
                     .ForPath("/ready")
                     .ForStatusCode(HttpStatusCode.OK)))
             .Build();
+
+        await using IContainer apiContainer = CreateApiContainer(runtime, imageTag);
 
         try
         {
@@ -162,7 +159,50 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         // Phase 7: Multi-Subscriber Order Cancellation Fan-Out
         await VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db);
 
+        if (runtime == "dotnet")
+        {
+            string successorImage = await EnsureRuntimeImageBuiltAsync(repoRoot, "typescript");
+            await using IContainer successor = CreateApiContainer("typescript", successorImage);
+            await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db);
+        }
+
         output.WriteLine($"[{runtime}] Passed all 7 Orbit Modular Monolith conformance phases.");
+    }
+
+    private static async Task VerifyPendingDeliverySurvivesRuntimeSwitchAsync(
+        IContainer producer, IContainer successor, HttpClient client, NpgsqlConnection db)
+    {
+        string email = $"cutover-{Guid.NewGuid():N}@orbit.io";
+        Guid userId;
+        Guid eventId;
+        await using (NpgsqlTransaction tx = await db.BeginTransactionAsync())
+        {
+            // Pause only the projection. Registration still commits its account and outbox row.
+            await db.ExecuteAsync("LOCK TABLE orders.customers IN ACCESS EXCLUSIVE MODE", transaction: tx);
+            using HttpResponseMessage registration = await client.PostAsJsonAsync("/api/users/register",
+                new { email, password = "Orbit!Cutover123", firstName = "Host", lastName = "Switch" });
+            Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
+            userId = (await registration.Content.ReadFromJsonAsync<CreatedUserDto>())!.UserId;
+            eventId = await db.QuerySingleAsync<Guid>("""
+                SELECT id FROM users.outbox_messages
+                WHERE type = 'UserRegisteredDomainEvent.v1' AND content::jsonb ->> 'userId' = @UserId
+                  AND processed_on_utc IS NULL
+                """, new { UserId = userId.ToString() }, tx);
+
+            await producer.StopAsync();
+            await tx.CommitAsync();
+        }
+
+        await successor.StartAsync();
+        using HttpClient replacement = new() { BaseAddress = new Uri($"http://{successor.Hostname}:{successor.GetMappedPublicPort(8080)}") };
+        await WaitForOutboxAndBusIdleAsync(replacement, db);
+        Assert.Equal(email, await db.QuerySingleAsync<string>("SELECT email FROM orders.customers WHERE id = @Id", new { Id = userId }));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*) FROM orders.inbox_message_consumers
+            WHERE inbox_message_id = @EventId AND name = 'orders.user-registered'
+            """, new { EventId = eventId }));
+        Assert.True(await db.ExecuteScalarAsync<bool>(
+            "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = @EventId", new { EventId = eventId }));
     }
 
     private static async Task VerifySchemaIsolationAsync(string runtime, NpgsqlConnection db)
@@ -422,6 +462,23 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         Assert.Equal("Pending", shipment.Status);
         Assert.StartsWith("SHP-", shipment.ShipmentNumber, StringComparison.Ordinal);
 
+        string otherEmail = $"isolated-{Guid.NewGuid():N}@orbit.test";
+        const string otherPassword = "TestBuyer!12345";
+        using HttpResponseMessage registration = await anonClient.PostAsJsonAsync("/api/users/register",
+            new { email = otherEmail, password = otherPassword, firstName = "Second", lastName = "Buyer" });
+        registration.EnsureSuccessStatusCode();
+        using HttpClient otherBuyer = await CreateAuthenticatedClientAsync(baseUri, otherEmail, otherPassword);
+        Assert.Empty((await otherBuyer.GetFromJsonAsync<PagedDto<OrderDto>>("/api/orders?mineOnly=false"))!.Items);
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.PostAsJsonAsync(
+            $"/api/orders/{placedOrder.OrderId}/cancel", new { reason = "Ownership regression" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/shipments/{shipment.Id}")).StatusCode);
+        Assert.Empty((await otherBuyer.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!);
+        using JsonDocument otherOverview = JsonDocument.Parse(await otherBuyer.GetStringAsync("/api/orders/overview"));
+        Assert.Equal(0, otherOverview.RootElement.GetProperty("totalOrders").GetInt32());
+        Assert.Contains((await buyerClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!, s => s.Id == shipment.Id);
+        Assert.Equal(HttpStatusCode.OK, (await buyerClient.GetAsync($"/api/shipments/{shipment.Id}")).StatusCode);
+
         // Over-order 2 units when only 1 available -> StockRejected
         HttpResponseMessage overResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
@@ -575,7 +632,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 
         HttpResponseMessage orderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
-            recipientName = "Liam O'Connor",
+            recipientName = "Designated Recipient",
             shippingStreet = "800 Congress Ave",
             shippingCity = "Austin",
             shippingCountry = "USA",
@@ -590,6 +647,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         ShipmentDto[] shipmentsBefore = (await warehouseClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!;
         ShipmentDto pendingShipment = Assert.Single(shipmentsBefore, s => s.OrderId == placed.OrderId);
         Assert.Equal("Pending", pendingShipment.Status);
+        Assert.Equal("Designated Recipient", pendingShipment.RecipientName);
 
         HttpResponseMessage cancelResp = await buyerClient.PostAsJsonAsync(
             $"/api/orders/{placed.OrderId}/cancel",
@@ -611,6 +669,34 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         Assert.True(
             cancelledShipment.Status == "Cancelled",
             $"[{runtime}] Expected shipment to transition to Cancelled on OrderCancelled, got {cancelledShipment.Status}.");
+
+        // Reuse the runtime's own persisted payloads, assigning fresh IDs to each delivery.
+        // An early cancellation has no reservation or shipment to find.
+        Guid earlyOrder = Guid.NewGuid();
+        await CopyOrderEventAsync(db, placed.OrderId, earlyOrder, "OrderCancelledDomainEvent.v1");
+        await WaitForOutboxAndBusIdleAsync(anonClient, db);
+        Assert.True(await db.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @Id)", new { Id = earlyOrder }));
+        Assert.True(await db.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @Id)", new { Id = earlyOrder }));
+        await CopyOrderEventAsync(db, placed.OrderId, earlyOrder, "OrderPlacedDomainEvent.v1");
+        await WaitForOutboxAndBusIdleAsync(anonClient, db);
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM inventory.stock_reservations WHERE order_id = @Id", new { Id = earlyOrder }));
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM shipments.shipments WHERE order_id = @Id", new { Id = earlyOrder }));
+    }
+
+    private static async Task CopyOrderEventAsync(NpgsqlConnection db, Guid sourceOrder, Guid newOrder, string type)
+    {
+        Guid eventId = Guid.NewGuid();
+        int inserted = await db.ExecuteAsync("""
+            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc)
+            SELECT @EventId, type, content::jsonb || jsonb_build_object('id', @EventId, 'orderId', @NewOrder), now()
+            FROM orders.outbox_messages
+            WHERE type = @Type AND content::jsonb ->> 'orderId' = @Source
+            """, new { EventId = eventId, NewOrder = newOrder, Type = type, Source = sourceOrder.ToString() });
+        Assert.Equal(1, inserted);
     }
 
     private static async Task WaitForOutboxAndBusIdleAsync(
@@ -624,11 +710,11 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         const string pendingOutboxSql =
             """
             SELECT
-                (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL);
+                (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+                (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+                (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+                (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
+                (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL);
             """;
 
         while (sw.Elapsed < maxWait)
@@ -659,6 +745,8 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 
             await Task.Delay(60);
         }
+
+        throw new TimeoutException("Outbox and event bus did not become idle within the conformance deadline.");
     }
 
     private static async Task<(bool IsIdle, int DeadLetters, string? Summary)> InspectBusTelemetryAsync(HttpClient client)
@@ -758,8 +846,17 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         return Convert.FromBase64String(padded);
     }
 
-    private async Task EnsureRuntimeImageBuiltAsync(string repoRoot, string dockerfileRelative, string imageTag)
+    private async Task<string> EnsureRuntimeImageBuiltAsync(string repoRoot, string runtime)
     {
+        Assert.Contains(runtime, AllRuntimes);
+        string dockerfileRelative = Path.Combine("runtimes", runtime, "Dockerfile");
+        string dockerfileFull = Path.Combine(repoRoot, dockerfileRelative);
+        Assert.True(File.Exists(dockerfileFull), $"Missing Dockerfile for runtime '{runtime}' at {dockerfileFull}");
+
+        // Independent checkouts can build on the same Docker daemon, including when a caller reuses a prior build.
+        string checkoutPath = OperatingSystem.IsWindows() ? repoRoot.ToUpperInvariant() : repoRoot;
+        string checkoutHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(checkoutPath)));
+        string imageTag = $"orbit-api-{runtime}:conformance-{checkoutHash[..20]}";
         bool skipIfPresent = string.Equals(
             Environment.GetEnvironmentVariable("ORBIT_SKIP_IMAGE_BUILD"),
             "true",
@@ -767,7 +864,8 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 
         if (skipIfPresent && await ImageExistsAsync(imageTag))
         {
-            return;
+            output.WriteLine($"Reusing Docker image {imageTag}.");
+            return imageTag;
         }
 
         output.WriteLine($"Building Docker image {imageTag} from {dockerfileRelative}...");
@@ -792,11 +890,13 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
             throw new InvalidOperationException(
                 $"docker build failed for {imageTag} (exit {proc.ExitCode}):\n{stdout}\n{stderr}");
         }
+
+        return imageTag;
     }
 
     private static async Task<bool> ImageExistsAsync(string imageTag)
     {
-        ProcessStartInfo psi = new("docker", $"image inspect \"{imageTag}\"")
+        ProcessStartInfo psi = new("docker", $"image inspect --format=\"{{{{.Id}}}}\" \"{imageTag}\"")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -866,5 +966,5 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 
     private sealed record OrdersOverviewDto(int TotalOrders, decimal ConfirmedRevenue);
 
-    private sealed record ShipmentDto(Guid Id, string ShipmentNumber, Guid OrderId, string Status);
+    private sealed record ShipmentDto(Guid Id, string ShipmentNumber, Guid OrderId, string Status, string RecipientName);
 }
