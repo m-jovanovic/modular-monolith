@@ -1,96 +1,12 @@
 package domain
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
-
-type ProductStatus string
-
-const (
-	ProductStatusDraft        ProductStatus = "Draft"
-	ProductStatusActive       ProductStatus = "Active"
-	ProductStatusDiscontinued ProductStatus = "Discontinued"
-)
-
-const (
-	EventTypeProductPublished    = "ProductPublishedDomainEvent"
-	EventTypeProductPriceUpdated = "ProductPriceUpdatedDomainEvent"
-	EventTypeProductDiscontinued = "ProductDiscontinuedDomainEvent"
-)
-
-type ProductPublishedDomainEvent struct {
-	domain.BaseDomainEvent
-	ProductID            uuid.UUID `json:"productId"`
-	SKU                  string    `json:"sku"`
-	Name                 string    `json:"name"`
-	UnitPrice            float64   `json:"unitPrice"`
-	Currency             string    `json:"currency"`
-	InitialStockQuantity int       `json:"initialStockQuantity"`
-	ReorderThreshold     int       `json:"reorderThreshold"`
-}
-
-type ProductPriceUpdatedDomainEvent struct {
-	domain.BaseDomainEvent
-	ProductID         uuid.UUID `json:"productId"`
-	SKU               string    `json:"sku"`
-	PreviousUnitPrice float64   `json:"previousUnitPrice"`
-	NewUnitPrice      float64   `json:"newUnitPrice"`
-	Currency          string    `json:"currency"`
-}
-
-type ProductDiscontinuedDomainEvent struct {
-	domain.BaseDomainEvent
-	ProductID uuid.UUID `json:"productId"`
-	SKU       string    `json:"sku"`
-}
-
-func ErrCategoryNotFound(id uuid.UUID) domain.Error {
-	return domain.NewNotFound("Catalog.CategoryNotFound", fmt.Sprintf("Category '%s' was not found.", id))
-}
-
-func ErrProductNotFound(id uuid.UUID) domain.Error {
-	return domain.NewNotFound("Catalog.ProductNotFound", fmt.Sprintf("Product '%s' was not found.", id))
-}
-
-func ErrDuplicateSKU(sku string) domain.Error {
-	return domain.NewConflict("Catalog.DuplicateSku", fmt.Sprintf("A product with SKU '%s' already exists.", sku))
-}
-
-var (
-	ErrCategorySlugExists          = domain.NewConflict("Catalog.CategorySlugExists", "A category with the same slug already exists.")
-	ErrNonPositivePrice            = domain.NewProblem("Catalog.NonPositivePrice", "Unit price must be greater than zero.")
-	ErrCannotPublishDiscontinued   = domain.NewProblem("Catalog.CannotPublishDiscontinued", "A discontinued product cannot be republished.")
-	ErrProductAlreadyPublished     = domain.NewConflict("Catalog.AlreadyPublished", "Product is already active in the catalog.")
-	ErrCannotModifyDiscontinued    = domain.NewProblem("Catalog.ProductDiscontinued", "Discontinued products cannot be modified.")
-	ErrProductNotActiveDiscontinue = domain.NewProblem("Catalog.NotActive", "Only active or draft products can be discontinued.")
-)
-
-type Category struct {
-	domain.Aggregate
-	ID           uuid.UUID
-	Slug         string
-	Name         string
-	Description  string
-	CreatedAtUTC time.Time
-}
-
-func CreateCategory(slug, name, description string, now time.Time) domain.Result[*Category] {
-	if strings.TrimSpace(slug) == "" || strings.TrimSpace(name) == "" {
-		return domain.Failure[*Category](domain.NewProblem("Catalog.InvalidCategory", "Category slug and name are required."))
-	}
-	return domain.Success(&Category{
-		ID:           uuid.New(),
-		Slug:         strings.ToLower(strings.TrimSpace(slug)),
-		Name:         strings.TrimSpace(name),
-		Description:  strings.TrimSpace(description),
-		CreatedAtUTC: now.UTC(),
-	})
-}
 
 type Product struct {
 	domain.Aggregate
