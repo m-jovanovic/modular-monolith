@@ -1064,10 +1064,12 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             await bus.publish(
                 UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
             )
-            await bus.publish(
-                SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
-            )
-            self.assertTrue(await bus.wait_for_idle(3.0))
+            with self.assertLogs("orbit.event_bus", level="WARNING") as bus_logs:
+                await bus.publish(
+                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
+                )
+                self.assertTrue(await bus.wait_for_idle(3.0))
+            self.assertTrue(any("moved to dead-letter" in line for line in bus_logs.output))
 
             snap = bus.get_snapshot()
             self.assertEqual(["ORB-100"], healthy_received)

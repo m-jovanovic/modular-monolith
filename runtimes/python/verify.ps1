@@ -56,25 +56,81 @@ try {
     $RuffBin = Find-Ruff
 
     if ($Fast) {
-        if (-not $PythonBin) {
-            throw "Python interpreter not found in PATH or .venv."
+        $HasLocalFastDeps = $false
+        if ($PythonBin) {
+            & $PythonBin -c "import argon2, fastapi, jwt, psycopg, httpx" *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $HasLocalFastDeps = $true
+            }
         }
 
-        Write-Host "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
-        & $PythonBin -m compileall -q orbit tests
-        if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
+        if ($HasLocalFastDeps) {
+            Write-Host "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+            & $PythonBin -m compileall -q orbit tests
+            if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
 
-        if ($RuffBin) {
-            Write-Host "==> [2/3] Running ruff linter (zero-warning gate)..."
-            & $RuffBin check orbit tests
-            if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
+            if ($RuffBin) {
+                Write-Host "==> [2/3] Running ruff linter (zero-warning gate)..."
+                & $RuffBin check orbit tests
+                if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
+            } else {
+                Write-Host "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
+            }
+
+            Write-Host "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+            & $PythonBin -B -m unittest discover -s tests -v
+            if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
         } else {
-            Write-Host "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
-        }
+            if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+                throw "Local Python lacks runtime/test dependencies and Docker is not available."
+            }
 
-        Write-Host "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
-        & $PythonBin -B -m unittest discover -s tests -v
-        if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
+            Write-Host "==> Local Python lacks full dependencies; running fast verification inside python:3.15-slim container..."
+            $FastContainerScript = @'
+set -euo pipefail
+VENV="/opt/orbit-venv"
+STAMP="$VENV/.pyproject.sha256"
+HASH="$(python -V 2>&1)-$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
+
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
+    echo "==> Provisioning cached Python 3.15 test environment in volume orbit-python-venv..."
+    if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+        find "$VENV" -mindepth 1 -delete
+        python -m venv "$VENV"
+    fi
+    DEPS="$(python -c "import pathlib, tomllib; d = tomllib.loads(pathlib.Path('/workspace/pyproject.toml').read_text()); pkgs = list(d['project'].get('dependencies', [])) + list(d['project'].get('optional-dependencies', {}).get('dev', [])); print('\n'.join(pkgs))")"
+    mapfile -t PKG_ARRAY <<< "$DEPS"
+    "$VENV/bin/pip" install --quiet "${PKG_ARRAY[@]}"
+    echo "$HASH" > "$STAMP"
+fi
+
+echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+"$VENV/bin/python" -m compileall -q orbit tests
+
+echo "==> [2/3] Running ruff linter (zero-warning gate)..."
+"$VENV/bin/ruff" check orbit tests
+
+echo "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
+'@
+            $FastContainerScript = $FastContainerScript -replace "`r`n", "`n"
+
+            $FastDockerArgs = @(
+                "run", "--rm",
+                "-v", "${ScriptDir}:/workspace",
+                "-v", "orbit-python-venv:/opt/orbit-venv",
+                "-v", "orbit-python-pip-cache:/root/.cache/pip",
+                "-w", "/workspace",
+                "-e", "PYTHONDONTWRITEBYTECODE=1",
+                "-e", "PYTHONUNBUFFERED=1",
+                "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+                "python:3.15-slim",
+                "bash", "-c", $FastContainerScript
+            )
+
+            & docker @FastDockerArgs
+            if ($LASTEXITCODE -ne 0) { throw "Containerized Python fast verification failed." }
+        }
 
         Write-Host "Orbit Python runtime fast verification PASSED."
         return

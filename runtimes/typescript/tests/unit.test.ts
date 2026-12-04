@@ -721,6 +721,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(toProblemDetails(Errors.failure("FL", "Fail")).status, 500);
 
     const app = new Hono<OrbitHttpEnv>();
+    app.onError((err, c) => c.text(err.message, 500));
     app.use("*", async (c, next) => {
       const mode = c.req.header("x-test-auth");
       if (mode === "admin") {
@@ -787,6 +788,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
 
     const errRes = await app.request("/bad-result-call");
     assert.equal(errRes.status, 500);
+    assert.match(await errRes.text(), /Cannot convert a successful Result/);
   });
 });
 
