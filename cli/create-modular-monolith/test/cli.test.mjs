@@ -156,7 +156,7 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(compose.includes("  web:"), false);
 
       if (runtime === "go") {
-        assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/purchase_orders_integration_test.go")), false);
+        assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/integration_test.go")), false);
       }
       const staticSpecs = {
         go: "cmd/orbit-api/main.go",

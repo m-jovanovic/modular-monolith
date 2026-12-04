@@ -352,7 +352,6 @@ function applyGoSkeleton(root) {
     rmDirIfExists(path.join(root, "internal", "modules", mod));
   }
   rmDirIfExists(path.join(root, "cmd", "orbit-api", "integration_test.go"));
-  rmDirIfExists(path.join(root, "cmd", "orbit-api", "purchase_orders_integration_test.go"));
 
   const archPath = path.join(root, "tests", "architecture", "architecture_test.go");
   const arch = fs
