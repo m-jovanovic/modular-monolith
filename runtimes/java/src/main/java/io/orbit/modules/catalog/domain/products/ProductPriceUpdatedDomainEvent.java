@@ -1,0 +1,26 @@
+package io.orbit.modules.catalog.domain.products;
+
+import io.orbit.common.domain.IDomainEvent;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+public record ProductPriceUpdatedDomainEvent(
+        UUID id,
+        Instant occurredOnUtc,
+        UUID productId,
+        String sku,
+        BigDecimal previousUnitPrice,
+        BigDecimal newUnitPrice,
+        String currency) implements IDomainEvent {
+
+    public ProductPriceUpdatedDomainEvent(
+            UUID productId,
+            String sku,
+            BigDecimal previousUnitPrice,
+            BigDecimal newUnitPrice,
+            String currency,
+            Instant occurredOnUtc) {
+        this(UUID.randomUUID(), occurredOnUtc, productId, sku, previousUnitPrice, newUnitPrice, currency);
+    }
+}

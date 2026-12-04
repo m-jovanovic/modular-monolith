@@ -1,4 +1,4 @@
-package io.orbit.modules.catalog.domain;
+package io.orbit.modules.catalog.domain.categories;
 
 import io.orbit.common.domain.DomainError;
 import io.orbit.common.domain.Entity;

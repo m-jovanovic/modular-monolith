@@ -18,7 +18,7 @@ import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.modules.catalog.publicapi.ICatalogPublicApi;
-import io.orbit.modules.catalog.publicapi.ICatalogPublicApi.ProductSnapshot;
+import io.orbit.modules.catalog.publicapi.ProductSnapshot;
 import io.orbit.modules.orders.application.OrdersApplicationFacade;
 import io.orbit.modules.orders.application.OrdersContracts.PlaceOrderCommand;
 import io.orbit.modules.orders.application.OrdersContracts.PlaceOrderLineRequest;

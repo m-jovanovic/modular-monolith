@@ -4,47 +4,48 @@ import io.orbit.common.application.IDateTimeProvider;
 import io.orbit.common.application.IDomainEventHandler;
 import io.orbit.common.application.IEventBus;
 import io.orbit.common.application.PagedList;
-import io.orbit.common.application.ValidationSupport;
 import io.orbit.common.domain.Result;
-import io.orbit.common.domain.ValidationDomainError;
-import io.orbit.modules.catalog.application.CatalogContracts.CategoryResponse;
-import io.orbit.modules.catalog.application.CatalogContracts.CreateCategoryCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.CreateProductCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.DiscontinueProductCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.ICatalogReadQueries;
-import io.orbit.modules.catalog.application.CatalogContracts.ProductResponse;
-import io.orbit.modules.catalog.application.CatalogContracts.PublishProductCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.SearchProductsQuery;
-import io.orbit.modules.catalog.application.CatalogContracts.UpdateProductDetailsCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.UpdateProductPriceCommand;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.CatalogErrors;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ICatalogUnitOfWork;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ICategoryRepository;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.IProductRepository;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductDiscontinuedDomainEvent;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPriceUpdatedDomainEvent;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPublishedDomainEvent;
-import io.orbit.modules.catalog.domain.Category;
-import io.orbit.modules.catalog.domain.Product;
-import io.orbit.modules.catalog.integrationevents.ProductDiscontinuedIntegrationEvent;
-import io.orbit.modules.catalog.integrationevents.ProductPriceUpdatedIntegrationEvent;
-import io.orbit.modules.catalog.integrationevents.ProductPublishedIntegrationEvent;
-import java.time.Instant;
+import io.orbit.modules.catalog.application.abstractions.ICatalogReadQueries;
+import io.orbit.modules.catalog.application.categories.createcategory.CreateCategoryCommand;
+import io.orbit.modules.catalog.application.categories.createcategory.CreateCategoryCommandHandler;
+import io.orbit.modules.catalog.application.categories.getcategories.CategoryResponse;
+import io.orbit.modules.catalog.application.categories.getcategories.GetCategoriesQuery;
+import io.orbit.modules.catalog.application.categories.getcategories.GetCategoriesQueryHandler;
+import io.orbit.modules.catalog.application.products.createproduct.CreateProductCommand;
+import io.orbit.modules.catalog.application.products.createproduct.CreateProductCommandHandler;
+import io.orbit.modules.catalog.application.products.discontinueproduct.DiscontinueProductCommand;
+import io.orbit.modules.catalog.application.products.discontinueproduct.DiscontinueProductCommandHandler;
+import io.orbit.modules.catalog.application.products.discontinueproduct.ProductDiscontinuedDomainEventHandler;
+import io.orbit.modules.catalog.application.products.getproductbyid.GetProductByIdQuery;
+import io.orbit.modules.catalog.application.products.getproductbyid.GetProductByIdQueryHandler;
+import io.orbit.modules.catalog.application.products.getproductbyid.ProductResponse;
+import io.orbit.modules.catalog.application.products.publishproduct.ProductPublishedDomainEventHandler;
+import io.orbit.modules.catalog.application.products.publishproduct.PublishProductCommand;
+import io.orbit.modules.catalog.application.products.publishproduct.PublishProductCommandHandler;
+import io.orbit.modules.catalog.application.products.searchproducts.SearchProductsQuery;
+import io.orbit.modules.catalog.application.products.searchproducts.SearchProductsQueryHandler;
+import io.orbit.modules.catalog.application.products.updateproductdetails.UpdateProductDetailsCommand;
+import io.orbit.modules.catalog.application.products.updateproductdetails.UpdateProductDetailsCommandHandler;
+import io.orbit.modules.catalog.application.products.updateproductprice.ProductPriceUpdatedDomainEventHandler;
+import io.orbit.modules.catalog.application.products.updateproductprice.UpdateProductPriceCommand;
+import io.orbit.modules.catalog.application.products.updateproductprice.UpdateProductPriceCommandHandler;
+import io.orbit.modules.catalog.domain.abstractions.ICatalogUnitOfWork;
+import io.orbit.modules.catalog.domain.categories.ICategoryRepository;
+import io.orbit.modules.catalog.domain.products.IProductRepository;
 import java.util.List;
-import java.util.Locale;
-import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 public final class CatalogApplicationFacade {
-    private static final Pattern CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9-]+$");
-
-    private final ICategoryRepository categoryRepo;
-    private final IProductRepository productRepo;
-    private final ICatalogReadQueries readQueries;
-    private final IDateTimeProvider clock;
-    private final ICatalogUnitOfWork uow;
-    private final IEventBus eventBus;
+    private final CreateCategoryCommandHandler createCategoryHandler;
+    private final GetCategoriesQueryHandler getCategoriesHandler;
+    private final CreateProductCommandHandler createProductHandler;
+    private final PublishProductCommandHandler publishProductHandler;
+    private final UpdateProductDetailsCommandHandler updateDetailsHandler;
+    private final UpdateProductPriceCommandHandler updatePriceHandler;
+    private final DiscontinueProductCommandHandler discontinueProductHandler;
+    private final GetProductByIdQueryHandler getProductByIdHandler;
+    private final SearchProductsQueryHandler searchProductsHandler;
+    private final List<IDomainEventHandler<?>> domainEventHandlers;
 
     public CatalogApplicationFacade(
             ICategoryRepository categoryRepo,
@@ -53,271 +54,58 @@ public final class CatalogApplicationFacade {
             IDateTimeProvider clock,
             ICatalogUnitOfWork uow,
             IEventBus eventBus) {
-        this.categoryRepo = categoryRepo;
-        this.productRepo = productRepo;
-        this.readQueries = readQueries;
-        this.clock = clock;
-        this.uow = uow;
-        this.eventBus = eventBus;
+        this.createCategoryHandler = new CreateCategoryCommandHandler(categoryRepo, clock, uow);
+        this.getCategoriesHandler = new GetCategoriesQueryHandler(readQueries);
+        this.createProductHandler = new CreateProductCommandHandler(categoryRepo, productRepo, clock, uow);
+        this.publishProductHandler = new PublishProductCommandHandler(productRepo, clock, uow);
+        this.updateDetailsHandler = new UpdateProductDetailsCommandHandler(productRepo, clock, uow);
+        this.updatePriceHandler = new UpdateProductPriceCommandHandler(productRepo, clock, uow);
+        this.discontinueProductHandler = new DiscontinueProductCommandHandler(productRepo, clock, uow);
+        this.getProductByIdHandler = new GetProductByIdQueryHandler(readQueries);
+        this.searchProductsHandler = new SearchProductsQueryHandler(readQueries);
+        this.domainEventHandlers = List.of(
+                new ProductPublishedDomainEventHandler(eventBus),
+                new ProductPriceUpdatedDomainEventHandler(eventBus),
+                new ProductDiscontinuedDomainEventHandler(eventBus));
     }
 
     public Result<UUID> createCategory(CreateCategoryCommand cmd) {
-        String desc = cmd.description() != null ? cmd.description() : "";
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notBlank("Slug", cmd.slug()).maxLength("Slug", cmd.slug(), 80)
-                .matches("Slug", cmd.slug(), CODE_PATTERN, "'Slug' must contain only letters, digits, or hyphens.")
-                .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 120)
-                .maxLength("Description", desc, 500)
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        String normalizedSlug = cmd.slug().trim().toLowerCase(Locale.ROOT);
-        return uow.inTransaction(() -> {
-            if (categoryRepo.existsBySlug(normalizedSlug)) {
-                return Result.failure(CatalogErrors.CATEGORY_SLUG_EXISTS);
-            }
-            Result<Category> created = Category.create(normalizedSlug, cmd.name(), desc, clock.utcNow());
-            if (created.isFailure()) {
-                return Result.failure(created.error());
-            }
-            categoryRepo.insert(created.value());
-            return Result.success(created.value().id());
-        });
+        return createCategoryHandler.handle(cmd);
     }
 
     public Result<List<CategoryResponse>> getCategories() {
-        return Result.success(readQueries.findAllCategories());
+        return getCategoriesHandler.handle(new GetCategoriesQuery());
     }
 
     public Result<UUID> createProduct(CreateProductCommand cmd) {
-        String desc = cmd.description() != null ? cmd.description() : "";
-        String curr = cmd.currency() != null ? cmd.currency() : "USD";
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("CategoryId", cmd.categoryId())
-                .notBlank("Sku", cmd.sku()).maxLength("Sku", cmd.sku(), 40)
-                .matches("Sku", cmd.sku(), CODE_PATTERN, "'Sku' must contain only letters, digits, or hyphens.")
-                .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
-                .maxLength("Description", desc, 2000)
-                .greaterThanZero("UnitPrice", cmd.unitPrice())
-                .notBlank("Currency", curr).exactLength("Currency", curr, 3)
-                .greaterThanZero("WeightGrams", cmd.weightGrams())
-                .nonNegative("InitialStockQuantity", cmd.initialStockQuantity())
-                .nonNegative("ReorderThreshold", cmd.reorderThreshold())
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        String normalizedSku = cmd.sku().trim().toUpperCase(Locale.ROOT);
-        return uow.inTransaction(() -> {
-            if (categoryRepo.getCategoryById(cmd.categoryId()).isEmpty()) {
-                return Result.failure(CatalogErrors.categoryNotFound(cmd.categoryId()));
-            }
-            if (productRepo.existsBySku(normalizedSku)) {
-                return Result.failure(CatalogErrors.duplicateSku(normalizedSku));
-            }
-
-            Instant now = clock.utcNow();
-            Result<Product> draft = Product.createDraft(
-                    cmd.categoryId(),
-                    normalizedSku,
-                    cmd.name(),
-                    desc,
-                    cmd.unitPrice(),
-                    curr,
-                    cmd.weightGrams(),
-                    cmd.initialStockQuantity(),
-                    cmd.reorderThreshold(),
-                    now);
-            if (draft.isFailure()) {
-                return Result.failure(draft.error());
-            }
-
-            Product product = draft.value();
-            if (cmd.publishImmediately()) {
-                Result<Void> pub = product.publish(now);
-                if (pub.isFailure()) {
-                    return Result.failure(pub.error());
-                }
-            }
-
-            productRepo.insert(product);
-            return Result.success(product.id());
-        });
+        return createProductHandler.handle(cmd);
     }
 
     public Result<Void> publishProduct(PublishProductCommand cmd) {
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        return uow.inTransaction(() -> {
-            Optional<Product> opt = productRepo.getProductById(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(CatalogErrors.productNotFound(cmd.productId()));
-            }
-            Product p = opt.get();
-            Result<Void> res = p.publish(clock.utcNow());
-            if (res.isFailure()) {
-                return res;
-            }
-            productRepo.update(p);
-            return Result.success();
-        });
+        return publishProductHandler.handle(cmd);
     }
 
     public Result<Void> updateDetails(UpdateProductDetailsCommand cmd) {
-        String desc = cmd.description() != null ? cmd.description() : "";
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
-                .maxLength("Description", desc, 2000)
-                .greaterThanZero("WeightGrams", cmd.weightGrams())
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        return uow.inTransaction(() -> {
-            Optional<Product> opt = productRepo.getProductById(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(CatalogErrors.productNotFound(cmd.productId()));
-            }
-            Product p = opt.get();
-            Result<Void> res = p.updateDetails(cmd.name(), desc, cmd.weightGrams(), clock.utcNow());
-            if (res.isFailure()) {
-                return res;
-            }
-            productRepo.update(p);
-            return Result.success();
-        });
+        return updateDetailsHandler.handle(cmd);
     }
 
     public Result<Void> updatePrice(UpdateProductPriceCommand cmd) {
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .greaterThanZero("UnitPrice", cmd.unitPrice())
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        return uow.inTransaction(() -> {
-            Optional<Product> opt = productRepo.getProductById(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(CatalogErrors.productNotFound(cmd.productId()));
-            }
-            Product p = opt.get();
-            Result<Void> res = p.updatePrice(cmd.unitPrice(), clock.utcNow());
-            if (res.isFailure()) {
-                return res;
-            }
-            productRepo.update(p);
-            return Result.success();
-        });
+        return updatePriceHandler.handle(cmd);
     }
 
     public Result<Void> discontinueProduct(DiscontinueProductCommand cmd) {
-        Optional<ValidationDomainError> err = ValidationSupport.create()
-                .notEmptyUuid("ProductId", cmd.productId())
-                .build();
-        if (err.isPresent()) {
-            return Result.failure(err.get());
-        }
-
-        return uow.inTransaction(() -> {
-            Optional<Product> opt = productRepo.getProductById(cmd.productId());
-            if (opt.isEmpty()) {
-                return Result.failure(CatalogErrors.productNotFound(cmd.productId()));
-            }
-            Product p = opt.get();
-            Result<Void> res = p.discontinue(clock.utcNow());
-            if (res.isFailure()) {
-                return res;
-            }
-            productRepo.update(p);
-            return Result.success();
-        });
+        return discontinueProductHandler.handle(cmd);
     }
 
     public Result<ProductResponse> getProductById(UUID productId) {
-        return readQueries.findProductById(productId)
-                .map(Result::success)
-                .orElseGet(() -> Result.failure(CatalogErrors.productNotFound(productId)));
+        return getProductByIdHandler.handle(new GetProductByIdQuery(productId));
     }
 
     public Result<PagedList<ProductResponse>> searchProducts(SearchProductsQuery q) {
-        int page = Math.max(1, q.page());
-        int pageSize = Math.clamp(q.pageSize(), 1, 100);
-        String pattern = (q.searchTerm() == null || q.searchTerm().isBlank())
-                ? null
-                : "%" + q.searchTerm().trim() + "%";
-        String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-        return Result.success(readQueries.searchProducts(pattern, q.categoryId(), status, page, pageSize));
+        return searchProductsHandler.handle(q);
     }
 
     public List<IDomainEventHandler<?>> domainEventHandlers() {
-        IDomainEventHandler<ProductPublishedDomainEvent> onPublished = new IDomainEventHandler<>() {
-            @Override
-            public Class<ProductPublishedDomainEvent> eventType() {
-                return ProductPublishedDomainEvent.class;
-            }
-
-            @Override
-            public void handle(ProductPublishedDomainEvent ev) {
-                eventBus.publish(new ProductPublishedIntegrationEvent(
-                        ev.id(),
-                        ev.occurredOnUtc(),
-                        ev.productId(),
-                        ev.sku(),
-                        ev.name(),
-                        ev.unitPrice(),
-                        ev.currency(),
-                        ev.initialStockQuantity(),
-                        ev.reorderThreshold()));
-            }
-        };
-
-        IDomainEventHandler<ProductPriceUpdatedDomainEvent> onPriceUpdated = new IDomainEventHandler<>() {
-            @Override
-            public Class<ProductPriceUpdatedDomainEvent> eventType() {
-                return ProductPriceUpdatedDomainEvent.class;
-            }
-
-            @Override
-            public void handle(ProductPriceUpdatedDomainEvent ev) {
-                eventBus.publish(new ProductPriceUpdatedIntegrationEvent(
-                        ev.id(),
-                        ev.occurredOnUtc(),
-                        ev.productId(),
-                        ev.sku(),
-                        ev.previousUnitPrice(),
-                        ev.newUnitPrice(),
-                        ev.currency()));
-            }
-        };
-
-        IDomainEventHandler<ProductDiscontinuedDomainEvent> onDiscontinued = new IDomainEventHandler<>() {
-            @Override
-            public Class<ProductDiscontinuedDomainEvent> eventType() {
-                return ProductDiscontinuedDomainEvent.class;
-            }
-
-            @Override
-            public void handle(ProductDiscontinuedDomainEvent ev) {
-                eventBus.publish(new ProductDiscontinuedIntegrationEvent(
-                        ev.id(),
-                        ev.occurredOnUtc(),
-                        ev.productId(),
-                        ev.sku()));
-            }
-        };
-
-        return List.of(onPublished, onPriceUpdated, onDiscontinued);
+        return domainEventHandlers;
     }
 }

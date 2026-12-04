@@ -6,7 +6,7 @@ import io.orbit.common.application.ValidationSupport;
 import io.orbit.common.domain.Result;
 import io.orbit.common.domain.ValidationDomainError;
 import io.orbit.modules.catalog.publicapi.ICatalogPublicApi;
-import io.orbit.modules.catalog.publicapi.ICatalogPublicApi.ProductSnapshot;
+import io.orbit.modules.catalog.publicapi.ProductSnapshot;
 import io.orbit.modules.orders.application.OrdersContracts.CancelOrderCommand;
 import io.orbit.modules.orders.application.OrdersContracts.GetOrdersQuery;
 import io.orbit.modules.orders.application.OrdersContracts.IOrdersReadQueries;

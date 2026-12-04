@@ -1,22 +1,19 @@
-package io.orbit.modules.catalog.presentation;
+package io.orbit.modules.catalog.presentation.products;
 
 import io.orbit.common.presentation.ApiResults;
 import io.orbit.common.presentation.RequirePermission;
 import io.orbit.modules.catalog.application.CatalogApplicationFacade;
-import io.orbit.modules.catalog.application.CatalogContracts.CreateProductCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.DiscontinueProductCommand;
-import io.orbit.modules.catalog.application.CatalogContracts.PublishProductCommand;
+import io.orbit.modules.catalog.application.products.createproduct.CreateProductCommand;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-public final class CatalogProductLifecycleRoutes {
+public final class CreateProductEndpoint {
     public record NewSkuPayload(
             UUID categoryId,
             String sku,
@@ -32,7 +29,7 @@ public final class CatalogProductLifecycleRoutes {
 
     private final CatalogApplicationFacade catalog;
 
-    public CatalogProductLifecycleRoutes(CatalogApplicationFacade catalog) {
+    public CreateProductEndpoint(CatalogApplicationFacade catalog) {
         this.catalog = catalog;
     }
 
@@ -52,17 +49,5 @@ public final class CatalogProductLifecycleRoutes {
                 p.publishImmediately() == null || p.publishImmediately());
         return catalog.createProduct(cmd)
                 .match(id -> ApiResults.created("/api/catalog/products/" + id, Map.of("productId", id)), ApiResults::problem);
-    }
-
-    @PostMapping("/api/catalog/products/{id}/publish")
-    @RequirePermission("catalog:modify")
-    public ResponseEntity<Object> activateSku(@PathVariable("id") UUID id) {
-        return ApiResults.noContent(catalog.publishProduct(new PublishProductCommand(id)));
-    }
-
-    @PostMapping("/api/catalog/products/{id}/discontinue")
-    @RequirePermission("catalog:modify")
-    public ResponseEntity<Object> retireSku(@PathVariable("id") UUID id) {
-        return ApiResults.noContent(catalog.discontinueProduct(new DiscontinueProductCommand(id)));
     }
 }

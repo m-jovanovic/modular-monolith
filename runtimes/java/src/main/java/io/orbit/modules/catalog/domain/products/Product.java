@@ -1,12 +1,7 @@
-package io.orbit.modules.catalog.domain;
+package io.orbit.modules.catalog.domain.products;
 
 import io.orbit.common.domain.Entity;
 import io.orbit.common.domain.Result;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.CatalogErrors;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductDiscontinuedDomainEvent;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPriceUpdatedDomainEvent;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPublishedDomainEvent;
-import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductStatus;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -43,7 +38,7 @@ public final class Product extends Entity {
             int reorderThreshold,
             Instant createdAtUtc) {
         if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
-            return Result.failure(CatalogErrors.NON_POSITIVE_PRICE);
+            return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
         }
         Product p = new Product();
         p.id = UUID.randomUUID();
@@ -95,13 +90,13 @@ public final class Product extends Entity {
 
     public Result<Void> publish(Instant utcNow) {
         if (status == ProductStatus.Discontinued) {
-            return Result.failure(CatalogErrors.CANNOT_PUBLISH_DISCONTINUED);
+            return Result.failure(ProductErrors.CANNOT_PUBLISH_DISCONTINUED);
         }
         if (status == ProductStatus.Active) {
-            return Result.failure(CatalogErrors.PRODUCT_ALREADY_PUBLISHED);
+            return Result.failure(ProductErrors.ALREADY_PUBLISHED);
         }
         if (unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
-            return Result.failure(CatalogErrors.NON_POSITIVE_PRICE);
+            return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
         }
         status = ProductStatus.Active;
         updatedAtUtc = utcNow;
@@ -112,7 +107,7 @@ public final class Product extends Entity {
 
     public Result<Void> updateDetails(String newName, String newDescription, int newWeightGrams, Instant utcNow) {
         if (status == ProductStatus.Discontinued) {
-            return Result.failure(CatalogErrors.CANNOT_MODIFY_DISCONTINUED);
+            return Result.failure(ProductErrors.CANNOT_MODIFY_DISCONTINUED);
         }
         name = newName.trim();
         description = newDescription != null ? newDescription.trim() : "";
@@ -123,10 +118,10 @@ public final class Product extends Entity {
 
     public Result<Void> updatePrice(BigDecimal newUnitPrice, Instant utcNow) {
         if (status == ProductStatus.Discontinued) {
-            return Result.failure(CatalogErrors.CANNOT_MODIFY_DISCONTINUED);
+            return Result.failure(ProductErrors.CANNOT_MODIFY_DISCONTINUED);
         }
         if (newUnitPrice == null || newUnitPrice.compareTo(BigDecimal.ZERO) <= 0) {
-            return Result.failure(CatalogErrors.NON_POSITIVE_PRICE);
+            return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
         }
         BigDecimal rounded = newUnitPrice.setScale(2, RoundingMode.HALF_EVEN);
         if (unitPrice.compareTo(rounded) == 0) {
@@ -143,7 +138,7 @@ public final class Product extends Entity {
 
     public Result<Void> discontinue(Instant utcNow) {
         if (status == ProductStatus.Discontinued) {
-            return Result.failure(CatalogErrors.PRODUCT_NOT_ACTIVE_FOR_DISCONTINUE);
+            return Result.failure(ProductErrors.NOT_ACTIVE_FOR_DISCONTINUE);
         }
         boolean wasActive = status == ProductStatus.Active;
         status = ProductStatus.Discontinued;

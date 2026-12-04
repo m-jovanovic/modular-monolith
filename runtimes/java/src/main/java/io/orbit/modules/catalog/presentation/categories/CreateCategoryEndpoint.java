@@ -1,30 +1,24 @@
-package io.orbit.modules.catalog.presentation;
+package io.orbit.modules.catalog.presentation.categories;
 
 import io.orbit.common.presentation.ApiResults;
 import io.orbit.common.presentation.RequirePermission;
 import io.orbit.modules.catalog.application.CatalogApplicationFacade;
-import io.orbit.modules.catalog.application.CatalogContracts.CreateCategoryCommand;
+import io.orbit.modules.catalog.application.categories.createcategory.CreateCategoryCommand;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-public final class CatalogCategoryRoutes {
+public final class CreateCategoryEndpoint {
     public record NewCategoryBody(String slug, String name, String description) {
     }
 
     private final CatalogApplicationFacade catalog;
 
-    public CatalogCategoryRoutes(CatalogApplicationFacade catalog) {
+    public CreateCategoryEndpoint(CatalogApplicationFacade catalog) {
         this.catalog = catalog;
-    }
-
-    @GetMapping("/api/catalog/categories")
-    public ResponseEntity<Object> fetchCategories() {
-        return ApiResults.ok(catalog.getCategories());
     }
 
     @PostMapping("/api/catalog/categories")
