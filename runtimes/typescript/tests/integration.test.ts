@@ -1120,7 +1120,7 @@ describe(
       const happyOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
         token: buyerToken,
         body: {
-          recipientName: "Liam Receiving Dock",
+          recipientName: "  Liam Receiving Dock  ",
           shippingStreet: "100 Market St",
           shippingCity: "San Francisco",
           shippingCountry: "USA",
@@ -1138,6 +1138,7 @@ describe(
 
       const confirmedOrder = await reqJson<{
         id: string;
+        customerName: string;
         status: string;
         totalAmount: number;
         items: Array<{ quantity: number }>;
@@ -1146,6 +1147,7 @@ describe(
       assert.equal(confirmedOrder.data.status, "Confirmed");
       assert.equal(confirmedOrder.data.totalAmount, 1500);
       assert.equal(confirmedOrder.data.items[0]?.quantity, 3);
+      assert.notEqual(confirmedOrder.data.customerName, "Liam Receiving Dock");
 
       // List orders (buyer mineOnly + admin all + empty status filter) & overview
       const myOrders = await reqJson<{ items: Array<{ id: string }> }>(
@@ -1187,7 +1189,7 @@ describe(
       const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
       assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
 
-      const shipmentDetail = await reqJson<{ id: string; items: unknown[] }>(
+      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: unknown[] }>(
         runtime,
         "GET",
         `/api/shipments/${shipment.id}`,
@@ -1195,6 +1197,7 @@ describe(
       );
       assert.equal(shipmentDetail.status, 200);
       assert.equal(shipmentDetail.data.items.length, 1);
+      assert.equal(shipmentDetail.data.recipientName, "Liam Receiving Dock");
 
       // Shipment error paths (invalid UUIDs, not found, invalid transitions, invalid dispatch body)
       assert.equal(

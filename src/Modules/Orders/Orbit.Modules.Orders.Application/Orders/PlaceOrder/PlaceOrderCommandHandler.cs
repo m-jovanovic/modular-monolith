@@ -85,7 +85,8 @@ internal sealed class PlaceOrderCommandHandler(
             command.ShippingPostalCode,
             orderCurrency ?? "USD",
             snapshots,
-            utcNow);
+            utcNow,
+            recipientName: command.FallbackCustomerName);
 
         if (createResult is not Order order)
         {

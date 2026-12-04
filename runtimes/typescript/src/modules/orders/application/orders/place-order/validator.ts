@@ -4,6 +4,10 @@ import type { PlaceOrderCommand } from "./command.js";
 
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
   const errors: DomainError[] = [];
+  if (cmd.fallbackCustomerName != null &&
+      (typeof cmd.fallbackCustomerName !== "string" || cmd.fallbackCustomerName.trim().length > 200)) {
+    errors.push(Errors.validationItem("RecipientName.Invalid", "Recipient name must be at most 200 characters."));
+  }
   if (!isValidUuid(cmd.customerId)) {
     errors.push(Errors.validationItem("CustomerId.Invalid", "Valid customerId is required."));
   }

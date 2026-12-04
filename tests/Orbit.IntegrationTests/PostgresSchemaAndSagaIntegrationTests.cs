@@ -209,7 +209,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         // 2. Buyer places an order for 3 units -> Inventory reserves -> Orders confirms + Shipments creates pick-list!
         HttpResponseMessage placeOrderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
-            recipientName = "Liam O'Connor",
+            recipientName = "  Taylor at the receiving dock  ",
             shippingStreet = "742 Evergreen Terrace",
             shippingCity = "Austin",
             shippingCountry = "USA",
@@ -225,6 +225,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
             (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placedOrder.OrderId}"))!;
         Assert.Equal("Confirmed", confirmedOrder.Status);
         Assert.Equal(3600.00m, confirmedOrder.TotalAmount);
+        Assert.Equal("Liam O'Connor", confirmedOrder.CustomerName);
 
         StockItemResponse stockAfterReserve =
             (await warehouseClient.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{createdProduct.ProductId}"))!;
@@ -236,6 +237,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
             (await warehouseClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!;
         ShipmentResponse createdShipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", createdShipment.Status);
+        Assert.Equal("Taylor at the receiving dock", createdShipment.RecipientName);
 
         // 3. Buyer places a second order for 2 units when only 1 is available -> Saga compensates to StockRejected!
         HttpResponseMessage overOrderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
