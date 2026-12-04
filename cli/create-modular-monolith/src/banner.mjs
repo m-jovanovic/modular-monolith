@@ -1,8 +1,8 @@
 export const RUNTIMES = [
   {
     id: "dotnet",
-    label: ".NET 11 (C# 15)",
-    stack: "ASP.NET Core Minimal API · EF Core 11 + Dapper · C# 15 union Result",
+    label: ".NET",
+    stack: ".NET 11 (C# 15) · ASP.NET Core Minimal API · EF Core 11 + Dapper",
     channel: "System.Threading.Channels",
     guardrail: "NetArchTest + Roslyn/SonarAnalyzer (0 warnings)",
     verifyCmd: "./verify.ps1",
@@ -19,8 +19,8 @@ export const RUNTIMES = [
   },
   {
     id: "go",
-    label: "Go 1.24",
-    stack: "internal/modules/* · net/http ServeMux · jackc/pgx v5",
+    label: "Go",
+    stack: "Go 1.27 · internal/modules/* · net/http ServeMux · jackc/pgx v5",
     channel: "Buffered chan Envelope",
     guardrail: "go/ast boundary & SQL scanner + go vet",
     verifyCmd: "./verify.ps1",
@@ -28,8 +28,8 @@ export const RUNTIMES = [
   },
   {
     id: "typescript",
-    label: "TypeScript 5.8 (Node 24)",
-    stack: "Node 24 · Hono · pg Pool · strict TypeScript",
+    label: "TypeScript",
+    stack: "Node 26 LTS · TypeScript 5.8 · Hono · pg Pool",
     channel: "BoundedAsyncChannel<Envelope>",
     guardrail: "ts.createSourceFile AST/SQL scanner + tsc --strict",
     verifyCmd: "./verify.ps1",
@@ -37,8 +37,8 @@ export const RUNTIMES = [
   },
   {
     id: "python",
-    label: "Python 3.13",
-    stack: "FastAPI + Uvicorn · psycopg v3 AsyncConnectionPool",
+    label: "Python",
+    stack: "Python 3.15 · FastAPI + Uvicorn · psycopg v3 AsyncConnectionPool",
     channel: "asyncio.Queue(maxsize)",
     guardrail: "Python ast import/SQL scanner + ruff check",
     verifyCmd: "./verify.ps1",
@@ -46,8 +46,8 @@ export const RUNTIMES = [
   },
   {
     id: "java",
-    label: "Java 21 LTS",
-    stack: "Spring Boot 3.4 · Virtual Threads · JdbcTemplate",
+    label: "Java",
+    stack: "Java 27 · Spring Boot 4.2 · Virtual Threads · JdbcTemplate",
     channel: "LinkedBlockingQueue<Envelope>",
     guardrail: "ArchUnit + SQL scanner + javac -Werror",
     verifyCmd: "./verify.ps1",

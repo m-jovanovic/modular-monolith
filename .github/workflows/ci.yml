@@ -85,6 +85,7 @@ jobs:
               - 'infra/gateway/**'
             cli:
               - 'cli/**'
+              - 'infra/**'
             shared_conformance:
               - 'tests/Orbit.ConformanceTests/**'
               - 'docker-compose.yml'
@@ -142,6 +143,9 @@ jobs:
             [[ "$F_TS" == "true" ]] && RUNTIMES+=("typescript")
             [[ "$F_PY" == "true" ]] && RUNTIMES+=("python")
             [[ "$F_JAVA" == "true" ]] && RUNTIMES+=("java")
+            if [[ "$RUN_DOTNET" == "true" || "$RUN_WEB" == "true" || ${#RUNTIMES[@]} -gt 0 ]]; then
+              RUN_CLI="true"
+            fi
           fi
 
           if [[ ${#RUNTIMES[@]} -eq 0 ]]; then
@@ -303,7 +307,7 @@ jobs:
           docker exec "$CID" traefik healthcheck --ping
 
   # ---------------------------------------------------------------------------
-  # 4. Scaffolding CLI Gate (runs ONLY when cli/** changes)
+  # 4. Scaffolding CLI Gate (runs whenever cli/**, infra/**, or any runtime changes)
   # ---------------------------------------------------------------------------
   verify-cli:
     name: Verify create-modular-monolith CLI

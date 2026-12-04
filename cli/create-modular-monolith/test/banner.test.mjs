@@ -16,6 +16,10 @@ import {
 describe("banner module", () => {
   it("exports all 6 runtime descriptors and matching IDs", () => {
     assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java"]);
+    assert.deepEqual(
+      RUNTIMES.map((r) => r.label),
+      [".NET", "Rust", "Go", "TypeScript", "Python", "Java"],
+    );
     assert.equal(RUNTIMES.length, 6);
     for (const rt of RUNTIMES) {
       assert.ok(rt.label);
