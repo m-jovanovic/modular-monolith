@@ -530,25 +530,24 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: nuget-conformance-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', 'tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj') }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
           restore-keys: |
-            nuget-conformance-${{ runner.os }}-
             nuget-${{ runner.os }}-
 
       - uses: docker/setup-buildx-action@v4
-        if: matrix.runtime == 'rust'
+        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
 
-      - name: Build Rust Container Image (BuildKit GHA Cache + CI Profile)
-        if: matrix.runtime == 'rust'
+      - name: Build ${{ matrix.runtime }} Container Image (BuildKit zstd GHA Cache)
+        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: runtimes/rust/Dockerfile
-          tags: orbit-api-rust:conformance-${{ steps.tag.outputs.hash }}
+          file: runtimes/${{ matrix.runtime }}/Dockerfile
+          tags: orbit-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
           load: true
-          build-args: CARGO_PROFILE=ci
-          cache-from: type=gha,scope=orbit-docker-rust
-          cache-to: type=gha,mode=max,scope=orbit-docker-rust,compression=zstd
+          build-args: ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || (matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '') }}
+          cache-from: type=gha,scope=orbit-docker-${{ matrix.runtime }}
+          cache-to: type=gha,mode=max,scope=orbit-docker-${{ matrix.runtime }},compression=zstd
 
       - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
         env:
@@ -566,7 +565,7 @@ jobs:
 
           PID_IMG=""
           PID_TS_IMG=""
-          if [ "$TARGET_RUNTIME" != "rust" ]; then
+          if [ "$TARGET_RUNTIME" != "rust" ] && [ "$TARGET_RUNTIME" != "dotnet" ] && [ "$TARGET_RUNTIME" != "java" ]; then
             docker build -f "runtimes/${TARGET_RUNTIME}/Dockerfile" \
               -t "orbit-api-${TARGET_RUNTIME}:conformance-${TAG_HASH}" . \
               > "$LOG_DIR/img.log" 2>&1 &

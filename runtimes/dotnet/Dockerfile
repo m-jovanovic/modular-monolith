@@ -46,7 +46,8 @@ RUN dotnet restore src/Api/Orbit.Api.csproj
 COPY src/Common/ src/Common/
 COPY src/Modules/ src/Modules/
 COPY src/Api/ src/Api/
-RUN dotnet publish src/Api/Orbit.Api.csproj -c Release --no-restore -o /app/publish
+ARG RUN_ANALYZERS=true
+RUN dotnet publish src/Api/Orbit.Api.csproj -c Release --no-restore -p:RunAnalyzers=${RUN_ANALYZERS} -o /app/publish
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app

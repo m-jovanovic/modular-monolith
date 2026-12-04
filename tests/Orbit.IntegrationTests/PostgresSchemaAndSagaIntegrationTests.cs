@@ -122,11 +122,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
     }
 }
 
-[CollectionDefinition("PostgresIntegration")]
-public sealed class PostgresIntegrationCollection : ICollectionFixture<OrbitWebAppFactory>;
-
-[Collection("PostgresIntegration")]
-public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory factory)
+public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory factory) : IClassFixture<OrbitWebAppFactory>
 {
     [Fact]
     public async Task Database_EnforcesStrictSchemaPerModule_ZeroPublicTables_AndHealthyReadiness()

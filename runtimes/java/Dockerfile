@@ -3,7 +3,7 @@ FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /src
 
 COPY runtimes/java/pom.xml ./pom.xml
-RUN mvn -B dependency:go-offline
+RUN mvn -B dependency:resolve-plugins dependency:resolve -DincludeScope=runtime
 
 COPY runtimes/java/src ./src
 RUN mvn -B package -Dmaven.test.skip=true
