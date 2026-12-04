@@ -40,6 +40,13 @@ function applyDotnetSkeleton(root) {
     rmDirIfExists(path.join(root, "src", "Modules", mod));
   }
   rmDirIfExists(path.join(root, "tests", "Orbit.IntegrationTests"));
+  for (const testFile of [
+    "CatalogDomainTests.cs",
+    "InventoryDomainTests.cs",
+    "OrdersAndShipmentsDomainTests.cs",
+  ]) {
+    rmDirIfExists(path.join(root, "tests", "Orbit.UnitTests", "Domain", testFile));
+  }
 
   fs.writeFileSync(
     path.join(root, "Orbit.slnx"),
@@ -224,6 +231,7 @@ function applyRustSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "crates", "modules", mod));
   }
+  rmDirIfExists(path.join(root, "crates", "orbit-api", "tests"));
 
   const filterCargo = (cargoPath, dropDecimal = false) => {
     const content = fs.readFileSync(cargoPath, "utf8");
@@ -247,32 +255,34 @@ function applyRustSkeleton(root) {
     );
   fs.writeFileSync(archPath, arch, "utf8");
 
-  const mainRsPath = path.join(root, "crates", "orbit-api", "src", "main.rs");
-  let mainRs = fs.readFileSync(mainRsPath, "utf8");
-  mainRs = mainRs
+  const libRsPath = path.join(root, "crates", "orbit-api", "src", "lib.rs");
+  let libRs = fs.readFileSync(libRsPath, "utf8");
+  libRs = libRs
     .split(/\r?\n/)
     .filter((line) => !/^use orbit_(catalog|inventory|orders|shipments)_/.test(line))
     .filter((line) => !/^use rust_decimal::Decimal;/.test(line))
     .filter((line) => !/migrate_(catalog|inventory|orders|shipments)_schema/.test(line))
     .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)_router/.test(line))
+    .filter((line) => !/(catalog_api|catalog_public_api|inventory_api|orders_api|shipments_api)/.test(line))
     .join("\n");
 
-  mainRs = mainRs.replace(
+  libRs = libRs.replace(
     /let catalog_runtime = build_catalog_module[\s\S]*?let mut modules = vec!\[[\s\S]*?\];/,
-    `let registrar = SubscriptionRegistrar::new(channel_capacity);
+    `let registrar = SubscriptionRegistrar::new(config.channel_capacity);
     let channel_bus = ChannelEventBus::from_registrar(
         registrar,
         EventBusOptions {
-            channel_capacity,
-            max_delivery_attempts,
-            initial_retry_delay_ms,
+            channel_capacity: config.channel_capacity,
+            max_delivery_attempts: config.max_delivery_attempts,
+            initial_retry_delay_ms: config.initial_retry_delay_ms,
         },
         span_sink.clone(),
     );
     lazy_bus.bind(Arc::clone(&channel_bus));
-    let _consumer_handles = channel_bus.start_consumers();
+    let mut background_handles = channel_bus.start_consumers();
+    background_handles.push(users_runtime.outbox_handle);
 
-    if seed_demo_data {
+    if config.seed_demo_data {
         seed_demo_workspace(
             &users_runtime.api,
             channel_bus.as_ref(),
@@ -284,15 +294,15 @@ function applyRustSkeleton(root) {
     let mut modules = vec![users_runtime.schema_descriptor];`,
   );
 
-  mainRs = mainRs.replace(
+  libRs = libRs.replace(
     'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
     'let schemas = ["users"];',
   );
 
-  mainRs = mainRs.replace(
+  libRs = libRs.replace(
     /async fn seed_demo_workspace\([\s\S]*?\nasync fn wait_for_seed_drain/,
     `async fn seed_demo_workspace(
-    users_api: &Arc<dyn UsersModuleApi>,
+    users_api: &Arc<UsersModuleApi>,
     bus_diagnostics: &dyn EventBusDiagnostics,
     outbox_tracker: &OutboxActivityTracker,
 ) {
@@ -314,13 +324,14 @@ function applyRustSkeleton(root) {
 async fn wait_for_seed_drain`,
   );
 
-  fs.writeFileSync(mainRsPath, mainRs, "utf8");
+  fs.writeFileSync(libRsPath, libRs, "utf8");
 }
 
 function applyGoSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "internal", "modules", mod));
   }
+  rmDirIfExists(path.join(root, "cmd", "orbit-api", "integration_test.go"));
 
   const archPath = path.join(root, "tests", "architecture", "architecture_test.go");
   const arch = fs
@@ -411,7 +422,7 @@ type readinessCheck struct`,
   mainGo = mainGo
     .split(/\r?\n/)
     .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
-    .filter((line) => !/\b(catMod|invMod|ordMod|shpMod)\b/.test(line))
+    .filter((line) => !/\b(catMod|invMod|ordMod|shpMod|catinfra|invinfra|ordinfra|shpinfra)\b/.test(line))
     .filter((line) => !/ModuleName: "(Catalog|Inventory|Orders|Shipments)"/.test(line))
     .join("\n");
 
@@ -425,6 +436,16 @@ type readinessCheck struct`,
 function applyTypeScriptSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "src", "modules", mod));
+  }
+  rmDirIfExists(path.join(root, "tests", "integration.test.ts"));
+
+  const pkgPath = path.join(root, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    fs.writeFileSync(
+      pkgPath,
+      fs.readFileSync(pkgPath, "utf8").replaceAll(" tests/integration.test.ts", ""),
+      "utf8",
+    );
   }
 
   const sysPath = path.join(root, "src", "api", "system.ts");
@@ -505,12 +526,12 @@ function applyTypeScriptSkeleton(root) {
 
   const unitPath = path.join(root, "tests", "unit.test.ts");
   let unitTs = fs.readFileSync(unitPath, "utf8");
-  unitTs = unitTs
-    .split(/\r?\n/)
-    .filter((line) => !/from "\.\.\/src\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
-    .join("\n");
   unitTs = unitTs.replace(
-    /describe\("Domain Aggregate Invariants"[\s\S]*?\n\}\);\n\ndescribe\("BoundedAsyncChannel/,
+    /import[\s\S]*?from "\.\.\/src\/modules\/(?:catalog|inventory|orders|shipments)\/[^"]+";\r?\n/g,
+    "",
+  );
+  unitTs = unitTs.replace(
+    /describe\("Domain Aggregate Invariants[^"]*"[\s\S]*?\n\}\);\r?\n\r?\ndescribe\("BoundedAsyncChannel/,
     `describe("Domain Aggregate Invariants", () => {
   it("User aggregate normalizes email, validates role, and emits domain events", () => {
     const userRes = User.create({
@@ -537,6 +558,7 @@ function applyPythonSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "orbit", "modules", mod));
   }
+  rmDirIfExists(path.join(root, "tests", "test_integration.py"));
 
   const archPath = path.join(root, "tests", "test_architecture.py");
   fs.writeFileSync(
@@ -553,6 +575,10 @@ function applyPythonSkeleton(root) {
   const unitPath = path.join(root, "tests", "test_unit.py");
   let unitPy = fs.readFileSync(unitPath, "utf8");
   unitPy = unitPy
+    .replace(
+      /^from orbit\.modules\.(?:catalog|inventory|orders|shipments)\.[^\n]*\([\s\S]*?\)\r?\n/gm,
+      "",
+    )
     .split(/\r?\n/)
     .filter((line) => !/^from orbit\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
     .filter((line) => !/^from decimal import Decimal/.test(line))
@@ -640,6 +666,8 @@ function applyJavaSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "src", "main", "java", "io", "orbit", "modules", mod));
   }
+  rmDirIfExists(path.join(root, "src", "test", "java", "io", "orbit", "integration"));
+  rmDirIfExists(path.join(root, "src", "test", "java", "io", "orbit", "unit", "DomainAndFacadeUnitTests.java"));
 
   const filterJavaCommerce = (p) => {
     const content = fs.readFileSync(p, "utf8");
