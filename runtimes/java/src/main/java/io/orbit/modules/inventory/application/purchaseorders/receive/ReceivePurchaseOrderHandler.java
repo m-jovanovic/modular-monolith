@@ -17,7 +17,7 @@ public record ReceivePurchaseOrderHandler(IPurchaseOrderRepository orders, IStoc
                                           IDateTimeProvider clock, IInventoryUnitOfWork uow) {
     public Result<Void> handle(ReceivePurchaseOrder cmd) {
         String reference = cmd.receiptReference() == null ? "" : cmd.receiptReference().strip();
-        var err = ValidationSupport.create().notBlank("ReceiptReference", reference).maxLength("ReceiptReference", reference, 100)
+        var err = ValidationSupport.create().notBlank("ReceiptReference", reference).maxCodePoints("ReceiptReference", reference, 100)
                 .greaterThanZero("Quantity", cmd.quantity()).maxValue("Quantity", cmd.quantity(), 1_000_000).build();
         if (err.isPresent()) {
             return Result.failure(err.get());

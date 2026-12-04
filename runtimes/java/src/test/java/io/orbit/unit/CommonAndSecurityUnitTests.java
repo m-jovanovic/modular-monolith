@@ -154,6 +154,10 @@ class CommonAndSecurityUnitTests {
         assertFalse(page3.hasNextPage());
         assertTrue(page3.hasPreviousPage());
 
+        String recipient = "ð ®·".repeat(200);
+        assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient, 200).build().isEmpty());
+        assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient + "a", 200).build().isPresent());
+
         Optional<ValidationDomainError> empty = ValidationSupport.create()
                 .notBlank("Name", "Alice")
                 .notNull("Obj", new Object())

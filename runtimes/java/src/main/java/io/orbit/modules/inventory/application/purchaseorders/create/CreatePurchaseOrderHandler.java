@@ -17,7 +17,7 @@ public record CreatePurchaseOrderHandler(IPurchaseOrderRepository orders, IStock
     public Result<UUID> handle(CreatePurchaseOrder cmd) {
         String supplier = cmd.supplier() == null ? "" : cmd.supplier().strip();
         var err = ValidationSupport.create().notEmptyUuid("ProductId", cmd.productId())
-                .notBlank("Supplier", supplier).maxLength("Supplier", supplier, 120)
+                .notBlank("Supplier", supplier).maxCodePoints("Supplier", supplier, 120)
                 .greaterThanZero("Quantity", cmd.quantity()).maxValue("Quantity", cmd.quantity(), 1_000_000).build();
         if (err.isPresent()) {
             return Result.failure(err.get());
