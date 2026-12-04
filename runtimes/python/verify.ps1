@@ -22,6 +22,9 @@ function Find-Python {
     if (Get-Command python3 -ErrorAction SilentlyContinue) {
         return "python3"
     }
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        return "py"
+    }
     return $null
 }
 
