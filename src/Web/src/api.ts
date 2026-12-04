@@ -8,6 +8,16 @@ export interface AuthSession {
   permissions: string[];
 }
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  isActive: boolean;
+  createdAtUtc: string;
+  roles: string[];
+}
+
 export interface DemoPersona {
   label: string;
   role: string;
@@ -172,6 +182,11 @@ export interface ArchitectureSnapshot {
   runtime?: string;
   databaseEngine: string;
   messagingTransport: string;
+  authentication?: {
+    mode: string;
+    authorizationModel: string;
+    oidcAuthority?: string | null;
+  };
   modules: { moduleName: string; schemaName: string; dbContext: string }[];
   eventBus: {
     totalPublished: number;
@@ -236,6 +251,36 @@ async function request<T>(
   return (await response.json()) as T;
 }
 
+const ROLE_PERMISSIONS: Record<string, string[]> = {
+  Admin: [
+    'users:read',
+    'users:modify',
+    'catalog:read',
+    'catalog:modify',
+    'inventory:read',
+    'inventory:modify',
+    'orders:read',
+    'orders:create',
+    'orders:cancel',
+    'shipments:read',
+    'shipments:manage',
+    'system:read'
+  ],
+  CatalogManager: ['users:read', 'catalog:read', 'catalog:modify', 'inventory:read'],
+  WarehouseOperator: ['users:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage'],
+  Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'orders:cancel']
+};
+
+export function permissionsForRoles(roles: string[]): string[] {
+  const perms = new Set<string>();
+  for (const role of roles) {
+    for (const perm of ROLE_PERMISSIONS[role] ?? []) {
+      perms.add(perm);
+    }
+  }
+  return Array.from(perms);
+}
+
 export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
@@ -248,6 +293,62 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password })
     }),
+
+  getMe: (token: string) => request<UserProfile>('/api/users/me', {}, token),
+
+  loginWithKeycloak: async (
+    authority: string,
+    email: string,
+    password: string,
+    clientId = 'orbit-web'
+  ): Promise<AuthSession> => {
+    const tokenEndpoint = `${authority.replace(/\/+$/, '')}/protocol/openid-connect/token`;
+    const body = new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'password',
+      scope: 'openid profile email',
+      username: email,
+      password
+    });
+
+    const tokenResp = await fetch(tokenEndpoint, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: body.toString()
+    });
+
+    if (!tokenResp.ok) {
+      let message = `OIDC token request failed (HTTP ${tokenResp.status})`;
+      try {
+        const errBody = (await tokenResp.json()) as { error_description?: string; error?: string };
+        if (errBody.error_description || errBody.error) {
+          message = errBody.error_description || errBody.error || message;
+        }
+      } catch {
+        // Fallback to HTTP status message
+      }
+      throw new Error(message);
+    }
+
+    const tokenJson = (await tokenResp.json()) as { access_token?: string };
+    if (!tokenJson.access_token) {
+      throw new Error('OIDC token response did not include an access_token.');
+    }
+
+    const profile = await api.getMe(tokenJson.access_token);
+    return {
+      accessToken: tokenJson.access_token,
+      userId: profile.id,
+      email: profile.email,
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      roles: profile.roles,
+      permissions: permissionsForRoles(profile.roles)
+    };
+  },
 
   register: (email: string, password: string, firstName: string, lastName: string) =>
     request<{ userId: string }>('/api/users/register', {

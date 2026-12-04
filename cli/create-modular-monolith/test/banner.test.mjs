@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  OIDC_PROVIDERS,
+  OIDC_PROVIDER_IDS,
   PLAIN_ASCII_LINES,
   RUNTIMES,
   RUNTIME_IDS,
   createPalette,
+  getOidcProviderDescriptor,
   getRuntimeDescriptor,
   renderBanner,
   supportsColor,
@@ -52,6 +55,48 @@ describe("banner module", () => {
     assert.equal(getRuntimeDescriptor(""), null);
     assert.equal(getRuntimeDescriptor(null), null);
     assert.equal(getRuntimeDescriptor(undefined), null);
+  });
+
+  it("exports all OIDC providers (Keycloak local Docker + manual IdPs) and resolves aliases", () => {
+    assert.deepEqual(OIDC_PROVIDER_IDS, [
+      "keycloak",
+      "clerk",
+      "auth0",
+      "entra",
+      "cognito",
+      "workos",
+      "supabase",
+      "zitadel",
+    ]);
+    assert.equal(OIDC_PROVIDERS.length, 8);
+    assert.equal(OIDC_PROVIDERS[0].id, "keycloak");
+    assert.equal(OIDC_PROVIDERS[0].localDocker, true);
+    for (const manual of OIDC_PROVIDERS.slice(1)) {
+      assert.equal(manual.localDocker, false);
+      assert.equal(manual.requireHttps, true);
+    }
+
+    const cases = [
+      ["keycloak", "keycloak"],
+      ["local-keycloak", "keycloak"],
+      ["clerk", "clerk"],
+      ["auth0", "auth0"],
+      ["entra", "entra"],
+      ["azure", "entra"],
+      ["azure-ad", "entra"],
+      ["microsoft-entra-id", "entra"],
+      ["cognito", "cognito"],
+      ["aws-cognito", "cognito"],
+      ["workos", "workos"],
+      ["supabase", "supabase"],
+      ["supabase-auth", "supabase"],
+      ["zitadel", "zitadel"],
+    ];
+    for (const [input, expected] of cases) {
+      assert.equal(getOidcProviderDescriptor(input)?.id, expected);
+    }
+    assert.equal(getOidcProviderDescriptor("okta"), null);
+    assert.equal(getOidcProviderDescriptor(null), null);
   });
 
   it("detects color support via NO_COLOR, FORCE_COLOR, and stream TTY", () => {

@@ -361,6 +361,7 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
             authority=cfg.oidc_authority or "",
             audience=cfg.oidc_audience,
             require_https_metadata=cfg.oidc_require_https_metadata,
+            metadata_address=cfg.oidc_metadata_address,
         )
         if cfg.is_oidc_mode
         else None

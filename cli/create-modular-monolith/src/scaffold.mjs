@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getRuntimeDescriptor } from "./banner.mjs";
+import { OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -13,6 +13,7 @@ import {
   buildDotnetRootVerifyPs1,
   buildDotnetRootVerifySh,
   buildEnvExample,
+  buildKeycloakRealmJson,
   buildProjectReadme,
   buildSkeletonTraefikRoutes,
 } from "./templates.mjs";
@@ -186,6 +187,7 @@ export async function scaffoldProject({
   runtime,
   mode = "reference",
   authMode = "local-jwt",
+  oidcProvider = null,
   includeUi = true,
   initGit = true,
   fromLocal = null,
@@ -202,6 +204,17 @@ export async function scaffoldProject({
   }
   if (authMode !== "local-jwt" && authMode !== "oidc") {
     throw new Error(`Unknown auth mode '${authMode}'. Expected 'local-jwt' or 'oidc'.`);
+  }
+  let oidcProviderDescriptor = null;
+  if (authMode === "oidc") {
+    oidcProviderDescriptor = getOidcProviderDescriptor(oidcProvider ?? "keycloak");
+    if (!oidcProviderDescriptor) {
+      throw new Error(
+        `Unknown OIDC provider '${oidcProvider}'. Expected one of: ${OIDC_PROVIDER_IDS.join(", ")}.`,
+      );
+    }
+  } else if (oidcProvider) {
+    throw new Error("oidcProvider can only be specified when authMode is 'oidc'.");
   }
 
   const absTarget = path.resolve(targetDir);
@@ -334,6 +347,21 @@ export async function scaffoldProject({
       );
     }
 
+    if (oidcProviderDescriptor?.localDocker) {
+      const srcKeycloak = path.join(sourceRoot, "infra", "keycloak");
+      const dstKeycloak = path.join(absTarget, "infra", "keycloak");
+      if (fs.existsSync(path.join(srcKeycloak, "orbit-realm.json"))) {
+        copyCleanDirectory(srcKeycloak, dstKeycloak);
+      } else {
+        fs.mkdirSync(dstKeycloak, { recursive: true });
+        fs.writeFileSync(
+          path.join(dstKeycloak, "orbit-realm.json"),
+          buildKeycloakRealmJson(),
+          "utf8",
+        );
+      }
+    }
+
     // Copy docs assets + architectural guides
     for (const docRel of [
       ["docs", "assets", "logo.svg"],
@@ -370,12 +398,24 @@ export async function scaffoldProject({
     // Write tailored single-language Compose, .env.example, CI, AGENTS.md, CLAUDE.md, README.md
     fs.writeFileSync(
       path.join(absTarget, "docker-compose.yml"),
-      buildDockerCompose({ projectName, runtime: runtimeDescriptor.id, includeUi }),
+      buildDockerCompose({
+        projectName,
+        runtime: runtimeDescriptor.id,
+        includeUi,
+        authMode,
+        oidcProvider: oidcProviderDescriptor?.id ?? null,
+      }),
       "utf8",
     );
     fs.writeFileSync(
       path.join(absTarget, ".env.example"),
-      buildEnvExample({ projectName, mode, authMode, includeUi }),
+      buildEnvExample({
+        projectName,
+        mode,
+        authMode,
+        oidcProvider: oidcProviderDescriptor?.id ?? null,
+        includeUi,
+      }),
       "utf8",
     );
     fs.writeFileSync(path.join(absTarget, ".dockerignore"), buildDockerignore(runtimeDescriptor.id), "utf8");
@@ -396,7 +436,14 @@ export async function scaffoldProject({
     fs.writeFileSync(path.join(absTarget, "CLAUDE.md"), "@AGENTS.md\n", "utf8");
     fs.writeFileSync(
       path.join(absTarget, "README.md"),
-      buildProjectReadme({ projectName, runtimeDescriptor, mode, includeUi }),
+      buildProjectReadme({
+        projectName,
+        runtimeDescriptor,
+        mode,
+        includeUi,
+        authMode,
+        oidcProvider: oidcProviderDescriptor?.id ?? null,
+      }),
       "utf8",
     );
 
@@ -424,6 +471,7 @@ export async function scaffoldProject({
       runtime: runtimeDescriptor,
       mode,
       authMode,
+      oidcProvider: oidcProviderDescriptor?.id ?? null,
       includeUi,
       gitInitialized,
     };

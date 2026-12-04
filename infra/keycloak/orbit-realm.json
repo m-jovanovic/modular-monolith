@@ -1,0 +1,120 @@
+{
+  "realm": "orbit",
+  "displayName": "Orbit Modular Monolith",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "accessTokenLifespan": 3600,
+  "clients": [
+    {
+      "clientId": "orbit-web",
+      "name": "Orbit Operations Console & Local CLI",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "rootUrl": "http://localhost:3000",
+      "baseUrl": "http://localhost:3000",
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
+      "protocolMappers": [
+        {
+          "name": "orbit-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "orbit-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "lightweight.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin@orbit.io",
+      "email": "admin@orbit.io",
+      "firstName": "Elena",
+      "lastName": "Vance",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Orbit!Admin123",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "catalog@orbit.io",
+      "email": "catalog@orbit.io",
+      "firstName": "Marcus",
+      "lastName": "Chen",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Orbit!Catalog123",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "warehouse@orbit.io",
+      "email": "warehouse@orbit.io",
+      "firstName": "Sora",
+      "lastName": "Takahashi",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Orbit!Warehouse123",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "buyer@orbit.io",
+      "email": "buyer@orbit.io",
+      "firstName": "Liam",
+      "lastName": "O'Connor",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Orbit!Buyer123",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

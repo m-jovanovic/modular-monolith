@@ -25,6 +25,7 @@ public final class OrbitEnvironmentConfig {
     private final String authMode;
     private final String oidcAuthority;
     private final String oidcAudience;
+    private final String oidcMetadataAddress;
     private final boolean oidcAutoProvisionUsers;
     private final boolean oidcRequireHttpsMetadata;
     private final String jwtIssuer;
@@ -60,6 +61,8 @@ public final class OrbitEnvironmentConfig {
         this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
         this.oidcAuthority = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY");
         this.oidcAudience = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE");
+        this.oidcMetadataAddress = firstNonBlankOrDefault(
+                env, "", "Authentication__Oidc__MetadataAddress", "AUTH_OIDC_METADATA_ADDRESS");
         this.oidcAutoProvisionUsers = parseBool(
                 firstNonBlank(env, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
                 true);
@@ -292,6 +295,10 @@ public final class OrbitEnvironmentConfig {
 
     public String oidcAudience() {
         return oidcAudience;
+    }
+
+    public String oidcMetadataAddress() {
+        return oidcMetadataAddress;
     }
 
     public boolean oidcAutoProvisionUsers() {

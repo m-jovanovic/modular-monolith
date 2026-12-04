@@ -55,6 +55,7 @@ services:
       Authentication__Mode: ${AUTH_MODE:-LocalJwt}
       Authentication__Oidc__Authority: ${AUTH_OIDC_AUTHORITY:-}
       Authentication__Oidc__Audience: ${AUTH_OIDC_AUDIENCE:-}
+      Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-}
       Authentication__Oidc__RequireHttpsMetadata: ${AUTH_OIDC_REQUIRE_HTTPS:-true}
       Authentication__Oidc__AutoProvisionUsers: ${AUTH_OIDC_AUTO_PROVISION_USERS:-true}
       Jwt__Issuer: ${JWT_ISSUER:-orbit-api}
@@ -101,6 +102,29 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    container_name: orbit-keycloak
+    profiles: ["keycloak"]
+    restart: unless-stopped
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8081}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "${KEYCLOAK_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
 
   web:
     build:

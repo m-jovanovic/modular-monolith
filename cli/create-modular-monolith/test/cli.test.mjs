@@ -145,11 +145,14 @@ describe("create-modular-monolith CLI", () => {
       });
 
       assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
       const envExample = fs.readFileSync(path.join(targetDir, ".env.example"), "utf8");
       assert.ok(envExample.includes("AUTH_MODE=Oidc"));
+      assert.ok(envExample.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/orbit"));
       assert.ok(envExample.includes("DATABASE_SEED_DEMO_DATA=false"));
 
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
+      assert.ok(compose.includes("quay.io/keycloak/keycloak:26.1"));
       assert.equal(compose.includes("  web:"), false);
     });
   }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from './api';
+import { api, permissionsForRoles } from './api';
 
 function mockResponse(body: unknown, init: { ok?: boolean; status?: number } = {}) {
   const status = init.status ?? 200;
@@ -403,6 +403,70 @@ describe('api client', () => {
         method: 'POST',
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
+    });
+  });
+
+  describe('OIDC / Keycloak authentication helpers', () => {
+    it('maps Orbit roles to RBAC permissions and ignores unknown roles', () => {
+      expect(permissionsForRoles(['Admin'])).toContain('catalog:modify');
+      expect(permissionsForRoles(['WarehouseOperator', 'UnknownRole'])).toContain('shipments:manage');
+      expect(permissionsForRoles(['Customer'])).toContain('orders:create');
+    });
+
+    it('authenticates against Keycloak token endpoint and hydrates profile via /api/users/me', async () => {
+      fetchMock
+        .mockResolvedValueOnce(mockResponse({ access_token: 'kc-access-token' }))
+        .mockResolvedValueOnce(
+          mockResponse({
+            id: 'usr-1',
+            email: 'admin@orbit.io',
+            firstName: 'Elena',
+            lastName: 'Vance',
+            isActive: true,
+            createdAtUtc: '2026-01-01T00:00:00Z',
+            roles: ['Admin']
+          })
+        );
+
+      const session = await api.loginWithKeycloak(
+        'http://localhost:8081/realms/orbit/',
+        'admin@orbit.io',
+        'Orbit!Admin123'
+      );
+
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        'http://localhost:8081/realms/orbit/protocol/openid-connect/token',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/users/me', {
+        headers: { Accept: 'application/json', Authorization: 'Bearer kc-access-token' }
+      });
+      expect(session.accessToken).toBe('kc-access-token');
+      expect(session.permissions).toContain('catalog:modify');
+    });
+
+    it('surfaces Keycloak token errors and missing access_token responses', async () => {
+      fetchMock.mockResolvedValueOnce(
+        mockResponse({ error: 'invalid_grant', error_description: 'Invalid user credentials' }, { ok: false, status: 401 })
+      );
+      await expect(
+        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
+      ).rejects.toThrow('Invalid user credentials');
+
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        json: vi.fn().mockRejectedValue(new Error('not json'))
+      } as unknown as Response);
+      await expect(
+        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
+      ).rejects.toThrow('OIDC token request failed (HTTP 502)');
+
+      fetchMock.mockResolvedValueOnce(mockResponse({}));
+      await expect(
+        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
+      ).rejects.toThrow('OIDC token response did not include an access_token.');
     });
   });
 });

@@ -155,10 +155,15 @@ public final class OrbitJwtCodec {
                 return oidcProcessor;
             }
             String authority = config.oidcAuthority().replaceAll("/+$", "");
-            if (config.oidcRequireHttpsMetadata() && !authority.toLowerCase(Locale.ROOT).startsWith("https://")) {
-                throw new IllegalStateException("OIDC authority must use https://.");
+            String metadataAddress = config.oidcMetadataAddress();
+            String discoveryUrl = (metadataAddress != null && !metadataAddress.isBlank())
+                    ? metadataAddress.trim()
+                    : authority + "/.well-known/openid-configuration";
+            if (config.oidcRequireHttpsMetadata()
+                    && (!authority.toLowerCase(Locale.ROOT).startsWith("https://")
+                            || !discoveryUrl.toLowerCase(Locale.ROOT).startsWith("https://"))) {
+                throw new IllegalStateException("OIDC authority and metadata URL must use https://.");
             }
-            String discoveryUrl = authority + "/.well-known/openid-configuration";
             Map<String, Object> discovery;
             try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
                 HttpRequest req = HttpRequest.newBuilder(URI.create(discoveryUrl))

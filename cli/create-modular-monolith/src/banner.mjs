@@ -57,6 +57,108 @@ export const RUNTIMES = [
 
 export const RUNTIME_IDS = RUNTIMES.map((r) => r.id);
 
+export const OIDC_PROVIDERS = [
+  {
+    id: "keycloak",
+    label: "Keycloak (Local Docker — ready to run)",
+    shortLabel: "Keycloak",
+    hint: "Pre-wired container + orbit realm JSON + demo users (http://localhost:8081)",
+    localDocker: true,
+    authority: "http://localhost:8081/realms/orbit",
+    audience: "orbit-api",
+    requireHttps: false,
+  },
+  {
+    id: "clerk",
+    label: "Clerk (Manual setup)",
+    shortLabel: "Clerk",
+    hint: "Configure Clerk Frontend API issuer & audience in .env",
+    localDocker: false,
+    authority: "https://<your-clerk-frontend-api>.clerk.accounts.dev",
+    audience: "orbit-api",
+    requireHttps: true,
+  },
+  {
+    id: "auth0",
+    label: "Auth0 (Manual setup)",
+    shortLabel: "Auth0",
+    hint: "Configure Auth0 tenant domain & API identifier in .env",
+    localDocker: false,
+    authority: "https://<your-tenant>.us.auth0.com/",
+    audience: "https://api.orbit.io",
+    requireHttps: true,
+  },
+  {
+    id: "entra",
+    label: "Microsoft Entra ID (Manual setup)",
+    shortLabel: "Microsoft Entra ID",
+    hint: "Configure Azure AD v2.0 tenant issuer & api://<client-id> in .env",
+    localDocker: false,
+    authority: "https://login.microsoftonline.com/<tenant-id>/v2.0",
+    audience: "api://<client-id>",
+    requireHttps: true,
+  },
+  {
+    id: "cognito",
+    label: "AWS Cognito (Manual setup)",
+    shortLabel: "AWS Cognito",
+    hint: "Configure Cognito user pool issuer & app client ID in .env",
+    localDocker: false,
+    authority: "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>",
+    audience: "<app-client-id>",
+    requireHttps: true,
+  },
+  {
+    id: "workos",
+    label: "WorkOS (Manual setup)",
+    shortLabel: "WorkOS",
+    hint: "Configure WorkOS AuthKit issuer & client ID in .env",
+    localDocker: false,
+    authority: "https://<your-authkit-domain>.authkit.app",
+    audience: "<workos-client-id>",
+    requireHttps: true,
+  },
+  {
+    id: "supabase",
+    label: "Supabase Auth (Manual setup)",
+    shortLabel: "Supabase Auth",
+    hint: "Configure Supabase /auth/v1 issuer & authenticated audience in .env",
+    localDocker: false,
+    authority: "https://<project-ref>.supabase.co/auth/v1",
+    audience: "authenticated",
+    requireHttps: true,
+  },
+  {
+    id: "zitadel",
+    label: "Zitadel (Manual setup)",
+    shortLabel: "Zitadel",
+    hint: "Configure Zitadel instance issuer & project client ID in .env",
+    localDocker: false,
+    authority: "https://<your-instance>.zitadel.cloud",
+    audience: "<project-client-id>",
+    requireHttps: true,
+  },
+];
+
+export const OIDC_PROVIDER_IDS = OIDC_PROVIDERS.map((p) => p.id);
+
+export function getOidcProviderDescriptor(id) {
+  const normalized = String(id ?? "").trim().toLowerCase();
+  const aliases = {
+    "local-keycloak": "keycloak",
+    "keycloak-local": "keycloak",
+    azure: "entra",
+    "azure-ad": "entra",
+    "entra-id": "entra",
+    "microsoft-entra": "entra",
+    "microsoft-entra-id": "entra",
+    "aws-cognito": "cognito",
+    "supabase-auth": "supabase",
+  };
+  const target = aliases[normalized] ?? normalized;
+  return OIDC_PROVIDERS.find((p) => p.id === target) ?? null;
+}
+
 export function getRuntimeDescriptor(id) {
   const normalized = String(id ?? "").trim().toLowerCase();
   const aliases = {

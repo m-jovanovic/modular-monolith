@@ -49,6 +49,7 @@ fn default_test_config(database_url: String) -> AppConfig {
             mode: "LocalJwt".into(),
             oidc_authority: None,
             oidc_audience: None,
+            oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),

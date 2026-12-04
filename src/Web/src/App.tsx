@@ -224,18 +224,41 @@ export default function App() {
     [catalogSearch, catalogStatus, pushToast, session?.accessToken]
   );
 
+  const authenticate = useCallback(
+    async (
+      email: string,
+      password: string,
+      archOverride?: ArchitectureSnapshot | null
+    ): Promise<AuthSession> => {
+      const arch = archOverride ?? architecture;
+      const isOidc = arch?.authentication?.mode?.toLowerCase() === 'oidc';
+      const authority = arch?.authentication?.oidcAuthority;
+      if (isOidc && authority) {
+        return api.loginWithKeycloak(authority, email, password);
+      }
+      return api.login(email, password);
+    },
+    [architecture]
+  );
+
   // Bootstrap demo personas & auto-login first persona if unauthenticated
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const demoList = await api.getDemoPersonas().catch(() => []);
+        const [demoList, arch] = await Promise.all([
+          api.getDemoPersonas().catch(() => []),
+          api.getArchitecture().catch(() => null)
+        ]);
         if (cancelled) return;
         setPersonas(demoList);
+        if (arch) {
+          setArchitecture(arch);
+        }
 
         if (!session && demoList.length > 0) {
           const adminPersona = demoList[0];
-          const loggedIn = await api.login(adminPersona.email, adminPersona.password);
+          const loggedIn = await authenticate(adminPersona.email, adminPersona.password, arch);
           if (!cancelled) {
             saveSession(loggedIn);
             await refreshAll(loggedIn.accessToken);
@@ -279,7 +302,7 @@ export default function App() {
 
   async function switchPersona(persona: DemoPersona) {
     try {
-      const auth = await api.login(persona.email, persona.password);
+      const auth = await authenticate(persona.email, persona.password);
       saveSession(auth);
       pushToast('info', `Signed in as ${persona.label} (${persona.role})`);
       await refreshAll(auth.accessToken);
@@ -291,7 +314,7 @@ export default function App() {
   async function handleManualLogin(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const auth = await api.login(loginEmail, loginPassword);
+      const auth = await authenticate(loginEmail, loginPassword);
       saveSession(auth);
       setShowLoginModal(false);
       pushToast('success', `Signed in as ${auth.email}`);
@@ -494,7 +517,7 @@ export default function App() {
       // Ensure we use an Admin session if available to create a 1-unit SKU cleanly
       let raceToken = session.accessToken;
       if (!hasPermission('catalog:modify') && personas.length > 0) {
-        const adminAuth = await api.login(personas[0].email, personas[0].password);
+        const adminAuth = await authenticate(personas[0].email, personas[0].password);
         raceToken = adminAuth.accessToken;
       }
 
@@ -1558,7 +1581,11 @@ export default function App() {
             className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-white">Sign In with JWT</h3>
+              <h3 className="font-semibold text-white">
+                {architecture?.authentication?.mode?.toLowerCase() === 'oidc'
+                  ? 'Sign In with Keycloak OIDC'
+                  : 'Sign In with JWT'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowLoginModal(false)}

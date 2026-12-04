@@ -1,6 +1,164 @@
-export function buildDockerCompose({ projectName, runtime, includeUi }) {
+import { getOidcProviderDescriptor } from "./banner.mjs";
+
+export function buildKeycloakRealmJson() {
+  return `${JSON.stringify(
+    {
+      realm: "orbit",
+      displayName: "Orbit Modular Monolith",
+      enabled: true,
+      sslRequired: "none",
+      registrationAllowed: true,
+      loginWithEmailAllowed: true,
+      duplicateEmailsAllowed: false,
+      resetPasswordAllowed: true,
+      editUsernameAllowed: false,
+      accessTokenLifespan: 3600,
+      clients: [
+        {
+          clientId: "orbit-web",
+          name: "Orbit Operations Console & Local CLI",
+          enabled: true,
+          protocol: "openid-connect",
+          publicClient: true,
+          standardFlowEnabled: true,
+          implicitFlowEnabled: false,
+          directAccessGrantsEnabled: true,
+          serviceAccountsEnabled: false,
+          fullScopeAllowed: true,
+          rootUrl: "http://localhost:3000",
+          baseUrl: "http://localhost:3000",
+          redirectUris: [
+            "http://localhost:3000/*",
+            "http://127.0.0.1:3000/*",
+            "http://localhost:5173/*",
+            "http://127.0.0.1:5173/*",
+          ],
+          webOrigins: [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+          ],
+          attributes: {
+            "pkce.code.challenge.method": "S256",
+            "post.logout.redirect.uris": "+",
+          },
+          protocolMappers: [
+            {
+              name: "orbit-api-audience",
+              protocol: "openid-connect",
+              protocolMapper: "oidc-audience-mapper",
+              consentRequired: false,
+              config: {
+                "included.custom.audience": "orbit-api",
+                "id.token.claim": "false",
+                "access.token.claim": "true",
+                "lightweight.claim": "false",
+              },
+            },
+          ],
+        },
+      ],
+      users: [
+        {
+          username: "admin@orbit.io",
+          email: "admin@orbit.io",
+          firstName: "Elena",
+          lastName: "Vance",
+          enabled: true,
+          emailVerified: true,
+          credentials: [{ type: "password", value: "Orbit!Admin123", temporary: false }],
+        },
+        {
+          username: "catalog@orbit.io",
+          email: "catalog@orbit.io",
+          firstName: "Marcus",
+          lastName: "Chen",
+          enabled: true,
+          emailVerified: true,
+          credentials: [{ type: "password", value: "Orbit!Catalog123", temporary: false }],
+        },
+        {
+          username: "warehouse@orbit.io",
+          email: "warehouse@orbit.io",
+          firstName: "Sora",
+          lastName: "Takahashi",
+          enabled: true,
+          emailVerified: true,
+          credentials: [{ type: "password", value: "Orbit!Warehouse123", temporary: false }],
+        },
+        {
+          username: "buyer@orbit.io",
+          email: "buyer@orbit.io",
+          firstName: "Liam",
+          lastName: "O'Connor",
+          enabled: true,
+          emailVerified: true,
+          credentials: [{ type: "password", value: "Orbit!Buyer123", temporary: false }],
+        },
+      ],
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+export function buildDockerCompose({
+  projectName,
+  runtime,
+  includeUi,
+  authMode = "local-jwt",
+  oidcProvider = null,
+}) {
   const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "orbit";
   const webContext = runtime === "dotnet" ? "./src/Web" : "./web";
+  const useLocalKeycloak = authMode === "oidc" && (oidcProvider ?? "keycloak") === "keycloak";
+
+  const keycloakBlock = useLocalKeycloak
+    ? `
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    container_name: ${safeSlug}-keycloak
+    restart: unless-stopped
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: \${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: \${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:\${KEYCLOAK_PORT:-8081}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "\${KEYCLOAK_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\\\r\\\\nHost: localhost\\\\r\\\\nConnection: close\\\\r\\\\n\\\\r\\\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 25
+`
+    : "";
+
+  const keycloakDependency = useLocalKeycloak
+    ? `
+      keycloak:
+        condition: service_healthy`
+    : "";
+
+  const authEnvBlock = useLocalKeycloak
+    ? `      Authentication__Mode: \${AUTH_MODE:-Oidc}
+      Authentication__Oidc__Authority: \${AUTH_OIDC_AUTHORITY:-http://localhost:8081/realms/orbit}
+      Authentication__Oidc__Audience: \${AUTH_OIDC_AUDIENCE:-orbit-api}
+      Authentication__Oidc__MetadataAddress: \${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/orbit/.well-known/openid-configuration}
+      Authentication__Oidc__RequireHttpsMetadata: \${AUTH_OIDC_REQUIRE_HTTPS:-false}
+      Authentication__Oidc__AutoProvisionUsers: \${AUTH_OIDC_AUTO_PROVISION_USERS:-true}`
+    : `      Authentication__Mode: \${AUTH_MODE:-LocalJwt}
+      Authentication__Oidc__Authority: \${AUTH_OIDC_AUTHORITY:-}
+      Authentication__Oidc__Audience: \${AUTH_OIDC_AUDIENCE:-}
+      Authentication__Oidc__MetadataAddress: \${AUTH_OIDC_METADATA_ADDRESS:-}
+      Authentication__Oidc__RequireHttpsMetadata: \${AUTH_OIDC_REQUIRE_HTTPS:-true}
+      Authentication__Oidc__AutoProvisionUsers: \${AUTH_OIDC_AUTO_PROVISION_USERS:-true}`;
 
   const webBlock = includeUi
     ? `
@@ -51,7 +209,7 @@ services:
       - "\${GRAFANA_PORT:-3001}:3000"
       - "\${OTEL_GRPC_PORT:-4317}:4317"
       - "\${OTEL_HTTP_PORT:-4318}:4318"
-
+${keycloakBlock}
   api:
     build:
       context: .
@@ -62,7 +220,7 @@ services:
       postgres:
         condition: service_healthy
       otel-lgtm:
-        condition: service_started
+        condition: service_started${keycloakDependency}
     environment:
       ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_HTTP_PORTS: "8080"
@@ -71,11 +229,7 @@ services:
       ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-orbit};Username=\${POSTGRES_USER:-orbit};Password=\${POSTGRES_PASSWORD:-orbit_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: \${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-true}
-      Authentication__Mode: \${AUTH_MODE:-LocalJwt}
-      Authentication__Oidc__Authority: \${AUTH_OIDC_AUTHORITY:-}
-      Authentication__Oidc__Audience: \${AUTH_OIDC_AUDIENCE:-}
-      Authentication__Oidc__RequireHttpsMetadata: \${AUTH_OIDC_REQUIRE_HTTPS:-true}
-      Authentication__Oidc__AutoProvisionUsers: \${AUTH_OIDC_AUTO_PROVISION_USERS:-true}
+${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-orbit-api}
       Jwt__Audience: \${JWT_AUDIENCE:-orbit-web}
       Jwt__SecretKey: \${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!}
@@ -126,8 +280,10 @@ volumes:
 `;
 }
 
-export function buildEnvExample({ projectName, mode, authMode, includeUi }) {
+export function buildEnvExample({ projectName, mode, authMode, oidcProvider = null, includeUi }) {
   const isOidc = authMode === "oidc";
+  const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
+  const isLocalKeycloak = Boolean(provider?.localDocker);
   const seedDefault = mode === "skeleton" ? "false" : "true";
 
   const upstreams =
@@ -140,6 +296,40 @@ INVENTORY_UPSTREAM=http://api:8080
 ORDERS_UPSTREAM=http://api:8080
 SHIPMENTS_UPSTREAM=http://api:8080
 SYSTEM_UPSTREAM=http://api:8080`;
+
+  const authBlock = isLocalKeycloak
+    ? `# --- Authentication (Local Keycloak OIDC in Docker + In-App RBAC) ---
+# Keycloak boots automatically at http://localhost:8081 with the pre-imported 'orbit' realm.
+AUTH_MODE=Oidc
+AUTH_OIDC_AUTHORITY=${provider.authority}
+AUTH_OIDC_AUDIENCE=${provider.audience}
+AUTH_OIDC_REQUIRE_HTTPS=false
+AUTH_OIDC_AUTO_PROVISION_USERS=true
+# Leave blank when running the API on localhost; docker-compose.yml defaults it to http://keycloak:8080/...
+AUTH_OIDC_METADATA_ADDRESS=
+
+# Local Keycloak container settings (Admin Console: http://localhost:8081)
+KEYCLOAK_PORT=8081
+KEYCLOAK_ADMIN=admin
+KEYCLOAK_ADMIN_PASSWORD=admin`
+    : isOidc && provider
+      ? `# --- Authentication (Manual OIDC Setup: ${provider.shortLabel} + In-App RBAC) ---
+# Replace the placeholder values below with your ${provider.shortLabel} tenant details.
+# Full recipes for Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel, and Keycloak:
+#   .agents/skills/configure-auth-idp/SKILL.md
+AUTH_MODE=Oidc
+AUTH_OIDC_AUTHORITY=${provider.authority}
+AUTH_OIDC_AUDIENCE=${provider.audience}
+AUTH_OIDC_REQUIRE_HTTPS=true
+AUTH_OIDC_AUTO_PROVISION_USERS=true
+AUTH_OIDC_METADATA_ADDRESS=`
+      : `# --- Authentication ("LocalJwt" or "Oidc" for Keycloak, Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel) ---
+AUTH_MODE=LocalJwt
+AUTH_OIDC_AUTHORITY=
+AUTH_OIDC_AUDIENCE=
+AUTH_OIDC_REQUIRE_HTTPS=true
+AUTH_OIDC_AUTO_PROVISION_USERS=true
+AUTH_OIDC_METADATA_ADDRESS=`;
 
   return `# ==============================================================================
 # ${projectName} — Modular Monolith Environment (.env.example)
@@ -161,12 +351,7 @@ DATABASE_SEED_DEMO_DATA=${seedDefault}
 # Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
 ${upstreams}
 
-# --- Authentication ("LocalJwt" or "Oidc" for Clerk, Auth0, Entra ID, Cognito, Keycloak) ---
-AUTH_MODE=${isOidc ? "Oidc" : "LocalJwt"}
-AUTH_OIDC_AUTHORITY=${isOidc ? "https://your-tenant.example.com" : ""}
-AUTH_OIDC_AUDIENCE=${isOidc ? "orbit-api" : ""}
-AUTH_OIDC_REQUIRE_HTTPS=true
-AUTH_OIDC_AUTO_PROVISION_USERS=true
+${authBlock}
 
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=orbit-api
@@ -439,7 +624,47 @@ Fill out the sections below (or ask your AI coding agent to interview you!), the
 `;
 }
 
-export function buildProjectReadme({ projectName, runtimeDescriptor, mode, includeUi }) {
+export function buildProjectReadme({
+  projectName,
+  runtimeDescriptor,
+  mode,
+  includeUi,
+  authMode = "local-jwt",
+  oidcProvider = null,
+}) {
+  const provider = authMode === "oidc" ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
+  const isLocalKeycloak = Boolean(provider?.localDocker);
+  const keycloakEndpointLine = isLocalKeycloak
+    ? "- **Keycloak OIDC Identity Provider**: `http://localhost:8081` (Admin Console: `admin` / `admin`, Realm: `orbit`, Client: `orbit-web`)\n"
+    : "";
+  const authSection = isLocalKeycloak
+    ? `
+## Local OIDC Authentication (Keycloak)
+
+Keycloak starts automatically via \`docker-compose.yml\` with the pre-imported [\`infra/keycloak/orbit-realm.json\`](./infra/keycloak/orbit-realm.json) realm (\`aud: "orbit-api"\`) and pre-seeded demo users:
+
+- \`admin@orbit.io\` / \`Orbit!Admin123\` (\`Admin\`)
+- \`catalog@orbit.io\` / \`Orbit!Catalog123\` (\`CatalogManager\`)
+- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\` (\`WarehouseOperator\`)
+- \`buyer@orbit.io\` / \`Orbit!Buyer123\` (\`Customer\`)
+
+Fetch an access token and call the API via Traefik:
+
+\`\`\`sh
+TOKEN=$(curl -sS -X POST "http://localhost:8081/realms/orbit/protocol/openid-connect/token" \\
+  -d "client_id=orbit-web" -d "grant_type=password" \\
+  -d "username=admin@orbit.io" -d "password=Orbit!Admin123" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.access_token)")
+curl -H "Authorization: Bearer $TOKEN" http://localhost:5000/api/users/me
+\`\`\`
+`
+    : provider
+      ? `
+## Manual OIDC Setup (${provider.shortLabel})
+
+Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options.
+`
+      : "";
+
   return `<p align="center">
   <img src="./docs/assets/banner.svg" alt="${projectName} — Modular Monolith Software Factory" width="100%" />
 </p>
@@ -461,30 +686,30 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 # 1. Verify compiler, architecture & SQL schema guardrails, and unit tests
 ./verify.sh          # Windows PowerShell: ./verify.ps1
 
-# 2. Boot PostgreSQL 18 + Monolith + Traefik v3 + Grafana OpenTelemetry${includeUi ? " + React 19 UI" : ""}
+# 2. Boot PostgreSQL 18 + Monolith + Traefik v3 + Grafana OpenTelemetry${isLocalKeycloak ? " + Keycloak OIDC" : ""}${includeUi ? " + React 19 UI" : ""}
 cp .env.example .env
 docker compose up -d --build
 \`\`\`
 
 ### Local Endpoints
 ${includeUi ? "- **Operations Console (React 19)**: `http://localhost:3000`\n" : ""}- **Traefik v3 Edge Gateway & API**: \`http://localhost:5000\` (\`/health\`, \`/ready\`, \`/openapi/v1.json\`, \`/api/system/architecture\`)
-- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
-${
-  mode === "skeleton"
-    ? `
+${keycloakEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
+${authSection}${
+    mode === "skeleton"
+      ? `
 ## Next Step: Adapt to Your Business Domain
 
 1. Describe your target modules and workflows in [\`DOMAIN_BRIEF.md\`](./DOMAIN_BRIEF.md).
 2. Open **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Windsurf, OpenCode) in this directory and prompt:
    > *"Adapt this modular monolith to \`DOMAIN_BRIEF.md\` following \`.agents/skills/domain-adaptation/SKILL.md\` and verify all guardrails pass."*
 `
-    : `
+      : `
 ## Re-Targeting to Your Own Domain
 
 Open **any AI coding agent** in this folder and prompt:
 > *"Use \`.agents/skills/domain-adaptation/SKILL.md\` to replace the sample commerce modules with <your domain> and verify all architecture guardrails pass."*
 `
-}
+  }
 `;
 }
 

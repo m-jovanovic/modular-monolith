@@ -2,9 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  OIDC_PROVIDERS,
+  OIDC_PROVIDER_IDS,
   RUNTIMES,
   RUNTIME_IDS,
   createPalette,
+  getOidcProviderDescriptor,
   getRuntimeDescriptor,
   renderBanner,
   supportsColor,
@@ -20,6 +23,7 @@ export function parseCliArgs(argv) {
     runtime: null,
     mode: null,
     authMode: null,
+    oidcProvider: null,
     includeUi: null,
     initGit: true,
     yes: false,
@@ -64,6 +68,13 @@ export function parseCliArgs(argv) {
       opts.mode = "skeleton";
     } else if (arg === "--auth" || arg.startsWith("--auth=")) {
       opts.authMode = readVal().toLowerCase();
+    } else if (
+      arg === "--oidc-provider" ||
+      arg.startsWith("--oidc-provider=") ||
+      arg === "--idp" ||
+      arg.startsWith("--idp=")
+    ) {
+      opts.oidcProvider = readVal().toLowerCase();
     } else if (arg === "--no-ui") {
       opts.includeUi = false;
     } else if (arg === "--ui") {
@@ -99,7 +110,8 @@ Options:
   -r, --runtime <lang>     Backend runtime: ${RUNTIME_IDS.join(" | ")}
   -m, --mode <mode>        'reference' (5-module reference app) or 'skeleton' (Users-only greenfield)
       --skeleton           Shorthand for --mode skeleton
-      --auth <mode>        'local-jwt' (default) or 'oidc' (Clerk, Auth0, Entra ID, Keycloak)
+      --auth <mode>        'local-jwt' (default) or 'oidc' (Keycloak local Docker or external IdP)
+      --oidc-provider <p>  OIDC IdP: ${OIDC_PROVIDER_IDS.join(" | ")} (keycloak runs locally in Docker)
       --ui / --no-ui       Include or omit the React 19 + TailwindCSS v4 operations console
       --no-git             Skip initializing a git repository
   -y, --yes                Accept defaults without interactive prompts
@@ -110,7 +122,8 @@ Examples:
   npx create-modular-monolith@latest
   npx create-modular-monolith@latest acme-platform --runtime rust
   npx create-modular-monolith@latest acme-platform --runtime dotnet --mode skeleton
-  npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --no-ui
+  npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider keycloak
+  npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider clerk --no-ui
 `;
 }
 
@@ -207,6 +220,9 @@ export async function runCli(argv, { input = process.stdin, output = process.std
   }
 
   let authMode = parsed.authMode;
+  if (!authMode && parsed.oidcProvider) {
+    authMode = "oidc";
+  }
   if (!authMode) {
     if (interactive) {
       authMode = await selectPrompt({
@@ -220,7 +236,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
           {
             value: "oidc",
             label: "External OIDC Provider",
-            hint: "Clerk, Auth0, Entra ID, Cognito, WorkOS, or Keycloak + JIT RBAC",
+            hint: "Keycloak (local Docker) or Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel",
           },
         ],
         initialIndex: 0,
@@ -230,6 +246,38 @@ export async function runCli(argv, { input = process.stdin, output = process.std
       });
     } else {
       authMode = "local-jwt";
+    }
+  }
+
+  let oidcProvider = parsed.oidcProvider;
+  if (authMode !== "oidc" && oidcProvider) {
+    throw new Error("--oidc-provider can only be used when --auth is 'oidc'.");
+  }
+  let oidcProviderDescriptor = null;
+  if (authMode === "oidc") {
+    if (!oidcProvider) {
+      if (interactive) {
+        oidcProvider = await selectPrompt({
+          message: "Select OIDC Identity Provider",
+          options: OIDC_PROVIDERS.map((p) => ({
+            value: p.id,
+            label: p.label,
+            hint: p.hint,
+          })),
+          initialIndex: 0,
+          input,
+          output,
+          color: c,
+        });
+      } else {
+        oidcProvider = "keycloak";
+      }
+    }
+    oidcProviderDescriptor = getOidcProviderDescriptor(oidcProvider);
+    if (!oidcProviderDescriptor) {
+      throw new Error(
+        `Unsupported OIDC provider '${oidcProvider}'. Choose one of: ${OIDC_PROVIDER_IDS.join(", ")}`,
+      );
     }
   }
 
@@ -258,6 +306,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     runtime: runtimeDescriptor.id,
     mode,
     authMode,
+    oidcProvider: oidcProviderDescriptor?.id ?? null,
     includeUi,
     initGit: parsed.initGit,
     fromLocal: parsed.fromLocal,
@@ -286,7 +335,17 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     output.write(`    ${c.mint("UI Console")}      http://localhost:3000\n`);
   }
   output.write(`    ${c.mint("Traefik Edge")}    http://localhost:5000  ${c.dim("(/health, /ready, /openapi/v1.json)")}\n`);
+  if (oidcProviderDescriptor?.localDocker) {
+    output.write(
+      `    ${c.mint("Keycloak OIDC")}   http://localhost:8081  ${c.dim("(realm: orbit · admin/admin · demo users pre-seeded)")}\n`,
+    );
+  }
   output.write(`    ${c.mint("Grafana OTel")}    http://localhost:3001  ${c.dim("(Tempo traces, Loki logs, Prometheus + .mcp.json)")}\n\n`);
+  if (oidcProviderDescriptor && !oidcProviderDescriptor.localDocker) {
+    output.write(
+      `  ${c.amber("Manual OIDC setup:")} Configure ${c.bold(oidcProviderDescriptor.shortLabel)} in ${c.cream(".env")} ${c.dim("(see .agents/skills/configure-auth-idp/SKILL.md)")}\n\n`,
+    );
+  }
 
   output.write(`  ${c.amber("Ready for any AI coding agent")} ${c.dim("(AGENTS.md + CLAUDE.md + .mcp.json + .agents/skills/)")}:\n`);
   if (mode === "skeleton") {

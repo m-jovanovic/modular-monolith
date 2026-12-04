@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { RUNTIMES } from "../src/banner.mjs";
+import { OIDC_PROVIDERS, RUNTIMES } from "../src/banner.mjs";
 import {
   buildAgentsMd,
   buildCiWorkflow,
@@ -9,6 +9,7 @@ import {
   buildDotnetRootVerifyPs1,
   buildDotnetRootVerifySh,
   buildEnvExample,
+  buildKeycloakRealmJson,
   buildProjectReadme,
   buildSkeletonTraefikRoutes,
 } from "../src/templates.mjs";
@@ -39,9 +40,49 @@ describe("templates module", () => {
       includeUi: true,
     });
     assert.ok(nonDotnetWithUi.includes("context: ./web"));
+    assert.equal(nonDotnetWithUi.includes("quay.io/keycloak/keycloak"), false);
+
+    const keycloakCompose = buildDockerCompose({
+      projectName: "acme-oidc",
+      runtime: "dotnet",
+      includeUi: true,
+      authMode: "oidc",
+      oidcProvider: "keycloak",
+    });
+    assert.ok(keycloakCompose.includes("quay.io/keycloak/keycloak:26.1"));
+    assert.ok(keycloakCompose.includes("container_name: acme-oidc-keycloak"));
+    assert.ok(keycloakCompose.includes("KC_HOSTNAME_BACKCHANNEL_DYNAMIC: \"true\""));
+    assert.ok(keycloakCompose.includes("./infra/keycloak:/opt/keycloak/data/import:ro"));
+    assert.ok(
+      keycloakCompose.includes(
+        "Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/orbit/.well-known/openid-configuration}",
+      ),
+    );
+    assert.ok(keycloakCompose.includes("Authentication__Oidc__RequireHttpsMetadata: ${AUTH_OIDC_REQUIRE_HTTPS:-false}"));
+
+    const manualOidcCompose = buildDockerCompose({
+      projectName: "acme-clerk",
+      runtime: "dotnet",
+      includeUi: false,
+      authMode: "oidc",
+      oidcProvider: "clerk",
+    });
+    assert.equal(manualOidcCompose.includes("quay.io/keycloak/keycloak"), false);
   });
 
-  it("buildEnvExample configures mode, authMode, and includeUi", () => {
+  it("buildKeycloakRealmJson produces valid realm with orbit-web client, orbit-api audience, and demo users", () => {
+    const realm = JSON.parse(buildKeycloakRealmJson());
+    assert.equal(realm.realm, "orbit");
+    assert.equal(realm.clients[0].clientId, "orbit-web");
+    assert.equal(
+      realm.clients[0].protocolMappers[0].config["included.custom.audience"],
+      "orbit-api",
+    );
+    assert.equal(realm.users.length, 4);
+    assert.equal(realm.users[0].email, "admin@orbit.io");
+  });
+
+  it("buildEnvExample configures mode, authMode, oidcProvider, and includeUi", () => {
     const localRef = buildEnvExample({
       projectName: "demo",
       mode: "reference",
@@ -53,17 +94,36 @@ describe("templates module", () => {
     assert.ok(localRef.includes("CATALOG_UPSTREAM=http://api:8080"));
     assert.ok(localRef.includes("WEB_PORT=3000"));
 
-    const oidcSkel = buildEnvExample({
+    const oidcKeycloak = buildEnvExample({
       projectName: "demo",
       mode: "skeleton",
       authMode: "oidc",
+      oidcProvider: "keycloak",
       includeUi: false,
     });
-    assert.ok(oidcSkel.includes("DATABASE_SEED_DEMO_DATA=false"));
-    assert.ok(oidcSkel.includes("AUTH_MODE=Oidc"));
-    assert.ok(oidcSkel.includes("AUTH_OIDC_AUTHORITY=https://your-tenant.example.com"));
-    assert.equal(oidcSkel.includes("CATALOG_UPSTREAM"), false);
-    assert.equal(oidcSkel.includes("WEB_PORT="), false);
+    assert.ok(oidcKeycloak.includes("DATABASE_SEED_DEMO_DATA=false"));
+    assert.ok(oidcKeycloak.includes("AUTH_MODE=Oidc"));
+    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/orbit"));
+    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUDIENCE=orbit-api"));
+    assert.ok(oidcKeycloak.includes("AUTH_OIDC_REQUIRE_HTTPS=false"));
+    assert.ok(oidcKeycloak.includes("KEYCLOAK_PORT=8081"));
+    assert.equal(oidcKeycloak.includes("CATALOG_UPSTREAM"), false);
+    assert.equal(oidcKeycloak.includes("WEB_PORT="), false);
+
+    for (const provider of OIDC_PROVIDERS.filter((p) => !p.localDocker)) {
+      const envManual = buildEnvExample({
+        projectName: "demo",
+        mode: "reference",
+        authMode: "oidc",
+        oidcProvider: provider.id,
+        includeUi: true,
+      });
+      assert.ok(envManual.includes("AUTH_MODE=Oidc"));
+      assert.ok(envManual.includes(`AUTH_OIDC_AUTHORITY=${provider.authority}`));
+      assert.ok(envManual.includes(`AUTH_OIDC_AUDIENCE=${provider.audience}`));
+      assert.ok(envManual.includes("AUTH_OIDC_REQUIRE_HTTPS=true"));
+      assert.equal(envManual.includes("KEYCLOAK_PORT="), false);
+    }
   });
 
   it("buildSkeletonTraefikRoutes exposes users and system routers only", () => {
@@ -130,6 +190,28 @@ describe("templates module", () => {
     });
     assert.ok(readmeRef.includes("Operations Console"));
     assert.ok(readmeRef.includes("Re-Targeting to Your Own Domain"));
+
+    const readmeKeycloak = buildProjectReadme({
+      projectName: "acme",
+      runtimeDescriptor: dotnetRt,
+      mode: "reference",
+      includeUi: true,
+      authMode: "oidc",
+      oidcProvider: "keycloak",
+    });
+    assert.ok(readmeKeycloak.includes("Keycloak OIDC Identity Provider"));
+    assert.ok(readmeKeycloak.includes("infra/keycloak/orbit-realm.json"));
+
+    const readmeClerk = buildProjectReadme({
+      projectName: "acme",
+      runtimeDescriptor: dotnetRt,
+      mode: "reference",
+      includeUi: false,
+      authMode: "oidc",
+      oidcProvider: "clerk",
+    });
+    assert.ok(readmeClerk.includes("Manual OIDC Setup (Clerk)"));
+    assert.equal(readmeClerk.includes("Keycloak OIDC Identity Provider"), false);
   });
 
   it("buildDotnetRootVerifyPs1 and buildDotnetRootVerifySh toggle web build blocks", () => {

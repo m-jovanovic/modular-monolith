@@ -63,7 +63,8 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       "-r",
       "go",
       "--mode=greenfield",
-      "--auth=local-jwt",
+      "--auth=oidc",
+      "--oidc-provider=keycloak",
       "--ui",
       "--from-local=/tmp/repo",
       "--repo=org/repo",
@@ -74,7 +75,8 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(a.targetDir, "my-dir");
     assert.equal(a.runtime, "go");
     assert.equal(a.mode, "skeleton");
-    assert.equal(a.authMode, "local-jwt");
+    assert.equal(a.authMode, "oidc");
+    assert.equal(a.oidcProvider, "keycloak");
     assert.equal(a.includeUi, true);
     assert.equal(a.fromLocal, "/tmp/repo");
     assert.equal(a.repo, "org/repo");
@@ -85,6 +87,8 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     const b = parseCliArgs([
       "--template",
       "starter",
+      "--idp",
+      "clerk",
       "--from-local",
       "/local",
       "--repo",
@@ -93,6 +97,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       "dev",
     ]);
     assert.equal(b.mode, "skeleton");
+    assert.equal(b.oidcProvider, "clerk");
     assert.equal(b.fromLocal, "/local");
     assert.equal(b.repo, "a/b");
     assert.equal(b.ref, "dev");
@@ -116,7 +121,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.ok(colored.includes("\x1b["));
   });
 
-  it("rejects unsupported runtime in runCli even when targetDir uses default", async () => {
+  it("rejects unsupported runtime, unsupported oidc-provider, and --oidc-provider with local-jwt", async () => {
     const output = new PassThrough();
     await assert.rejects(
       runCli(["--runtime", "cobol", "--yes"], {
@@ -126,6 +131,54 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       }),
       /Unsupported runtime 'cobol'/,
     );
+    await assert.rejects(
+      runCli(["--auth", "local-jwt", "--oidc-provider", "keycloak", "--yes"], {
+        input: new PassThrough(),
+        output: new PassThrough(),
+        env: { NO_COLOR: "1" },
+      }),
+      /--oidc-provider can only be used when --auth is 'oidc'/,
+    );
+    await assert.rejects(
+      runCli(["--auth", "oidc", "--oidc-provider", "okta", "--yes"], {
+        input: new PassThrough(),
+        output: new PassThrough(),
+        env: { NO_COLOR: "1" },
+      }),
+      /Unsupported OIDC provider 'okta'/,
+    );
+  });
+
+  it("infers --auth oidc when --oidc-provider is provided and prints provider-specific next steps", async () => {
+    const kcDir = path.join(TMP_ROOT, "cli-kc-inferred");
+    let kcOut = "";
+    const kcStream = new PassThrough();
+    kcStream.on("data", (c) => {
+      kcOut += c.toString("utf8");
+    });
+
+    await runCli([kcDir, "--runtime", "go", "--oidc-provider", "keycloak", "--no-ui", "--no-git", "--yes", "--from-local", REPO_ROOT], {
+      input: new PassThrough(),
+      output: kcStream,
+      env: { NO_COLOR: "1" },
+    });
+    assert.ok(kcOut.includes("Keycloak OIDC"));
+    assert.equal(fs.existsSync(path.join(kcDir, "infra", "keycloak", "orbit-realm.json")), true);
+
+    const clerkDir = path.join(TMP_ROOT, "cli-clerk-manual");
+    let clerkOut = "";
+    const clerkStream = new PassThrough();
+    clerkStream.on("data", (c) => {
+      clerkOut += c.toString("utf8");
+    });
+
+    await runCli([clerkDir, "--runtime", "go", "--oidc-provider", "clerk", "--no-ui", "--no-git", "--yes", "--from-local", REPO_ROOT], {
+      input: new PassThrough(),
+      output: clerkStream,
+      env: { NO_COLOR: "1" },
+    });
+    assert.ok(clerkOut.includes("Manual OIDC setup: Configure Clerk"));
+    assert.equal(fs.existsSync(path.join(clerkDir, "infra", "keycloak", "orbit-realm.json")), false);
   });
 
   it("runs non-interactive runCli with defaults and prints reference summary", async () => {
@@ -148,7 +201,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(fs.existsSync(path.join(targetDir, "Orbit.slnx")), true);
   });
 
-  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, ui)", async () => {
+  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, ui)", async () => {
     const targetDir = path.join(TMP_ROOT, "cli-interactive-skel");
     const input = new PassThrough();
     const output = new PassThrough();
@@ -171,8 +224,11 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       } else if (stage === 3 && out.includes("Authentication mode") && out.lastIndexOf("Select [1-2]") > out.indexOf("Authentication mode")) {
         stage = 4;
         queueMicrotask(() => input.write("2\n")); // oidc
-      } else if (stage === 4 && out.includes("Include React 19")) {
+      } else if (stage === 4 && out.includes("Select OIDC Identity Provider") && out.includes("Select [1-8]")) {
         stage = 5;
+        queueMicrotask(() => input.write("1\n")); // keycloak
+      } else if (stage === 5 && out.includes("Include React 19")) {
+        stage = 6;
         queueMicrotask(() => input.write("n\n")); // no UI
       }
     });
@@ -183,13 +239,15 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       env: { NO_COLOR: "1" },
     });
 
-    assert.equal(stage, 5);
+    assert.equal(stage, 6);
     assert.ok(out.includes("Scaffolded cli-interactive-skel"));
     assert.ok(out.includes("skeleton mode"));
+    assert.ok(out.includes("Keycloak OIDC"));
     assert.ok(out.includes("DOMAIN_BRIEF.md"));
     assert.equal(out.includes("UI Console"), false);
     assert.equal(fs.existsSync(path.join(targetDir, "go.mod")), true);
     assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
+    assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
   });
 });
 
@@ -208,6 +266,26 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     await assert.rejects(
       scaffoldProject({ targetDir: emptyTarget, projectName: "x", runtime: "go", authMode: "saml" }),
       /Unknown auth mode 'saml'/,
+    );
+    await assert.rejects(
+      scaffoldProject({
+        targetDir: emptyTarget,
+        projectName: "x",
+        runtime: "go",
+        authMode: "oidc",
+        oidcProvider: "okta",
+      }),
+      /Unknown OIDC provider 'okta'/,
+    );
+    await assert.rejects(
+      scaffoldProject({
+        targetDir: emptyTarget,
+        projectName: "x",
+        runtime: "go",
+        authMode: "local-jwt",
+        oidcProvider: "keycloak",
+      }),
+      /oidcProvider can only be specified when authMode is 'oidc'/,
     );
 
     const nonEmptyDir = path.join(TMP_ROOT, "non-empty");
@@ -283,7 +361,8 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
         projectName: "remote-go-app",
         runtime: "go",
         mode: "reference",
-        authMode: "local-jwt",
+        authMode: "oidc",
+        oidcProvider: "keycloak",
         includeUi: false,
         initGit: false,
         repo: "acme/modular-monolith",
@@ -295,7 +374,9 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
         "https://codeload.github.com/acme/modular-monolith/tar.gz/refs/heads/release-1",
       );
       assert.equal(result.targetDir, path.resolve(targetDir));
+      assert.equal(result.oidcProvider, "keycloak");
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
       const dockerfile = fs.readFileSync(path.join(targetDir, "Dockerfile"), "utf8");
       assert.equal(dockerfile.includes("runtimes/go"), false);
       assert.equal(fs.existsSync(path.join(targetDir, ".agents", "skills", "polyglot-adapters.md")), true);

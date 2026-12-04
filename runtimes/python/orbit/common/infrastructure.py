@@ -134,6 +134,7 @@ class OrbitSettings:
     otlp_endpoint: str | None
     otlp_http_endpoint: str | None
     oidc_require_https_metadata: bool = True
+    oidc_metadata_address: str | None = None
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -161,6 +162,9 @@ class OrbitSettings:
         auth_mode = (_env("Authentication__Mode", "AUTH_MODE") or "LocalJwt").strip()
         oidc_authority = (_env("Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY") or "").strip() or None
         oidc_audience = (_env("Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE") or "").strip() or None
+        oidc_metadata_address = (
+            _env("Authentication__Oidc__MetadataAddress", "AUTH_OIDC_METADATA_ADDRESS") or ""
+        ).strip() or None
         oidc_require_https = _parse_bool(
             _env("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
             True,
@@ -242,6 +246,7 @@ class OrbitSettings:
             otlp_endpoint=raw_otlp_http or raw_otlp,
             otlp_http_endpoint=resolved_http,
             oidc_require_https_metadata=oidc_require_https,
+            oidc_metadata_address=oidc_metadata_address,
         )
 
 
@@ -405,9 +410,11 @@ class OidcJwtVerifier:
         authority: str,
         audience: str | None = None,
         require_https_metadata: bool = True,
+        metadata_address: str | None = None,
     ) -> None:
         self._authority = authority.strip().rstrip("/")
         self._audience = audience.strip() if audience and audience.strip() else None
+        self._metadata_address = metadata_address.strip() if metadata_address and metadata_address.strip() else None
         self._require_https = require_https_metadata
         self._issuer: str | None = None
         self._jwks_client: jwt.PyJWKClient | None = None
@@ -452,7 +459,10 @@ class OidcJwtVerifier:
         if self._require_https and not self._authority.lower().startswith("https://"):
             raise ValueError("OIDC authority must use HTTPS when RequireHttpsMetadata is enabled.")
 
-        discovery_url = f"{self._authority}/.well-known/openid-configuration"
+        discovery_url = self._metadata_address or f"{self._authority}/.well-known/openid-configuration"
+        if self._require_https and not discovery_url.lower().startswith("https://"):
+            raise ValueError("OIDC metadata URL must use HTTPS when RequireHttpsMetadata is enabled.")
+
         with urllib.request.urlopen(discovery_url, timeout=10.0) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
 

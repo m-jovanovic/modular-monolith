@@ -351,6 +351,7 @@ pub struct AuthConfig {
     pub mode: String,
     pub oidc_authority: Option<String>,
     pub oidc_audience: Option<String>,
+    pub oidc_metadata_address: Option<String>,
     pub oidc_require_https_metadata: bool,
     pub oidc_auto_provision_users: bool,
     pub jwt_issuer: String,
@@ -457,6 +458,7 @@ struct CachedOidcJwks {
 pub struct OidcJwtVerifier {
     authority: String,
     audience: Option<String>,
+    metadata_address: Option<String>,
     require_https_metadata: bool,
     http: reqwest::Client,
     cache: tokio::sync::RwLock<Option<CachedOidcJwks>>,
@@ -471,10 +473,18 @@ impl OidcJwtVerifier {
         Self {
             authority: authority.trim().trim_end_matches('/').to_string(),
             audience: audience.filter(|a| !a.trim().is_empty()),
+            metadata_address: None,
             require_https_metadata,
             http,
             cache: tokio::sync::RwLock::new(None),
         }
+    }
+
+    pub fn with_metadata_address(mut self, metadata_address: Option<String>) -> Self {
+        self.metadata_address = metadata_address
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
     }
 
     pub async fn verify_token(&self, token: &str) -> Result<JwtClaims, String> {
@@ -556,7 +566,19 @@ impl OidcJwtVerifier {
             );
         }
 
-        let discovery_url = format!("{}/.well-known/openid-configuration", self.authority);
+        let discovery_url = match &self.metadata_address {
+            Some(addr) => addr.clone(),
+            None => format!("{}/.well-known/openid-configuration", self.authority),
+        };
+        if self.require_https_metadata
+            && !discovery_url.to_ascii_lowercase().starts_with("https://")
+        {
+            return Err(
+                "OIDC metadata URL must use HTTPS when RequireHttpsMetadata is enabled."
+                    .to_string(),
+            );
+        }
+
         let discovery: OidcDiscoveryDocument = self
             .http
             .get(&discovery_url)
@@ -1325,6 +1347,7 @@ mod tests {
             mode: "LocalJwt".into(),
             oidc_authority: None,
             oidc_audience: None,
+            oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),

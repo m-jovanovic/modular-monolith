@@ -48,6 +48,13 @@ AUTH_OIDC_AUTHORITY=https://cognito-idp.<region>.amazonaws.com/<user-pool-id>
 AUTH_OIDC_AUDIENCE=<app-client-id>
 ```
 
+### WorkOS (AuthKit)
+```dotenv
+AUTH_MODE=Oidc
+AUTH_OIDC_AUTHORITY=https://<your-authkit-domain>.authkit.app
+AUTH_OIDC_AUDIENCE=<workos-client-id>
+```
+
 ### Supabase Auth
 ```dotenv
 AUTH_MODE=Oidc
@@ -55,14 +62,25 @@ AUTH_OIDC_AUTHORITY=https://<project-ref>.supabase.co/auth/v1
 AUTH_OIDC_AUDIENCE=authenticated
 ```
 
-### Self-Hosted Keycloak (Local HTTP Dev Example)
+### Zitadel
+```dotenv
+AUTH_MODE=Oidc
+AUTH_OIDC_AUTHORITY=https://<your-instance>.zitadel.cloud
+AUTH_OIDC_AUDIENCE=<project-client-id>
+```
+
+### Self-Hosted Keycloak (Local Docker — Ready Out of the Box)
+When scaffolding with `create-modular-monolith --auth oidc --oidc-provider keycloak` (or booting this repo with `docker compose --profile keycloak up -d`), Keycloak starts at `http://localhost:8081` with a pre-imported `orbit` realm (`infra/keycloak/orbit-realm.json`), the `orbit-web` public PKCE client (`aud: "orbit-api"`), and all 4 demo personas (`admin@orbit.io`, `catalog@orbit.io`, `warehouse@orbit.io`, `buyer@orbit.io`).
+
 ```dotenv
 AUTH_MODE=Oidc
 AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/orbit
 AUTH_OIDC_AUDIENCE=orbit-api
 AUTH_OIDC_REQUIRE_HTTPS=false
+# Inside Docker Compose, set backchannel discovery so the API reaches Keycloak over the internal network
+# while keeping `iss` = http://localhost:8081/realms/orbit (enabled via KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true):
+AUTH_OIDC_METADATA_ADDRESS=http://keycloak:8080/realms/orbit/.well-known/openid-configuration
 ```
-*(If running both `Orbit.Api` and Keycloak in Docker where browser issuer `http://localhost:8081/...` differs from internal metadata URL `http://keycloak:8080/...`, set `Authentication__Oidc__MetadataAddress=http://keycloak:8080/realms/orbit/.well-known/openid-configuration` and `Authentication__Oidc__ValidIssuers__0=http://localhost:8081/realms/orbit`.)*
 
 ## Promoting an External OIDC User's Role
 

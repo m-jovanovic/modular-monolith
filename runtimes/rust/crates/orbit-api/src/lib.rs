@@ -151,6 +151,13 @@ impl AppConfig {
             read_non_empty(&lookup, &["Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY"]);
         let oidc_audience =
             read_non_empty(&lookup, &["Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE"]);
+        let oidc_metadata_address = read_non_empty(
+            &lookup,
+            &[
+                "Authentication__Oidc__MetadataAddress",
+                "AUTH_OIDC_METADATA_ADDRESS",
+            ],
+        );
         let is_dev = read_non_empty(
             &lookup,
             &["ASPNETCORE_ENVIRONMENT", "RUST_ENV", "ORBIT_ENV"],
@@ -195,6 +202,7 @@ impl AppConfig {
             mode: auth_mode,
             oidc_authority,
             oidc_audience,
+            oidc_metadata_address,
             oidc_require_https_metadata,
             oidc_auto_provision_users: oidc_auto_provision,
             jwt_issuer,
@@ -465,15 +473,18 @@ pub async fn build_app_with_span_sink(
     };
 
     let oidc_verifier = if config.auth_config.is_oidc_mode() {
-        Some(Arc::new(OidcJwtVerifier::new(
-            config
-                .auth_config
-                .oidc_authority
-                .clone()
-                .unwrap_or_default(),
-            config.auth_config.oidc_audience.clone(),
-            config.auth_config.oidc_require_https_metadata,
-        )))
+        Some(Arc::new(
+            OidcJwtVerifier::new(
+                config
+                    .auth_config
+                    .oidc_authority
+                    .clone()
+                    .unwrap_or_default(),
+                config.auth_config.oidc_audience.clone(),
+                config.auth_config.oidc_require_https_metadata,
+            )
+            .with_metadata_address(config.auth_config.oidc_metadata_address.clone()),
+        ))
     } else {
         None
     };
