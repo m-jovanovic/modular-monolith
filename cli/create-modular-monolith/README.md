@@ -8,7 +8,7 @@
      ▀▀ ▀▀       MODULAR MONOLITH · SOFTWARE FACTORY
 ```
 
-Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java 21`**—promoted cleanly to your project root with **zero unused runtimes**:
+Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`**—promoted cleanly to your project root with **zero unused runtimes**:
 
 - **Strict Bounded Context Isolation** (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`) enforced by native compiler & AST/ArchUnit/NetArchTest guardrails
 - **PostgreSQL 18 Schema-per-Module** (`0` tables in `public`, static `<schema>.<table>` SQL scanner)

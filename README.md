@@ -23,10 +23,10 @@
 
 - **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Multi-crate Cargo workspace · Axum · SQLx · `tokio::sync::mpsc`)*
-- **`Go 1.24`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
-- **`TypeScript 5.8`** — `runtimes/typescript/` *(Node 24 · Hono · `pg` · `BoundedAsyncChannel`)*
-- **`Python 3.13`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
-- **`Java 21 LTS`** — `runtimes/java/` *(Spring Boot 3.4 · Virtual Threads · `JdbcTemplate` · `ArchUnit`)*
+- **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
+- **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
+- **`Python 3.15`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
+- **`Java 27`** — `runtimes/java/` *(Spring Boot 4.2 · Virtual Threads · `JdbcTemplate` · `ArchUnit`)*
 
 ---
 
@@ -49,7 +49,7 @@ npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
 ## Architectural Guarantees Across All 6 Languages
 
 Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and automated architectural guardrails**:
-- **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `PBKDF2-HMAC-SHA512` hashes and schemas)
+- **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `Argon2id` password hashes and schemas)
 - **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
 - **Pluggable Topic-Routed Bounded-Channel Service Bus** (defaulting to `O(1)` in-memory bounded channels per subscriber and swappable to RabbitMQ, Kafka, Azure Service Bus, or NATS via `WireBrokerEventBusTransportBase`, paired with per-module **Transactional Outbox & Idempotent Inbox**)
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
