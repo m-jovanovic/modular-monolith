@@ -1,6 +1,6 @@
 package io.orbit.common.infrastructure;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.orbit.common.application.TraceContext;
 import java.net.URI;
 import java.net.http.HttpClient;

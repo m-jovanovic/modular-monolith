@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import io.orbit.api.OrbitApplication;
 import io.orbit.api.WorkspaceBootstrap;
 import io.orbit.common.application.IPermissionService.ExternalIdentityInfo;
@@ -44,8 +44,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -53,15 +53,19 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.ExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @ExtendWith(DatabaseConfiguredCondition.class)
 @SpringBootTest(classes = OrbitApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureRestTestClient
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OrbitFullStackIntegrationTests {
 
     @Autowired
-    private TestRestTemplate rest;
+    private RestTestClient restClient;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -93,45 +97,45 @@ class OrbitFullStackIntegrationTests {
     @Test
     @Order(1)
     void systemHealthReadinessArchitectureOpenApiAndErrorPathsWork() {
-        ResponseEntity<JsonNode> health = rest.getForEntity("/health", JsonNode.class);
+        ResponseEntity<JsonNode> health = getForEntity("/health", JsonNode.class);
         assertEquals(HttpStatus.OK, health.getStatusCode());
-        assertEquals("Healthy", health.getBody().get("status").asText());
+        assertEquals("Healthy", health.getBody().get("status").asString());
 
         HttpHeaders traceHeaders = new HttpHeaders();
         String incomingTrace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         traceHeaders.set("traceparent", incomingTrace);
-        ResponseEntity<JsonNode> ready = rest.exchange("/ready", HttpMethod.GET, new HttpEntity<>(traceHeaders), JsonNode.class);
+        ResponseEntity<JsonNode> ready = exchange("/ready", HttpMethod.GET, new HttpEntity<>(traceHeaders), JsonNode.class);
         assertEquals(HttpStatus.OK, ready.getStatusCode());
-        assertEquals("Healthy", ready.getBody().get("status").asText());
+        assertEquals("Healthy", ready.getBody().get("status").asString());
         assertEquals(5, ready.getBody().get("checks").size());
         assertTrue(ready.getHeaders().getFirst("traceparent").contains("4bf92f3577b34da6a3ce929d0e0e4736"));
 
-        ResponseEntity<JsonNode> arch = rest.getForEntity("/api/system/architecture", JsonNode.class);
+        ResponseEntity<JsonNode> arch = getForEntity("/api/system/architecture", JsonNode.class);
         assertEquals(HttpStatus.OK, arch.getStatusCode());
-        assertEquals("Orbit Modular Monolith", arch.getBody().get("service").asText());
+        assertEquals("Orbit Modular Monolith", arch.getBody().get("service").asString());
         assertEquals(5, arch.getBody().get("modules").size());
 
-        ResponseEntity<JsonNode> personas = rest.getForEntity("/api/system/demo-personas", JsonNode.class);
+        ResponseEntity<JsonNode> personas = getForEntity("/api/system/demo-personas", JsonNode.class);
         assertEquals(HttpStatus.OK, personas.getStatusCode());
         assertEquals(4, personas.getBody().size());
 
-        ResponseEntity<JsonNode> openapi = rest.getForEntity("/openapi/v1.json", JsonNode.class);
+        ResponseEntity<JsonNode> openapi = getForEntity("/openapi/v1.json", JsonNode.class);
         assertEquals(HttpStatus.OK, openapi.getStatusCode());
-        assertEquals("3.0.3", openapi.getBody().get("openapi").asText());
+        assertEquals("3.0.3", openapi.getBody().get("openapi").asString());
 
         // Replay dead letter: 401 -> 403 -> 404 -> 400 (invalid UUID)
         String dlPath = "/api/system/event-bus/dead-letters/" + UUID.randomUUID() + "/replay";
-        assertEquals(HttpStatus.UNAUTHORIZED, rest.postForEntity(dlPath, null, String.class).getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, postForEntity(dlPath, null, String.class).getStatusCode());
 
-        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asText();
+        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asString();
         assertEquals(HttpStatus.FORBIDDEN,
-                rest.exchange(dlPath, HttpMethod.POST, authEntity(buyerToken, null), String.class).getStatusCode());
+                exchange(dlPath, HttpMethod.POST, authEntity(buyerToken, null), String.class).getStatusCode());
 
-        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asText();
+        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asString();
         assertEquals(HttpStatus.NOT_FOUND,
-                rest.exchange(dlPath, HttpMethod.POST, authEntity(adminToken, null), String.class).getStatusCode());
+                exchange(dlPath, HttpMethod.POST, authEntity(adminToken, null), String.class).getStatusCode());
 
-        ResponseEntity<JsonNode> badUuid = rest.exchange(
+        ResponseEntity<JsonNode> badUuid = exchange(
                 "/api/system/event-bus/dead-letters/not-a-uuid/replay",
                 HttpMethod.POST,
                 authEntity(adminToken, null),
@@ -139,13 +143,13 @@ class OrbitFullStackIntegrationTests {
         assertEquals(HttpStatus.BAD_REQUEST, badUuid.getStatusCode());
 
         // Unknown route -> 404 ProblemDetails
-        ResponseEntity<JsonNode> missing = rest.getForEntity("/api/does-not-exist", JsonNode.class);
+        ResponseEntity<JsonNode> missing = getForEntity("/api/does-not-exist", JsonNode.class);
         assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
 
         // Malformed JSON -> 400 ProblemDetails
         HttpHeaders jsonHeaders = new HttpHeaders();
         jsonHeaders.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<JsonNode> malformed = rest.postForEntity(
+        ResponseEntity<JsonNode> malformed = postForEntity(
                 "/api/users/login", new HttpEntity<>("{broken-json", jsonHeaders), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, malformed.getStatusCode());
 
@@ -159,39 +163,39 @@ class OrbitFullStackIntegrationTests {
     @Test
     @Order(2)
     void usersAuthRbacProfileSyncAndExternalOidcProvisioningWork() {
-        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asText();
-        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asText();
+        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asString();
+        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asString();
 
         // Login error paths
-        ResponseEntity<JsonNode> badPwd = rest.postForEntity("/api/users/login",
+        ResponseEntity<JsonNode> badPwd = postForEntity("/api/users/login",
                 Map.of("email", "admin@orbit.io", "password", "Wrong!Pass123"), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, badPwd.getStatusCode());
-        ResponseEntity<JsonNode> unknownEmail = rest.postForEntity("/api/users/login",
+        ResponseEntity<JsonNode> unknownEmail = postForEntity("/api/users/login",
                 Map.of("email", "ghost@orbit.io", "password", "Orbit!Admin123"), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, unknownEmail.getStatusCode());
-        ResponseEntity<JsonNode> invalidEmail = rest.postForEntity("/api/users/login",
+        ResponseEntity<JsonNode> invalidEmail = postForEntity("/api/users/login",
                 Map.of("email", "not-an-email", "password", ""), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, invalidEmail.getStatusCode());
         assertTrue(invalidEmail.getBody().has("errors"));
 
         // Register new user, duplicate -> 409, invalid -> 400
         String uniqueEmail = "alice." + UUID.randomUUID().toString().substring(0, 8) + "@orbit.io";
-        ResponseEntity<JsonNode> regOk = rest.postForEntity("/api/users/register", Map.of(
+        ResponseEntity<JsonNode> regOk = postForEntity("/api/users/register", Map.of(
                 "email", uniqueEmail,
                 "password", "Orbit!Alice123",
                 "firstName", "Alice",
                 "lastName", "Morgan"), JsonNode.class);
         assertEquals(HttpStatus.CREATED, regOk.getStatusCode());
-        UUID aliceId = UUID.fromString(regOk.getBody().get("userId").asText());
+        UUID aliceId = UUID.fromString(regOk.getBody().get("userId").asString());
 
-        ResponseEntity<JsonNode> regDup = rest.postForEntity("/api/users/register", Map.of(
+        ResponseEntity<JsonNode> regDup = postForEntity("/api/users/register", Map.of(
                 "email", uniqueEmail,
                 "password", "Orbit!Alice123",
                 "firstName", "Alice",
                 "lastName", "Morgan"), JsonNode.class);
         assertEquals(HttpStatus.CONFLICT, regDup.getStatusCode());
 
-        ResponseEntity<JsonNode> regBad = rest.postForEntity("/api/users/register", Map.of(
+        ResponseEntity<JsonNode> regBad = postForEntity("/api/users/register", Map.of(
                 "email", "bad",
                 "password", "123",
                 "firstName", "",
@@ -200,46 +204,46 @@ class OrbitFullStackIntegrationTests {
 
         awaitAllMessagingIdle();
 
-        String aliceToken = login(uniqueEmail, "Orbit!Alice123").get("accessToken").asText();
+        String aliceToken = login(uniqueEmail, "Orbit!Alice123").get("accessToken").asString();
 
         // /api/users/me -> 401 unauth, 200 auth
-        assertEquals(HttpStatus.UNAUTHORIZED, rest.getForEntity("/api/users/me", String.class).getStatusCode());
-        ResponseEntity<JsonNode> me = rest.exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), JsonNode.class);
+        assertEquals(HttpStatus.UNAUTHORIZED, getForEntity("/api/users/me", String.class).getStatusCode());
+        ResponseEntity<JsonNode> me = exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, me.getStatusCode());
-        assertEquals(uniqueEmail, me.getBody().get("email").asText());
+        assertEquals(uniqueEmail, me.getBody().get("email").asString());
 
         // /api/users/me/profile -> 400 validation, 204 update, propagates UserProfileUpdated to Orders
-        ResponseEntity<JsonNode> badProfile = rest.exchange("/api/users/me/profile", HttpMethod.PUT,
+        ResponseEntity<JsonNode> badProfile = exchange("/api/users/me/profile", HttpMethod.PUT,
                 authEntity(aliceToken, Map.of("firstName", "", "lastName", "")), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, badProfile.getStatusCode());
 
-        ResponseEntity<Void> updProfile = rest.exchange("/api/users/me/profile", HttpMethod.PUT,
+        ResponseEntity<Void> updProfile = exchange("/api/users/me/profile", HttpMethod.PUT,
                 authEntity(aliceToken, Map.of("firstName", "Alicia", "lastName", "Vega")), Void.class);
         assertEquals(HttpStatus.NO_CONTENT, updProfile.getStatusCode());
         awaitAllMessagingIdle();
 
         // /api/users -> 403 for buyer, 200 for admin
         assertEquals(HttpStatus.FORBIDDEN,
-                rest.exchange("/api/users", HttpMethod.GET, authEntity(buyerToken, null), String.class).getStatusCode());
-        ResponseEntity<JsonNode> allUsers = rest.exchange("/api/users", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class);
+                exchange("/api/users", HttpMethod.GET, authEntity(buyerToken, null), String.class).getStatusCode());
+        ResponseEntity<JsonNode> allUsers = exchange("/api/users", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, allUsers.getStatusCode());
         assertTrue(allUsers.getBody().size() >= 5);
 
         // /api/users/{id}/role -> 403 buyer, 400 invalid role, 404 unknown user, 204 valid change
         assertEquals(HttpStatus.FORBIDDEN,
-                rest.exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
+                exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(buyerToken, Map.of("roleName", "Admin")), String.class).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST,
-                rest.exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
+                exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "NonExistent")), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST,
-                rest.exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
+                exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "")), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND,
-                rest.exchange("/api/users/" + UUID.randomUUID() + "/role", HttpMethod.PUT,
+                exchange("/api/users/" + UUID.randomUUID() + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "CatalogManager")), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NO_CONTENT,
-                rest.exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
+                exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "CatalogManager")), Void.class).getStatusCode());
 
         // External OIDC JIT provisioning (new user, repeat by identityId, link by existing email)
@@ -273,32 +277,32 @@ class OrbitFullStackIntegrationTests {
     @Test
     @Order(3)
     void catalogLifecyclePublicApiAndInventoryOperationsWorkEndToEnd() {
-        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asText();
-        String warehouseToken = login("warehouse@orbit.io", "Orbit!Warehouse123").get("accessToken").asText();
-        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asText();
+        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asString();
+        String warehouseToken = login("warehouse@orbit.io", "Orbit!Warehouse123").get("accessToken").asString();
+        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asString();
 
         // Categories: list, create, duplicate 409, invalid 400, forbidden 403
-        ResponseEntity<JsonNode> cats = rest.getForEntity("/api/catalog/categories", JsonNode.class);
+        ResponseEntity<JsonNode> cats = getForEntity("/api/catalog/categories", JsonNode.class);
         assertEquals(HttpStatus.OK, cats.getStatusCode());
         assertTrue(cats.getBody().size() >= 3);
 
         String slug = "power-units-" + UUID.randomUUID().toString().substring(0, 6);
-        assertEquals(HttpStatus.FORBIDDEN, rest.exchange("/api/catalog/categories", HttpMethod.POST,
+        assertEquals(HttpStatus.FORBIDDEN, exchange("/api/catalog/categories", HttpMethod.POST,
                 authEntity(buyerToken, Map.of("slug", slug, "name", "Power", "description", "Desc")), String.class).getStatusCode());
 
-        ResponseEntity<JsonNode> catCreated = rest.exchange("/api/catalog/categories", HttpMethod.POST,
+        ResponseEntity<JsonNode> catCreated = exchange("/api/catalog/categories", HttpMethod.POST,
                 authEntity(catalogToken, Map.of("slug", slug, "name", "Power Distribution", "description", "Rack PDUs")), JsonNode.class);
         assertEquals(HttpStatus.CREATED, catCreated.getStatusCode());
-        UUID categoryId = UUID.fromString(catCreated.getBody().get("categoryId").asText());
+        UUID categoryId = UUID.fromString(catCreated.getBody().get("categoryId").asString());
 
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/catalog/categories", HttpMethod.POST,
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/catalog/categories", HttpMethod.POST,
                 authEntity(catalogToken, Map.of("slug", slug, "name", "Dup", "description", "")), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/catalog/categories", HttpMethod.POST,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/categories", HttpMethod.POST,
                 authEntity(catalogToken, Map.of("slug", "bad slug!", "name", "", "description", "")), JsonNode.class).getStatusCode());
 
         // Create Draft product -> test validation, missing category 404, duplicate SKU 409
         String sku = "PDU-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/catalog/products", HttpMethod.POST,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", categoryId,
                         "sku", "bad sku!",
@@ -307,7 +311,7 @@ class OrbitFullStackIntegrationTests {
                         "currency", "US",
                         "weightGrams", 0)), JsonNode.class).getStatusCode());
 
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/catalog/products", HttpMethod.POST,
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", UUID.randomUUID(),
                         "sku", sku,
@@ -319,7 +323,7 @@ class OrbitFullStackIntegrationTests {
                         "reorderThreshold", 3,
                         "publishImmediately", false)), JsonNode.class).getStatusCode());
 
-        ResponseEntity<JsonNode> draftResp = rest.exchange("/api/catalog/products", HttpMethod.POST,
+        ResponseEntity<JsonNode> draftResp = exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", categoryId,
                         "sku", sku,
@@ -332,9 +336,9 @@ class OrbitFullStackIntegrationTests {
                         "reorderThreshold", 3,
                         "publishImmediately", false)), JsonNode.class);
         assertEquals(HttpStatus.CREATED, draftResp.getStatusCode());
-        UUID productId = UUID.fromString(draftResp.getBody().get("productId").asText());
+        UUID productId = UUID.fromString(draftResp.getBody().get("productId").asString());
 
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/catalog/products", HttpMethod.POST,
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", categoryId,
                         "sku", sku,
@@ -349,33 +353,33 @@ class OrbitFullStackIntegrationTests {
         assertTrue(catalogPublicApi.getActiveProductsByIds(List.of(productId)).isEmpty());
 
         // Search & GetById
-        ResponseEntity<JsonNode> byId = rest.getForEntity("/api/catalog/products/" + productId, JsonNode.class);
+        ResponseEntity<JsonNode> byId = getForEntity("/api/catalog/products/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, byId.getStatusCode());
-        assertEquals("Draft", byId.getBody().get("status").asText());
+        assertEquals("Draft", byId.getBody().get("status").asString());
         assertEquals(HttpStatus.NOT_FOUND,
-                rest.getForEntity("/api/catalog/products/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
+                getForEntity("/api/catalog/products/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
 
-        ResponseEntity<JsonNode> search = rest.getForEntity(
+        ResponseEntity<JsonNode> search = getForEntity(
                 "/api/catalog/products?search=" + sku + "&categoryId=" + categoryId + "&status=Draft&page=1&pageSize=10",
                 JsonNode.class);
         assertEquals(HttpStatus.OK, search.getStatusCode());
         assertEquals(1, search.getBody().get("items").size());
 
         // Update details -> 204, 400, 404
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/catalog/products/" + productId, HttpMethod.PUT,
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId, HttpMethod.PUT,
                 authEntity(catalogToken, Map.of("name", "Smart PDU 30A Pro", "description", "Updated", "weightGrams", 2600)),
                 Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/catalog/products/" + productId, HttpMethod.PUT,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products/" + productId, HttpMethod.PUT,
                 authEntity(catalogToken, Map.of("name", "", "description", "", "weightGrams", 0)), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/catalog/products/" + UUID.randomUUID(), HttpMethod.PUT,
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID(), HttpMethod.PUT,
                 authEntity(catalogToken, Map.of("name", "X", "description", "Y", "weightGrams", 10)), JsonNode.class).getStatusCode());
 
         // Publish -> 204, re-publish -> 409, unknown -> 404
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/catalog/products/" + productId + "/publish",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId + "/publish",
                 HttpMethod.POST, authEntity(catalogToken, null), Void.class).getStatusCode());
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/catalog/products/" + productId + "/publish",
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/catalog/products/" + productId + "/publish",
                 HttpMethod.POST, authEntity(catalogToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/catalog/products/" + UUID.randomUUID() + "/publish",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID() + "/publish",
                 HttpMethod.POST, authEntity(catalogToken, null), JsonNode.class).getStatusCode());
 
         // PublicApi now returns active snapshot
@@ -384,57 +388,57 @@ class OrbitFullStackIntegrationTests {
         assertEquals(sku, activeMap.get(productId).sku());
 
         // Update price -> 204 (publishes ProductPriceUpdatedIntegrationEvent), 400, 404
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/catalog/products/" + productId + "/price",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId + "/price",
                 HttpMethod.PUT, authEntity(catalogToken, Map.of("unitPrice", 495.50)), Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/catalog/products/" + productId + "/price",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products/" + productId + "/price",
                 HttpMethod.PUT, authEntity(catalogToken, Map.of("unitPrice", -10)), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/catalog/products/" + UUID.randomUUID() + "/price",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID() + "/price",
                 HttpMethod.PUT, authEntity(catalogToken, Map.of("unitPrice", 100)), JsonNode.class).getStatusCode());
 
         awaitAllMessagingIdle();
 
         // Inventory provisioned via ProductPublishedIntegrationEvent!
-        ResponseEntity<JsonNode> stockItem = rest.getForEntity("/api/inventory/stock/" + productId, JsonNode.class);
+        ResponseEntity<JsonNode> stockItem = getForEntity("/api/inventory/stock/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, stockItem.getStatusCode());
         assertEquals(10, stockItem.getBody().get("quantityOnHand").asInt());
         assertEquals(HttpStatus.NOT_FOUND,
-                rest.getForEntity("/api/inventory/stock/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
+                getForEntity("/api/inventory/stock/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
 
-        ResponseEntity<JsonNode> allStock = rest.getForEntity("/api/inventory/stock", JsonNode.class);
+        ResponseEntity<JsonNode> allStock = getForEntity("/api/inventory/stock", JsonNode.class);
         assertEquals(HttpStatus.OK, allStock.getStatusCode());
         assertTrue(allStock.getBody().size() >= 6);
 
-        ResponseEntity<JsonNode> lowStock = rest.getForEntity("/api/inventory/stock?lowStockOnly=true", JsonNode.class);
+        ResponseEntity<JsonNode> lowStock = getForEntity("/api/inventory/stock?lowStockOnly=true", JsonNode.class);
         assertEquals(HttpStatus.OK, lowStock.getStatusCode());
 
         // Restock -> 204, 400, 404, 403
-        assertEquals(HttpStatus.FORBIDDEN, rest.exchange("/api/inventory/stock/" + productId + "/restock",
+        assertEquals(HttpStatus.FORBIDDEN, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, authEntity(buyerToken, Map.of("quantity", 5, "reference", "PO-1")), String.class).getStatusCode());
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/inventory/stock/" + productId + "/restock",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("quantity", 5, "reference", "PO-2026-01")), Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/inventory/stock/" + productId + "/restock",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("quantity", 0, "reference", "bad")), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/inventory/stock/" + UUID.randomUUID() + "/restock",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/inventory/stock/" + UUID.randomUUID() + "/restock",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("quantity", 5, "reference", "missing")), JsonNode.class).getStatusCode());
 
         // Malformed body on functional inventory route -> 400
         HttpHeaders badJsonHeaders = new HttpHeaders();
         badJsonHeaders.setBearerAuth(warehouseToken);
         badJsonHeaders.setContentType(MediaType.APPLICATION_JSON);
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/inventory/stock/" + productId + "/restock",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, new HttpEntity<>("{oops", badJsonHeaders), JsonNode.class).getStatusCode());
 
         // Adjust -> 204 (triggers low stock alert when <= threshold), 400 blank reason, 404 missing, 400/conflict negative on-hand
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/inventory/stock/" + productId + "/adjust",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/inventory/stock/" + productId + "/adjust",
                 HttpMethod.PUT, authEntity(warehouseToken, Map.of("quantityDelta", -13, "reorderThreshold", 4, "reason", "Cycle count")),
                 Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/inventory/stock/" + productId + "/adjust",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/inventory/stock/" + productId + "/adjust",
                 HttpMethod.PUT, authEntity(warehouseToken, Map.of("quantityDelta", -100, "reason", "Too negative")),
                 JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/inventory/stock/" + productId + "/adjust",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/inventory/stock/" + productId + "/adjust",
                 HttpMethod.PUT, authEntity(warehouseToken, Map.of("quantityDelta", 1, "reason", "")),
                 JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/inventory/stock/" + UUID.randomUUID() + "/adjust",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/inventory/stock/" + UUID.randomUUID() + "/adjust",
                 HttpMethod.PUT, authEntity(warehouseToken, Map.of("quantityDelta", 1, "reason", "Missing")),
                 JsonNode.class).getStatusCode());
 
@@ -442,43 +446,43 @@ class OrbitFullStackIntegrationTests {
 
         // Movements -> 401 unauth, 200 warehouse (both filtered and unfiltered)
         assertEquals(HttpStatus.UNAUTHORIZED,
-                rest.getForEntity("/api/inventory/movements", String.class).getStatusCode());
-        ResponseEntity<JsonNode> movements = rest.exchange(
+                getForEntity("/api/inventory/movements", String.class).getStatusCode());
+        ResponseEntity<JsonNode> movements = exchange(
                 "/api/inventory/movements?productId=" + productId + "&limit=20",
                 HttpMethod.GET, authEntity(warehouseToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, movements.getStatusCode());
         assertTrue(movements.getBody().size() >= 3);
-        ResponseEntity<JsonNode> allMovements = rest.exchange(
+        ResponseEntity<JsonNode> allMovements = exchange(
                 "/api/inventory/movements", HttpMethod.GET, authEntity(warehouseToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, allMovements.getStatusCode());
         assertTrue(allMovements.getBody().size() >= 3);
 
         // Discontinue product -> propagates to Inventory -> restock forbidden
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/catalog/products/" + productId + "/discontinue",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId + "/discontinue",
                 HttpMethod.POST, authEntity(catalogToken, null), Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/catalog/products/" + productId + "/discontinue",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products/" + productId + "/discontinue",
                 HttpMethod.POST, authEntity(catalogToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/catalog/products/" + UUID.randomUUID() + "/discontinue",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID() + "/discontinue",
                 HttpMethod.POST, authEntity(catalogToken, null), JsonNode.class).getStatusCode());
 
         awaitAllMessagingIdle();
 
-        ResponseEntity<JsonNode> discStock = rest.getForEntity("/api/inventory/stock/" + productId, JsonNode.class);
+        ResponseEntity<JsonNode> discStock = getForEntity("/api/inventory/stock/" + productId, JsonNode.class);
         assertTrue(discStock.getBody().get("isDiscontinued").asBoolean());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/inventory/stock/" + productId + "/restock",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("quantity", 2, "reference", "Blocked")), JsonNode.class).getStatusCode());
     }
 
     @Test
     @Order(4)
     void ordersAndShipmentsSagasHappyPathRejectionCancellationAndErrorsWork() {
-        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asText();
-        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asText();
-        String warehouseToken = login("warehouse@orbit.io", "Orbit!Warehouse123").get("accessToken").asText();
-        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asText();
+        String adminToken = login("admin@orbit.io", "Orbit!Admin123").get("accessToken").asString();
+        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asString();
+        String warehouseToken = login("warehouse@orbit.io", "Orbit!Warehouse123").get("accessToken").asString();
+        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asString();
 
         UUID categoryId = UUID.fromString(
-                rest.getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asText());
+                getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString());
 
         // Create two active products: one USD with 10 stock, one EUR with 5 stock
         UUID usdProdId = createPublishedProduct(catalogToken, categoryId,
@@ -490,15 +494,15 @@ class OrbitFullStackIntegrationTests {
         awaitAllMessagingIdle();
 
         // Validation & domain error paths on POST /api/orders
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/orders", HttpMethod.POST,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of("shippingStreet", "", "items", List.of())), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/orders", HttpMethod.POST,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
                         "shippingStreet", "1 Main St", "shippingCity", "Austin",
                         "shippingCountry", "USA", "shippingPostalCode", "78701",
                         "items", List.of(Map.of("productId", UUID.randomUUID(), "quantity", 1)))),
                 JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/orders", HttpMethod.POST,
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
                         "shippingStreet", "1 Main St", "shippingCity", "Austin",
                         "shippingCountry", "USA", "shippingPostalCode", "78701",
@@ -519,7 +523,7 @@ class OrbitFullStackIntegrationTests {
         awaitAllMessagingIdle();
 
         // 1) HAPPY PATH SAGA: Place order with duplicate lines consolidated (qty 1 + 2 = 3)
-        ResponseEntity<JsonNode> placed = rest.exchange("/api/orders", HttpMethod.POST,
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
                         "recipientName", "Liam Buyer",
                         "shippingStreet", "100 Market St",
@@ -531,23 +535,23 @@ class OrbitFullStackIntegrationTests {
                                 Map.of("productId", usdProdId, "quantity", 2)))),
                 JsonNode.class);
         assertEquals(HttpStatus.CREATED, placed.getStatusCode());
-        UUID happyOrderId = UUID.fromString(placed.getBody().get("orderId").asText());
+        UUID happyOrderId = UUID.fromString(placed.getBody().get("orderId").asString());
         awaitAllMessagingIdle();
 
-        ResponseEntity<JsonNode> happyOrder = rest.exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
+        ResponseEntity<JsonNode> happyOrder = exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, happyOrder.getStatusCode());
-        assertEquals("Confirmed", happyOrder.getBody().get("status").asText());
+        assertEquals("Confirmed", happyOrder.getBody().get("status").asString());
         assertEquals(0, new BigDecimal("750.00").compareTo(happyOrder.getBody().get("totalAmount").decimalValue()));
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/orders/" + UUID.randomUUID(), HttpMethod.GET,
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + UUID.randomUUID(), HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
 
         // Orders queries & overview
-        assertEquals(HttpStatus.OK, rest.exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
+        assertEquals(HttpStatus.OK, exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
                 HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.OK, rest.exchange("/api/orders?page=bad&pageSize=bad",
+        assertEquals(HttpStatus.OK, exchange("/api/orders?page=bad&pageSize=bad",
                 HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getStatusCode());
-        ResponseEntity<JsonNode> overview = rest.exchange("/api/orders/overview", HttpMethod.GET,
+        ResponseEntity<JsonNode> overview = exchange("/api/orders/overview", HttpMethod.GET,
                 authEntity(adminToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, overview.getStatusCode());
         assertTrue(overview.getBody().get("totalOrders").asInt() >= 2);
@@ -555,56 +559,56 @@ class OrbitFullStackIntegrationTests {
         // Find shipment created by OrderStockReservedIntegrationEvent
         UUID shipmentId = findShipmentIdForOrder(warehouseToken, happyOrderId);
         assertNotNull(shipmentId);
-        assertEquals(HttpStatus.OK, rest.exchange("/api/shipments?status=Pending", HttpMethod.GET,
+        assertEquals(HttpStatus.OK, exchange("/api/shipments?status=Pending", HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.OK, rest.exchange("/api/shipments/" + shipmentId, HttpMethod.GET,
+        assertEquals(HttpStatus.OK, exchange("/api/shipments/" + shipmentId, HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/shipments/" + UUID.randomUUID(), HttpMethod.GET,
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID(), HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
 
         // Shipment lifecycle: deliver too early -> 409; start-picking -> 204; repeat -> 409; pack -> 204; dispatch -> 204
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/shipments/" + shipmentId + "/deliver",
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/shipments/" + shipmentId + "/deliver",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/shipments/" + UUID.randomUUID() + "/start-picking",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID() + "/start-picking",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/shipments/" + shipmentId + "/start-picking",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/start-picking",
                 HttpMethod.POST, authEntity(warehouseToken, null), Void.class).getStatusCode());
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/shipments/" + shipmentId + "/start-picking",
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/shipments/" + shipmentId + "/start-picking",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/shipments/" + UUID.randomUUID() + "/pack",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID() + "/pack",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/shipments/" + shipmentId + "/pack",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/pack",
                 HttpMethod.POST, authEntity(warehouseToken, null), Void.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, rest.exchange("/api/shipments/" + shipmentId + "/dispatch",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/shipments/" + shipmentId + "/dispatch",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("carrier", "", "trackingCode", "")), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/shipments/" + UUID.randomUUID() + "/dispatch",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID() + "/dispatch",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("carrier", "FedEx", "trackingCode", "FDX-1")), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/shipments/" + shipmentId + "/dispatch",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/dispatch",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("carrier", "DHL Express", "trackingCode", "DHL-888")), Void.class).getStatusCode());
         awaitAllMessagingIdle();
 
         // Order is now Shipped (and cannot be cancelled -> 409) & Inventory committed on-hand reduction
-        JsonNode shippedOrder = rest.exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
+        JsonNode shippedOrder = exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getBody();
-        assertEquals("Shipped", shippedOrder.get("status").asText());
-        assertEquals("DHL Express", shippedOrder.get("carrier").asText());
-        assertEquals("DHL-888", shippedOrder.get("trackingCode").asText());
-        assertEquals(HttpStatus.CONFLICT, rest.exchange("/api/orders/" + happyOrderId + "/cancel",
+        assertEquals("Shipped", shippedOrder.get("status").asString());
+        assertEquals("DHL Express", shippedOrder.get("carrier").asString());
+        assertEquals("DHL-888", shippedOrder.get("trackingCode").asString());
+        assertEquals(HttpStatus.CONFLICT, exchange("/api/orders/" + happyOrderId + "/cancel",
                 HttpMethod.POST, authEntity(buyerToken, Map.of("reason", "Too late")), JsonNode.class).getStatusCode());
 
         // Deliver shipment -> Order becomes Delivered
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/shipments/" + UUID.randomUUID() + "/deliver",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID() + "/deliver",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/shipments/" + shipmentId + "/deliver",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/deliver",
                 HttpMethod.POST, authEntity(warehouseToken, null), Void.class).getStatusCode());
         awaitAllMessagingIdle();
 
-        JsonNode deliveredOrder = rest.exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
+        JsonNode deliveredOrder = exchange("/api/orders/" + happyOrderId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getBody();
-        assertEquals("Delivered", deliveredOrder.get("status").asText());
+        assertEquals("Delivered", deliveredOrder.get("status").asString());
 
         // 2) STOCK SHORTAGE REJECTION SAGA
-        ResponseEntity<JsonNode> shortageOrderResp = rest.exchange("/api/orders", HttpMethod.POST,
+        ResponseEntity<JsonNode> shortageOrderResp = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
                         "recipientName", "Liam Buyer",
                         "shippingStreet", "100 Market St",
@@ -614,19 +618,19 @@ class OrbitFullStackIntegrationTests {
                         "items", List.of(Map.of("productId", usdProdId, "quantity", 999)))),
                 JsonNode.class);
         assertEquals(HttpStatus.CREATED, shortageOrderResp.getStatusCode());
-        UUID shortageOrderId = UUID.fromString(shortageOrderResp.getBody().get("orderId").asText());
+        UUID shortageOrderId = UUID.fromString(shortageOrderResp.getBody().get("orderId").asString());
         awaitAllMessagingIdle();
 
-        JsonNode shortageOrder = rest.exchange("/api/orders/" + shortageOrderId, HttpMethod.GET,
+        JsonNode shortageOrder = exchange("/api/orders/" + shortageOrderId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getBody();
-        assertEquals("StockRejected", shortageOrder.get("status").asText());
-        assertFalse(shortageOrder.get("rejectionReason").asText().isBlank());
+        assertEquals("StockRejected", shortageOrder.get("status").asString());
+        assertFalse(shortageOrder.get("rejectionReason").asString().isBlank());
 
         // 3) ORDER CANCELLATION SAGA (releases stock & cancels shipment)
-        int availBeforeCancelOrder = rest.getForEntity("/api/inventory/stock/" + usdProdId, JsonNode.class)
+        int availBeforeCancelOrder = getForEntity("/api/inventory/stock/" + usdProdId, JsonNode.class)
                 .getBody().get("availableQuantity").asInt();
 
-        ResponseEntity<JsonNode> cancelTargetResp = rest.exchange("/api/orders", HttpMethod.POST,
+        ResponseEntity<JsonNode> cancelTargetResp = exchange("/api/orders", HttpMethod.POST,
                 authEntity(buyerToken, Map.of(
                         "recipientName", "Liam Buyer",
                         "shippingStreet", "100 Market St",
@@ -635,36 +639,36 @@ class OrbitFullStackIntegrationTests {
                         "shippingPostalCode", "78701",
                         "items", List.of(Map.of("productId", usdProdId, "quantity", 2)))),
                 JsonNode.class);
-        UUID cancelOrderId = UUID.fromString(cancelTargetResp.getBody().get("orderId").asText());
+        UUID cancelOrderId = UUID.fromString(cancelTargetResp.getBody().get("orderId").asString());
         awaitAllMessagingIdle();
 
         UUID cancelledShipmentId = findShipmentIdForOrder(warehouseToken, cancelOrderId);
         assertNotNull(cancelledShipmentId);
 
         // Cancel with empty body (exercises readOptionalBody len==0 path)
-        assertEquals(HttpStatus.NO_CONTENT, rest.exchange("/api/orders/" + cancelOrderId + "/cancel",
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/orders/" + cancelOrderId + "/cancel",
                 HttpMethod.POST, authEntity(buyerToken, null), Void.class).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, rest.exchange("/api/orders/" + UUID.randomUUID() + "/cancel",
+        assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + UUID.randomUUID() + "/cancel",
                 HttpMethod.POST, authEntity(buyerToken, Map.of("reason", "Missing")), JsonNode.class).getStatusCode());
         awaitAllMessagingIdle();
 
-        int availAfterCancel = rest.getForEntity("/api/inventory/stock/" + usdProdId, JsonNode.class)
+        int availAfterCancel = getForEntity("/api/inventory/stock/" + usdProdId, JsonNode.class)
                 .getBody().get("availableQuantity").asInt();
         assertEquals(availBeforeCancelOrder, availAfterCancel);
 
-        JsonNode cancelledShp = rest.exchange("/api/shipments/" + cancelledShipmentId, HttpMethod.GET,
+        JsonNode cancelledShp = exchange("/api/shipments/" + cancelledShipmentId, HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getBody();
-        assertEquals("Cancelled", cancelledShp.get("status").asText());
+        assertEquals("Cancelled", cancelledShp.get("status").asString());
     }
 
     @Test
     @Order(5)
     void concurrentForUpdateReservationPreventsOversellingAndInboxIsIdempotent() throws Exception {
-        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asText();
-        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asText();
+        String catalogToken = login("catalog@orbit.io", "Orbit!Catalog123").get("accessToken").asString();
+        String buyerToken = login("buyer@orbit.io", "Orbit!Buyer123").get("accessToken").asString();
 
         UUID categoryId = UUID.fromString(
-                rest.getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asText());
+                getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString());
 
         // Single-unit scarce SKU
         UUID scarceProdId = createPublishedProduct(catalogToken, categoryId,
@@ -681,7 +685,7 @@ class OrbitFullStackIntegrationTests {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     go.await(5, TimeUnit.SECONDS);
-                    ResponseEntity<JsonNode> r = rest.exchange("/api/orders", HttpMethod.POST,
+                    ResponseEntity<JsonNode> r = exchange("/api/orders", HttpMethod.POST,
                             authEntity(buyerToken, Map.of(
                                     "recipientName", "Race Buyer",
                                     "shippingStreet", "1 Race Way",
@@ -691,7 +695,7 @@ class OrbitFullStackIntegrationTests {
                                     "items", List.of(Map.of("productId", scarceProdId, "quantity", 1)))),
                             JsonNode.class);
                     assertEquals(HttpStatus.CREATED, r.getStatusCode());
-                    return UUID.fromString(r.getBody().get("orderId").asText());
+                    return UUID.fromString(r.getBody().get("orderId").asString());
                 }));
             }
             assertTrue(ready.await(5, TimeUnit.SECONDS));
@@ -706,8 +710,8 @@ class OrbitFullStackIntegrationTests {
             int confirmed = 0;
             int rejected = 0;
             for (UUID oid : orderIds) {
-                String status = rest.exchange("/api/orders/" + oid, HttpMethod.GET,
-                        authEntity(buyerToken, null), JsonNode.class).getBody().get("status").asText();
+                String status = exchange("/api/orders/" + oid, HttpMethod.GET,
+                        authEntity(buyerToken, null), JsonNode.class).getBody().get("status").asString();
                 if ("Confirmed".equals(status)) {
                     confirmed++;
                 } else if ("StockRejected".equals(status)) {
@@ -717,7 +721,7 @@ class OrbitFullStackIntegrationTests {
             assertEquals(1, confirmed, "Exactly 1 concurrent order must win the single unit via FOR UPDATE");
             assertEquals(threads - 1, rejected, "All other concurrent orders must be StockRejected");
 
-            JsonNode stockAfter = rest.getForEntity("/api/inventory/stock/" + scarceProdId, JsonNode.class).getBody();
+            JsonNode stockAfter = getForEntity("/api/inventory/stock/" + scarceProdId, JsonNode.class).getBody();
             assertEquals(1, stockAfter.get("quantityReserved").asInt());
             assertEquals(0, stockAfter.get("availableQuantity").asInt());
         }
@@ -772,7 +776,7 @@ class OrbitFullStackIntegrationTests {
     }
 
     private JsonNode login(String email, String password) {
-        ResponseEntity<JsonNode> resp = rest.postForEntity(
+        ResponseEntity<JsonNode> resp = postForEntity(
                 "/api/users/login", Map.of("email", email, "password", password), JsonNode.class);
         assertEquals(HttpStatus.OK, resp.getStatusCode(), "Expected 200 login for " + email);
         return resp.getBody();
@@ -787,7 +791,7 @@ class OrbitFullStackIntegrationTests {
             String currency,
             int initialStock,
             int reorderThreshold) {
-        ResponseEntity<JsonNode> resp = rest.exchange("/api/catalog/products", HttpMethod.POST,
+        ResponseEntity<JsonNode> resp = exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", categoryId,
                         "sku", sku,
@@ -801,19 +805,50 @@ class OrbitFullStackIntegrationTests {
                         "publishImmediately", true)),
                 JsonNode.class);
         assertEquals(HttpStatus.CREATED, resp.getStatusCode());
-        return UUID.fromString(resp.getBody().get("productId").asText());
+        return UUID.fromString(resp.getBody().get("productId").asString());
     }
 
     private UUID findShipmentIdForOrder(String warehouseToken, UUID orderId) {
-        ResponseEntity<JsonNode> resp = rest.exchange("/api/shipments", HttpMethod.GET,
+        ResponseEntity<JsonNode> resp = exchange("/api/shipments", HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         for (JsonNode s : resp.getBody()) {
-            if (orderId.toString().equals(s.get("orderId").asText())) {
-                return UUID.fromString(s.get("id").asText());
+            if (orderId.toString().equals(s.get("orderId").asString())) {
+                return UUID.fromString(s.get("id").asString());
             }
         }
         return null;
+    }
+
+    private <T> ResponseEntity<T> getForEntity(String uri, Class<T> responseType) {
+        return exchange(uri, HttpMethod.GET, null, responseType);
+    }
+
+    private <T> ResponseEntity<T> postForEntity(String uri, Object request, Class<T> responseType) {
+        HttpEntity<?> entity = (request instanceof HttpEntity<?> existing)
+                ? existing
+                : new HttpEntity<>(request);
+        return exchange(uri, HttpMethod.POST, entity, responseType);
+    }
+
+    private <T> ResponseEntity<T> exchange(
+            String uri,
+            HttpMethod method,
+            HttpEntity<?> entity,
+            Class<T> responseType) {
+        RestTestClient.RequestBodySpec spec = restClient.method(method).uri(uri);
+        if (entity != null) {
+            spec.headers(headers -> headers.putAll(entity.getHeaders()));
+            if (entity.getBody() != null) {
+                spec.body(entity.getBody());
+            }
+        }
+        if (responseType == Void.class) {
+            ExchangeResult result = spec.exchange().returnResult();
+            return new ResponseEntity<>(null, result.getResponseHeaders(), result.getStatus());
+        }
+        EntityExchangeResult<T> result = spec.exchange().returnResult(responseType);
+        return new ResponseEntity<>(result.getResponseBody(), result.getResponseHeaders(), result.getStatus());
     }
 
     private static HttpEntity<Object> authEntity(String bearerToken, Object body) {
