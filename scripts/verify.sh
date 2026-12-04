@@ -3,6 +3,8 @@ set -euo pipefail
 
 FAST=false
 SKIP_WEB=false
+INCLUDE_CLI=false
+COVERAGE=false
 CONFORMANCE=false
 RUNTIME="dotnet"
 
@@ -10,6 +12,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fast) FAST=true; shift ;;
     --skip-web) SKIP_WEB=true; shift ;;
+    --include-cli) INCLUDE_CLI=true; shift ;;
+    --coverage) COVERAGE=true; shift ;;
     --conformance) CONFORMANCE=true; shift ;;
     --runtime) RUNTIME="$2"; shift 2 ;;
     --runtime=*) RUNTIME="${1#*=}"; shift ;;
@@ -19,6 +23,15 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+
+DOTNET_COVERAGE_DIR=""
+CLEANUP_DOTNET_COVERAGE_DIR=false
+cleanup() {
+  if [ "$CLEANUP_DOTNET_COVERAGE_DIR" = true ] && [ -n "$DOTNET_COVERAGE_DIR" ] && [ -d "$DOTNET_COVERAGE_DIR" ]; then
+    rm -rf "$DOTNET_COVERAGE_DIR" || true
+  fi
+}
+trap cleanup EXIT
 
 if [ "$RUNTIME" = "all" ]; then
   RUNTIMES=("dotnet" "rust" "go" "typescript" "python" "java")
@@ -40,19 +53,47 @@ if [ "$contains_dotnet" = true ]; then
   echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
   dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
 
-  echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests..."
-  dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+  if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
+    echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..."
+    dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+  else
+    if [ "$COVERAGE" = true ]; then
+      DOTNET_COVERAGE_DIR="$REPO_ROOT/coverage"
+      rm -rf "$DOTNET_COVERAGE_DIR"
+    else
+      DOTNET_COVERAGE_DIR="$REPO_ROOT/artifacts/coverage-dotnet-$$-$(date +%s)"
+      CLEANUP_DOTNET_COVERAGE_DIR=true
+    fi
+    mkdir -p "$DOTNET_COVERAGE_DIR"
 
-  if [ "$FAST" = false ]; then
-    echo "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests..."
-    dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build
+    echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..."
+    dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
+      --settings tests/coverage.runsettings \
+      --collect:"XPlat Code Coverage" \
+      --results-directory "$DOTNET_COVERAGE_DIR/unit"
+
+    if [ "$FAST" = false ]; then
+      echo "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests with coverage..."
+      dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build \
+        --settings tests/coverage.runsettings \
+        --collect:"XPlat Code Coverage" \
+        --results-directory "$DOTNET_COVERAGE_DIR/integration"
+
+      echo "==> [.NET 11] Enforcing >= 90% merged line coverage gate..."
+      dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 90
+    fi
   fi
 fi
 
 for r in "${RUNTIMES[@]}"; do
   if [ "$r" != "dotnet" ]; then
-    echo "==> [$r] Running Zero-Warning Build, Architecture/SQL Guardrails & Unit Tests..."
-    bash "$REPO_ROOT/runtimes/$r/verify.sh"
+    if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
+      echo "==> [$r] Running Fast Build, Architecture/SQL Guardrails & Unit Tests..."
+      bash "$REPO_ROOT/runtimes/$r/verify.sh" --fast
+    else
+      echo "==> [$r] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 90% Coverage..."
+      bash "$REPO_ROOT/runtimes/$r/verify.sh"
+    fi
   fi
 done
 
@@ -66,12 +107,29 @@ if [ "$CONFORMANCE" = true ]; then
 fi
 
 if [ "$SKIP_WEB" = false ]; then
-  echo "==> [Web UI] Verifying React + TailwindCSS Production Build..."
-  cd "$REPO_ROOT/src/Web"
-  if [ ! -d "node_modules" ]; then
-    npm ci
-  fi
-  npm run build
+  echo "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..."
+  (
+    cd "$REPO_ROOT/src/Web"
+    if [ ! -d "node_modules" ]; then
+      npm ci
+    fi
+    if [ "$FAST" = false ] || [ "$COVERAGE" = true ]; then
+      npm run test:coverage
+    fi
+    npm run build
+  )
+fi
+
+if [ "$INCLUDE_CLI" = true ] || { [ "$RUNTIME" = "all" ] && [ "$SKIP_WEB" = false ]; }; then
+  echo "==> [CLI] Verifying create-modular-monolith Tests (>= 90% Coverage)..."
+  (
+    cd "$REPO_ROOT/cli/create-modular-monolith"
+    if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
+      npm test
+    else
+      npm run test:coverage
+    fi
+  )
 fi
 
 echo "All Orbit quality gates passed."

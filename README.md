@@ -2,6 +2,18 @@
   <img src="./docs/assets/banner.svg" alt="Orbit — Agentic Modular Monolith Software Factory" width="100%" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/m-jovanovic/modular-monolith/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/m-jovanovic/modular-monolith/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white" alt="CI Status" />
+  </a>
+  <a href="https://github.com/m-jovanovic/modular-monolith/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/m-jovanovic/modular-monolith/badges/coverage.json" alt="Code Coverage" />
+  </a>
+  <a href="https://www.npmjs.com/package/create-modular-monolith">
+    <img src="https://img.shields.io/npm/v/create-modular-monolith?label=create-modular-monolith&logo=npm&logoColor=white" alt="npm version" />
+  </a>
+</p>
+
 # Orbit — Polyglot Modular Monolith Architecture & Agentic Software Factory
 
 **Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:

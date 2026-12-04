@@ -6,6 +6,8 @@
 TestResults/
 artifacts/
 coverage/
+.coverage
+coverage.out
 
 # IDEs & OS
 .vs/
