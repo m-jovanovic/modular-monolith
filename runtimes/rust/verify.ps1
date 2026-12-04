@@ -158,6 +158,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= 90% lines)..."
 cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines 90
 '@
+            $ContainerCmd = $ContainerCmd.Replace("`r`n", "`n")
 
             docker run --rm `
                 @DockerNetArgs `
