@@ -161,7 +161,7 @@ describe("create-modular-monolith CLI", () => {
 
   it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", () => {
     const skelGo = path.join(TMP_ROOT, "skel-go");
-    runVerifyScript(skelGo);
+    runVerifyScript(skelGo, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
   });
 
   it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", () => {
@@ -175,7 +175,7 @@ describe("create-modular-monolith CLI", () => {
       hasPsycopg = false;
     }
     if (hasPsycopg) {
-      runVerifyScript(skelPy);
+      runVerifyScript(skelPy, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     } else {
       execFileSync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
         cwd: skelPy,

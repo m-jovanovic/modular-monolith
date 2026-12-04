@@ -16,7 +16,8 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-exclude=\"test/**\" test/*.test.mjs"
   },
   "keywords": [
     "modular-monolith",
