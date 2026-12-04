@@ -238,18 +238,18 @@ function applyRustSkeleton(root) {
   }
   rmDirIfExists(path.join(root, "crates", "orbit-api", "tests"));
 
-  const filterCargo = (cargoPath, dropDecimal = false) => {
+  const filterCargo = (cargoPath) => {
     const content = fs.readFileSync(cargoPath, "utf8");
     const filtered = content
       .split(/\r?\n/)
       .filter((line) => !/(catalog|inventory|orders|shipments)/.test(line))
-      .filter((line) => !(dropDecimal && /rust_decimal/.test(line)))
+      .filter((line) => !/^rust_decimal[.\s]/.test(line))
       .join("\n");
     fs.writeFileSync(cargoPath, filtered, "utf8");
   };
 
-  filterCargo(path.join(root, "Cargo.toml"), false);
-  filterCargo(path.join(root, "crates", "orbit-api", "Cargo.toml"), true);
+  filterCargo(path.join(root, "Cargo.toml"));
+  filterCargo(path.join(root, "crates", "orbit-api", "Cargo.toml"));
 
   const archPath = path.join(root, "crates", "architecture-tests", "src", "lib.rs");
   const arch = fs
@@ -257,7 +257,9 @@ function applyRustSkeleton(root) {
     .replace(
       'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
       'const MODULES: &[&str] = &["users"];',
-    );
+    )
+    .replace("manifests.len() >= 33", "manifests.len() >= 12")
+    .replace("33 Cargo workspace crates (5 common + 26 module", "12 Cargo workspace crates (5 common + 5 Users");
   fs.writeFileSync(archPath, arch, "utf8");
 
   const libRsPath = path.join(root, "crates", "orbit-api", "src", "lib.rs");
@@ -318,7 +320,7 @@ function applyRustSkeleton(root) {
                 password: persona.password.into(),
                 first_name: persona.first_name.into(),
                 last_name: persona.last_name.into(),
-                role: Some(persona.role.into()),
+                role_name: Some(persona.role.into()),
             })
             .await;
     }
@@ -491,33 +493,9 @@ function applyTypeScriptSkeleton(root) {
     });
   }`,
   );
-  appTs = appTs.replace(
-    /async function seedDemoWorkspace[\s\S]*$/,
-    `async function seedDemoWorkspace(params: {
-  usersModule: UsersModuleRegistration;
-  outboxProcessors: readonly ModuleOutboxProcessor[];
-  eventBus: ChannelEventBus;
-  outboxActivityTracker: OutboxActivityTracker;
-}): Promise<void> {
-  for (const persona of DEMO_PERSONAS) {
-    await params.usersModule.commands.registerUser({
-      email: persona.email,
-      password: persona.password,
-      firstName: persona.firstName,
-      lastName: persona.lastName,
-      role: persona.role,
-    });
-  }
-  const deadline = Date.now() + 3_000;
-  while (Date.now() < deadline) {
-    if (!params.outboxActivityTracker.isBusy && (await params.eventBus.waitForIdle(50))) {
-      break;
-    }
-    await delay(25);
-  }
-}
-`,
-  );
+  appTs = appTs
+    .replace("  catalogModule: CatalogModuleRegistration;\n", "")
+    .replace(/  const existingCats = await params\.catalogModule[\s\S]*?(?=  \/\/ Drain initial outbox)/, "");
   fs.writeFileSync(appPath, appTs, "utf8");
 
   const archPath = path.join(root, "tests", "architecture.test.ts");
@@ -526,36 +504,18 @@ function applyTypeScriptSkeleton(root) {
     .split(/\r?\n/)
     .filter((line) => !/from "\.\.\/src\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
     .filter((line) => !/folder: "(catalog|inventory|orders|shipments)"/.test(line))
-    .join("\n");
+    .join("\n")
+    .replaceAll("all 5 ", "all ")
+    .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
+    .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)");
   fs.writeFileSync(archPath, archTs, "utf8");
 
   const unitPath = path.join(root, "tests", "unit.test.ts");
   let unitTs = fs.readFileSync(unitPath, "utf8");
-  unitTs = unitTs.replace(
-    /import[\s\S]*?from "\.\.\/src\/modules\/(?:catalog|inventory|orders|shipments)\/[^"]+";\r?\n/g,
-    "",
-  );
-  unitTs = unitTs.replace(
-    /describe\("Domain Aggregate Invariants[^"]*"[\s\S]*?\n\}\);\r?\n\r?\ndescribe\("BoundedAsyncChannel/,
-    `describe("Domain Aggregate Invariants", () => {
-  it("User aggregate normalizes email, validates role, and emits domain events", () => {
-    const userRes = User.create({
-      email: "  Admin@Orbit.IO ",
-      firstName: " Elena ",
-      lastName: " Vance ",
-      passwordHash: "HASH-SALT",
-      role: Role.Admin,
-      createdAtUtc: FIXED_NOW,
-    });
-    assert.equal(userRes.isSuccess, true);
-    const user = userRes.value;
-    assert.equal(user.email, "admin@orbit.io");
-    assert.equal(user.domainEvents.length, 1);
-  });
-});
-
-describe("BoundedAsyncChannel`,
-  );
+  unitTs = unitTs
+    .replace(/^import \{[^}]*\} from "\.\.\/src\/modules\/(?:catalog|inventory|orders|shipments)\/[^"]+";\r?\n/gm, "")
+    .replace("Domain Aggregate Invariants (All 5 Modules)", "Domain Aggregate Invariants")
+    .replace(/^  it\("Catalog domain[\s\S]*?(?=^\}\);)/m, "");
   fs.writeFileSync(unitPath, unitTs, "utf8");
 }
 
@@ -586,25 +546,13 @@ function applyPythonSkeleton(root) {
     )
     .split(/\r?\n/)
     .filter((line) => !/^from orbit\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
-    .filter((line) => !/^from decimal import Decimal/.test(line))
     .join("\n");
-  unitPy = unitPy.replace(
-    /class DomainInvariantsTests[\s\S]*?class ChannelEventBusPubSubTests/,
-    `class DomainInvariantsTests(unittest.TestCase):
-    def test_user_aggregate_normalizes_email_and_tracks_profile_events(self) -> None:
-        now = utc_now()
-        res = User.create("  Admin@Orbit.IO ", " Elena ", " Vance ", "HASH-SALT", Role.ADMIN, now)
-        self.assertTrue(res.is_success)
-        user = res.value
-        self.assertEqual("admin@orbit.io", user.email)
-        self.assertEqual(1, len(user.domain_events))
-        user.clear_domain_events()
-        self.assertTrue(user.update_profile("Elena", "Kowalski").is_success)
-        self.assertEqual(1, len(user.domain_events))
-
-
-class ChannelEventBusPubSubTests`,
-  );
+  unitPy = unitPy
+    .replace(/^    def test_catalog_category_[\s\S]*?(?=^class ApplicationErrorBranchTests)/m, "\n")
+    .replace(/(async def test_integration_and_domain_event_handlers[^\n]*\n)        now = utc_now\(\)\n/, "$1")
+    .replace(/^        # Catalog domain event handlers[\s\S]*?(?=^class PasswordConcurrencyTests)/m,
+      '        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)\n\n\n')
+    .replace(/^from orbit\.modules\.users\.integration_events import UserRegisteredIntegrationEvent\r?\n/m, "");
   fs.writeFileSync(unitPath, unitPy, "utf8");
 
   const mainPyPath = path.join(root, "orbit", "api", "main.py");
@@ -639,7 +587,7 @@ async def _wait_for_seed_drain(
     event_bus: ChannelEventBus,
     timeout_seconds: float = 5.0,
 ) -> None:
-    pending_sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL"
+    pending_sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL"
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         pending = int(await query_executor.fetch_val(pending_sql) or 0)
@@ -795,7 +743,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
 
     private void awaitInitialOutboxDrain() {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        String sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL";
+        String sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL";
         while (System.nanoTime() < deadline) {
             Long pending = jdbcTemplate.queryForObject(sql, Long.class);
             if (pending != null && pending == 0L
@@ -836,10 +784,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
       '@ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})',
       '@ValueSource(strings = {"users"})',
     )
-    .split(/\r?\n/)
-    .filter((line) => !/io\.orbit\.modules\.catalog\.publicapi\.\./.test(line))
-    .join("\n")
-    .replace(/,(\s*\))/g, "$1");
+    .replaceAll("io.orbit.modules.catalog.publicapi..", "io.orbit.modules..publicapi..");
   fs.writeFileSync(archJavaPath, archJava, "utf8");
 
   const unitJavaPath = path.join(
