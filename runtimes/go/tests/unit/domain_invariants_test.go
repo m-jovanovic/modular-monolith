@@ -7,14 +7,39 @@ import (
 
 	"github.com/google/uuid"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
+	catie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/integrationevents"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
+	invie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/integrationevents"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
+	ordie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/integrationevents"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
+	shpie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/integrationevents"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
+	usersie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/integrationevents"
 )
 
 func TestUsersAggregateInvariants(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	for _, name := range []string{"Admin", "CatalogManager", "WarehouseOperator", "Customer"} {
+		if _, ok := usersdomain.RoleFromName(name); !ok {
+			t.Fatalf("expected RoleFromName(%q) to succeed", name)
+		}
+	}
+	if _, ok := usersdomain.RoleFromName("UnknownRole"); ok {
+		t.Fatal("expected unknown role to fail")
+	}
+	if usersdomain.ErrUserNotFound(uuid.New()).Code != "Users.NotFound" {
+		t.Fatal("unexpected ErrUserNotFound code")
+	}
+	if usersdomain.ErrInvalidRole("Bad").Code != "Users.InvalidRole" {
+		t.Fatal("unexpected ErrInvalidRole code")
+	}
+
+	if bad := usersdomain.CreateUser("   ", "A", "B", "H", usersdomain.RoleCustomer, now); bad.IsSuccess() {
+		t.Fatal("expected blank email to fail")
+	}
+
 	res := usersdomain.CreateUser("  Admin@Orbit.IO ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
 	if res.IsFailure() {
 		t.Fatalf("unexpected failure creating user: %v", res.Error())
@@ -34,14 +59,92 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if r := u.UpdateProfile("Elena", "Kowalski", now); r.IsFailure() || len(u.DomainEvents()) != 1 {
 		t.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
 	}
+
+	u.SetSingleRole(usersdomain.RoleCatalogManager)
+	if len(u.Roles) != 1 || u.Roles[0] != usersdomain.RoleCatalogManager {
+		t.Fatalf("unexpected roles: %+v", u.Roles)
+	}
+
+	// External identity creation & linking
+	if bad := usersdomain.CreateUserFromExternalIdentity(" ", "a@b.io", "A", "B", usersdomain.RoleCustomer, now); bad.IsSuccess() {
+		t.Fatal("expected blank external identity to fail")
+	}
+	if bad := usersdomain.CreateUserFromExternalIdentity("ext-1", " ", "A", "B", usersdomain.RoleCustomer, now); bad.IsSuccess() {
+		t.Fatal("expected blank email on external user to fail")
+	}
+	extRes := usersdomain.CreateUserFromExternalIdentity(" ext-1 ", "Ext@Orbit.IO", "Ext", "User", usersdomain.RoleCustomer, now)
+	if extRes.IsFailure() || extRes.Value().IdentityID != "ext-1" || extRes.Value().PasswordHash != nil {
+		t.Fatalf("unexpected external user: %+v", extRes)
+	}
+	u.LinkExternalIdentity("   ")
+	prevID := u.IdentityID
+	u.LinkExternalIdentity("  oidc-sub-99 ")
+	if u.IdentityID != "oidc-sub-99" || u.IdentityID == prevID {
+		t.Fatalf("LinkExternalIdentity did not update identity: %s", u.IdentityID)
+	}
 }
 
 func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	catID := uuid.New()
 
+	if catdomain.ErrCategoryNotFound(catID).Code != "Catalog.CategoryNotFound" ||
+		catdomain.ErrProductNotFound(catID).Code != "Catalog.ProductNotFound" ||
+		catdomain.ErrDuplicateSKU("SKU").Code != "Catalog.DuplicateSku" {
+		t.Fatal("unexpected catalog error codes")
+	}
+
+	if badCat := catdomain.CreateCategory(" ", "Name", "Desc", now); badCat.IsSuccess() {
+		t.Fatal("expected blank category slug to fail")
+	}
+	goodCat := catdomain.CreateCategory(" Compute ", " Compute ", " Desc ", now)
+	if goodCat.IsFailure() || goodCat.Value().Slug != "compute" {
+		t.Fatalf("unexpected category: %+v", goodCat)
+	}
+
 	if bad := catdomain.CreateDraftProduct(catID, "SKU-1", "Test", "", 0, "USD", 100, 5, 2, now); bad.IsSuccess() {
 		t.Fatal("expected non-positive unit price to fail")
+	}
+
+	// Test clamping defaults (empty currency -> USD, weight<1 -> 1, stock<0 -> 0, reorder<0 -> 0)
+	clampedRes := catdomain.CreateDraftProduct(catID, " sku-clamp ", "Clamp", "Desc", 10.0, " ", 0, -5, -2, now)
+	if clampedRes.IsFailure() {
+		t.Fatalf("CreateDraftProduct clamped failed: %v", clampedRes.Error())
+	}
+	cp := clampedRes.Value()
+	if cp.Currency != "USD" || cp.WeightGrams != 1 || cp.InitialStockQuantity != 0 || cp.ReorderThreshold != 0 {
+		t.Fatalf("unexpected clamped product: %+v", cp)
+	}
+	// UpdateDetails clamping weight < 1 and draft price change (no event) and draft discontinue (no event)
+	if r := cp.UpdateDetails("Clamp 2", "D2", 0, now); r.IsFailure() || cp.WeightGrams != 1 {
+		t.Fatalf("UpdateDetails failed: %+v", cp)
+	}
+	if r := cp.UpdatePrice(10.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+		t.Fatal("same price should be a no-op")
+	}
+	if r := cp.UpdatePrice(12.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+		t.Fatal("draft price update should not raise domain event")
+	}
+	if r := cp.UpdatePrice(-1, now); r.IsSuccess() {
+		t.Fatal("negative price update should fail")
+	}
+	if r := cp.Discontinue(now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+		t.Fatal("discontinuing draft should not raise domain event")
+	}
+	if r := cp.Discontinue(now); r.IsSuccess() {
+		t.Fatal("discontinuing already discontinued product should fail")
+	}
+	if r := cp.Publish(now); r.IsSuccess() {
+		t.Fatal("publishing discontinued product should fail")
+	}
+	if r := cp.UpdateDetails("X", "Y", 10, now); r.IsSuccess() {
+		t.Fatal("updating details of discontinued product should fail")
+	}
+
+	// Zero-price publish guard
+	draftZeroPrice := &catdomain.Product{Status: catdomain.ProductStatusDraft, UnitPrice: 0}
+	if r := draftZeroPrice.Publish(now); r.IsSuccess() {
+		t.Fatal("publishing zero-price product should fail")
 	}
 
 	draftRes := catdomain.CreateDraftProduct(catID, " sku-blade ", "Blade", "Desc", 4250.556, "usd", 5000, 10, 3, now)
@@ -76,11 +179,45 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 
 func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	if invdomain.ErrStockItemNotFound(uuid.New()).Code != "Inventory.StockItemNotFound" {
+		t.Fatal("unexpected ErrStockItemNotFound code")
+	}
+
+	zeroItem, nilMv := invdomain.ProvisionStockItem(uuid.New(), "zero-sku", "Zero", -3, -1, now)
+	if nilMv != nil || zeroItem.QuantityOnHand != 0 || zeroItem.ReorderThreshold != 0 {
+		t.Fatalf("unexpected zero-provisioned item: %+v", zeroItem)
+	}
+
 	item, initMv := invdomain.ProvisionStockItem(uuid.New(), "gpu-h200", "GPU Accelerator", 5, 2, now)
 	if initMv == nil || item.AvailableQuantity() != 5 {
 		t.Fatalf("unexpected provisioned item: %+v", item)
 	}
 
+	// Restock validation & default reference
+	if r := item.Restock(0, "", now); r.IsSuccess() {
+		t.Fatal("expected non-positive restock to fail")
+	}
+	if r := item.Restock(2, "   ", now); r.IsFailure() || r.Value().Reference != "Manual warehouse restock" || item.QuantityOnHand != 7 {
+		t.Fatalf("unexpected restock result: %+v", r)
+	}
+
+	// Adjust validation, negative reorder threshold clamp, default reason
+	if r := item.Adjust(-10, nil, "shrink", now); r.IsSuccess() {
+		t.Fatal("expected negative onHand below reserved to fail")
+	}
+	negRT := -5
+	if r := item.Adjust(-2, &negRT, "   ", now); r.IsFailure() || item.QuantityOnHand != 5 || item.ReorderThreshold != 0 || r.Value().Reference != "Inventory cycle count adjustment" {
+		t.Fatalf("unexpected adjust result: %+v", r)
+	}
+	posRT := 2
+	if r := item.Adjust(0, &posRT, "set threshold", now); r.IsFailure() || item.ReorderThreshold != 2 {
+		t.Fatalf("unexpected threshold adjust: %+v", r)
+	}
+
+	if badQty := item.Reserve(0, "ORB-1", now); badQty.IsSuccess() {
+		t.Fatal("expected non-positive reserve to fail")
+	}
 	if over := item.Reserve(6, "ORB-20261203-AAAAAAAA", now); over.IsSuccess() {
 		t.Fatal("expected reserving more than available quantity to fail")
 	}
@@ -96,24 +233,84 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatal("expected LowStockDetectedDomainEvent when available (2) <= threshold (2)")
 	}
 
+	// Release negative & clamped
+	if negRel := item.ReleaseReservation(-1, "ORB-1", now); negRel.QuantityDelta != 0 {
+		t.Fatal("expected negative release to clamp to 0")
+	}
 	relMv := item.ReleaseReservation(1, "ORB-20261203-AAAAAAAA", now)
 	if relMv.QuantityDelta != 1 || item.QuantityReserved != 2 || item.AvailableQuantity() != 3 {
 		t.Fatalf("unexpected state after release: %+v", item)
+	}
+	// Release over reserved clamps to reserved
+	extraItem, _ := invdomain.ProvisionStockItem(uuid.New(), "extra", "Extra", 1, 0, now)
+	extraItem.QuantityReserved = 2 // simulate edge where committed > onHand
+	comClamp := extraItem.CommitDispatch(5, "SHP-CLAMP", now)
+	if comClamp.QuantityDelta != -2 || extraItem.QuantityOnHand != 0 || extraItem.QuantityReserved != 0 {
+		t.Fatalf("unexpected clamped commit: %+v %+v", comClamp, extraItem)
+	}
+	if negCom := extraItem.CommitDispatch(-1, "SHP-NEG", now); negCom.QuantityDelta != 0 {
+		t.Fatal("expected negative commit to clamp to 0")
+	}
+	extraItem.QuantityReserved = 1
+	relClamp := extraItem.ReleaseReservation(5, "ORB-CLAMP", now)
+	if relClamp.QuantityDelta != 1 || extraItem.QuantityReserved != 0 {
+		t.Fatalf("unexpected clamped release: %+v", relClamp)
 	}
 
 	comMv := item.CommitDispatch(2, "SHP-20261203-BBBBBBBB", now)
 	if comMv.QuantityDelta != -2 || item.QuantityReserved != 0 || item.QuantityOnHand != 3 {
 		t.Fatalf("unexpected state after dispatch commit: %+v", item)
 	}
+
+	item.MarkDiscontinued(now)
+	if r := item.Restock(5, "ref", now); r.IsSuccess() {
+		t.Fatal("expected restocking discontinued item to fail")
+	}
+
+	// Reservation aggregate transitions
+	resv := invdomain.CreateReservedReservation(uuid.New(), "ORB-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
+		{ProductID: item.ProductID, SKU: item.SKU, ProductName: item.ProductName, Quantity: 1},
+	}, now)
+	if !resv.MarkReleased(now) || resv.MarkReleased(now) || resv.MarkCommitted(now) {
+		t.Fatal("unexpected MarkReleased / MarkCommitted transition")
+	}
+	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORB-2", "Rec", "St", "City", "US", "10001", nil, now)
+	if !resv2.MarkCommitted(now) || resv2.MarkCommitted(now) {
+		t.Fatal("unexpected MarkCommitted transition")
+	}
+	rej := invdomain.CreateRejectedReservation(uuid.New(), "ORB-3", "Rec", "St", "City", "US", "10001", "out of stock", now)
+	if rej.Status != invdomain.ReservationStatusRejected || len(rej.DomainEvents()) != 1 {
+		t.Fatalf("unexpected rejected reservation: %+v", rej)
+	}
 }
 
 func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	pid := uuid.New()
+
+	if orddomain.ErrOrderNotFound(pid).Code != "Orders.NotFound" ||
+		orddomain.ErrCustomerNotFound(pid).Code != "Orders.CustomerNotFound" ||
+		orddomain.ErrProductUnavailable(pid).Code != "Orders.ProductUnavailable" {
+		t.Fatal("unexpected orders error codes")
+	}
+
+	cust := orddomain.CreateCustomer(uuid.New(), " Buyer@Orbit.IO ", " Liam ", " O'Connor ", now)
+	if cust.FullName() != "Liam O'Connor" {
+		t.Fatalf("unexpected FullName: %q", cust.FullName())
+	}
+	cust.UpdateName(" Nora ", " Lin ")
+	if cust.FullName() != "Nora Lin" {
+		t.Fatalf("unexpected updated FullName: %q", cust.FullName())
+	}
+
+	if emptyOrd := orddomain.CreateOrder(cust.ID, cust.FullName(), "", cust.Email, "St", "City", "US", "10001", "USD", nil, now); emptyOrd.IsSuccess() {
+		t.Fatal("expected empty order to fail")
+	}
+
 	ordRes := orddomain.CreateOrder(
-		uuid.New(),
+		cust.ID,
 		"Liam O'Connor",
-		"Data Center Receiving",
+		"", // fallback recipient name to customer name
 		"buyer@orbit.io",
 		"742 Evergreen Terrace",
 		"Austin",
@@ -133,9 +330,37 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatalf("unexpected order number or total: %+v", ord)
 	}
 
+	// MarkDelivered from PendingStock is no-op
+	ord.MarkDelivered(now)
+	if ord.Status != orddomain.OrderStatusPendingStock {
+		t.Fatal("expected MarkDelivered from PendingStock to be a no-op")
+	}
+
 	ord.ConfirmStock(now)
+	ord.ConfirmStock(now) // idempotent no-op when not PendingStock
+	ord.RejectNoStock("ignored", now) // no-op when not PendingStock
 	if ord.Status != orddomain.OrderStatusConfirmed {
 		t.Fatalf("expected Confirmed status, got %s", ord.Status)
+	}
+
+	// Rejection & cancellation on fresh orders
+	rejOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	rejOrd.RejectNoStock("no stock", now)
+	if rejOrd.Status != orddomain.OrderStatusStockRejected || rejOrd.RejectionReason == nil {
+		t.Fatalf("expected StockRejected, got %+v", rejOrd)
+	}
+	rejOrd.MarkShipped("DHL", "TRK-1", now) // no-op for rejected
+	if rejOrd.Status != orddomain.OrderStatusStockRejected {
+		t.Fatal("expected MarkShipped on rejected order to be no-op")
+	}
+
+	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	if r := cancelOrd.Cancel("   ", now); r.IsFailure() || cancelOrd.CancellationReason == nil || *cancelOrd.CancellationReason != "Customer requested cancellation" {
+		t.Fatalf("expected default cancellation reason, got %+v", cancelOrd)
+	}
+
+	if shpdomain.ErrShipmentNotFound(pid).Code != "Shipments.NotFound" {
+		t.Fatal("unexpected ErrShipmentNotFound code")
 	}
 
 	sh := shpdomain.CreateShipment(
@@ -152,14 +377,30 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if !strings.HasPrefix(sh.ShipmentNumber, "SHP-20261203-") || sh.Status != shpdomain.ShipmentStatusPending {
 		t.Fatalf("unexpected shipment initial state: %+v", sh)
 	}
+	// ConfirmDelivery before dispatch fails
+	if r := sh.ConfirmDelivery(now); r.IsSuccess() {
+		t.Fatal("expected ConfirmDelivery on Pending shipment to fail")
+	}
 	if r := sh.StartPicking(now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusPicking {
 		t.Fatal("StartPicking failed")
+	}
+	// StartPicking twice fails
+	if r := sh.StartPicking(now); r.IsSuccess() {
+		t.Fatal("expected StartPicking on Picking shipment to fail")
 	}
 	if r := sh.MarkPacked(now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusPacked {
 		t.Fatal("MarkPacked failed")
 	}
-	if r := sh.Dispatch("DHL Express", nil, now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDispatched {
-		t.Fatal("Dispatch failed")
+	// MarkPacked twice fails
+	if r := sh.MarkPacked(now); r.IsSuccess() {
+		t.Fatal("expected MarkPacked on Packed shipment to fail")
+	}
+	if r := sh.Dispatch("", nil, now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDispatched || *sh.Carrier != "DHL Express" {
+		t.Fatal("Dispatch with empty carrier failed")
+	}
+	// Dispatch twice fails
+	if r := sh.Dispatch("FedEx", nil, now); r.IsSuccess() {
+		t.Fatal("expected Dispatch on Dispatched shipment to fail")
 	}
 	if sh.TrackingCode == nil || !strings.HasPrefix(*sh.TrackingCode, "TRK-") || len(*sh.TrackingCode) != 14 {
 		t.Fatalf("expected auto-generated TRK-<10HEX> tracking code, got %v", sh.TrackingCode)
@@ -171,6 +412,20 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatal("ConfirmDelivery failed")
 	}
 
+	// Shipment explicit tracking code + CancelBeforeDispatch idempotency
+	sh2 := shpdomain.CreateShipment(uuid.New(), "ORB-X", "Rec", "St", "City", "US", "1", nil, now)
+	trk := " fedex-123 "
+	if r := sh2.Dispatch("FedEx", &trk, now); r.IsFailure() || *sh2.TrackingCode != "FEDEX-123" {
+		t.Fatalf("expected uppercased tracking code, got %v", sh2.TrackingCode)
+	}
+	sh3 := shpdomain.CreateShipment(uuid.New(), "ORB-Y", "Rec", "St", "City", "US", "1", nil, now)
+	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() || sh3.Status != shpdomain.ShipmentStatusCancelled {
+		t.Fatal("expected CancelBeforeDispatch on Pending to succeed")
+	}
+	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() {
+		t.Fatal("expected CancelBeforeDispatch on Cancelled to be idempotent success")
+	}
+
 	ord.MarkShipped(*sh.Carrier, *sh.TrackingCode, now)
 	if cancelShipped := ord.Cancel("too late", now); cancelShipped.IsSuccess() {
 		t.Fatal("expected cancelling shipped order to return 409 conflict")
@@ -178,5 +433,96 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	ord.MarkDelivered(now)
 	if ord.Status != orddomain.OrderStatusDelivered {
 		t.Fatalf("expected Delivered order status, got %s", ord.Status)
+	}
+}
+
+func TestIntegrationEventContractAccessors(t *testing.T) {
+	now := time.Now().UTC()
+	id := uuid.New()
+
+	events := []struct {
+		id       uuid.UUID
+		occurred time.Time
+		name     string
+		wantName string
+	}{
+		{
+			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			usersie.EventNameUserRegistered,
+		},
+		{
+			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			usersie.EventNameUserProfileUpdated,
+		},
+		{
+			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catie.EventNameProductPublished,
+		},
+		{
+			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catie.EventNameProductPriceUpdated,
+		},
+		{
+			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catie.EventNameProductDiscontinued,
+		},
+		{
+			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invie.EventNameOrderStockReserved,
+		},
+		{
+			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invie.EventNameOrderStockRejected,
+		},
+		{
+			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invie.EventNameLowStockDetected,
+		},
+		{
+			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			ordie.EventNameOrderPlaced,
+		},
+		{
+			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			ordie.EventNameOrderCancelled,
+		},
+		{
+			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			shpie.EventNameShipmentDispatched,
+		},
+		{
+			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			shpie.EventNameShipmentDelivered,
+		},
+	}
+
+	for _, e := range events {
+		if e.id != id || !e.occurred.Equal(now) || e.name != e.wantName {
+			t.Fatalf("unexpected integration event accessors: %+v", e)
+		}
 	}
 }
