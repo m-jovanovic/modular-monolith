@@ -1,4 +1,4 @@
-package io.orbit.modules.inventory.application.purchaseorders.listorders;
+package io.orbit.modules.inventory.application.abstractions;
 
 import java.time.Instant;
 import java.util.UUID;

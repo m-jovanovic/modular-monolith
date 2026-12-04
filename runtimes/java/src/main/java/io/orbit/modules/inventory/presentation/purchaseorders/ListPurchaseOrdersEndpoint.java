@@ -2,7 +2,7 @@ package io.orbit.modules.inventory.presentation.purchaseorders;
 
 import io.orbit.common.presentation.RequirePermission;
 import io.orbit.modules.inventory.application.InventoryApplicationFacade;
-import io.orbit.modules.inventory.application.purchaseorders.listorders.PurchaseOrderResponse;
+import io.orbit.modules.inventory.application.abstractions.PurchaseOrderResponse;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;

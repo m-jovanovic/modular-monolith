@@ -11,7 +11,7 @@ import io.orbit.modules.inventory.application.purchaseorders.receive.ReceivePurc
 import io.orbit.modules.inventory.application.purchaseorders.receive.ReceivePurchaseOrderHandler;
 import io.orbit.modules.inventory.application.purchaseorders.cancel.CancelPurchaseOrderHandler;
 import io.orbit.modules.inventory.application.purchaseorders.listorders.ListPurchaseOrdersHandler;
-import io.orbit.modules.inventory.application.purchaseorders.listorders.PurchaseOrderResponse;
+import io.orbit.modules.inventory.application.abstractions.PurchaseOrderResponse;
 import io.orbit.modules.inventory.domain.purchaseorders.IPurchaseOrderRepository;
 import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQuery;
 import io.orbit.modules.inventory.application.movements.getstockmovements.GetStockMovementsQueryHandler;

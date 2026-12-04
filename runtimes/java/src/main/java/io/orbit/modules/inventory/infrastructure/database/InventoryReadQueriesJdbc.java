@@ -3,7 +3,7 @@ package io.orbit.modules.inventory.infrastructure.database;
 import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
 import io.orbit.modules.inventory.application.abstractions.StockItemRow;
 import io.orbit.modules.inventory.application.abstractions.StockMovementRow;
-import io.orbit.modules.inventory.application.purchaseorders.listorders.PurchaseOrderResponse;
+import io.orbit.modules.inventory.application.abstractions.PurchaseOrderResponse;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
