@@ -292,6 +292,15 @@ class DomainAndEventBusTests {
             assertEquals(List.of("order-42"), alphaRecovered);
             assertEquals(1, alphaOne.size());
             assertTrue(bus.getSnapshot().deadLetters().isEmpty());
+
+            flakyRemaining.set(4);
+            var repeated = new AlphaTopicIntegrationEvent(UUID.randomUUID(), NOW, "same-delivery");
+            assertThrows(IllegalStateException.class, () -> bus.publish(repeated));
+            var deadLetterId = bus.getSnapshot().deadLetters().getFirst().id();
+            assertThrows(IllegalStateException.class, () -> bus.publish(repeated));
+            assertEquals(List.of(deadLetterId), bus.getSnapshot().deadLetters().stream().map(DeadLetterItem::id).toList());
+            bus.publish(repeated);
+            assertTrue(bus.getSnapshot().deadLetters().isEmpty());
         } finally {
             eventBusLogger.setLevel(prevEventBusLogLevel);
         }

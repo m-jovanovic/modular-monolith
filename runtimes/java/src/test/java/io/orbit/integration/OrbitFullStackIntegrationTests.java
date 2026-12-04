@@ -866,6 +866,50 @@ class OrbitFullStackIntegrationTests {
         }
     }
 
+    @Test
+    @Order(8)
+    void fullBatchOfHistoricalFailuresDoesNotStarveNextRetry() {
+        awaitAllMessagingIdle();
+        workers.forEach(ModuleOutboxWorker::close);
+        ModuleMessagingSql sql = UsersSchemaMigration.MESSAGING_SQL;
+        Instant now = Instant.now();
+        var eligible = new UserRegisteredDomainEvent(UUID.randomUUID(), now);
+        var ids = new ArrayList<UUID>();
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ModuleOutboxWorker.class);
+        var priorLevel = logger.getLevel();
+        try {
+            logger.setLevel(ch.qos.logback.classic.Level.OFF);
+            for (int i = 0; i <= 25; i++) {
+                var event = i == 25 ? eligible : new UserRegisteredDomainEvent(UUID.randomUUID(), now.minusSeconds(60));
+                ids.add(event.id());
+                jdbcTemplate.update(sql.insertOutboxSql(), event.id(), OutboxSerializer.wireName(event.getClass()),
+                        outboxSerializer.serialize(event), null, java.sql.Timestamp.from(event.occurredOnUtc()));
+                // Older workers stamped both the processed time and an error on delivery failure.
+                jdbcTemplate.update(sql.markOutboxProcessedSql(), java.sql.Timestamp.from(now), "delivery failed", event.id());
+            }
+            IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+                public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+                public void handle(UserRegisteredDomainEvent item) {
+                    if (!eligible.id().equals(item.id())) throw new IllegalStateException("Still unavailable");
+                }
+            };
+            var worker = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
+                    outboxSerializer, outboxTracker, sql, List.of(handler));
+            assertEquals(25, worker.processBatch());
+            assertEquals(1, worker.processBatch());
+            assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
+                    "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, eligible.id()));
+            assertEquals(0, worker.processBatch());
+        } finally {
+            for (UUID id : ids) {
+                jdbcTemplate.update("DELETE FROM users.outbox_message_consumers WHERE outbox_message_id = ?", id);
+                jdbcTemplate.update("DELETE FROM users.outbox_messages WHERE id = ?", id);
+            }
+            logger.setLevel(priorLevel);
+            workers.forEach(ModuleOutboxWorker::start);
+        }
+    }
+
     private JsonNode login(String email, String password) {
         ResponseEntity<JsonNode> resp = postForEntity(
                 "/api/users/login", Map.of("email", email, "password", password), JsonNode.class);
