@@ -34,5 +34,6 @@ func (h *Handler) Handle(ctx context.Context, cmd Command) error {
 		cmd.Items,
 		h.clock.NowUTC(),
 	)
+	sh.CustomerID = cmd.CustomerID
 	return h.store.InsertShipment(ctx, sh)
 }

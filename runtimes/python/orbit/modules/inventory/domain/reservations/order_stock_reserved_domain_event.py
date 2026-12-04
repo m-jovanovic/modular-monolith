@@ -17,3 +17,4 @@ class OrderStockReservedDomainEvent(DomainEvent):
     shipping_country: str
     shipping_postal_code: str
     reserved_items: tuple[ReservedLineSnapshot, ...]
+    customer_id: UUID | None = None

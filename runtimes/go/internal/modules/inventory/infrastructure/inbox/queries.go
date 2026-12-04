@@ -7,7 +7,7 @@ var Queries = infrastructure.InboxSQL{
 		SELECT EXISTS (
 			SELECT 1
 			FROM inventory.inbox_message_consumers
-			WHERE inbox_message_id = $1 AND name = $2
+			WHERE inbox_message_id = $1 AND (name = $2 OR name = $3 OR name LIKE '%.' || $3)
 		)`,
 	InsertInboxMessageSQL: `
 		INSERT INTO inventory.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)

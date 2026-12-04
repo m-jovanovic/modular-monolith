@@ -1,6 +1,6 @@
 use orbit_common_application::{DateTimeProvider, Validator};
 use orbit_common_domain::OrbitResult;
-use orbit_users_domain::{Role, User};
+use orbit_users_domain::{Role, User, UserErrors};
 use uuid::Uuid;
 
 use crate::abstractions::UsersRepository;
@@ -31,11 +31,8 @@ impl ProvisionExternalUserHandler {
         }
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
-        if let Some(mut by_email) = repo.get_by_email(&normalized_email).await? {
-            by_email.link_external_identity(&cmd.identity_id);
-            let events = by_email.take_domain_events();
-            repo.update(&by_email, &events).await?;
-            return Ok(by_email.id);
+        if repo.get_by_email(&normalized_email).await?.is_some() {
+            return Err(UserErrors::email_already_in_use());
         }
 
         let mut created = User::create_from_external_identity(

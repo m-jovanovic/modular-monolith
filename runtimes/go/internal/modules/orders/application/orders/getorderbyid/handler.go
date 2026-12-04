@@ -25,7 +25,7 @@ func (h *Handler) Handle(ctx context.Context, query Query) (domain.Result[OrderR
 	if err != nil {
 		return domain.Result[OrderResponse]{}, err
 	}
-	if resp == nil {
+	if resp == nil || (query.CustomerID != nil && resp.CustomerID != query.CustomerID.String()) {
 		return domain.Failure[OrderResponse](orddomain.ErrOrderNotFound(query.OrderID)), nil
 	}
 	return domain.Success(*resp), nil

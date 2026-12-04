@@ -349,6 +349,7 @@ mod tests {
 
         let mut res = StockReservation::create_reserved(
             Uuid::new_v4(),
+            None,
             "ORB-100".into(),
             "Buyer".into(),
             "Street".into(),

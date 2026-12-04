@@ -14,6 +14,8 @@ export function createReserveOrderStockCommandHandler(deps: {
   return {
     async handle(command: ReserveOrderStockCommand): Promise<Result<void>> {
       return deps.unitOfWork.runInTransaction(async (repo) => {
+        await repo.lockOrder(command.orderId);
+        if (await repo.isOrderCancelled(command.orderId)) return Result.ok();
         const existing = await repo.getReservationByOrderId(command.orderId);
         if (existing) {
           return Result.ok();
@@ -74,6 +76,7 @@ export function createReserveOrderStockCommandHandler(deps: {
         }
 
         const reservation = StockReservation.createReserved({
+          customerId: command.customerId ?? null,
           orderId: command.orderId,
           orderNumber: command.orderNumber,
           recipientName: command.recipientName,

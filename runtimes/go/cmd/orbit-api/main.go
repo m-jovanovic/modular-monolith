@@ -503,9 +503,11 @@ func mapSystemEndpoints(
 		presentation.WriteJSON(w, http.StatusOK, payload)
 	})
 
-	mux.HandleFunc("GET /api/system/demo-personas", func(w http.ResponseWriter, _ *http.Request) {
-		presentation.WriteJSON(w, http.StatusOK, demoPersonas)
-	})
+	if cfg.SeedDemoData {
+		mux.HandleFunc("GET /api/system/demo-personas", func(w http.ResponseWriter, _ *http.Request) {
+			presentation.WriteJSON(w, http.StatusOK, demoPersonas)
+		})
+	}
 
 	mux.HandleFunc("POST /api/system/event-bus/dead-letters/{id}/replay", guard.RequirePermission("system:read", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := presentation.ParsePathUUID(w, r, "id")
@@ -548,9 +550,9 @@ func buildOpenAPISpec() map[string]any {
 			"description": "Polyglot Modular Monolith HTTP contract with Schema-per-Module PostgreSQL isolation and Go Bounded Channel Pub/Sub.",
 		},
 		"paths": map[string]any{
-			"/health": map[string]any{"get": op("Liveness probe", "System")},
-			"/ready":  map[string]any{"get": op("Readiness probe across 5 PostgreSQL schemas", "System")},
-			"/api/system/architecture": map[string]any{"get": op("Architecture & EventBus telemetry snapshot", "System")},
+			"/health":                   map[string]any{"get": op("Liveness probe", "System")},
+			"/ready":                    map[string]any{"get": op("Readiness probe across 5 PostgreSQL schemas", "System")},
+			"/api/system/architecture":  map[string]any{"get": op("Architecture & EventBus telemetry snapshot", "System")},
 			"/api/system/demo-personas": map[string]any{"get": op("Seeded RBAC demo personas", "System")},
 			"/api/system/event-bus/dead-letters/{id}/replay": map[string]any{"post": op("Replay dead-lettered integration event", "System")},
 
@@ -590,16 +592,16 @@ func buildOpenAPISpec() map[string]any {
 				"get":  op("List paginated orders", "Orders"),
 				"post": op("Place B2B purchase order", "Orders"),
 			},
-			"/api/orders/overview":     map[string]any{"get": op("Get orders revenue & status overview", "Orders")},
-			"/api/orders/{id}":         map[string]any{"get": op("Get order by ID", "Orders")},
-			"/api/orders/{id}/cancel":  map[string]any{"post": op("Cancel pending or confirmed order", "Orders")},
+			"/api/orders/overview":    map[string]any{"get": op("Get orders revenue & status overview", "Orders")},
+			"/api/orders/{id}":        map[string]any{"get": op("Get order by ID", "Orders")},
+			"/api/orders/{id}/cancel": map[string]any{"post": op("Cancel pending or confirmed order", "Orders")},
 
-			"/api/shipments":                     map[string]any{"get": op("List warehouse shipments", "Shipments")},
-			"/api/shipments/{id}":                map[string]any{"get": op("Get shipment by ID", "Shipments")},
-			"/api/shipments/{id}/start-picking":  map[string]any{"post": op("Transition shipment to Picking", "Shipments")},
-			"/api/shipments/{id}/pack":           map[string]any{"post": op("Transition shipment to Packed", "Shipments")},
-			"/api/shipments/{id}/dispatch":       map[string]any{"post": op("Dispatch shipment with carrier & tracking", "Shipments")},
-			"/api/shipments/{id}/deliver":        map[string]any{"post": op("Confirm shipment delivery", "Shipments")},
+			"/api/shipments":                    map[string]any{"get": op("List warehouse shipments", "Shipments")},
+			"/api/shipments/{id}":               map[string]any{"get": op("Get shipment by ID", "Shipments")},
+			"/api/shipments/{id}/start-picking": map[string]any{"post": op("Transition shipment to Picking", "Shipments")},
+			"/api/shipments/{id}/pack":          map[string]any{"post": op("Transition shipment to Packed", "Shipments")},
+			"/api/shipments/{id}/dispatch":      map[string]any{"post": op("Dispatch shipment with carrier & tracking", "Shipments")},
+			"/api/shipments/{id}/deliver":       map[string]any{"post": op("Confirm shipment delivery", "Shipments")},
 		},
 	}
 }

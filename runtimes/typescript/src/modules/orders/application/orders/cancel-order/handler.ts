@@ -16,7 +16,7 @@ export function createCancelOrderCommandHandler(deps: {
     async handle(command: CancelOrderCommand): Promise<Result<void>> {
       return deps.unitOfWork.runInTransaction(async ({ orders }) => {
         const order = await orders.getById(command.orderId);
-        if (!order) {
+        if (!order || (command.customerId && order.customerId !== command.customerId)) {
           return Result.fail(OrderErrors.notFound(command.orderId));
         }
 

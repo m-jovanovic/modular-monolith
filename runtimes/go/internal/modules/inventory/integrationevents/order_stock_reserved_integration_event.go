@@ -13,6 +13,7 @@ type OrderStockReservedIntegrationEvent struct {
 	OccurredAtUTC      time.Time                   `json:"occurredOnUtc"`
 	OrderID            uuid.UUID                   `json:"orderId"`
 	OrderNumber        string                      `json:"orderNumber"`
+	CustomerID         *uuid.UUID                  `json:"customerId,omitempty"`
 	RecipientName      string                      `json:"recipientName"`
 	ShippingStreet     string                      `json:"shippingStreet"`
 	ShippingCity       string                      `json:"shippingCity"`
@@ -23,4 +24,6 @@ type OrderStockReservedIntegrationEvent struct {
 
 func (e OrderStockReservedIntegrationEvent) EventID() uuid.UUID       { return e.ID }
 func (e OrderStockReservedIntegrationEvent) OccurredOnUTC() time.Time { return e.OccurredAtUTC }
-func (e OrderStockReservedIntegrationEvent) EventTypeName() string    { return EventNameOrderStockReserved }
+func (e OrderStockReservedIntegrationEvent) EventTypeName() string {
+	return EventNameOrderStockReserved
+}

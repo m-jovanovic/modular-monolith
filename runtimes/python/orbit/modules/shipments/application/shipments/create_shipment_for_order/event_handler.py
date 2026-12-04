@@ -22,6 +22,7 @@ class OrderStockReservedIntegrationEventHandler:
         )
         res = await self._handler.handle(
             CreateShipmentForOrderCommand(
+                customer_id=ev.customer_id,
                 order_id=ev.order_id,
                 order_number=ev.order_number,
                 recipient_name=ev.recipient_name,

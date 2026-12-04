@@ -21,7 +21,8 @@ public class GetOrderByIdEndpoint {
         return RouterFunctions.route()
                 .GET("/api/orders/{id}", req ->
                         OrbitFunctionalRoutes.guarded(req, auth, "orders:read", (r, u) ->
-                                OrbitFunctionalRoutes.ok(orders.getOrderById(OrbitFunctionalRoutes.pathUuid(r, "id")))))
+                                OrbitFunctionalRoutes.ok(orders.getOrderById(OrbitFunctionalRoutes.pathUuid(r, "id"),
+                                        u.permissions().contains("orders:manage") ? null : u.userId()))))
                 .build();
     }
 }

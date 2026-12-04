@@ -52,13 +52,11 @@ public final class OrbitEnvironmentConfig {
         this.applyMigrationsOnStartup = parseBool(
                 firstNonBlank(env, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
                 true);
-        this.seedDemoData = parseBool(
-                firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"),
-                true);
-
         this.environment = firstNonBlankOrDefault(
-                env, "Development", "ASPNETCORE_ENVIRONMENT", "ORBIT_ENV", "JAVA_ENV");
+                env, "Production", "ASPNETCORE_ENVIRONMENT", "ORBIT_ENV", "JAVA_ENV");
         this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
+        this.seedDemoData = isDevelopment() && !isOidcMode() && parseBool(
+                firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"), false);
         this.oidcAuthority = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY");
         this.oidcAudience = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE");
         this.oidcMetadataAddress = firstNonBlankOrDefault(
@@ -99,6 +97,9 @@ public final class OrbitEnvironmentConfig {
             }
         }
         if (isOidcMode()) {
+            if (oidcAudience.isBlank()) {
+                throw new IllegalStateException("Authentication:Oidc:Audience is required in OIDC mode.");
+            }
             if (oidcAuthority.isBlank()) {
                 throw new IllegalStateException(
                         "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");

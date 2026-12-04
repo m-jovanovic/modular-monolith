@@ -25,9 +25,7 @@ internal sealed class ProvisionExternalUserCommandHandler(
         User? byEmail = await userRepository.GetByEmailAsync(normalizedEmail, cancellationToken);
         if (byEmail is not null)
         {
-            byEmail.LinkExternalIdentity(command.IdentityId);
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-            return byEmail.Id;
+            return UserErrors.EmailAlreadyInUse;
         }
 
         Result<User> created = User.CreateFromExternalIdentity(

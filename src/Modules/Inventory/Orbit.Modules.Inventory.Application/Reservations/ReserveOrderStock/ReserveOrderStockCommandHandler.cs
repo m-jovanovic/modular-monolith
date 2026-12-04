@@ -16,6 +16,12 @@ internal sealed class ReserveOrderStockCommandHandler(
         ReserveOrderStockCommand command,
         CancellationToken cancellationToken = default)
     {
+        await stockRepository.LockOrderAsync(command.OrderId, cancellationToken);
+        if (await stockRepository.WasOrderCancelledAsync(command.OrderId, cancellationToken))
+        {
+            return Result.Success();
+        }
+
         StockReservation? existing = await stockRepository.GetReservationByOrderIdAsync(command.OrderId, cancellationToken);
         if (existing is not null)
         {
@@ -90,7 +96,8 @@ internal sealed class ReserveOrderStockCommandHandler(
             command.ShippingCountry,
             command.ShippingPostalCode,
             reservedSnapshots,
-            utcNow);
+            utcNow,
+            command.CustomerId);
 
         stockRepository.InsertReservation(reservation);
         await unitOfWork.SaveChangesAsync(cancellationToken);

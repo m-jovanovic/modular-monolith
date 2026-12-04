@@ -6,6 +6,7 @@ import java.util.UUID;
 
 public record ReserveOrderStockCommand(
         UUID orderId,
+        UUID customerId,
         String orderNumber,
         String recipientName,
         String shippingStreet,

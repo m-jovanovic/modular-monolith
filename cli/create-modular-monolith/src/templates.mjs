@@ -22,7 +22,7 @@ export function buildKeycloakRealmJson() {
           publicClient: true,
           standardFlowEnabled: true,
           implicitFlowEnabled: false,
-          directAccessGrantsEnabled: true,
+          directAccessGrantsEnabled: false,
           serviceAccountsEnabled: false,
           fullScopeAllowed: true,
           rootUrl: "http://localhost:3000",
@@ -131,7 +131,7 @@ export function buildDockerCompose({
     volumes:
       - ./infra/keycloak:/opt/keycloak/data/import:ro
     ports:
-      - "\${KEYCLOAK_PORT:-8081}:8080"
+      - "127.0.0.1:\${KEYCLOAK_PORT:-8081}:8080"
     healthcheck:
       test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\\\r\\\\nHost: localhost\\\\r\\\\nConnection: close\\\\r\\\\n\\\\r\\\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 5s
@@ -166,13 +166,17 @@ export function buildDockerCompose({
     build:
       context: ${webContext}
       dockerfile: Dockerfile
+      args:
+        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-orbit-web}
+        VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
+        VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-web
     restart: unless-stopped
     depends_on:
       gateway:
         condition: service_healthy
     ports:
-      - "\${WEB_PORT:-3000}:80"
+      - "127.0.0.1:\${WEB_PORT:-3000}:80"
 `
     : "";
 
@@ -188,7 +192,7 @@ services:
       POSTGRES_USER: \${POSTGRES_USER:-orbit}
       POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:-orbit_dev_password}
     ports:
-      - "\${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:\${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ${safeSlug}-postgres-data:/var/lib/postgresql
     healthcheck:
@@ -203,17 +207,21 @@ services:
     restart: unless-stopped
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
       GF_AUTH_DISABLE_LOGIN_FORM: "false"
     ports:
-      - "\${GRAFANA_PORT:-3001}:3000"
-      - "\${OTEL_GRPC_PORT:-4317}:4317"
-      - "\${OTEL_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:\${GRAFANA_PORT:-3001}:3000"
+      - "127.0.0.1:\${OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:\${OTEL_HTTP_PORT:-4318}:4318"
 ${keycloakBlock}
   api:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-orbit-web}
+        VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
+        VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-api
     restart: unless-stopped
     depends_on:
@@ -228,7 +236,7 @@ ${keycloakBlock}
       DATABASE_URL: "postgres://\${POSTGRES_USER:-orbit}:\${POSTGRES_PASSWORD:-orbit_dev_password}@postgres:5432/\${POSTGRES_DB:-orbit}"
       ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-orbit};Username=\${POSTGRES_USER:-orbit};Password=\${POSTGRES_PASSWORD:-orbit_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: \${DATABASE_APPLY_MIGRATIONS:-true}
-      Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-true}
+      Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-false}
 ${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-orbit-api}
       Jwt__Audience: \${JWT_AUDIENCE:-orbit-web}
@@ -268,7 +276,7 @@ ${authEnvBlock}
       - ./infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./infra/gateway/dynamic:/etc/traefik/dynamic:ro
     ports:
-      - "\${API_PORT:-5000}:8080"
+      - "127.0.0.1:\${API_PORT:-5000}:8080"
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 5s
@@ -284,7 +292,6 @@ export function buildEnvExample({ projectName, mode, authMode, oidcProvider = nu
   const isOidc = authMode === "oidc";
   const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
-  const seedDefault = mode === "skeleton" ? "false" : "true";
 
   const upstreams =
     mode === "skeleton"
@@ -346,7 +353,7 @@ POSTGRES_PORT=5432
 ASPNETCORE_ENVIRONMENT=Development
 API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
-DATABASE_SEED_DEMO_DATA=${seedDefault}
+DATABASE_SEED_DEMO_DATA=false
 
 # Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
 ${upstreams}
@@ -641,21 +648,12 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-Keycloak starts automatically via \`docker-compose.yml\` with the pre-imported [\`infra/keycloak/orbit-realm.json\`](./infra/keycloak/orbit-realm.json) realm (\`aud: "orbit-api"\`) and pre-seeded demo users:
+This local Compose profile imports the [development realm](./infra/keycloak/orbit-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned Orbit account starts as a Customer. Use a verified Orbit administrator to grant staff roles.
 
-- \`admin@orbit.io\` / \`Orbit!Admin123\` (\`Admin\`)
-- \`catalog@orbit.io\` / \`Orbit!Catalog123\` (\`CatalogManager\`)
-- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\` (\`WarehouseOperator\`)
-- \`buyer@orbit.io\` / \`Orbit!Buyer123\` (\`Customer\`)
-
-Fetch an access token and call the API via Traefik:
-
-\`\`\`sh
-TOKEN=$(curl -sS -X POST "http://localhost:8081/realms/orbit/protocol/openid-connect/token" \\
-  -d "client_id=orbit-web" -d "grant_type=password" \\
-  -d "username=admin@orbit.io" -d "password=Orbit!Admin123" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(d.access_token)")
-curl -H "Authorization: Bearer $TOKEN" http://localhost:5000/api/users/me
-\`\`\`
+- \`admin@orbit.io\` / \`Orbit!Admin123\`
+- \`catalog@orbit.io\` / \`Orbit!Catalog123\`
+- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\`
+- \`buyer@orbit.io\` / \`Orbit!Buyer123\`
 `
     : provider
       ? `

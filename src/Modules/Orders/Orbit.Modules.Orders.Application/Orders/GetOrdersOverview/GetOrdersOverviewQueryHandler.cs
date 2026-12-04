@@ -26,9 +26,10 @@ internal sealed class GetOrdersOverviewQueryHandler(IDbConnectionFactory dbConne
                 COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS RejectedOrCancelledCount,
                 COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS ConfirmedRevenue
             FROM orders.orders
+            WHERE (@CustomerId IS NULL OR customer_id = @CustomerId)
             """;
 
-        OrdersOverviewResponse summary = await connection.QuerySingleAsync<OrdersOverviewResponse>(sql);
+        OrdersOverviewResponse summary = await connection.QuerySingleAsync<OrdersOverviewResponse>(sql, query);
         return summary;
     }
 }

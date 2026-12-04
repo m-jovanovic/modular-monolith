@@ -16,5 +16,5 @@ pub trait OrdersReadRepository: Send + Sync {
         page: i32,
         page_size: i32,
     ) -> OrbitResult<PagedList<OrderResponse>>;
-    async fn get_overview(&self) -> OrbitResult<OrdersOverviewResponse>;
+    async fn get_overview(&self, customer_id: Option<Uuid>) -> OrbitResult<OrdersOverviewResponse>;
 }

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -119,7 +120,8 @@ public sealed class OutboxSerializerRegistry
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
     };
 
     public OutboxSerializerRegistry(IEnumerable<RegisteredModuleSchema>? descriptors = null)
@@ -143,19 +145,38 @@ public sealed class OutboxSerializerRegistry
 
         foreach (Type type in eventTypes)
         {
-            string key = type.FullName ?? type.Name;
-            _domainEventTypes[key] = type;
+            _domainEventTypes[type.Name] = type;
+            _domainEventTypes[WireName(type)] = type;
+            _domainEventTypes[type.FullName ?? type.Name] = type;
+            if (type.Namespace?.Split('.') is [ "Orbit", "Modules", var module, .. ])
+            {
+                _domainEventTypes[$"{module}.{type.Name}"] = type;
+                _domainEventTypes[$"io.{type.Namespace.ToLowerInvariant()}.{type.Name}"] = type;
+                if (type.Namespace == "Orbit.Modules.Inventory.Domain.Reservations")
+                {
+                    _domainEventTypes[$"Orbit.Modules.Inventory.Domain.Stock.{type.Name}"] = type;
+                }
+            }
         }
     }
 
-    public IDomainEvent Deserialize(string typeName, string json)
+    public static string WireName(Type eventType) => $"{eventType.Name}.v1";
+
+    public IDomainEvent Deserialize(string typeName, string json, Guid? rowId = null, DateTime? rowTime = null)
     {
         if (!_domainEventTypes.TryGetValue(typeName, out Type? eventType))
         {
             throw new InvalidOperationException($"Unregistered domain event type '{typeName}'.");
         }
 
-        return (IDomainEvent)(JsonSerializer.Deserialize(json, eventType, JsonOptions)
+        JsonObject payload = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException("Missing outbox payload.");
+        if (rowId.HasValue && rowTime.HasValue)
+        {
+            payload["id"] ??= JsonValue.Create(rowId.Value);
+            payload["occurredOnUtc"] ??= JsonValue.Create(rowTime.Value);
+        }
+
+        return (IDomainEvent)(payload.Deserialize(eventType, JsonOptions)
             ?? throw new InvalidOperationException($"Failed to deserialize domain event '{typeName}'."));
     }
 }
@@ -210,7 +231,7 @@ public sealed class InsertOutboxMessagesInterceptor<TDbContext>(OutboxWakeupSign
             .Select(domainEvent => new OutboxMessage
             {
                 Id = domainEvent.Id,
-                Type = domainEvent.GetType().FullName ?? domainEvent.GetType().Name,
+                Type = OutboxSerializerRegistry.WireName(domainEvent.GetType()),
                 Content = JsonSerializer.Serialize(
                     domainEvent,
                     domainEvent.GetType(),
@@ -251,6 +272,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
 {
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
+    private readonly Dictionary<Guid, DateTime> _retryAfter = [];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -291,9 +313,16 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             TDbContext dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
+            DateTime now = DateTime.UtcNow;
+            foreach (Guid expired in _retryAfter.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
+            {
+                _retryAfter.Remove(expired);
+            }
+
+            Guid[] deferred = _retryAfter.Keys.ToArray();
             List<OutboxMessage> messages = await dbContext
                 .Set<OutboxMessage>()
-                .Where(m => m.ProcessedOnUtc == null)
+                .Where(m => (m.ProcessedOnUtc == null || m.Error != null) && !deferred.Contains(m.Id))
                 .OrderBy(m => m.OccurredOnUtc)
                 .Take(BatchSize)
                 .ToListAsync(cancellationToken);
@@ -325,22 +354,21 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 Exception? failure = null;
                 try
                 {
-                    IDomainEvent domainEvent = serializerRegistry.Deserialize(message.Type, message.Content);
+                    IDomainEvent domainEvent = serializerRegistry.Deserialize(message.Type, message.Content, message.Id, message.OccurredOnUtc);
                     Type handlerServiceType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
-                    IEnumerable<object?> handlers = scope.ServiceProvider.GetServices(handlerServiceType);
-
-                    foreach (object? rawHandler in handlers)
+                    IDomainEventHandler[] handlers = scope.ServiceProvider.GetServices(handlerServiceType).OfType<IDomainEventHandler>().ToArray();
+                    if (handlers.Length == 0)
                     {
-                        if (rawHandler is not IDomainEventHandler handler)
-                        {
-                            continue;
-                        }
+                        throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
+                    }
 
-                        string handlerName = rawHandler.GetType().FullName ?? rawHandler.GetType().Name;
+                    foreach (IDomainEventHandler handler in handlers)
+                    {
+                        string handlerName = handler.GetType().Name;
                         bool alreadyHandled = await dbContext
                             .Set<OutboxMessageConsumer>()
                             .AnyAsync(
-                                c => c.OutboxMessageId == message.Id && c.Name == handlerName,
+                                c => c.OutboxMessageId == message.Id && (c.Name == handlerName || c.Name.EndsWith("." + handlerName)),
                                 cancellationToken);
 
                         if (alreadyHandled)
@@ -359,6 +387,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 catch (Exception ex)
                 {
                     failure = ex;
+                    _retryAfter[message.Id] = DateTime.UtcNow.AddSeconds(30);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     OutboxTelemetry.FailedCounter.Add(
                         1,
@@ -372,8 +401,8 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                         contextName);
                 }
 
-                message.ProcessedOnUtc = DateTime.UtcNow;
-                message.Error = failure?.Message;
+                message.ProcessedOnUtc = failure is null ? DateTime.UtcNow : null;
+                message.Error = failure?.Message is { Length: > 2000 } error ? error[..2000] : failure?.Message;
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);

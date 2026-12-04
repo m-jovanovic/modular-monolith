@@ -5,6 +5,8 @@ import {
 import { INVENTORY_SCHEMA } from "./schema.js";
 
 const INVENTORY_DOMAIN_DDL = `
+CREATE TABLE IF NOT EXISTS inventory.cancelled_orders (order_id uuid PRIMARY KEY);
+
 CREATE TABLE IF NOT EXISTS inventory.stock_items (
     id uuid PRIMARY KEY,
     product_id uuid NOT NULL,

@@ -7,8 +7,9 @@ namespace Orbit.ConformanceTests;
 public sealed partial class PolyglotRuntimeConformanceTests
 {
     private const string PurchaseOrdersPath = "/api/inventory/purchase-orders";
+    private const string SupplierReceiptReference = "Delivery 71";
 
-    private static async Task VerifySupplierReceivingAsync(Uri baseUri, HttpClient anonClient)
+    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(Uri baseUri, HttpClient anonClient)
     {
         using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@orbit.io", "Orbit!Warehouse123");
         using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@orbit.io", "Orbit!Buyer123");
@@ -38,21 +39,20 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(HttpStatusCode.Forbidden, await ReceiveAsync(buyer, first, 3, "Delivery 71"));
         Assert.Equal(HttpStatusCode.Forbidden, await CancelSupplierOrderAsync(buyer, first));
 
-        const string reference = "Delivery 71";
         HttpStatusCode[] duplicates = await Task.WhenAll(
-            ReceiveAsync(warehouse, first, 3, reference),
-            ReceiveAsync(warehouse, first, 3, reference));
+            ReceiveAsync(warehouse, first, 3, SupplierReceiptReference),
+            ReceiveAsync(warehouse, first, 3, SupplierReceiptReference));
         Assert.All(duplicates, status => Assert.Equal(HttpStatusCode.NoContent, status));
 
         PurchaseOrderDto partial = await ReadSupplierOrderAsync(warehouse, first);
         Assert.Equal("PartiallyReceived", partial.Status);
         Assert.Equal(3, partial.ReceivedQuantity);
         Assert.True(partial.UpdatedAtUtc >= opened.CreatedAtUtc);
-        Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 2, reference));
+        Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 2, SupplierReceiptReference));
         Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 5, "Too many units"));
         Assert.Equal(HttpStatusCode.NoContent, await CancelSupplierOrderAsync(warehouse, first));
         Assert.Equal(HttpStatusCode.NoContent, await CancelSupplierOrderAsync(warehouse, first));
-        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, first, 3, reference));
+        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, first, 3, SupplierReceiptReference));
         Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 1, "After cancellation"));
         PurchaseOrderDto cancelled = await ReadSupplierOrderAsync(warehouse, first);
         Assert.Equal("Cancelled", cancelled.Status);
@@ -74,8 +74,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(item.QuantityReserved, finalStock.QuantityReserved);
         StockMovementDto[] movements = (await warehouse.GetFromJsonAsync<StockMovementDto[]>(
             $"/api/inventory/movements?productId={item.ProductId}"))!;
-        Assert.Single(movements, m => m.Reference == reference && m.QuantityDelta == 3 && m.MovementType == "Restock");
+        Assert.Single(movements, m => m.Reference == SupplierReceiptReference && m.QuantityDelta == 3 && m.MovementType == "Restock");
         Assert.Single(movements, m => m.Reference is "Truck A" or "Truck B" && m.QuantityDelta == 2 && m.MovementType == "Restock");
+        return cancelled;
     }
 
     private static async Task<Guid> CreateSupplierOrderAsync(HttpClient warehouse, Guid productId, string supplier, int quantity)

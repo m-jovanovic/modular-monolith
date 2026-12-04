@@ -85,12 +85,12 @@ func (s *Service) ConfirmDelivery(ctx context.Context, shipmentID uuid.UUID) (do
 	return s.confirmDelivery.Handle(ctx, confirmshipmentdelivery.Command{ShipmentID: shipmentID})
 }
 
-func (s *Service) GetShipments(ctx context.Context, status string) (domain.Result[[]ShipmentResponse], error) {
-	return s.getShipments.Handle(ctx, getshipments.Query{Status: status})
+func (s *Service) GetShipments(ctx context.Context, status string, customerID *uuid.UUID) (domain.Result[[]ShipmentResponse], error) {
+	return s.getShipments.Handle(ctx, getshipments.Query{Status: status, CustomerID: customerID})
 }
 
-func (s *Service) GetShipmentByID(ctx context.Context, shipmentID uuid.UUID) (domain.Result[ShipmentResponse], error) {
-	return s.getShipmentByID.Handle(ctx, getshipmentbyid.Query{ShipmentID: shipmentID})
+func (s *Service) GetShipmentByID(ctx context.Context, shipmentID uuid.UUID, customerID *uuid.UUID) (domain.Result[ShipmentResponse], error) {
+	return s.getShipmentByID.Handle(ctx, getshipmentbyid.Query{ShipmentID: shipmentID, CustomerID: customerID})
 }
 
 func (s *Service) HandleShipmentDispatchedDomainEvent(ctx context.Context, evt shpdomain.ShipmentDispatchedDomainEvent) error {

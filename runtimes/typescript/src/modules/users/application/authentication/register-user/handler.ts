@@ -26,7 +26,7 @@ export function createRegisterUserCommandHandler(deps: {
         return Result.fail<string>(UserErrors.invalidRole(command.roleName ?? ""));
       }
 
-      const passwordHash = deps.passwordHasher.hash(command.password);
+      const passwordHash = await deps.passwordHasher.hash(command.password);
       return deps.unitOfWork.runInTransaction(async (repo) => {
         if (await repo.existsByEmail(normalizedEmail)) {
           return Result.fail<string>(UserErrors.emailAlreadyInUse);

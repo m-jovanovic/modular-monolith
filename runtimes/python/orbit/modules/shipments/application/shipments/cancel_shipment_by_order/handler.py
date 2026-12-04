@@ -15,6 +15,8 @@ class CancelShipmentByOrderCommandHandler:
         self._uow = uow
 
     async def handle(self, order_id: UUID) -> Result[None]:
+        await self._repo.lock_order(order_id)
+        await self._repo.record_cancellation(order_id)
         shipment = await self._repo.get_by_order_id(order_id)
         if shipment is None:
             return Result.success()

@@ -15,6 +15,12 @@ internal sealed class CreateShipmentForOrderCommandHandler(
         CreateShipmentForOrderCommand command,
         CancellationToken cancellationToken = default)
     {
+        await shipmentRepository.LockOrderAsync(command.OrderId, cancellationToken);
+        if (await shipmentRepository.WasOrderCancelledAsync(command.OrderId, cancellationToken))
+        {
+            return Guid.Empty;
+        }
+
         Shipment? existing = await shipmentRepository.GetByOrderIdAsync(command.OrderId, cancellationToken);
         if (existing is not null)
         {
@@ -30,7 +36,8 @@ internal sealed class CreateShipmentForOrderCommandHandler(
             command.ShippingCountry,
             command.ShippingPostalCode,
             command.Items,
-            dateTimeProvider.UtcNow);
+            dateTimeProvider.UtcNow,
+            command.CustomerId);
 
         shipmentRepository.Insert(shipment);
         await unitOfWork.SaveChangesAsync(cancellationToken);

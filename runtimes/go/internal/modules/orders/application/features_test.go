@@ -44,7 +44,9 @@ type fakeOrdersStore struct {
 func (s *fakeOrdersStore) GetCustomerByID(context.Context, uuid.UUID) (*orddomain.Customer, error) {
 	return s.cust, s.getCustErr
 }
-func (s *fakeOrdersStore) UpsertCustomer(context.Context, *orddomain.Customer) error { return s.upsertCustErr }
+func (s *fakeOrdersStore) UpsertCustomer(context.Context, *orddomain.Customer) error {
+	return s.upsertCustErr
+}
 func (s *fakeOrdersStore) GetOrderByID(context.Context, uuid.UUID) (*orddomain.Order, error) {
 	return s.ord, s.getOrdErr
 }
@@ -58,7 +60,7 @@ func (s *fakeOrdersStore) QueryOrderByID(context.Context, uuid.UUID) (*ordapp.Or
 func (s *fakeOrdersStore) QueryOrders(context.Context, *uuid.UUID, string, int, int) (application.PagedList[ordapp.OrderResponse], error) {
 	return application.PagedList[ordapp.OrderResponse]{}, s.qOrdsErr
 }
-func (s *fakeOrdersStore) QueryOrdersOverview(context.Context) (ordapp.OrdersOverviewResponse, error) {
+func (s *fakeOrdersStore) QueryOrdersOverview(context.Context, *uuid.UUID) (ordapp.OrdersOverviewResponse, error) {
 	return ordapp.OrdersOverviewResponse{}, s.qOvErr
 }
 
@@ -110,24 +112,24 @@ func TestOrdersServiceValidationErrorAndInboundBranches(t *testing.T) {
 	st.insOrdErr = nil
 
 	// CancelOrder: validation, getOrdErr, saveOrdErr
-	if r, _ := svc.CancelOrder(ctx, uuid.Nil, strings.Repeat("x", 501)); r.IsSuccess() {
+	if r, _ := svc.CancelOrder(ctx, uuid.Nil, strings.Repeat("x", 501), nil); r.IsSuccess() {
 		t.Fatal("expected cancel validation failure")
 	}
 	st.getOrdErr = boom
-	if _, err := svc.CancelOrder(ctx, uuid.New(), "r"); !errors.Is(err, boom) {
+	if _, err := svc.CancelOrder(ctx, uuid.New(), "r", nil); !errors.Is(err, boom) {
 		t.Fatal("expected getOrdErr")
 	}
 	st.getOrdErr = nil
 	st.ord = orddomain.CreateOrder(cid, "C", "R", "e@o.io", "S", "C", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
 	st.saveOrdErr = boom
-	if _, err := svc.CancelOrder(ctx, st.ord.ID, "r"); !errors.Is(err, boom) {
+	if _, err := svc.CancelOrder(ctx, st.ord.ID, "r", nil); !errors.Is(err, boom) {
 		t.Fatal("expected saveOrdErr")
 	}
 	st.saveOrdErr = nil
 
 	// Queries: errors + page clamping
 	st.qOrdErr = boom
-	if _, err := svc.GetOrderByID(ctx, uuid.New()); !errors.Is(err, boom) {
+	if _, err := svc.GetOrderByID(ctx, uuid.New(), nil); !errors.Is(err, boom) {
 		t.Fatal("expected qOrdErr")
 	}
 	st.qOrdsErr = boom
@@ -139,7 +141,7 @@ func TestOrdersServiceValidationErrorAndInboundBranches(t *testing.T) {
 		t.Fatal("expected GetOrders clamped pageSize to succeed")
 	}
 	st.qOvErr = boom
-	if _, err := svc.GetOrdersOverview(ctx); !errors.Is(err, boom) {
+	if _, err := svc.GetOrdersOverview(ctx, nil); !errors.Is(err, boom) {
 		t.Fatal("expected qOvErr")
 	}
 

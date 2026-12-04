@@ -14,6 +14,8 @@ class ReleaseOrderStockCommandHandler:
         self._uow = uow
 
     async def handle(self, command: ReleaseOrderStockCommand) -> Result[None]:
+        await self._repo.lock_order(command.order_id)
+        await self._repo.record_cancellation(command.order_id)
         reservation = await self._repo.get_reservation_by_order_id(command.order_id)
         if reservation is None or reservation.status != ReservationStatus.RESERVED:
             return Result.success()

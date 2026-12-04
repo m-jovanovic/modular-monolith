@@ -145,7 +145,7 @@ impl AppConfig {
             true,
         );
         let seed_demo_data =
-            read_bool(&lookup, &["Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"], true);
+            read_bool(&lookup, &["Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"], false);
 
         let auth_mode = read_non_empty(&lookup, &["Authentication__Mode", "AUTH_MODE"])
             .unwrap_or_else(|| "LocalJwt".into());
@@ -166,6 +166,11 @@ impl AppConfig {
         )
         .map(|s| s.eq_ignore_ascii_case("Development"))
         .unwrap_or(false);
+
+        let seed_demo_data = seed_demo_data && is_dev && auth_mode.eq_ignore_ascii_case("LocalJwt");
+        if auth_mode.eq_ignore_ascii_case("Oidc") && oidc_audience.is_none() {
+            return Err("Authentication:Oidc:Audience is required in OIDC mode".into());
+        }
 
         let oidc_require_https_metadata = read_bool(
             &lookup,
@@ -235,6 +240,7 @@ impl AppConfig {
             }
         }
 
+        let expose_demo_personas = seed_demo_data && !auth_config.is_oidc_mode();
         let cfg = Self {
             port,
             database_url,
@@ -246,7 +252,7 @@ impl AppConfig {
             initial_retry_delay_ms,
             otel_service_name,
             otlp_endpoint,
-            expose_demo_personas: seed_demo_data || is_dev,
+            expose_demo_personas,
             allowed_origins,
             is_development: is_dev,
         };
@@ -832,11 +838,11 @@ async fn resolve_auth_outcome(
     let Ok(claims) = verifier.verify_token(token).await else {
         return AuthOutcome::InvalidToken;
     };
-    let identity_id = claims.sub.trim().to_string();
+    let identity_id = orbit_common_infrastructure::external_identity_key(&claims.iss, &claims.sub);
     let email = claims
         .email
         .clone()
-        .unwrap_or_else(|| format!("{identity_id}@external.idp.local"));
+        .unwrap_or_else(|| format!("{}@external.idp.local", identity_id.trim_start_matches("oidc:")));
     let first_name = claims
         .given_name
         .clone()
@@ -1221,8 +1227,8 @@ mod tests {
             .expect("development default config valid");
         assert_eq!(default_cfg.port, 8080);
         assert!(default_cfg.apply_migrations);
-        assert!(default_cfg.seed_demo_data);
-        assert!(default_cfg.expose_demo_personas);
+        assert!(!default_cfg.seed_demo_data);
+        assert!(!default_cfg.expose_demo_personas);
         assert_eq!(default_cfg.auth_config.mode, "LocalJwt");
         assert_eq!(default_cfg.channel_capacity, 1024);
         assert_eq!(default_cfg.max_delivery_attempts, 3);
@@ -1249,7 +1255,7 @@ mod tests {
         assert_eq!(custom_cfg.port, 9090);
         assert!(!custom_cfg.apply_migrations);
         assert!(!custom_cfg.seed_demo_data);
-        assert!(custom_cfg.expose_demo_personas);
+        assert!(!custom_cfg.expose_demo_personas);
         assert_eq!(custom_cfg.auth_config.jwt_issuer, "custom-iss");
         assert_eq!(custom_cfg.auth_config.jwt_expiration_minutes, 120);
         assert_eq!(custom_cfg.channel_capacity, 256);

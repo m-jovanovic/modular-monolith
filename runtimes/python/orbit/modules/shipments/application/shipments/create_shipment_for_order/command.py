@@ -16,3 +16,4 @@ class CreateShipmentForOrderCommand:
     shipping_country: str
     shipping_postal_code: str
     items: tuple[ShipmentItemInput, ...]
+    customer_id: UUID | None = None

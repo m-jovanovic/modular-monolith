@@ -13,7 +13,11 @@ func GetShipmentByIDHandler(svc *shpapp.Service) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		res, err := svc.GetShipmentByID(r.Context(), id)
+		customerID, ok := presentation.CustomerScope(w, r, "shipments:manage")
+		if !ok {
+			return
+		}
+		res, err := svc.GetShipmentByID(r.Context(), id, customerID)
 		if err != nil {
 			presentation.WriteUnexpectedError(w, err)
 			return

@@ -19,7 +19,25 @@ public sealed record EventBusWireEnvelope(
     ReadOnlyMemory<byte> PayloadUtf8Json,
     string? TraceParent,
     string? TraceState,
-    DateTime PublishedAtUtc);
+    DateTime PublishedAtUtc)
+{
+    internal DeliveryReceipt? Receipt { get; init; }
+}
+
+internal sealed class DeliveryReceipt
+{
+    private readonly TaskCompletionSource<bool> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void Complete(bool delivered) => _completion.TrySetResult(delivered);
+
+    public async Task WaitAsync(CancellationToken cancellationToken)
+    {
+        if (!await _completion.Task.WaitAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("Subscriber delivery failed. The outbox message remains pending.");
+        }
+    }
+}
 
 public sealed record TopicSubscriptionDescriptor(
     Type EventType,
@@ -32,7 +50,10 @@ public sealed record EventBusDeliveryPacket(
     IIntegrationEvent? InMemoryEvent,
     EventBusWireEnvelope? WireEnvelope,
     ActivityContext? ProducerContext,
-    DateTime PublishedAtUtc);
+    DateTime PublishedAtUtc)
+{
+    internal DeliveryReceipt? Receipt { get; init; }
+}
 
 /// <summary>
 /// Pluggable transport seam beneath <see cref="IEventBus"/>.
@@ -133,7 +154,7 @@ public abstract class WireBrokerEventBusTransportBase : IEventBusTransport
                     InMemoryEvent: null,
                     WireEnvelope: wireEnvelope,
                     ProducerContext: parentContext,
-                    PublishedAtUtc: wireEnvelope.PublishedAtUtc);
+                    PublishedAtUtc: wireEnvelope.PublishedAtUtc) { Receipt = wireEnvelope.Receipt };
 
                 await deliverAsync(descriptor, packet, ct);
             },
@@ -203,13 +224,15 @@ public sealed class InMemoryChannelEventBusTransport(IOptions<EventBusOptions> o
             ProducerContext: producerContext,
             PublishedAtUtc: DateTime.UtcNow);
 
+        List<DeliveryReceipt> receipts = [];
         foreach (TopicSubscriptionDescriptor sub in matchingSubscriptions)
         {
-            if (map.TryGetValue(sub.SubscriptionName, out Channel<EventBusDeliveryPacket>? ch))
-            {
-                await ch.Writer.WriteAsync(packet, cancellationToken);
-            }
+            DeliveryReceipt receipt = new();
+            receipts.Add(receipt);
+            await map[sub.SubscriptionName].Writer.WriteAsync(packet with { Receipt = receipt }, cancellationToken);
         }
+
+        await Task.WhenAll(receipts.Select(receipt => receipt.WaitAsync(cancellationToken)));
     }
 
     public async ValueTask ReplayAsync(
@@ -308,11 +331,16 @@ public sealed class InMemoryWireBrokerTransport(IOptions<EventBusOptions> option
         IReadOnlyList<TopicSubscriptionDescriptor> matchingSubscriptions,
         CancellationToken cancellationToken)
     {
+        List<DeliveryReceipt> receipts = [];
         foreach (TopicSubscriptionDescriptor sub in matchingSubscriptions)
         {
+            DeliveryReceipt receipt = new();
+            receipts.Add(receipt);
             Channel<EventBusWireEnvelope> q = GetOrCreateQueue(sub.SubscriptionName);
-            await q.Writer.WriteAsync(envelope, cancellationToken);
+            await q.Writer.WriteAsync(envelope with { Receipt = receipt }, cancellationToken);
         }
+
+        await Task.WhenAll(receipts.Select(receipt => receipt.WaitAsync(cancellationToken)));
     }
 
     protected override async ValueTask ReplayWireToSubscriptionAsync(

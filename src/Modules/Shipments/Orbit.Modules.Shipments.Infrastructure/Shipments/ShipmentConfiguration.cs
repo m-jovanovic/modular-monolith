@@ -35,6 +35,7 @@ internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.Navigation(s => s.Items).UsePropertyAccessMode(PropertyAccessMode.Field);
 
         builder.HasIndex(s => s.ShipmentNumber).IsUnique();
+        builder.HasIndex(s => new { s.CustomerId, s.CreatedAtUtc });
         builder.HasIndex(s => s.OrderId).IsUnique();
         builder.HasIndex(s => s.Status);
     }

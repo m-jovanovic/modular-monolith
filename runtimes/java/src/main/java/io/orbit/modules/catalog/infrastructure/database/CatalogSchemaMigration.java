@@ -8,11 +8,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class CatalogSchemaMigration implements ModuleSchemaMigration {
     public static final ModuleMessagingSql MESSAGING_SQL = new ModuleMessagingSql(
             "INSERT INTO catalog.outbox_messages (id, type, content, trace_parent, occurred_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?)",
-            "SELECT id, type, content, trace_parent, occurred_on_utc FROM catalog.outbox_messages WHERE processed_on_utc IS NULL ORDER BY occurred_on_utc ASC LIMIT ?",
+            "SELECT id, type, content, trace_parent, occurred_on_utc FROM catalog.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL(CAST(? AS uuid[])) ORDER BY occurred_on_utc, id LIMIT ?",
             "SELECT EXISTS(SELECT 1 FROM catalog.outbox_message_consumers WHERE outbox_message_id = ? AND name = ?)",
             "INSERT INTO catalog.outbox_message_consumers (outbox_message_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
-            "UPDATE catalog.outbox_messages SET processed_on_utc = ?, error = ? WHERE id = ?",
-            "INSERT INTO catalog.inbox_message_consumers (inbox_message_id, name) VALUES (?, ?) ON CONFLICT (inbox_message_id, name) DO NOTHING",
+            "UPDATE catalog.outbox_messages SET processed_on_utc = ?, error = ? WHERE id = ? AND (processed_on_utc IS NULL OR error IS NOT NULL)",
+            "INSERT INTO catalog.inbox_message_consumers (inbox_message_id, name) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM catalog.inbox_message_consumers WHERE inbox_message_id = ? AND (name = ? OR name LIKE ?)) ON CONFLICT (inbox_message_id, name) DO NOTHING",
             "INSERT INTO catalog.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?) ON CONFLICT (id) DO NOTHING");
 
     private final JdbcTemplate jdbc;

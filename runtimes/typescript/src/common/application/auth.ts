@@ -18,8 +18,8 @@ export interface IPermissionService {
 }
 
 export interface PasswordHasher {
-  hash(password: string): string;
-  verify(password: string, passwordHash: string): boolean;
+  hash(password: string): Promise<string>;
+  verify(password: string, passwordHash: string): Promise<boolean>;
 }
 
 export interface JwtProvider {

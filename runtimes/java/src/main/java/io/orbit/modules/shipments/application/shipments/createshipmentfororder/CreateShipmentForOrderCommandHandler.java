@@ -26,6 +26,10 @@ public final class CreateShipmentForOrderCommandHandler implements ICommandHandl
     @Override
     public Result<UUID> handle(CreateShipmentForOrderCommand cmd) {
         return uow.inTransaction(() -> {
+            shipmentRepo.lockOrder(cmd.orderId());
+            if (shipmentRepo.isCancelled(cmd.orderId())) {
+                return Result.success(null);
+            }
             Optional<Shipment> existing = shipmentRepo.getByOrderId(cmd.orderId());
             if (existing.isPresent()) {
                 return Result.success(existing.get().id());
@@ -34,7 +38,7 @@ public final class CreateShipmentForOrderCommandHandler implements ICommandHandl
                     cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),
                     cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
                     cmd.items(), clock.utcNow());
-            shipmentRepo.insert(s);
+            shipmentRepo.insert(s, cmd.customerId());
             return Result.success(s.id());
         });
     }

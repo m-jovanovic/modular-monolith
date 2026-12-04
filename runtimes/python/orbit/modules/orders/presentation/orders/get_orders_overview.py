@@ -6,15 +6,16 @@ from fastapi.responses import JSONResponse
 from orbit.common.application import AuthContext
 from orbit.common.presentation import problem_response, require_permission, to_money
 from orbit.modules.orders.application import OrdersApplication
-from orbit.modules.orders.presentation.permissions import ORDERS_READ
+from orbit.modules.orders.presentation.permissions import ORDERS_MANAGE, ORDERS_READ
 
 
 def register_get_orders_overview_endpoint(router: APIRouter, app_service: OrdersApplication) -> None:
     @router.get("/api/orders/overview")
     async def get_orders_overview(
-        _auth: AuthContext = Depends(require_permission(ORDERS_READ)),
+        auth: AuthContext = Depends(require_permission(ORDERS_READ)),
     ) -> Response:
-        res = await app_service.get_overview()
+        customer_id = None if ORDERS_MANAGE in auth.permissions else auth.user_id
+        res = await app_service.get_overview(customer_id)
         if res.is_failure:
             return problem_response(res.error)
         ov = res.value

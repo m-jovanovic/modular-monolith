@@ -35,9 +35,9 @@ export function createGetOrderByIdQueryHandler(
           o.created_at_utc,
           o.updated_at_utc
         FROM orders.orders o
-        WHERE o.id = $1::uuid
+        WHERE o.id = $1::uuid AND ($2::uuid IS NULL OR o.customer_id = $2::uuid)
       `;
-      const headRows = await db.query<OrderHeadSqlRow>(headSql, [query.orderId]);
+      const headRows = await db.query<OrderHeadSqlRow>(headSql, [query.orderId, query.customerId ?? null]);
       const head = headRows[0];
       if (!head) {
         return Result.fail<OrderResponse>(OrderErrors.notFound(query.orderId));

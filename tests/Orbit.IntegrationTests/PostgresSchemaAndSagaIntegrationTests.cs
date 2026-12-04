@@ -10,6 +10,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Orbit.Common.Application.Data;
 using Orbit.Common.Application.EventBus;
+using Orbit.Common.Application.Messaging;
+using Orbit.Modules.Shipments.Application.Shipments.CreateShipmentForOrder;
 using Orbit.Common.Application.Paging;
 using Orbit.Common.Infrastructure.Outbox;
 using Orbit.Modules.Catalog.Application.Categories.GetCategories;
@@ -239,10 +241,25 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         Assert.Equal("Pending", createdShipment.Status);
         Assert.Equal("Taylor at the receiving dock", createdShipment.RecipientName);
 
+        using HttpClient anonymous = factory.CreateClient();
+        string otherEmail = $"owner-{Guid.NewGuid():N}@example.test";
+        using HttpResponseMessage registered = await anonymous.PostAsJsonAsync("/api/users/register", new
+        {
+            email = otherEmail, password = "OwnerCheck123!", firstName = "Other", lastName = "Buyer"
+        });
+        registered.EnsureSuccessStatusCode();
+        using HttpClient otherBuyer = await factory.CreateAuthenticatedClientAsync(otherEmail, "OwnerCheck123!");
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.PostAsJsonAsync($"/api/orders/{placedOrder.OrderId}/cancel", new { reason = "Other buyer" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/shipments/{createdShipment.Id}")).StatusCode);
+        Assert.Empty((await otherBuyer.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!);
+        Assert.Contains((await buyerClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!, shipment => shipment.Id == createdShipment.Id);
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
+
         // 3. Buyer places a second order for 2 units when only 1 is available -> Saga compensates to StockRejected!
         HttpResponseMessage overOrderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
-            recipientName = "Liam O'Connor",
+            recipientName = "Ada Receiving",
             shippingStreet = "742 Evergreen Terrace",
             shippingCity = "Austin",
             shippingCountry = "USA",
@@ -482,6 +499,81 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
             "SELECT COUNT(*)::int FROM orders.customers WHERE email = @Email;",
             new { Email = externalEmail });
         Assert.Equal(1, syncedCustomerCount);
+    }
+
+    [Fact]
+    public async Task FailedLegacyOutboxRowRetriesUntilBothConsumersCommit()
+    {
+        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        Guid id = Guid.NewGuid();
+        Guid orderId = Guid.NewGuid();
+        string content = System.Text.Json.JsonSerializer.Serialize(new { orderId, orderNumber = "RECOVERY", reason = "Customer request" });
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc, error)
+            VALUES (@id, 'Orders.OrderCancelledDomainEvent', CAST(@content AS jsonb), now(), now(), 'Historical failed publish')
+            """, new { id, content });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+        while (!await connection.ExecuteScalarAsync<bool>(
+            "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM orders.outbox_messages WHERE id = @id", new { id }))
+        {
+            await Task.Delay(100, timeout.Token);
+        }
+
+        int committed = await connection.ExecuteScalarAsync<int>(
+            """
+            SELECT (SELECT count(*) FROM inventory.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'inventory.order-cancelled') +
+                   (SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled')
+            """, new { id });
+        Assert.Equal(2, committed);
+    }
+
+    [Fact]
+    public async Task DuplicateDeliveryHonorsHistoricalHandlerNameAndCommitsOneReceipt()
+    {
+        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        Guid id = Guid.NewGuid();
+        Guid orderId = Guid.NewGuid();
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO inventory.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
+            VALUES (@id, 'OrderCancelledIntegrationEvent', '{}'::jsonb, now(), now());
+            INSERT INTO inventory.inbox_message_consumers (inbox_message_id, name)
+            VALUES (@id, 'Orbit.Modules.Inventory.Application.OrderCancelledIntegrationEventHandler');
+            """, new { id });
+        IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
+        var cancellation = new Orbit.Modules.Orders.IntegrationEvents.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "LEGACY", "Cancelled");
+        await Task.WhenAll(bus.PublishAsync(cancellation), bus.PublishAsync(cancellation));
+
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM inventory.cancelled_orders WHERE order_id = @orderId", new { orderId }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled'", new { id }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.cancelled_orders WHERE order_id = @orderId", new { orderId }));
+    }
+
+    [Fact]
+    public async Task PriorCancellationPreventsLateReservationAndShipmentCreation()
+    {
+        IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
+        Guid orderId = Guid.NewGuid();
+        DateTime now = DateTime.UtcNow;
+        await bus.PublishAsync(new Orbit.Modules.Orders.IntegrationEvents.OrderCancelledIntegrationEvent(
+            Guid.NewGuid(), now, orderId, "EARLY", "Cancelled before reservation"));
+        await bus.PublishAsync(new Orbit.Modules.Orders.IntegrationEvents.OrderPlacedIntegrationEvent(
+            Guid.NewGuid(), now, orderId, "EARLY", Guid.NewGuid(), "Buyer", "buyer@example.test",
+            "Street", "City", "Country", "123", []));
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        var createShipment = scope.ServiceProvider.GetRequiredService<ICommandHandler<CreateShipmentForOrderCommand, Guid>>();
+        Assert.True((await createShipment.Handle(
+            new CreateShipmentForOrderCommand(orderId, "EARLY", "Buyer", "Street", "City", "Country", "123", []))).IsSuccess);
+
+        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        int created = await connection.ExecuteScalarAsync<int>(
+            """
+            SELECT (SELECT count(*) FROM inventory.stock_reservations WHERE order_id = @orderId) +
+                   (SELECT count(*) FROM shipments.shipments WHERE order_id = @orderId)
+            """, new { orderId });
+        Assert.Equal(0, created);
     }
 
     private sealed record CreatedProductDto(Guid ProductId);

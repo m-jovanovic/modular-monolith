@@ -36,6 +36,10 @@ public final class ReserveOrderStockCommandHandler implements ICommandHandler<Re
     @Override
     public Result<Void> handle(ReserveOrderStockCommand cmd) {
         return uow.inTransaction(() -> {
+            reservationRepo.lockOrder(cmd.orderId());
+            if (reservationRepo.isCancelled(cmd.orderId())) {
+                return Result.success();
+            }
             if (reservationRepo.getReservationByOrderId(cmd.orderId()).isPresent()) {
                 return Result.success();
             }
@@ -75,7 +79,7 @@ public final class ReserveOrderStockCommandHandler implements ICommandHandler<Re
             }
 
             StockReservation reserved = StockReservation.createReserved(
-                    cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),
+                    cmd.orderId(), cmd.customerId(), cmd.orderNumber(), cmd.recipientName(),
                     cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
                     snapshots, now);
             reservationRepo.insertReservation(reserved);

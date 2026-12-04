@@ -6,6 +6,7 @@ export interface ReserveOrderStockLine {
 }
 
 export interface ReserveOrderStockCommand {
+  readonly customerId?: string | null;
   readonly orderId: string;
   readonly orderNumber: string;
   readonly recipientName: string;

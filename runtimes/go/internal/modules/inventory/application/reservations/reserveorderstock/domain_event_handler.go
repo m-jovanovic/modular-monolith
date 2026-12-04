@@ -31,6 +31,7 @@ func (h *OrderStockReservedDomainEventHandler) Handle(ctx context.Context, evt i
 		OccurredAtUTC:      evt.OccurredAtUTC,
 		OrderID:            evt.OrderID,
 		OrderNumber:        evt.OrderNumber,
+		CustomerID:         evt.CustomerID,
 		RecipientName:      evt.RecipientName,
 		ShippingStreet:     evt.ShippingStreet,
 		ShippingCity:       evt.ShippingCity,

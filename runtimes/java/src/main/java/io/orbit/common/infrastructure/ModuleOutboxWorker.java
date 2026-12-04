@@ -9,6 +9,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +39,7 @@ public final class ModuleOutboxWorker implements AutoCloseable {
     private final ModuleMessagingSql sql;
     private final List<IDomainEventHandler<?>> handlers;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final Map<UUID, Instant> retryAfter = new ConcurrentHashMap<>();
     private Thread workerThread;
 
     public ModuleOutboxWorker(
@@ -93,6 +96,9 @@ public final class ModuleOutboxWorker implements AutoCloseable {
     public int processBatch() {
         activityTracker.enterBatch();
         try {
+            Instant now = Instant.now();
+            retryAfter.values().removeIf(until -> !until.isAfter(now));
+            String deferredIds = retryAfter.keySet().stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}"));
             List<OutboxRow> rows = jdbcTemplate.query(
                     sql.selectPendingOutboxSql(),
                     (rs, rowNum) -> new OutboxRow(
@@ -101,7 +107,7 @@ public final class ModuleOutboxWorker implements AutoCloseable {
                             rs.getString("content"),
                             rs.getString("trace_parent"),
                             rs.getTimestamp("occurred_on_utc").toInstant()),
-                    BATCH_SIZE);
+                    deferredIds, BATCH_SIZE);
 
             if (rows.isEmpty()) {
                 return 0;
@@ -129,7 +135,7 @@ public final class ModuleOutboxWorker implements AutoCloseable {
                 attrs)) {
             String errorText = null;
             try {
-                IDomainEvent domainEvent = serializer.deserializeDomainEvent(row.type(), row.content());
+                IDomainEvent domainEvent = serializer.deserializeDomainEvent(row.type(), row.content(), row.id(), row.occurredOnUtc());
                 for (IDomainEventHandler<?> handler : handlers) {
                     if (!handler.eventType().isInstance(domainEvent)) {
                         continue;
@@ -148,6 +154,7 @@ public final class ModuleOutboxWorker implements AutoCloseable {
                     jdbcTemplate.update(sql.insertOutboxConsumerSql(), row.id(), handlerName);
                 }
             } catch (Exception ex) {
+                retryAfter.put(row.id(), Instant.now().plusSeconds(30));
                 span.recordError(ex);
                 String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
                 errorText = msg.length() > 2000 ? msg.substring(0, 2000) : msg;
@@ -158,7 +165,7 @@ public final class ModuleOutboxWorker implements AutoCloseable {
             final String finalError = errorText;
             transactionTemplate.executeWithoutResult(status -> jdbcTemplate.update(
                     sql.markOutboxProcessedSql(),
-                    Timestamp.from(Instant.now()),
+                    finalError == null ? Timestamp.from(Instant.now()) : null,
                     finalError,
                     row.id()));
         }

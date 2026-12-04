@@ -85,7 +85,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.UserRegisteredIntegrationEventHandler",
+                "orders.user-registered",
                 Arc::new(UserRegisteredConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -99,7 +99,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.UserProfileUpdatedIntegrationEventHandler",
+                "orders.user-profile-updated",
                 Arc::new(UserProfileUpdatedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -113,7 +113,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.OrderStockReservedIntegrationEventHandler",
+                "orders.order-stock-reserved",
                 Arc::new(OrderStockReservedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -127,7 +127,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.OrderStockRejectedIntegrationEventHandler",
+                "orders.order-stock-rejected",
                 Arc::new(OrderStockRejectedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -141,7 +141,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.ShipmentDispatchedIntegrationEventHandler",
+                "orders.shipment-dispatched",
                 Arc::new(ShipmentDispatchedOrdersConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -155,7 +155,7 @@ impl OrdersModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Orders.ShipmentDeliveredIntegrationEventHandler",
+                "orders.shipment-delivered",
                 Arc::new(ShipmentDeliveredOrdersConsumer {
                     api: Arc::clone(&self.api),
                 }),

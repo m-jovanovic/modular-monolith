@@ -150,3 +150,16 @@ func TraceParentFromContext(ctx context.Context) string {
 	}
 	return ""
 }
+
+type deliveryConfirmationKey struct{}
+
+// WithConfirmedDelivery marks a publication from the outbox. Its producer must
+// retain the durable source row until every subscriber commits its inbox.
+func WithConfirmedDelivery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deliveryConfirmationKey{}, true)
+}
+
+func RequiresConfirmedDelivery(ctx context.Context) bool {
+	confirmed, _ := ctx.Value(deliveryConfirmationKey{}).(bool)
+	return confirmed
+}

@@ -28,7 +28,7 @@ public final class OrderStockReservedIntegrationEventHandler
                 .map(i -> new ShipmentItemInput(i.productId(), i.sku(), i.productName(), i.quantity()))
                 .toList();
         Result<UUID> r = handler.handle(new CreateShipmentForOrderCommand(
-                ev.orderId(), ev.orderNumber(), ev.recipientName(),
+                ev.orderId(), ev.customerId(), ev.orderNumber(), ev.recipientName(),
                 ev.shippingStreet(), ev.shippingCity(), ev.shippingCountry(), ev.shippingPostalCode(), items));
         if (r.isFailure()) {
             throw new OrbitException("CreateShipmentForOrderCommand", r.error());

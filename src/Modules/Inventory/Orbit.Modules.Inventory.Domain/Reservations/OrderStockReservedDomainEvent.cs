@@ -10,4 +10,5 @@ public sealed record OrderStockReservedDomainEvent(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<ReservedLineSnapshot> ReservedItems) : DomainEvent;
+    IReadOnlyCollection<ReservedLineSnapshot> ReservedItems,
+    Guid? CustomerId = null) : DomainEvent;

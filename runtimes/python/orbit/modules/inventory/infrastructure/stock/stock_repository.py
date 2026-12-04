@@ -115,6 +115,21 @@ class PostgresStockRepository:
         self._db.require_scope().track(item)
         return item
 
+    async def lock_order(self, order_id: UUID) -> None:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
+
+    async def is_order_cancelled(self, order_id: UUID) -> bool:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
+            return await cur.fetchone() is not None
+
+    async def record_cancellation(self, order_id: UUID) -> None:
+        async with self._db.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO inventory.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING", (order_id,)
+            )
+
     async def get_by_product_id(self, product_id: UUID) -> StockItem | None:
         scope = self._db.require_scope()
         async with scope.conn.cursor() as cur:

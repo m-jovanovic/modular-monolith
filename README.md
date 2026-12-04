@@ -120,7 +120,7 @@ flowchart TB
 
 ![Warehouse overview showing stock balances, the work queue and the stock ledger](docs/assets/warehouse-overview.webp)
 
-With the default development seed, open the workspace at `http://localhost:3000`. To use the warehouse operator account, open your account at the bottom of the sidebar, expand **Sample accounts**, select **Warehouse Operator**, and choose **Switch account**.
+For a disposable local demo, set `DATABASE_SEED_DEMO_DATA=true`, `ASPNETCORE_ENVIRONMENT=Development` and `AUTH_MODE=LocalJwt` before starting Compose. Then open the workspace at `http://localhost:3000`. To use the warehouse operator account, open your account at the bottom of the sidebar, expand **Sample accounts**, select **Warehouse Operator**, and choose **Switch account**.
 
 1. From **Inventory**, open `GPU-MOD-H200` and choose **Order stock**. Enter `Northline Supply` as the supplier and order 10 units. The 10 units count as **On order** until a delivery arrives.
 2. In **Purchase orders**, open the new order and record 4 units with delivery reference `Northline-104`. The order shows **Partially Received**. The stock record gains four units on hand and a **Restock** movement with that reference.
@@ -129,6 +129,8 @@ With the default development seed, open the workspace at `http://localhost:3000`
 The receipt reference identifies one delivery on one purchase order. Submitting the same reference and quantity again leaves the stock balance unchanged. A second delivery needs its own reference.
 
 ### Development accounts
+
+Demo seeding defaults to off. Existing installations should review seeded accounts and OIDC bindings using the [upgrade guide](docs/security-upgrade.md).
 
 Use **Workspace account** in the sidebar to sign in with credentials or switch among seeded accounts. The available screens and actions follow the signed-in user's permissions.
 

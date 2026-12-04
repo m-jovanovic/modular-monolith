@@ -29,6 +29,7 @@ func (h *OrderStockReservedIntegrationEventHandler) Handle(ctx context.Context, 
 	return h.handler.Handle(ctx, Command{
 		OrderID:            evt.OrderID,
 		OrderNumber:        evt.OrderNumber,
+		CustomerID:         evt.CustomerID,
 		RecipientName:      evt.RecipientName,
 		ShippingStreet:     evt.ShippingStreet,
 		ShippingCity:       evt.ShippingCity,

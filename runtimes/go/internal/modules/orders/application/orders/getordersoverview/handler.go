@@ -1,5 +1,7 @@
 package getordersoverview
 
+import "github.com/google/uuid"
+
 import (
 	"context"
 
@@ -7,7 +9,7 @@ import (
 )
 
 type Reader interface {
-	QueryOrdersOverview(ctx context.Context) (OrdersOverviewResponse, error)
+	QueryOrdersOverview(ctx context.Context, customerID *uuid.UUID) (OrdersOverviewResponse, error)
 }
 
 type Handler struct {
@@ -18,8 +20,8 @@ func NewHandler(reader Reader) *Handler {
 	return &Handler{reader: reader}
 }
 
-func (h *Handler) Handle(ctx context.Context, _ Query) (domain.Result[OrdersOverviewResponse], error) {
-	ov, err := h.reader.QueryOrdersOverview(ctx)
+func (h *Handler) Handle(ctx context.Context, query Query) (domain.Result[OrdersOverviewResponse], error) {
+	ov, err := h.reader.QueryOrdersOverview(ctx, query.CustomerID)
 	if err != nil {
 		return domain.Result[OrdersOverviewResponse]{}, err
 	}

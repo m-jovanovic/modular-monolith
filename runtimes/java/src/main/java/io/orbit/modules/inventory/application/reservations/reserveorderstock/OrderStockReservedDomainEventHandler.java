@@ -25,7 +25,7 @@ public final class OrderStockReservedDomainEventHandler implements IDomainEventH
                 .map(i -> new ReservedOrderLineContract(i.productId(), i.sku(), i.productName(), i.quantity()))
                 .toList();
         eventBus.publish(new OrderStockReservedIntegrationEvent(
-                ev.id(), ev.occurredOnUtc(), ev.orderId(), ev.orderNumber(), ev.recipientName(),
+                ev.id(), ev.occurredOnUtc(), ev.orderId(), ev.customerId(), ev.orderNumber(), ev.recipientName(),
                 ev.shippingStreet(), ev.shippingCity(), ev.shippingCountry(), ev.shippingPostalCode(), lines));
     }
 }

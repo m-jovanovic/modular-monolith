@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Orbit.Common.Application.Authorization;
 
 namespace Orbit.Common.Infrastructure.Authentication;
@@ -123,28 +125,35 @@ public static class ClaimsPrincipalExtensions
 
     public static string GetIdentityId(this ClaimsPrincipal? principal, string configuredClaimType = CustomClaims.Sub)
     {
-        return principal?.FindFirstValue(configuredClaimType)
-            ?? principal?.FindFirstValue(CustomClaims.Sub)
-            ?? principal?.FindFirstValue("oid")
-            ?? principal?.FindFirstValue(ClaimTypes.NameIdentifier)
+        return FindSubject(principal, configuredClaimType)
             ?? throw new InvalidOperationException("User external identity claim is unavailable.");
+    }
+
+    private static string? FindSubject(ClaimsPrincipal? principal, string configuredClaimType) =>
+        principal?.FindFirstValue(configuredClaimType)
+        ?? principal?.FindFirstValue(CustomClaims.Sub)
+        ?? principal?.FindFirstValue("oid")
+        ?? principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+
+    internal static string? GetOidcIdentityId(this ClaimsPrincipal? principal, OidcOptions oidc)
+    {
+        string? issuer = principal?.FindFirstValue("iss");
+        string? subject = FindSubject(principal, oidc.IdentityClaimType);
+        if (string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(subject))
+        {
+            return null;
+        }
+
+        byte[] bytes = Encoding.UTF8.GetBytes($"{issuer}\0{subject}");
+        return $"oidc:{Convert.ToHexStringLower(SHA256.HashData(bytes))}";
     }
 
     public static ExternalIdentityInfo? TryExtractExternalIdentity(
         this ClaimsPrincipal? principal,
         OidcOptions oidc)
     {
-        if (principal is null)
-        {
-            return null;
-        }
-
-        string? identityId = principal.FindFirstValue(oidc.IdentityClaimType)
-            ?? principal.FindFirstValue(CustomClaims.Sub)
-            ?? principal.FindFirstValue("oid")
-            ?? principal.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        if (string.IsNullOrWhiteSpace(identityId))
+        string? identityId = principal.GetOidcIdentityId(oidc);
+        if (principal is null || identityId is null)
         {
             return null;
         }
@@ -153,7 +162,7 @@ public static class ClaimsPrincipalExtensions
             ?? principal.FindFirstValue("preferred_username")
             ?? principal.FindFirstValue("upn")
             ?? principal.FindFirstValue(ClaimTypes.Email)
-            ?? $"{identityId}@external.idp.local";
+            ?? $"{identityId["oidc:".Length..]}@external.idp.local";
 
         string? firstName = principal.FindFirstValue(oidc.FirstNameClaimType)
             ?? principal.FindFirstValue(ClaimTypes.GivenName);
@@ -179,7 +188,7 @@ public static class ClaimsPrincipalExtensions
         }
 
         return new ExternalIdentityInfo(
-            identityId.Trim(),
+            identityId,
             email.Trim().ToLowerInvariant(),
             firstName.Trim(),
             string.IsNullOrWhiteSpace(lastName) ? "User" : lastName.Trim());

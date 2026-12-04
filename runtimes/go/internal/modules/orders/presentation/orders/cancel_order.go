@@ -28,7 +28,11 @@ func CancelOrderHandler(svc *ordapp.Service) http.HandlerFunc {
 			reason = *req.Reason
 		}
 
-		res, err := svc.CancelOrder(r.Context(), id, reason)
+		customerID, ok := presentation.CustomerScope(w, r, "orders:manage")
+		if !ok {
+			return
+		}
+		res, err := svc.CancelOrder(r.Context(), id, reason, customerID)
 		if err != nil {
 			presentation.WriteUnexpectedError(w, err)
 			return

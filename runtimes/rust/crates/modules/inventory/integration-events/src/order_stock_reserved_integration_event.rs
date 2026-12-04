@@ -13,6 +13,7 @@ pub struct OrderStockReservedIntegrationEvent {
     #[serde(with = "iso_utc")]
     pub occurred_on_utc: DateTime<Utc>,
     pub order_id: Uuid,
+    pub customer_id: Option<Uuid>,
     pub order_number: String,
     pub recipient_name: String,
     pub shipping_street: String,

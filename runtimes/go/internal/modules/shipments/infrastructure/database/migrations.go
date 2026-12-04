@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS shipments.shipment_items (
 );
 CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_items (shipment_id);
 
+ALTER TABLE shipments.shipments ADD COLUMN IF NOT EXISTS customer_id uuid;
+CREATE INDEX IF NOT EXISTS ix_shipments_customer_id_created_at_utc ON shipments.shipments(customer_id, created_at_utc);
+
+CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY);
+
 INSERT INTO shipments.schema_migrations (version)
 VALUES ('20261202105313_InitialCreate')
 ON CONFLICT DO NOTHING;

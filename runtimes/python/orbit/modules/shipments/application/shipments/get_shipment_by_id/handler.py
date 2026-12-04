@@ -31,7 +31,7 @@ class GetShipmentByIdQueryHandler:
             s.dispatched_at_utc,
             s.delivered_at_utc
         FROM shipments.shipments s
-        WHERE s.id = %s
+        WHERE s.id = %s AND (%s::uuid IS NULL OR s.customer_id = %s)
     """
     _ITEMS_SQL = """
         SELECT
@@ -48,8 +48,8 @@ class GetShipmentByIdQueryHandler:
     def __init__(self, db: DbQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self, shipment_id: UUID) -> Result[ShipmentResponse]:
-        head = await self._db.fetch_one(self._HEAD_SQL, (shipment_id,))
+    async def handle(self, shipment_id: UUID, customer_id: UUID | None = None) -> Result[ShipmentResponse]:
+        head = await self._db.fetch_one(self._HEAD_SQL, (shipment_id, customer_id, customer_id))
         if head is None:
             return Result.failure(ShipmentErrors.not_found(shipment_id))
         item_rows = await self._db.fetch_all(self._ITEMS_SQL, (shipment_id,))

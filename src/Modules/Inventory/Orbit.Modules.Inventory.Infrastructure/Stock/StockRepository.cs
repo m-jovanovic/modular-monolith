@@ -6,6 +6,20 @@ namespace Orbit.Modules.Inventory.Infrastructure.Stock;
 
 internal sealed class StockRepository(InventoryDbContext dbContext) : IStockRepository
 {
+    public Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
+        dbContext.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({orderId}::text, 0))",
+            cancellationToken);
+
+    public Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
+        dbContext.Database.SqlQuery<bool>($"SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = {orderId}) AS \"Value\"")
+            .SingleAsync(cancellationToken);
+
+    public Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
+        dbContext.Database.ExecuteSqlAsync(
+            $"INSERT INTO inventory.cancelled_orders (order_id) VALUES ({orderId}) ON CONFLICT (order_id) DO NOTHING",
+            cancellationToken);
+
     public async Task<StockItem?> GetByProductIdAsync(Guid productId, CancellationToken cancellationToken = default) =>
         await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == productId, cancellationToken);
 

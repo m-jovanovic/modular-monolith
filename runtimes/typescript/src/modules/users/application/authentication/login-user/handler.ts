@@ -29,11 +29,11 @@ export function createLoginUserCommandHandler(deps: {
       const user = await deps.userRepository.getByEmail(normalizedEmail);
 
       if (!user || !user.passwordHash) {
-        deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);
+        await deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);
         return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
       }
 
-      if (!deps.passwordHasher.verify(command.password, user.passwordHash)) {
+      if (!(await deps.passwordHasher.verify(command.password, user.passwordHash))) {
         return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
       }
 
@@ -42,7 +42,7 @@ export function createLoginUserCommandHandler(deps: {
       }
 
       if (!user.passwordHash.startsWith("$argon2id$") && deps.unitOfWork) {
-        const upgraded = deps.passwordHasher.hash(command.password);
+        const upgraded = await deps.passwordHasher.hash(command.password);
         await deps.unitOfWork.runInTransaction(async (repo) => {
           user.upgradePasswordHash(upgraded);
           await repo.update(user);

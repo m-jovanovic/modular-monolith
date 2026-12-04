@@ -68,6 +68,9 @@ const MIGRATION_STATEMENTS: &[&str] = &[
         quantity integer NOT NULL
     )"#,
     "CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_items (shipment_id)",
+    "CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY)",
+    "ALTER TABLE shipments.shipments ADD COLUMN IF NOT EXISTS customer_id uuid",
+    "CREATE INDEX IF NOT EXISTS ix_shipments_customer_id ON shipments.shipments (customer_id)",
 ];
 
 pub async fn migrate_shipments_schema(pool: &PgPool) -> Result<(), String> {

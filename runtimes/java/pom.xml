@@ -89,6 +89,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <environmentVariables>
+                        <ASPNETCORE_ENVIRONMENT>Development</ASPNETCORE_ENVIRONMENT>
+                        <DATABASE_SEED_DEMO_DATA>true</DATABASE_SEED_DEMO_DATA>
+                    </environmentVariables>
                     <argLine>@{argLine} -XX:+EnableDynamicAgentLoading</argLine>
                 </configuration>
             </plugin>

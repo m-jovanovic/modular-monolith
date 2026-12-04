@@ -24,10 +24,15 @@ func (h *OrderPlacedIntegrationEventHandler) Handle(ctx context.Context, evt ord
 			Quantity:    i.Quantity,
 		})
 	}
+	recipientName := evt.RecipientName
+	if recipientName == "" {
+		recipientName = evt.CustomerName
+	}
 	return h.handler.Handle(ctx, Command{
 		OrderID:            evt.OrderID,
 		OrderNumber:        evt.OrderNumber,
-		RecipientName:      evt.CustomerName,
+		CustomerID:         &evt.CustomerID,
+		RecipientName:      recipientName,
 		ShippingStreet:     evt.ShippingStreet,
 		ShippingCity:       evt.ShippingCity,
 		ShippingCountry:    evt.ShippingCountry,

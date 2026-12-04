@@ -14,4 +14,5 @@ public sealed record OrderPlacedIntegrationEvent(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<OrderLineItemContract> Items) : IntegrationEvent(Id, OccurredOnUtc);
+    IReadOnlyCollection<OrderLineItemContract> Items,
+    string? RecipientName = null) : IntegrationEvent(Id, OccurredOnUtc);

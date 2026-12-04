@@ -15,6 +15,9 @@ internal sealed class CancelShipmentByOrderCommandHandler(
         CancelShipmentByOrderCommand command,
         CancellationToken cancellationToken = default)
     {
+        await shipmentRepository.LockOrderAsync(command.OrderId, cancellationToken);
+        await shipmentRepository.RecordCancellationAsync(command.OrderId, cancellationToken);
+
         Shipment? shipment = await shipmentRepository.GetByOrderIdAsync(command.OrderId, cancellationToken);
         if (shipment is null)
         {

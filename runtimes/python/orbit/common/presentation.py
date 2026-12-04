@@ -86,8 +86,8 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HTTPException)
     async def _handle_http_exception(_request: Request, exc: HTTPException) -> Response:
-        if exc.status_code in (401, 403):
-            return Response(status_code=exc.status_code)
+        if exc.status_code in (401, 403, 429):
+            return Response(status_code=exc.status_code, headers=exc.headers)
         if exc.status_code == 404:
             return problem_response(Error.not_found("General.NotFound", str(exc.detail or "Resource not found.")))
         return problem_response(Error.problem("General.BadRequest", str(exc.detail or "Bad request.")))

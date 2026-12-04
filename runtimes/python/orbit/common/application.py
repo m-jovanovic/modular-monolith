@@ -58,6 +58,9 @@ class IntegrationEvent:
     occurred_on_utc: datetime
 
 
+outbox_delivery: ContextVar[bool] = ContextVar("outbox_delivery", default=False)
+
+
 class EventBus(Protocol):
     async def publish(self, integration_event: IntegrationEvent) -> None: ...
 

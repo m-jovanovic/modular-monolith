@@ -35,7 +35,7 @@ class GetOrderByIdQueryHandler:
             o.created_at_utc,
             o.updated_at_utc
         FROM orders.orders o
-        WHERE o.id = %s
+        WHERE o.id = %s AND (%s::uuid IS NULL OR o.customer_id = %s)
     """
     _ITEMS_SQL = """
         SELECT
@@ -54,8 +54,8 @@ class GetOrderByIdQueryHandler:
     def __init__(self, db: DbQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self, order_id: UUID) -> Result[OrderResponse]:
-        head = await self._db.fetch_one(self._HEAD_SQL, (order_id,))
+    async def handle(self, order_id: UUID, customer_id: UUID | None = None) -> Result[OrderResponse]:
+        head = await self._db.fetch_one(self._HEAD_SQL, (order_id, customer_id, customer_id))
         if head is None:
             return Result.failure(OrderErrors.not_found(order_id))
         item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_id,))

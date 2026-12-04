@@ -51,7 +51,8 @@ public sealed class StockReservation : Entity
         string shippingCountry,
         string shippingPostalCode,
         IReadOnlyCollection<ReservedLineSnapshot> items,
-        DateTime utcNow)
+        DateTime utcNow,
+        Guid? customerId = null)
     {
         Guid reservationId = Guid.NewGuid();
         StockReservation reservation = new()
@@ -87,7 +88,8 @@ public sealed class StockReservation : Entity
             shippingCity,
             shippingCountry,
             shippingPostalCode,
-            items));
+            items,
+            customerId));
 
         return reservation;
     }

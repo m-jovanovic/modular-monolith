@@ -94,8 +94,8 @@ impl OrdersModuleApi {
         .await
     }
 
-    pub async fn cancel_order(&self, order_id: Uuid, reason: &str) -> OrbitResult<()> {
-        CancelOrderHandler::handle(self.repo.as_ref(), self.clock.as_ref(), order_id, reason).await
+    pub async fn cancel_order(&self, order_id: Uuid, reason: &str, owner: Option<Uuid>) -> OrbitResult<()> {
+        CancelOrderHandler::handle(self.repo.as_ref(), self.clock.as_ref(), order_id, reason, owner).await
     }
 
     pub async fn confirm_order_stock(&self, order_id: Uuid) -> OrbitResult<()> {
@@ -127,16 +127,16 @@ impl OrdersModuleApi {
         MarkOrderDeliveredHandler::handle(self.repo.as_ref(), self.clock.as_ref(), order_id).await
     }
 
-    pub async fn get_order_by_id(&self, order_id: Uuid) -> OrbitResult<OrderResponse> {
-        GetOrderByIdHandler::handle(self.read_repo.as_ref(), order_id).await
+    pub async fn get_order_by_id(&self, order_id: Uuid, owner: Option<Uuid>) -> OrbitResult<OrderResponse> {
+        GetOrderByIdHandler::handle(self.read_repo.as_ref(), order_id, owner).await
     }
 
     pub async fn get_orders(&self, query: GetOrdersQuery) -> OrbitResult<PagedList<OrderResponse>> {
         GetOrdersHandler::handle(self.read_repo.as_ref(), query).await
     }
 
-    pub async fn get_overview(&self) -> OrbitResult<OrdersOverviewResponse> {
-        GetOrdersOverviewHandler::handle(self.read_repo.as_ref()).await
+    pub async fn get_overview(&self, customer_id: Option<Uuid>) -> OrbitResult<OrdersOverviewResponse> {
+        GetOrdersOverviewHandler::handle(self.read_repo.as_ref(), customer_id).await
     }
 
     // Domain Event Handlers (Outbox -> EventBus)

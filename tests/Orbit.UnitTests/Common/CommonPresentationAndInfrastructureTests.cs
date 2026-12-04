@@ -8,6 +8,8 @@ using Orbit.Common.Domain;
 using Orbit.Common.Infrastructure;
 using Orbit.Common.Infrastructure.Authentication;
 using Orbit.Common.Infrastructure.Data;
+using Orbit.Common.Infrastructure.Outbox;
+using Orbit.Modules.Users.Domain.Users;
 using Orbit.Common.Presentation.Results;
 using Xunit;
 
@@ -15,6 +17,28 @@ namespace Orbit.UnitTests.Common;
 
 public sealed class CommonPresentationAndInfrastructureTests
 {
+    [Theory]
+    [InlineData("UserRegisteredDomainEvent.v1")]
+    [InlineData("UserRegisteredDomainEvent")]
+    [InlineData("Users.UserRegisteredDomainEvent")]
+    [InlineData("Orbit.Modules.Users.Domain.Users.UserRegisteredDomainEvent")]
+    [InlineData("io.orbit.modules.users.domain.users.UserRegisteredDomainEvent")]
+    public void OutboxReaderPreservesRowIdentityForLegacyAndVersionedTypes(string wireName)
+    {
+        OutboxSerializerRegistry registry = new();
+        registry.RegisterDomainEventsFrom(typeof(UserRegisteredDomainEvent).Assembly);
+        Guid userId = Guid.NewGuid();
+        Guid rowId = Guid.NewGuid();
+        DateTime time = DateTime.UtcNow;
+        string payload = JsonSerializer.Serialize(new { userId });
+        UserRegisteredDomainEvent ev = Assert.IsType<UserRegisteredDomainEvent>(registry.Deserialize(wireName, payload, rowId, time));
+        Assert.Equal(userId, ev.UserId);
+        Assert.Equal(rowId, ev.Id);
+        Assert.Equal(time, ev.OccurredOnUtc);
+        Assert.Equal("UserRegisteredDomainEvent.v1", OutboxSerializerRegistry.WireName(ev.GetType()));
+        Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent.v2", payload, rowId, time));
+    }
+
     [Fact]
     public async Task ApiResults_Problem_MapsAllErrorTypesAndRejectsSuccessOrNone()
     {
@@ -112,6 +136,7 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // 1. Explicit given_name & family_name + email
         ClaimsPrincipal explicitClaims = new(new ClaimsIdentity([
+            new Claim("iss", "https://issuer.test"),
             new Claim("sub", "auth0|100"),
             new Claim("email", "Ada@Acme.IO"),
             new Claim("given_name", "Ada"),
@@ -119,13 +144,14 @@ public sealed class CommonPresentationAndInfrastructureTests
         ]));
         ExternalIdentityInfo? ext1 = explicitClaims.TryExtractExternalIdentity(oidc);
         Assert.NotNull(ext1);
-        Assert.Equal("auth0|100", ext1.IdentityId);
+        Assert.Equal("oidc:65eb1d9407493b0930a814d0f01369ef2cb2d9539e361135edaa7b0d035c1d18", ext1.IdentityId);
         Assert.Equal("ada@acme.io", ext1.Email);
         Assert.Equal("Ada", ext1.FirstName);
         Assert.Equal("Lovelace", ext1.LastName);
 
         // 2. Full name split (2 parts) + preferred_username
         ClaimsPrincipal fullNameTwoParts = new(new ClaimsIdentity([
+            new Claim("iss", "https://issuer.test"),
             new Claim("oid", "entra-200"),
             new Claim("preferred_username", "grace@navy.mil"),
             new Claim("name", "Grace Hopper")
@@ -138,6 +164,7 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // 3. Full name single word + upn fallback
         ClaimsPrincipal fullNameSingle = new(new ClaimsIdentity([
+            new Claim("iss", "https://issuer.test"),
             new Claim(ClaimTypes.NameIdentifier, "idp-300"),
             new Claim("upn", "cher@acme.io"),
             new Claim(ClaimTypes.Name, "Cher")
@@ -150,10 +177,12 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // 4. No name claims, no email claim -> fallback email & first name derived from email prefix
         ClaimsPrincipal minimal = new(new ClaimsIdentity([new Claim("sub", "clerk_400")]));
+        Assert.Null(minimal.TryExtractExternalIdentity(oidc));
+        minimal.AddIdentity(new ClaimsIdentity([new Claim("iss", "https://issuer.test")]));
         ExternalIdentityInfo? ext4 = minimal.TryExtractExternalIdentity(oidc);
         Assert.NotNull(ext4);
-        Assert.Equal("clerk_400@external.idp.local", ext4.Email);
-        Assert.Equal("clerk_400", ext4.FirstName);
+        Assert.Equal("815c24d47b8466be554c61ef687be67e54317529a1a8d9edc154278a5baae948@external.idp.local", ext4.Email);
+        Assert.Equal("815c24d47b8466be554c61ef687be67e54317529a1a8d9edc154278a5baae948", ext4.FirstName);
         Assert.Equal("User", ext4.LastName);
 
         AuthenticationSettings settings = new() { Mode = AuthenticationModes.Oidc };

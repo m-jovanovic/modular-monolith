@@ -16,7 +16,7 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261202105313_InitialCreate";
+    public override string LastMigrationId => "20261204143419_CancellationAndOwnership";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,18 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("CancelledOrder", b =>
+            {
+                b.Property<Guid>("OrderId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("order_id");
+
+                b.HasKey("OrderId")
+                    .HasName("pk_cancelled_orders");
+
+                b.ToTable("cancelled_orders", "shipments");
+            });
 
         modelBuilder.Entity("Orbit.Common.Infrastructure.Inbox.InboxMessage", b =>
             {
@@ -155,6 +167,10 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("created_at_utc");
 
+                b.Property<Guid?>("CustomerId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("customer_id");
+
                 b.Property<DateTime?>("DeliveredAtUtc")
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("delivered_at_utc");
@@ -243,6 +259,9 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("Status")
                     .HasDatabaseName("ix_shipments_status");
+
+                b.HasIndex("CustomerId", "CreatedAtUtc")
+                    .HasDatabaseName("ix_shipments_customer_id_created_at_utc");
 
                 b.ToTable("shipments", "shipments");
             });

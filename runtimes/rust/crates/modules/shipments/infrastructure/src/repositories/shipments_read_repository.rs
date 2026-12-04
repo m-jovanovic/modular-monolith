@@ -14,7 +14,7 @@ pub(crate) struct PgShipmentsReadRepository {
 
 #[async_trait]
 impl ShipmentsReadRepository for PgShipmentsReadRepository {
-    async fn get_shipments(&self, status: Option<&str>) -> OrbitResult<Vec<ShipmentResponse>> {
+    async fn get_shipments(&self, status: Option<&str>, owner: Option<Uuid>) -> OrbitResult<Vec<ShipmentResponse>> {
         let heads = sqlx::query(
             r#"SELECT
                 s.id,
@@ -33,11 +33,12 @@ impl ShipmentsReadRepository for PgShipmentsReadRepository {
                 s.dispatched_at_utc,
                 s.delivered_at_utc
             FROM shipments.shipments s
-            WHERE ($1::text IS NULL OR s.status = $1)
+            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
             ORDER BY s.created_at_utc DESC
             LIMIT 100"#,
         )
         .bind(status)
+        .bind(owner)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
@@ -89,7 +90,7 @@ impl ShipmentsReadRepository for PgShipmentsReadRepository {
             .collect())
     }
 
-    async fn get_shipment_by_id(&self, shipment_id: Uuid) -> OrbitResult<Option<ShipmentResponse>> {
+    async fn get_shipment_by_id(&self, shipment_id: Uuid, owner: Option<Uuid>) -> OrbitResult<Option<ShipmentResponse>> {
         let Some(head) = sqlx::query(
             r#"SELECT
                 s.id,
@@ -108,9 +109,10 @@ impl ShipmentsReadRepository for PgShipmentsReadRepository {
                 s.dispatched_at_utc,
                 s.delivered_at_utc
             FROM shipments.shipments s
-            WHERE s.id = $1"#,
+            WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)"#,
         )
         .bind(shipment_id)
+        .bind(owner)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?

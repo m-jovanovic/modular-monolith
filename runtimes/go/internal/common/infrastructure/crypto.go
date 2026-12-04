@@ -3,6 +3,7 @@ package infrastructure
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
@@ -130,11 +131,11 @@ func verifyLegacyPBKDF2(password, encodedHash string) bool {
 
 // JWTManager issues and validates HS512 JWTs for LocalJwt mode and verifies asymmetric JWKS JWTs in Oidc mode.
 type JWTManager struct {
-	authMode         string
-	issuer           string
-	audience         string
-	secretKey        []byte
-	expMinutes       int
+	authMode            string
+	issuer              string
+	audience            string
+	secretKey           []byte
+	expMinutes          int
 	oidcAuthority       string
 	oidcAudience        string
 	oidcMetadataAddress string
@@ -146,11 +147,11 @@ type JWTManager struct {
 
 func NewJWTManager(cfg Config) *JWTManager {
 	return &JWTManager{
-		authMode:         cfg.AuthMode,
-		issuer:           cfg.JwtIssuer,
-		audience:         cfg.JwtAudience,
-		secretKey:        []byte(cfg.JwtSecretKey),
-		expMinutes:       cfg.JwtExpirationInMinutes,
+		authMode:            cfg.AuthMode,
+		issuer:              cfg.JwtIssuer,
+		audience:            cfg.JwtAudience,
+		secretKey:           []byte(cfg.JwtSecretKey),
+		expMinutes:          cfg.JwtExpirationInMinutes,
 		oidcAuthority:       strings.TrimRight(strings.TrimSpace(cfg.OidcAuthority), "/"),
 		oidcAudience:        strings.TrimSpace(cfg.OidcAudience),
 		oidcMetadataAddress: strings.TrimSpace(cfg.OidcMetadataAddress),
@@ -277,7 +278,7 @@ func (m *JWTManager) getOIDCVerifier(ctx context.Context) (*oidc.IDTokenVerifier
 
 	verifier := provider.Verifier(&oidc.Config{
 		ClientID:          m.oidcAudience,
-		SkipClientIDCheck: m.oidcAudience == "",
+		SkipClientIDCheck: false,
 		SupportedSigningAlgs: []string{
 			oidc.RS256, oidc.RS384, oidc.RS512,
 			oidc.PS256, oidc.PS384, oidc.PS512,
@@ -325,9 +326,10 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaim
 		return application.TokenClaims{}, fmt.Errorf("missing sub claim in oidc token")
 	}
 
+	identityDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(idToken.Issuer+"\x00"+sub)))
 	email := strings.ToLower(firstNonEmpty(raw.Email, raw.PreferredUsername, raw.UPN))
 	if email == "" {
-		email = sub + "@external.idp.local"
+		email = identityDigest + "@external.idp.local"
 	}
 
 	firstName := strings.TrimSpace(raw.GivenName)
@@ -350,7 +352,7 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaim
 
 	return application.TokenClaims{
 		Subject:    sub,
-		IdentityID: sub,
+		IdentityID: "oidc:" + identityDigest,
 		Email:      email,
 		IsOIDC:     true,
 		FirstName:  firstName,

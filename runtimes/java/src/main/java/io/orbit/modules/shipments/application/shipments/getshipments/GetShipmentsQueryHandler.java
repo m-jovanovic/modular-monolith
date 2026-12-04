@@ -16,7 +16,7 @@ public final class GetShipmentsQueryHandler implements IQueryHandler<GetShipment
     @Override
     public Result<List<ShipmentResponse>> handle(GetShipmentsQuery query) {
         String clean = (query.status() == null || query.status().isBlank()) ? null : query.status().trim();
-        return Result.success(readQueries.findShipments(clean).stream()
+        return Result.success(readQueries.findShipments(clean, query.customerId()).stream()
                 .map(ShipmentResponse::fromRow)
                 .toList());
     }

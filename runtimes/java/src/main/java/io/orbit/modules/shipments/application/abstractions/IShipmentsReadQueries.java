@@ -5,7 +5,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface IShipmentsReadQueries {
-    List<ShipmentRow> findShipments(String status);
+    List<ShipmentRow> findShipments(String status, UUID customerId);
 
-    Optional<ShipmentRow> findShipmentById(UUID shipmentId);
+    Optional<ShipmentRow> findShipmentById(UUID shipmentId, UUID customerId);
 }

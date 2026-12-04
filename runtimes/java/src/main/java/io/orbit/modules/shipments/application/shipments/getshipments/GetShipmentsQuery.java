@@ -4,5 +4,7 @@ import io.orbit.common.application.IQuery;
 import io.orbit.modules.shipments.application.shipments.getshipmentbyid.ShipmentResponse;
 import java.util.List;
 
-public record GetShipmentsQuery(String status) implements IQuery<List<ShipmentResponse>> {
+import java.util.UUID;
+
+public record GetShipmentsQuery(String status, UUID customerId) implements IQuery<List<ShipmentResponse>> {
 }

@@ -21,7 +21,7 @@ public class GetOrdersOverviewEndpoint {
         return RouterFunctions.route()
                 .GET("/api/orders/overview", req ->
                         OrbitFunctionalRoutes.guarded(req, auth, "orders:read", (r, u) ->
-                                OrbitFunctionalRoutes.ok(orders.getOverview())))
+                                OrbitFunctionalRoutes.ok(orders.getOverview(u.permissions().contains("orders:manage") ? null : u.userId()))))
                 .build();
     }
 }

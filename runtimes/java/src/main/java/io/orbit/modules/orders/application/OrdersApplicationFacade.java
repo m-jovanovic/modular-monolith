@@ -105,15 +105,19 @@ public final class OrdersApplicationFacade {
     }
 
     public Result<OrderResponse> getOrderById(UUID orderId) {
-        return getOrderByIdHandler.handle(new GetOrderByIdQuery(orderId));
+        return getOrderById(orderId, null);
+    }
+
+    public Result<OrderResponse> getOrderById(UUID orderId, UUID customerId) {
+        return getOrderByIdHandler.handle(new GetOrderByIdQuery(orderId, customerId));
     }
 
     public Result<PagedList<OrderResponse>> getOrders(GetOrdersQuery q) {
         return getOrdersHandler.handle(q);
     }
 
-    public Result<OrdersOverviewResponse> getOverview() {
-        return getOverviewHandler.handle(new GetOrdersOverviewQuery());
+    public Result<OrdersOverviewResponse> getOverview(UUID customerId) {
+        return getOverviewHandler.handle(new GetOrdersOverviewQuery(customerId));
     }
 
     public static List<IDomainEventHandler<?>> domainEventHandlers(IEventBus eventBus) {

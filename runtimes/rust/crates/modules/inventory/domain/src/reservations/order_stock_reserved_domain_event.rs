@@ -7,6 +7,7 @@ use super::ReservedLineSnapshot;
 #[serde(rename_all = "camelCase")]
 pub struct OrderStockReservedDomainEvent {
     pub order_id: Uuid,
+    pub customer_id: Option<Uuid>,
     pub order_number: String,
     pub recipient_name: String,
     pub shipping_street: String,

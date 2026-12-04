@@ -25,6 +25,8 @@ public final class CancelShipmentByOrderCommandHandler implements ICommandHandle
     @Override
     public Result<Void> handle(CancelShipmentByOrderCommand cmd) {
         return uow.inTransaction(() -> {
+            shipmentRepo.lockOrder(cmd.orderId());
+            shipmentRepo.recordCancellation(cmd.orderId());
             Optional<Shipment> opt = shipmentRepo.getByOrderId(cmd.orderId());
             if (opt.isEmpty()) {
                 return Result.success();

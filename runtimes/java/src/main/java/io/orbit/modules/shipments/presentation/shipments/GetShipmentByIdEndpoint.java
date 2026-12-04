@@ -19,7 +19,8 @@ public class GetShipmentByIdEndpoint {
         return RouterFunctions.route()
                 .GET("/api/shipments/{id}", req ->
                         OrbitFunctionalRoutes.guarded(req, auth, "shipments:read", (r, u) ->
-                                OrbitFunctionalRoutes.ok(shipments.getShipmentById(OrbitFunctionalRoutes.pathUuid(r, "id")))))
+                                OrbitFunctionalRoutes.ok(shipments.getShipmentById(OrbitFunctionalRoutes.pathUuid(r, "id"),
+                                        u.permissions().contains("shipments:manage") ? null : u.userId()))))
                 .build();
     }
 }

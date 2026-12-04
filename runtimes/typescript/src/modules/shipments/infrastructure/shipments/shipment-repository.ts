@@ -25,6 +25,19 @@ export class PgShipmentRepository implements ShipmentRepository {
     this.wakeupSignal = wakeupSignal;
   }
 
+  public async lockOrder(orderId: string): Promise<void> {
+    await this.tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [orderId]);
+  }
+
+  public async isOrderCancelled(orderId: string): Promise<boolean> {
+    const result = await this.tx.client.query("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1", [orderId]);
+    return result.rows.length > 0;
+  }
+
+  public async recordCancellation(orderId: string): Promise<void> {
+    await this.tx.client.query("INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [orderId]);
+  }
+
   public async getById(id: string): Promise<Shipment | null> {
     return this.findOne("WHERE id = $1::uuid FOR UPDATE", [id]);
   }
@@ -111,14 +124,14 @@ export class PgShipmentRepository implements ShipmentRepository {
     });
   }
 
-  public async insert(shipment: Shipment): Promise<void> {
+  public async insert(shipment: Shipment, customerId: string | null = null): Promise<void> {
     await this.tx.client.query(
       `INSERT INTO shipments.shipments (
          id, shipment_number, order_id, order_number, recipient_name,
          shipping_street, shipping_city, shipping_country, shipping_postal_code,
          status, carrier, tracking_code, created_at_utc, updated_at_utc,
-         dispatched_at_utc, delivered_at_utc
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+         dispatched_at_utc, delivered_at_utc, customer_id
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,  $15, $16, $17)`,
       [
         shipment.id,
         shipment.shipmentNumber,
@@ -136,6 +149,7 @@ export class PgShipmentRepository implements ShipmentRepository {
         shipment.updatedAtUtc,
         shipment.dispatchedAtUtc,
         shipment.deliveredAtUtc,
+        customerId,
       ],
     );
 

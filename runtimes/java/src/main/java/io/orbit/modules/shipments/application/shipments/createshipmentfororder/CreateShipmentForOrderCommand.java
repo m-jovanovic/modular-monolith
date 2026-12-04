@@ -7,6 +7,7 @@ import java.util.UUID;
 
 public record CreateShipmentForOrderCommand(
         UUID orderId,
+        UUID customerId,
         String orderNumber,
         String recipientName,
         String shippingStreet,

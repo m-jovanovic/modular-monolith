@@ -26,7 +26,8 @@ public final class OrderPlacedIntegrationEventHandler
                 .map(i -> new ReserveOrderStockLine(i.productId(), i.sku(), i.productName(), i.quantity()))
                 .toList();
         Result<Void> r = handler.handle(new ReserveOrderStockCommand(
-                ev.orderId(), ev.orderNumber(), ev.customerName(),
+                ev.orderId(), ev.customerId(), ev.orderNumber(),
+                ev.recipientName() == null ? ev.customerName() : ev.recipientName(),
                 ev.shippingStreet(), ev.shippingCity(), ev.shippingCountry(), ev.shippingPostalCode(), lines));
         if (r.isFailure()) {
             throw new OrbitException("ReserveOrderStockCommand", r.error());

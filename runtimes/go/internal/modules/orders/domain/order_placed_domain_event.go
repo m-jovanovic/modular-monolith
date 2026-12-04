@@ -12,6 +12,7 @@ type OrderPlacedDomainEvent struct {
 	OrderID            uuid.UUID           `json:"orderId"`
 	OrderNumber        string              `json:"orderNumber"`
 	CustomerID         uuid.UUID           `json:"customerId"`
+	RecipientName      string              `json:"recipientName,omitempty"`
 	CustomerName       string              `json:"customerName"`
 	CustomerEmail      string              `json:"customerEmail"`
 	ShippingStreet     string              `json:"shippingStreet"`

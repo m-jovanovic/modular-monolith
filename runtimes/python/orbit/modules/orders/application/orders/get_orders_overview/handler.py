@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from uuid import UUID
 
 from orbit.common.application import DbQueryExecutor
 from orbit.common.domain import Result
@@ -21,13 +22,14 @@ class GetOrdersOverviewQueryHandler:
                 0
             ) AS confirmed_revenue
         FROM orders.orders
+        WHERE (%s::uuid IS NULL OR customer_id = %s)
     """
 
     def __init__(self, db: DbQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self) -> Result[OrdersOverviewResponse]:
-        row = await self._db.fetch_one(self._SQL)
+    async def handle(self, customer_id: UUID | None = None) -> Result[OrdersOverviewResponse]:
+        row = await self._db.fetch_one(self._SQL, (customer_id, customer_id))
         if row is None:
             return Result.success(OrdersOverviewResponse(0, 0, 0, 0, 0, 0, Decimal("0")))
         return Result.success(

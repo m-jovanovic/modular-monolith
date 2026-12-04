@@ -9,6 +9,7 @@ public record OrderStockReservedDomainEvent(
         UUID id,
         Instant occurredOnUtc,
         UUID orderId,
+        UUID customerId,
         String orderNumber,
         String recipientName,
         String shippingStreet,
@@ -19,6 +20,7 @@ public record OrderStockReservedDomainEvent(
 
     public OrderStockReservedDomainEvent(
             UUID orderId,
+            UUID customerId,
             String orderNumber,
             String recipientName,
             String shippingStreet,
@@ -27,7 +29,7 @@ public record OrderStockReservedDomainEvent(
             String shippingPostalCode,
             List<ReservedLineSnapshot> reservedItems,
             Instant occurredOnUtc) {
-        this(UUID.randomUUID(), occurredOnUtc, orderId, orderNumber, recipientName,
+        this(UUID.randomUUID(), occurredOnUtc, orderId, customerId, orderNumber, recipientName,
                 shippingStreet, shippingCity, shippingCountry, shippingPostalCode, List.copyOf(reservedItems));
     }
 }

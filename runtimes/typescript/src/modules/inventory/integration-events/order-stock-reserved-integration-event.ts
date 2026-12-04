@@ -3,6 +3,7 @@ import type { ReservedOrderLineContract } from "./reserved-order-line-contract.j
 
 export interface OrderStockReservedIntegrationEvent extends IIntegrationEvent {
   readonly eventTypeName: "OrderStockReservedIntegrationEvent";
+  readonly customerId?: string | null;
   readonly orderId: string;
   readonly orderNumber: string;
   readonly recipientName: string;
@@ -16,6 +17,7 @@ export interface OrderStockReservedIntegrationEvent extends IIntegrationEvent {
 export function createOrderStockReservedIntegrationEvent(params: {
   id: string;
   occurredOnUtc: Date;
+  customerId?: string | null;
   orderId: string;
   orderNumber: string;
   recipientName: string;
@@ -29,6 +31,7 @@ export function createOrderStockReservedIntegrationEvent(params: {
     id: params.id,
     eventTypeName: "OrderStockReservedIntegrationEvent",
     occurredOnUtc: params.occurredOnUtc,
+    customerId: params.customerId ?? null,
     orderId: params.orderId,
     orderNumber: params.orderNumber,
     recipientName: params.recipientName,

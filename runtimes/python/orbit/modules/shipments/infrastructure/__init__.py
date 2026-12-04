@@ -124,6 +124,7 @@ def build_shipments_module(
             "Orbit.Modules.Shipments.Application.OrderStockReservedIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id)},
             stock_reserved_ie_h.handle,
+            subscription_name="shipments.order-stock-reserved",
         ),
     )
     registry.subscribe(
@@ -134,6 +135,7 @@ def build_shipments_module(
             "Orbit.Modules.Shipments.Application.OrderCancelledIntegrationEventHandler",
             lambda ev: {"id": str(ev.id), "orderId": str(ev.order_id)},
             order_cancelled_ie_h.handle,
+            subscription_name="shipments.order-cancelled",
         ),
     )
 

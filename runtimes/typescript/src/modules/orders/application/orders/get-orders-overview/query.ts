@@ -1,1 +1,3 @@
-export type GetOrdersOverviewQuery = Record<string, never>;
+export interface GetOrdersOverviewQuery {
+  readonly customerId?: string | null;
+}

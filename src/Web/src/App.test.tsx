@@ -1,3 +1,4 @@
+import * as oidc from './oidc';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
@@ -98,23 +99,46 @@ describe('workspace account and navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('uses the configured OIDC authority for sample account authentication', async () => {
-    const requests = installFetchMock((url) => {
-      if (url === '/api/system/architecture')
-        return jsonResponse({
-          authentication: { mode: 'Oidc', oidcAuthority: 'https://identity.test/realms/orbit' }
-        });
-      if (url.startsWith('https://identity.test/'))
-        return jsonResponse({ access_token: 'oidc-token' });
-      if (url === '/api/users/me')
-        return jsonResponse({ ...ADMIN_SESSION, id: ADMIN_SESSION.userId });
-      return undefined;
-    });
+  it('opens as a guest unless automatic demo sign-in was explicitly enabled', async () => {
+    vi.stubEnv('VITE_DEMO_AUTO_LOGIN', '');
+    const requests = installFetchMock();
     await boot();
-    expect(
-      requests.mock.calls.some(([url]) => String(url).includes('/protocol/openid-connect/token'))
-    ).toBe(true);
-    expect(JSON.parse(localStorage.getItem(SESSION_KEY)!).accessToken).toBe('oidc-token');
+    expect(screen.getByRole('button', { name: /Guest/ })).toBeVisible();
+    expect(requests.mock.calls.some(([url]) => url === '/api/users/login')).toBe(false);
+  });
+
+  it('uses the hosted OIDC flow without a password form or automatic persona login', async () => {
+    const start = vi.spyOn(oidc, 'beginSignIn').mockResolvedValue();
+    const requests = installFetchMock(url => url === '/api/system/architecture'
+      ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } }) : undefined);
+    try {
+      await boot();
+      fireEvent.click(screen.getByRole('button', { name: /Guest/ }));
+      expect(screen.queryByLabelText('Password')).toBeNull();
+      expect(screen.queryByText('Sample accounts')).toBeNull();
+      click('Sign in');
+      await waitFor(() => expect(start).toHaveBeenCalledWith('https://issuer.test'));
+      expect(requests.mock.calls.some(([url]) => url === '/api/users/login')).toBe(false);
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it('finishes a hosted callback once and loads the signed-in account from the API', async () => {
+    const finish = vi.spyOn(oidc, 'completeSignIn').mockResolvedValue('hosted-access');
+    window.history.replaceState(null, '', '/?code=one-use&state=transaction');
+    installFetchMock(url => url === '/api/system/architecture'
+      ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } })
+      : url === '/api/users/me' ? jsonResponse({ ...ADMIN_SESSION, id: ADMIN_SESSION.userId }) : undefined);
+    try {
+      await boot();
+      expect(await screen.findByRole('button', { name: /Elena Vance/ })).toBeVisible();
+      expect(JSON.parse(localStorage.getItem(SESSION_KEY)!).accessToken).toBe('hosted-access');
+      expect(window.location.search).toBe('');
+      expect(finish).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.mockRestore();
+    }
   });
 });
 
@@ -150,6 +174,7 @@ describe('event delivery and recovery', () => {
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;
     let dead = true;
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
     const requests = installFetchMock((url) => {
       if (url === '/ready' && unavailable)
         return jsonResponse({ detail: 'Readiness unavailable' }, 503);

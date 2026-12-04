@@ -36,6 +36,7 @@ public final class StockReservation extends Entity {
 
     public static StockReservation createReserved(
             UUID orderId,
+            UUID customerId,
             String orderNumber,
             String recipientName,
             String shippingStreet,
@@ -62,7 +63,7 @@ public final class StockReservation extends Entity {
                     UUID.randomUUID(), rid, item.productId(), item.sku(), item.productName(), item.quantity()));
         }
         r.raise(new OrderStockReservedDomainEvent(
-                orderId, orderNumber, recipientName,
+                orderId, customerId, orderNumber, recipientName,
                 shippingStreet, shippingCity, shippingCountry, shippingPostalCode,
                 items, utcNow));
         return r;

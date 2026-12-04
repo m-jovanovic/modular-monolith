@@ -15,9 +15,9 @@ import (
 
 // Options configures bounded channel capacity and retry/dead-letter behavior.
 type Options struct {
-	ChannelCapacity      int
-	MaxDeliveryAttempts  int
-	InitialRetryDelayMs  int
+	ChannelCapacity     int
+	MaxDeliveryAttempts int
+	InitialRetryDelayMs int
 }
 
 func DefaultOptions() Options {
@@ -30,6 +30,7 @@ func DefaultOptions() Options {
 
 // IntegrationEventEnvelope wraps an integration event routed to a subscriber's bounded channel.
 type IntegrationEventEnvelope struct {
+	receipt        chan error
 	Event          application.IntegrationEvent
 	TopicName      string
 	TraceParent    string
@@ -41,14 +42,14 @@ type HandlerFunc func(ctx context.Context, evt application.IntegrationEvent) err
 
 // TopicSubscriptionTelemetry reports live metrics for a single (topic, subscription) channel.
 type TopicSubscriptionTelemetry struct {
-	TopicName        string `json:"topicName"`
-	EventTypeName    string `json:"eventTypeName"`
-	SubscriptionName string `json:"subscriptionName"`
-	HandlerTypeName  string `json:"handlerTypeName"`
-	PendingMessages  int    `json:"pendingMessages"`
-	DeliveredCount   int64  `json:"deliveredCount"`
-	RetriedCount     int64  `json:"retriedCount"`
-	DeadLetteredCount int64 `json:"deadLetteredCount"`
+	TopicName         string `json:"topicName"`
+	EventTypeName     string `json:"eventTypeName"`
+	SubscriptionName  string `json:"subscriptionName"`
+	HandlerTypeName   string `json:"handlerTypeName"`
+	PendingMessages   int    `json:"pendingMessages"`
+	DeliveredCount    int64  `json:"deliveredCount"`
+	RetriedCount      int64  `json:"retriedCount"`
+	DeadLetteredCount int64  `json:"deadLetteredCount"`
 }
 
 // DeadLetterItem represents an event delivery that exhausted all retry attempts on one subscription.
@@ -246,12 +247,15 @@ func (b *ChannelEventBus) runConsumer(ctx context.Context, sub *SubscriptionChan
 			if !ok {
 				return
 			}
-			b.deliverWithRetry(ctx, sub, env)
+			err := b.deliverWithRetry(ctx, sub, env)
+			if env.receipt != nil {
+				env.receipt <- err
+			}
 		}
 	}
 }
 
-func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *SubscriptionChannel, env IntegrationEventEnvelope) {
+func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *SubscriptionChannel, env IntegrationEventEnvelope) error {
 	b.activeInFlight.Add(1)
 	defer b.activeInFlight.Add(-1)
 
@@ -288,8 +292,11 @@ func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *Subscriptio
 		}
 
 		if err == nil {
+			b.dlMu.Lock()
+			delete(b.deadLetters, deliveryKey(env.Event.EventID(), sub.SubscriptionName))
+			b.dlMu.Unlock()
 			sub.deliveredCount.Add(1)
-			return
+			return nil
 		}
 
 		lastErr = err
@@ -298,14 +305,14 @@ func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *Subscriptio
 			backoff := baseDelay * time.Duration(1<<(attempt-1))
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			case <-time.After(backoff):
 			}
 		}
 	}
 
 	sub.deadLetteredCount.Add(1)
-	dlID := uuid.New()
+	dlID := deliveryKey(env.Event.EventID(), sub.SubscriptionName)
 	now := time.Now().UTC()
 	item := DeadLetterItem{
 		ID:               dlID.String(),
@@ -325,6 +332,11 @@ func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *Subscriptio
 		envelope: env,
 	}
 	b.dlMu.Unlock()
+	return lastErr
+}
+
+func deliveryKey(id uuid.UUID, subscription string) uuid.UUID {
+	return uuid.NewSHA1(id, []byte(subscription))
 }
 
 // Publish routes an integration event in O(1) to every subscribed channel for its topic.
@@ -369,11 +381,26 @@ func (b *ChannelEventBus) Publish(ctx context.Context, evt application.Integrati
 		PublishedAtUTC: time.Now().UTC(),
 	}
 
+	if application.RequiresConfirmedDelivery(ctx) {
+		env.receipt = make(chan error, len(subs))
+	}
 	for _, sub := range subs {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case sub.Ch <- env:
+		}
+	}
+	if env.receipt != nil {
+		for range subs {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case err := <-env.receipt:
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -436,21 +463,20 @@ func (b *ChannelEventBus) GetSnapshot() Snapshot {
 
 // ReplayDeadLetter removes a dead-lettered envelope and re-queues it to its target subscriber channel.
 func (b *ChannelEventBus) ReplayDeadLetter(ctx context.Context, id uuid.UUID) (bool, error) {
-	b.dlMu.Lock()
+	b.dlMu.RLock()
 	stored, ok := b.deadLetters[id]
-	if ok {
-		delete(b.deadLetters, id)
-	}
-	b.dlMu.Unlock()
+	b.dlMu.RUnlock()
 
 	if !ok {
 		return false, nil
 	}
 
+	replay := stored.envelope
+	replay.receipt = nil
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()
-	case stored.target.Ch <- stored.envelope:
+	case stored.target.Ch <- replay:
 		return true, nil
 	}
 }

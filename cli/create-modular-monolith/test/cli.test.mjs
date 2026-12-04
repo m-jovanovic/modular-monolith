@@ -155,6 +155,22 @@ describe("create-modular-monolith CLI", () => {
       assert.ok(compose.includes("quay.io/keycloak/keycloak:26.1"));
       assert.equal(compose.includes("  web:"), false);
 
+      if (runtime === "rust") {
+        const app = fs.readFileSync(path.join(targetDir, "crates/orbit-api/src/lib.rs"), "utf8");
+        assert.match(app, /role_name: Some\(persona\.role/);
+        const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
+        assert.match(manifest, /^sqlx = /m);
+      } else if (runtime === "java") {
+        const guards = fs.readFileSync(
+          path.join(targetDir, "src/test/java/io/orbit/architecture/ArchitectureAndSchemaTests.java"), "utf8",
+        );
+        assert.match(guards, /"io\.orbit\.modules\.\.integrationevents\.\.",\s*"io\.orbit\.modules\.\.publicapi\.\."\)/);
+      } else if (runtime === "python") {
+        const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
+        assert.match(unit, /^from decimal import Decimal$/m);
+        assert.match(unit, /^class PasswordConcurrencyTests\(/m);
+      }
+
       if (runtime === "go") {
         assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/integration_test.go")), false);
       }
@@ -175,6 +191,11 @@ describe("create-modular-monolith CLI", () => {
   it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", () => {
     const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
     runVerifyScript(skelDotnet, process.platform === "win32" ? ["-Fast", "-SkipWeb"] : ["--fast", "--skip-web"]);
+  });
+
+  it("typechecks, builds and tests the generated TypeScript skeleton", () => {
+    const skelTs = path.join(TMP_ROOT, "skel-typescript");
+    runVerifyScript(skelTs, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
   });
 
   it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", () => {

@@ -17,3 +17,4 @@ class OrderStockReservedIntegrationEvent(IntegrationEvent):
     shipping_country: str
     shipping_postal_code: str
     reserved_items: tuple[ReservedOrderLineContract, ...]
+    customer_id: UUID | None = None

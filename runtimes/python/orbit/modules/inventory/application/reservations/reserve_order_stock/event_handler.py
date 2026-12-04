@@ -28,6 +28,7 @@ class OrderStockReservedDomainEventHandler:
         )
         await self._event_bus.publish(
             OrderStockReservedIntegrationEvent(
+                customer_id=ev.customer_id,
                 id=ev.id,
                 occurred_on_utc=ev.occurred_on_utc,
                 order_id=ev.order_id,
@@ -69,6 +70,7 @@ class OrderPlacedIntegrationEventHandler:
         )
         res = await self._handler.handle(
             ReserveOrderStockCommand(
+                customer_id=ev.customer_id,
                 order_id=ev.order_id,
                 order_number=ev.order_number,
                 recipient_name=ev.customer_name,

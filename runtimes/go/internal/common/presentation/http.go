@@ -374,3 +374,15 @@ func ensureValidTraceParent(tp string) string {
 	_, _ = rand.Read(sb)
 	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(tb), hex.EncodeToString(sb))
 }
+
+func CustomerScope(w http.ResponseWriter, r *http.Request, managePermission string) (*uuid.UUID, bool) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return nil, false
+	}
+	if principal.HasPermission(managePermission) {
+		return nil, true
+	}
+	return &principal.UserID, true
+}

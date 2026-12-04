@@ -1,3 +1,5 @@
 package getordersoverview
 
-type Query struct{}
+import "github.com/google/uuid"
+
+type Query struct{ CustomerID *uuid.UUID }

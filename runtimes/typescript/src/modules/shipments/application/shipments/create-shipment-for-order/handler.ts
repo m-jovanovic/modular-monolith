@@ -10,6 +10,7 @@ export function createCreateShipmentForOrderCommandHandler(deps: {
   return {
     async handle(command: CreateShipmentForOrderCommand): Promise<Result<string>> {
       return deps.unitOfWork.runInTransaction(async (repo) => {
+        await repo.lockOrder(command.orderId);
         const existing = await repo.getByOrderId(command.orderId);
         if (existing) {
           return Result.ok(existing.id);
@@ -27,7 +28,8 @@ export function createCreateShipmentForOrderCommandHandler(deps: {
           utcNow: deps.clock.utcNow(),
         });
 
-        await repo.insert(shipment);
+        if (await repo.isOrderCancelled(command.orderId)) shipment.cancelBeforeDispatch(deps.clock.utcNow());
+        await repo.insert(shipment, command.customerId ?? null);
         return Result.ok(shipment.id);
       });
     },

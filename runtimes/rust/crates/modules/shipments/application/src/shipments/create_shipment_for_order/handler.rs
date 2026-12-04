@@ -29,7 +29,7 @@ impl CreateShipmentForOrderHandler {
             cmd.items,
             clock.utc_now(),
         );
-        repo.insert(&shipment).await?;
+        repo.insert(&shipment, cmd.customer_id).await?;
         Ok(shipment.id)
     }
 }

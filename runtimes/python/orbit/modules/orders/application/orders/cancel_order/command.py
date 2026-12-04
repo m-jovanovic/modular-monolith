@@ -8,3 +8,4 @@ from uuid import UUID
 class CancelOrderCommand:
     order_id: UUID
     reason: str
+    customer_id: UUID | None = None

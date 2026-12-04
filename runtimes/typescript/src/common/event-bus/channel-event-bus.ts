@@ -1,3 +1,4 @@
+import { outboxDelivery } from "../application/event-bus.js";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type DeadLetterItem,
@@ -113,9 +114,16 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
           publishedAtUtc: new Date(),
         };
 
-        for (const subscription of subscriptions) {
-          await subscription.channel.write(envelope);
-        }
+        await Promise.all(subscriptions.map(async (subscription) => {
+          if (!outboxDelivery.getStore()) {
+            await subscription.channel.write(envelope);
+            return;
+          }
+          await new Promise<void>((resolve, reject) => {
+            const acknowledge = (error?: Error): void => error ? reject(error) : resolve();
+            subscription.channel.write({ ...envelope, acknowledge }).catch(reject);
+          });
+        }));
       },
     );
   }
@@ -174,7 +182,7 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
     let stored: StoredDeadLetter | undefined;
 
     for (const [k, v] of this.deadLetters.entries()) {
-      if (k.toLowerCase() === key) {
+      if (v.item.id.toLowerCase() === key) {
         foundKey = k;
         stored = v;
         break;
@@ -247,10 +255,13 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
           envelope.traceParent,
         );
 
+        this.deadLetters.delete(subscription.subscriptionName + ":" + envelope.event.id);
+        envelope.acknowledge?.();
         subscription.recordDelivered();
         return;
       } catch (err) {
         if (this.stopping) {
+          envelope.acknowledge?.(new Error("Channel stopped before delivery committed."));
           return;
         }
 
@@ -262,6 +273,7 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
           }
         } else {
           this.recordDeadLetter(subscription, envelope, attempt, err);
+          envelope.acknowledge?.(err instanceof Error ? err : new Error(String(err)));
         }
       }
     }
@@ -273,8 +285,12 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
     attempts: number,
     err: unknown,
   ): void {
-    subscription.recordDeadLetter();
-    const id = newUuid();
+    const key = subscription.subscriptionName + ":" + envelope.event.id;
+    const existing = this.deadLetters.get(key);
+    if (!existing) {
+      subscription.recordDeadLetter();
+    }
+    const id = existing?.item.id ?? newUuid();
     const errorMessage = err instanceof Error ? err.message : String(err);
 
     const item: DeadLetterItem = {
@@ -287,7 +303,7 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
       failedAtUtc: new Date().toISOString(),
     };
 
-    this.deadLetters.set(id, {
+    this.deadLetters.set(key, {
       item,
       targetChannel: subscription,
       envelope,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose";
 import type { ExternalIdentityInfo, JwtProvider } from "../application/index.js";
 import { newUuid } from "../domain/index.js";
@@ -95,7 +96,7 @@ export class OidcJwtVerifier {
   public async verifyToken(token: string): Promise<VerifiedJwtClaims | null> {
     try {
       const ctx = await this.loadOidcContext();
-      if (!ctx) {
+      if (!ctx || !this.oidc.audience) {
         return null;
       }
 
@@ -103,11 +104,9 @@ export class OidcJwtVerifier {
         algorithms: [...ALLOWED_OIDC_ALGORITHMS],
         issuer: ctx.issuer,
         clockTolerance: CLOCK_SKEW_SECONDS,
-        requiredClaims: this.oidc.audience.length > 0 ? ["exp", "iss", "aud", "sub"] : ["exp", "iss", "sub"],
+        requiredClaims: ["exp", "iss", "aud", "sub"],
+        audience: this.oidc.audience,
       };
-      if (this.oidc.audience.length > 0) {
-        verifyOptions.audience = this.oidc.audience;
-      }
 
       const { payload } = await jwtVerify(token, ctx.jwks, verifyOptions);
       return payload as VerifiedJwtClaims;
@@ -164,21 +163,19 @@ export function extractExternalIdentity(
   claims: VerifiedJwtClaims,
   oidc: OidcConfig,
 ): ExternalIdentityInfo | null {
-  const rawIdentity =
-    readClaimString(claims, oidc.identityClaimType) ??
-    readClaimString(claims, "sub") ??
-    readClaimString(claims, "oid");
-
-  if (!rawIdentity) {
+  const issuer = claims.iss;
+  const rawIdentity = claims.sub;
+  if (typeof issuer !== "string" || !issuer.trim() || typeof rawIdentity !== "string" || !rawIdentity.trim()) {
     return null;
   }
 
+  const digest = createHash("sha256").update(issuer + "\0" + rawIdentity).digest("hex");
   const email =
     readClaimString(claims, oidc.emailClaimType) ??
     readClaimString(claims, "preferred_username") ??
     readClaimString(claims, "upn") ??
     readClaimString(claims, "email") ??
-    `${rawIdentity}@external.idp.local`;
+    `${digest}@external.idp.local`;
 
   let firstName = readClaimString(claims, oidc.firstNameClaimType);
   let lastName = readClaimString(claims, oidc.lastNameClaimType);
@@ -202,7 +199,7 @@ export function extractExternalIdentity(
   }
 
   return {
-    identityId: rawIdentity.trim(),
+    identityId: "oidc:" + digest,
     email: email.trim().toLowerCase(),
     firstName: firstName.trim(),
     lastName: lastName && lastName.trim().length > 0 ? lastName.trim() : "User",

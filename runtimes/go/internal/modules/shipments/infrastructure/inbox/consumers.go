@@ -24,7 +24,14 @@ func RegisterConsumers(registry *eventbus.TopicSubscriptionRegistry, pool *pgxpo
 			if !ok {
 				return fmt.Errorf("unexpected event type %T", evt)
 			}
-			return infrastructure.ExecuteIdempotentInbox(ctx, pool, Queries, "shipments.order-stock-reserved", evt, func(txCtx context.Context, _ pgx.Tx) error {
+			return infrastructure.ExecuteIdempotentInbox(ctx, pool, Queries, "shipments.order-stock-reserved", evt, func(txCtx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(txCtx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", typed.OrderID); err != nil {
+					return err
+				}
+				var cancelled bool
+				if err := tx.QueryRow(txCtx, "SELECT EXISTS(SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1)", typed.OrderID).Scan(&cancelled); err != nil || cancelled {
+					return err
+				}
 				return svc.OnOrderStockReserved(txCtx, typed)
 			})
 		},
@@ -39,7 +46,13 @@ func RegisterConsumers(registry *eventbus.TopicSubscriptionRegistry, pool *pgxpo
 			if !ok {
 				return fmt.Errorf("unexpected event type %T", evt)
 			}
-			return infrastructure.ExecuteIdempotentInbox(ctx, pool, Queries, "shipments.order-cancelled", evt, func(txCtx context.Context, _ pgx.Tx) error {
+			return infrastructure.ExecuteIdempotentInbox(ctx, pool, Queries, "shipments.order-cancelled", evt, func(txCtx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(txCtx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", typed.OrderID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(txCtx, "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", typed.OrderID); err != nil {
+					return err
+				}
 				return svc.OnOrderCancelled(txCtx, typed)
 			})
 		},

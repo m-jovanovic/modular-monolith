@@ -29,8 +29,9 @@ impl OrderPlacedIntegrationEventHandler {
             clock,
             ReserveOrderStockCommand {
                 order_id: ev.order_id,
+                customer_id: Some(ev.customer_id),
                 order_number: ev.order_number,
-                recipient_name: ev.customer_name,
+                recipient_name: ev.recipient_name.unwrap_or(ev.customer_name),
                 shipping_street: ev.shipping_street,
                 shipping_city: ev.shipping_city,
                 shipping_country: ev.shipping_country,

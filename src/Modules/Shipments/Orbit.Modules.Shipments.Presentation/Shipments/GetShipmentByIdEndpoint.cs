@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -15,11 +16,17 @@ internal sealed class GetShipmentByIdEndpoint : IEndpoint
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         app.MapGet("api/shipments/{id:guid}", async (
+            ClaimsPrincipal claims,
             Guid id,
             IQueryHandler<GetShipmentByIdQuery, ShipmentResponse> handler,
             CancellationToken cancellationToken) =>
         {
-            Result<ShipmentResponse> result = await handler.Handle(new GetShipmentByIdQuery(id), cancellationToken);
+            if (!claims.TryGetCustomerScope(Permissions.ManageShipments, out Guid? customerId))
+            {
+                return Results.Unauthorized();
+            }
+
+            Result<ShipmentResponse> result = await handler.Handle(new GetShipmentByIdQuery(id, customerId), cancellationToken);
             return result.Match(Results.Ok, ApiResults.Problem);
         })
         .RequirePermission(Permissions.ReadShipments)

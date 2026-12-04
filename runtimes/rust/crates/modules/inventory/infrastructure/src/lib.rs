@@ -73,7 +73,7 @@ impl InventoryModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Inventory.ProductPublishedIntegrationEventHandler",
+                "inventory.product-published",
                 Arc::new(ProductPublishedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -87,7 +87,7 @@ impl InventoryModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Inventory.ProductDiscontinuedIntegrationEventHandler",
+                "inventory.product-discontinued",
                 Arc::new(ProductDiscontinuedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -101,7 +101,7 @@ impl InventoryModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Inventory.OrderPlacedIntegrationEventHandler",
+                "inventory.order-placed",
                 Arc::new(OrderPlacedConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -115,7 +115,7 @@ impl InventoryModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Inventory.OrderCancelledIntegrationEventHandler",
+                "inventory.order-cancelled",
                 Arc::new(OrderCancelledConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -129,7 +129,7 @@ impl InventoryModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Inventory.ShipmentDispatchedIntegrationEventHandler",
+                "inventory.shipment-dispatched",
                 Arc::new(ShipmentDispatchedConsumer {
                     api: Arc::clone(&self.api),
                 }),

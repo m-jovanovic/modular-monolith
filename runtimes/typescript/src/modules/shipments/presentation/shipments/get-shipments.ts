@@ -6,7 +6,7 @@ import {
   resultProblemResponse,
 } from "../../../../common/presentation/index.js";
 import type { GetShipmentsQuery, ShipmentResponse } from "../../application/index.js";
-import { SHIPMENTS_READ_PERMISSION } from "../permissions.js";
+import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "../permissions.js";
 
 export function registerGetShipmentsEndpoint(
   router: Hono<OrbitHttpEnv>,
@@ -16,7 +16,10 @@ export function registerGetShipmentsEndpoint(
 ): void {
   router.get("/api/shipments", requirePermission(SHIPMENTS_READ_PERMISSION), async (c) => {
     const status = c.req.query("status") ?? null;
-    const result = await deps.getShipmentsHandler.handle({ status });
+    const principal = c.get("principal");
+    if (!principal) return c.body(null, 401);
+    const customerId = principal.permissions.has(SHIPMENTS_MANAGE_PERMISSION) ? null : principal.userId;
+    const result = await deps.getShipmentsHandler.handle({ customerId, status });
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

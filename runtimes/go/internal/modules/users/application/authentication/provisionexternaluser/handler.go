@@ -46,11 +46,7 @@ func (h *Handler) Handle(ctx context.Context, cmd Command) (domain.Result[uuid.U
 		return domain.Result[uuid.UUID]{}, err
 	}
 	if byEmail != nil {
-		byEmail.LinkExternalIdentity(cmd.IdentityID)
-		if err := h.store.SaveUser(ctx, byEmail); err != nil {
-			return domain.Result[uuid.UUID]{}, err
-		}
-		return domain.Success(byEmail.ID), nil
+		return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
 	}
 
 	created := usersdomain.CreateUserFromExternalIdentity(

@@ -10,6 +10,8 @@ export function createCancelShipmentByOrderCommandHandler(deps: {
   return {
     async handle(command: CancelShipmentByOrderCommand): Promise<Result<void>> {
       return deps.unitOfWork.runInTransaction(async (repo) => {
+        await repo.lockOrder(command.orderId);
+        await repo.recordCancellation(command.orderId);
         const shipment = await repo.getByOrderId(command.orderId);
         if (!shipment) {
           return Result.ok();

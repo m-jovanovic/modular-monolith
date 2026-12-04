@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import json
 import os
 import time
@@ -11,7 +13,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+
+async def pool_stage_event(pool: Any, schema: str, event_type: str, event_id: UUID, payload: dict[str, Any]) -> None:
+    assert schema in {"orders", "inventory"}
+    async with pool.connection() as conn:
+        await conn.execute(
+            f"INSERT INTO {schema}.outbox_messages (id,type,content,occurred_on_utc) VALUES (%s,%s,%s::jsonb,now())",
+            (event_id, event_type, json.dumps(payload)),
+        )
+
 
 TEST_DB_URL = os.environ.get("ORBIT_TEST_DATABASE_URL", "").strip()
 SKIP_REASON = "Set ORBIT_TEST_DATABASE_URL to run PostgreSQL-backed integration tests."
@@ -869,6 +881,22 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(shipment)
         shipment_id = shipment["id"]
 
+        other_email = f"other-{uuid4().hex}@orbit.test"
+        password = "Orbit!SeparateCustomer123"
+        created = self.client.post("/api/users/register", json={
+            "email": other_email, "password": password, "firstName": "Another", "lastName": "Buyer"
+        })
+        self.assertEqual(201, created.status_code)
+        other_headers = self._login(other_email, password)
+        self.assertEqual(404, self.client.get(f"/api/orders/{order_id}", headers=other_headers).status_code)
+        self.assertEqual(404, self.client.post(f"/api/orders/{order_id}/cancel", headers=other_headers).status_code)
+        overview = self.client.get("/api/orders/overview", headers=other_headers).json()
+        self.assertEqual(0, overview["totalOrders"])
+        self.assertEqual(0, overview["confirmedRevenue"])
+        self.assertEqual([], self.client.get("/api/shipments", headers=other_headers).json())
+        self.assertEqual(404, self.client.get(f"/api/shipments/{shipment_id}", headers=other_headers).status_code)
+        self.assertEqual(200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.buyer_headers).status_code)
+
         self.assertEqual(
             200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.warehouse_headers).status_code
         )
@@ -1313,12 +1341,17 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                 self.assertEqual("Grace", r2.json()["firstName"])
                 self.assertEqual("Hopper", r2.json()["lastName"])
 
-                # Case 3: no email, no name -> derived from identity_id
                 sub3 = f"oidc-sub-{uuid4().hex[:8]}"
+                no_email = _sign_oidc({"sub": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
+                profile = client.get("/api/users/me", headers={"Authorization": f"Bearer {no_email}"})
+                self.assertEqual(200, profile.status_code)
+                digest = hashlib.sha256((authority + "\0" + sub3).encode()).hexdigest()
+                self.assertEqual(f"{digest}@external.idp.local", profile.json()["email"])
+
+                # An object ID cannot substitute for the issuer-assigned OIDC subject.
                 tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
                 r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
-                self.assertEqual(200, r3.status_code)
-                self.assertEqual(f"{sub3}@external.idp.local", r3.json()["email"])
+                self.assertEqual(401, r3.status_code)
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1452,6 +1485,9 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             _orders_app, orders_db = build_orders_module(pool, qe, catalog_api, bus, registry, clock)
             _ship_app, ship_db = build_shipments_module(pool, qe, bus, registry, clock)
 
+            await bus.start()
+            self.addAsyncCleanup(bus.stop)
+
             # Seed workspace twice to cover idempotent early return
             await _seed_demo_workspace(users_app, catalog_app)
             await _seed_demo_workspace(users_app, catalog_app)
@@ -1471,7 +1507,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                     scope.track(dummy_entity)
                     await inv_db.save_changes()
 
-            # Outbox unknown event type -> records error and marks processed
+            # Unknown events remain pending with a diagnostic for recovery.
             unknown_outbox_id = uuid4()
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(
@@ -1480,17 +1516,60 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                     (unknown_outbox_id, "Orbit.Unknown.DomainEvent", "{}", utc_now()),
                 )
             with self.assertLogs("orbit.infrastructure", level="ERROR") as outbox_logs:
-                processed = await users_db._process_outbox_batch()
+                await users_db._process_outbox_batch()
             self.assertTrue(any("Unknown outbox event type" in line for line in outbox_logs.output))
-            self.assertGreaterEqual(processed, 1)
             row = await qe.fetch_one(
                 "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = %s",
                 (unknown_outbox_id,),
             )
             self.assertIsNotNone(row)
             assert row is not None
-            self.assertIsNotNone(row["processed_on_utc"])
+            self.assertIsNone(row["processed_on_utc"])
             self.assertIn("Unknown outbox event type", str(row["error"]))
+            async with pool.connection() as conn:
+                await conn.execute("DELETE FROM users.outbox_messages WHERE id = %s", (unknown_outbox_id,))
+
+            # A committed cancellation from another runtime must survive a late stock event.
+            order_id = uuid4()
+            legacy_event_id = uuid4()
+            await pool_stage_event(
+                pool, "orders", "Orders.OrderCancelledDomainEvent", legacy_event_id,
+                {"OrderId": str(order_id), "OrderNumber": "TEST-ORDER", "Reason": "Early cancel"},
+            )
+            poison_ids = [uuid4() for _ in range(orders_db.BATCH_SIZE + 1)]
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error) "
+                    "SELECT id,'UnknownDomainEvent','{}'::jsonb,'2000-01-01',now(),'legacy failure' "
+                    "FROM unnest(%s::uuid[]) AS id", (poison_ids,),
+                )
+                await conn.execute(
+                    "UPDATE orders.outbox_messages SET processed_on_utc=now(),error='legacy failure' WHERE id=%s",
+                    (legacy_event_id,),
+                )
+            with self.assertLogs("orbit.infrastructure", level="ERROR"):
+                await orders_db._process_pending()
+            async with pool.connection() as conn:
+                await conn.execute("DELETE FROM orders.outbox_messages WHERE id=ANY(%s::uuid[])", (poison_ids,))
+            self.assertIsNotNone(await qe.fetch_one(
+                "SELECT order_id FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,)
+            ))
+            self.assertIsNotNone(await qe.fetch_one(
+                "SELECT order_id FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,)
+            ))
+            owner = uuid4()
+            await pool_stage_event(
+                pool, "inventory", "OrderStockReservedDomainEvent.v1", uuid4(), {
+                    "orderId": str(order_id), "customerId": str(owner), "orderNumber": "TEST-ORDER",
+                    "recipientName": "Sam", "shippingStreet": "10 Main", "shippingCity": "Leeds",
+                    "shippingCountry": "UK", "shippingPostalCode": "LS1", "reservedItems": [],
+                },
+            )
+            await inv_db._process_outbox_batch()
+            head = await qe.fetch_one(
+                "SELECT status, customer_id FROM shipments.shipments WHERE order_id = %s", (order_id,)
+            )
+            self.assertEqual({"status": "Cancelled", "customer_id": owner}, head)
 
             # wrap_inbox_handler idempotency: second call with same event id does not invoke inner handler
             calls = 0
@@ -1503,9 +1582,16 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 "Test.IdempotentConsumer",
                 lambda ev: {"id": str(ev.id)},
                 _inner,
+                "test.idempotent",
             )
             ev = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
-            await wrapped(ev)
+            await asyncio.gather(wrapped(ev), wrapped(ev))
+            self.assertEqual(1, calls)
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE inventory.inbox_message_consumers SET name = %s WHERE inbox_message_id = %s AND name = %s",
+                    ("Orbit.Modules.Inventory.IdempotentConsumer", ev.id, "test.idempotent"),
+                )
             await wrapped(ev)
             self.assertEqual(1, calls)
 
@@ -1548,18 +1634,18 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             linked = await users_app.provision_external_user(
                 ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
             )
-            self.assertEqual(link_reg.value, linked.value)
-            # Second call finds by identity_id immediately
+            self.assertTrue(linked.is_failure)
+            # Repeated collisions remain denied and keep the original identity unchanged.
             linked_again = await users_app.provision_external_user(
                 ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
             )
-            self.assertEqual(link_reg.value, linked_again.value)
+            self.assertTrue(linked_again.is_failure)
 
             # Permission service: existing non-cached external user + failed external provisioning
             ext_perms = await perm_svc.get_or_provision_external_user(
                 ExternalIdentityInfo(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
             )
-            self.assertTrue(ext_perms.is_success)
+            self.assertTrue(ext_perms.is_failure)
             bad_ext_perms = await perm_svc.get_or_provision_external_user(
                 ExternalIdentityInfo(identity_id="", email="", first_name="", last_name="")
             )

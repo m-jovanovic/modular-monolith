@@ -43,3 +43,4 @@ runtimes/java/target/
 
 # Misc
 *.log
+/cli/create-modular-monolith/src/template-revision.txt

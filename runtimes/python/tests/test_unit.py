@@ -23,6 +23,7 @@ from orbit.common.application import (
     Validator,
     current_trace_context,
     current_traceparent,
+    outbox_delivery,
     parse_traceparent,
     set_span_sink,
     trace_span,
@@ -537,6 +538,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             {
                 "Authentication__Mode": "Oidc",
                 "Authentication__Oidc__Authority": "https://idp.orbit.io",
+                "Authentication__Oidc__Audience": "orbit-api",
                 "Jwt__SecretKey": "short",
             },
             clear=True,
@@ -1010,6 +1012,24 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
 
 
+class PasswordConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_password_work_rejects_over_capacity_and_releases_slots(self) -> None:
+        from fastapi import HTTPException
+
+        from orbit.modules.users.presentation import password_request_limit
+
+        limit = password_request_limit(1)
+        first = limit()
+        await anext(first)
+        with self.assertRaises(HTTPException) as denied:
+            await anext(limit())
+        self.assertEqual(429, denied.exception.status_code)
+        await first.aclose()
+        next_request = limit()
+        await anext(next_request)
+        await next_request.aclose()
+
+
 class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
@@ -1064,10 +1084,12 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             await bus.publish(
                 UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
             )
+            event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
             with self.assertLogs("orbit.event_bus", level="WARNING") as bus_logs:
-                await bus.publish(
-                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
-                )
+                token = outbox_delivery.set(True)
+                with self.assertRaisesRegex(RuntimeError, "Downstream schema unavailable"):
+                    await bus.publish(event)
+                outbox_delivery.reset(token)
                 self.assertTrue(await bus.wait_for_idle(3.0))
             self.assertTrue(any("moved to dead-letter" in line for line in bus_logs.output))
 
@@ -1080,6 +1102,13 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, snap.total_dead_lettered)
             self.assertEqual(1, len(snap.dead_letters))
 
+            with self.assertLogs("orbit.event_bus", level="WARNING"):
+                await bus.publish(event)
+                self.assertTrue(await bus.wait_for_idle(3.0))
+            repeated = bus.get_snapshot()
+            self.assertEqual([snap.dead_letters[0].id], [item.id for item in repeated.dead_letters])
+            self.assertEqual(1, repeated.total_dead_lettered)
+
             # Unknown dead-letter replay returns False
             self.assertFalse(await bus.replay_dead_letter(uuid4()))
 
@@ -1091,7 +1120,7 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
 
             after_replay = bus.get_snapshot()
             self.assertEqual(0, len(after_replay.dead_letters))
-            self.assertEqual(3, after_replay.total_delivered)
+            self.assertEqual(5, after_replay.total_delivered)
         finally:
             await bus.stop()
 

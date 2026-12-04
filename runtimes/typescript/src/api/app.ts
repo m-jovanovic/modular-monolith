@@ -234,11 +234,9 @@ export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRunti
       return;
     }
 
-    const identityId =
-      readClaimString(verifiedClaims, config.oidc.identityClaimType) ??
-      readClaimString(verifiedClaims, "nameid") ??
-      readClaimString(verifiedClaims, "sub") ??
-      readClaimString(verifiedClaims, "oid");
+    const identityId = config.isOidcMode
+      ? extractExternalIdentity(verifiedClaims, config.oidc)?.identityId
+      : readClaimString(verifiedClaims, "nameid") ?? readClaimString(verifiedClaims, "sub");
 
     if (!identityId) {
       c.set("authError", "invalid");

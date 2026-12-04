@@ -22,3 +22,4 @@ class ReserveOrderStockCommand:
     shipping_country: str
     shipping_postal_code: str
     lines: tuple[ReserveOrderStockLine, ...]
+    customer_id: UUID | None = None

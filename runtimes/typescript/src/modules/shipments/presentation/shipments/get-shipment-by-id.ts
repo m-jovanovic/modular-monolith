@@ -6,7 +6,7 @@ import {
   resultProblemResponse,
 } from "../../../../common/presentation/index.js";
 import type { GetShipmentByIdQuery, ShipmentResponse } from "../../application/index.js";
-import { SHIPMENTS_READ_PERMISSION } from "../permissions.js";
+import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "../permissions.js";
 
 export function registerGetShipmentByIdEndpoint(
   router: Hono<OrbitHttpEnv>,
@@ -19,7 +19,10 @@ export function registerGetShipmentByIdEndpoint(
     if (!isValidUuid(id)) {
       return c.body(null, 404);
     }
-    const result = await deps.getShipmentByIdHandler.handle({ shipmentId: id });
+    const principal = c.get("principal");
+    if (!principal) return c.body(null, 401);
+    const customerId = principal.permissions.has(SHIPMENTS_MANAGE_PERMISSION) ? null : principal.userId;
+    const result = await deps.getShipmentByIdHandler.handle({ customerId, shipmentId: id });
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

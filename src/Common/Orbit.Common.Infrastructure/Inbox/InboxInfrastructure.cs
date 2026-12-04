@@ -61,29 +61,18 @@ public sealed class InboxMessageConsumerConfiguration : IEntityTypeConfiguration
 
 internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInnerHandler, TDbContext>(
     TInnerHandler innerHandler,
-    TDbContext dbContext) : IntegrationEventHandler<TIntegrationEvent>
+    TDbContext dbContext,
+    string subscriptionName) : IntegrationEventHandler<TIntegrationEvent>
     where TIntegrationEvent : class, IIntegrationEvent
     where TInnerHandler : class, IIntegrationEventHandler<TIntegrationEvent>
     where TDbContext : DbContext
 {
     public override async Task Handle(TIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
     {
-        string consumerName = typeof(TInnerHandler).FullName ?? typeof(TInnerHandler).Name;
+        string legacyName = typeof(TInnerHandler).Name;
         using Activity? activity = InboxTelemetry.ActivitySource.StartActivity($"inbox.consume {typeof(TInnerHandler).Name}");
-        activity?.SetTag("messaging.inbox.consumer", consumerName);
+        activity?.SetTag("messaging.inbox.consumer", subscriptionName);
         activity?.SetTag("messaging.message.id", integrationEvent.Id.ToString());
-
-        bool alreadyConsumed = await dbContext
-            .Set<InboxMessageConsumer>()
-            .AnyAsync(
-                c => c.InboxMessageId == integrationEvent.Id && c.Name == consumerName,
-                cancellationToken);
-
-        if (alreadyConsumed)
-        {
-            activity?.SetTag("messaging.inbox.duplicate_skipped", true);
-            return;
-        }
 
         bool ownsTransaction = dbContext.Database.CurrentTransaction is null;
         IDbContextTransaction? transaction = ownsTransaction
@@ -92,6 +81,21 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
 
         try
         {
+            await dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({integrationEvent.Id}::text || ':' || {subscriptionName}, 1))",
+                cancellationToken);
+            bool alreadyConsumed = await dbContext
+                .Set<InboxMessageConsumer>()
+                .AnyAsync(
+                    c => c.InboxMessageId == integrationEvent.Id && (c.Name == subscriptionName || c.Name == legacyName || c.Name.EndsWith("." + legacyName)),
+                    cancellationToken);
+
+            if (alreadyConsumed)
+            {
+                activity?.SetTag("messaging.inbox.duplicate_skipped", true);
+                return;
+            }
+
             bool messageRecorded = await dbContext
                 .Set<InboxMessage>()
                 .AnyAsync(m => m.Id == integrationEvent.Id, cancellationToken);
@@ -111,7 +115,7 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
                 });
             }
 
-            dbContext.Set<InboxMessageConsumer>().Add(new InboxMessageConsumer(integrationEvent.Id, consumerName));
+            dbContext.Set<InboxMessageConsumer>().Add(new InboxMessageConsumer(integrationEvent.Id, subscriptionName));
 
             await innerHandler.Handle(integrationEvent, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);

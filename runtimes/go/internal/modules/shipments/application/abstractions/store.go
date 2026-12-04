@@ -19,6 +19,6 @@ type Store interface {
 	InsertShipment(ctx context.Context, s *shpdomain.Shipment) error
 	SaveShipment(ctx context.Context, s *shpdomain.Shipment) error
 
-	QueryShipments(ctx context.Context, status string) ([]ShipmentResponse, error)
-	QueryShipmentByID(ctx context.Context, id uuid.UUID) (*ShipmentResponse, error)
+	QueryShipments(ctx context.Context, status string, customerID *uuid.UUID) ([]ShipmentResponse, error)
+	QueryShipmentByID(ctx context.Context, id uuid.UUID, customerID *uuid.UUID) (*ShipmentResponse, error)
 }

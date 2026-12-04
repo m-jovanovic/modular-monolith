@@ -7,6 +7,7 @@ import io.orbit.common.application.IEventBusDiagnostics;
 import io.orbit.common.application.IIntegrationEvent;
 import io.orbit.common.application.TopicSubscriptionTelemetry;
 import io.orbit.common.application.TraceContext;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,7 +15,11 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +39,7 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
     private final TopicSubscriptionRegistry registry;
     private final EventBusOptions options;
     private final ConcurrentHashMap<UUID, StoredDeadLetter> deadLetters = new ConcurrentHashMap<>();
+    private final Set<CompletableFuture<Void>> publications = ConcurrentHashMap.newKeySet();
     private final AtomicLong totalPublished = new AtomicLong();
     private final AtomicInteger activeInFlight = new AtomicInteger();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -89,19 +95,28 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
                 TraceContext.SpanKind.PRODUCER,
                 null,
                 attrs)) {
-            IntegrationEventEnvelope envelope = new IntegrationEventEnvelope(
-                    integrationEvent,
-                    topicName,
-                    span.context().toTraceParent(),
-                    Instant.now());
-
-            for (SubscriptionChannel subscription : subscriptions) {
-                try {
-                    subscription.queue().put(envelope);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while publishing to channel " + subscription.subscriptionName(), ex);
+            var envelopes = subscriptions.stream()
+                    .map(sub -> new IntegrationEventEnvelope(integrationEvent, topicName,
+                            span.context().toTraceParent(), Instant.now(), new CompletableFuture<Void>()))
+                    .toList();
+            CompletableFuture<Void> allAcknowledged = CompletableFuture.allOf(
+                    envelopes.stream().map(IntegrationEventEnvelope::acknowledged).toArray(CompletableFuture<?>[]::new));
+            publications.add(allAcknowledged);
+            try {
+                for (int i = 0; i < subscriptions.size(); i++) {
+                    while (running.get()) {
+                        if (subscriptions.get(i).queue().offer(envelopes.get(i), 250, TimeUnit.MILLISECONDS)) break;
+                    }
+                    if (!running.get()) throw new IllegalStateException("Event bus stopped before acknowledging publication.");
                 }
+                allAcknowledged.get();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted before subscriber acknowledgement.", ex);
+            } catch (ExecutionException ex) {
+                throw new IllegalStateException("Subscriber did not acknowledge publication.", ex.getCause());
+            } finally {
+                publications.remove(allAcknowledged);
             }
         }
     }
@@ -144,6 +159,8 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
                 try {
                     subscription.handler().handleRaw(envelope.event());
                     subscription.recordDelivered();
+                    deadLetters.remove(deadLetterId(subscription, envelope));
+                    envelope.acknowledged().complete(null);
                     return;
                 } catch (Exception ex) {
                     span.recordError(ex);
@@ -161,6 +178,7 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
                             Thread.sleep(backoffMs);
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
+                            envelope.acknowledged().completeExceptionally(ie);
                             return;
                         }
                     } else {
@@ -170,10 +188,15 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
                                 envelope.event().id(),
                                 ex);
                         recordDeadLetter(subscription, envelope, attempt, ex);
+                        envelope.acknowledged().completeExceptionally(ex);
                     }
                 }
             }
         }
+    }
+
+    private static UUID deadLetterId(SubscriptionChannel subscription, IntegrationEventEnvelope envelope) {
+        return UUID.nameUUIDFromBytes((subscription.subscriptionName() + ":" + envelope.event().id()).getBytes(StandardCharsets.UTF_8));
     }
 
     private void recordDeadLetter(
@@ -182,7 +205,7 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
             int attempts,
             Exception ex) {
         subscription.recordDeadLetter();
-        UUID id = UUID.randomUUID();
+        UUID id = deadLetterId(subscription, envelope);
         String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         DeadLetterItem item = new DeadLetterItem(
                 id,
@@ -283,6 +306,7 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
         if (!running.compareAndSet(true, false)) {
             return;
         }
+        publications.forEach(pending -> pending.completeExceptionally(new IllegalStateException("Event bus stopped.")));
         for (Thread worker : workerThreads) {
             worker.interrupt();
         }

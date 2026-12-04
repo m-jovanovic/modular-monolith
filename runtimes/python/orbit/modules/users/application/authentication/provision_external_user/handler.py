@@ -8,7 +8,7 @@ from orbit.modules.users.application.abstractions.unit_of_work import UsersUnitO
 from orbit.modules.users.application.authentication.provision_external_user.command import (
     ProvisionExternalUserCommand,
 )
-from orbit.modules.users.domain import Role, User, UserRepository
+from orbit.modules.users.domain import Role, User, UserErrors, UserRepository
 
 
 class ProvisionExternalUserCommandHandler:
@@ -40,10 +40,7 @@ class ProvisionExternalUserCommandHandler:
         normalized_email = command.email.strip().lower()
         by_email = await self._repo.get_by_email(normalized_email)
         if by_email is not None:
-            by_email.link_external_identity(command.identity_id)
-            self._repo.update(by_email)
-            await self._uow.save_changes()
-            return Result.success(by_email.id)
+            return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE)
 
         created = User.create_from_external_identity(
             identity_id=command.identity_id,

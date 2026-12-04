@@ -79,12 +79,12 @@ impl ShipmentsModuleApi {
         CancelShipmentByOrderHandler::handle(self.repo.as_ref(), self.clock.as_ref(), order_id).await
     }
 
-    pub async fn get_shipments(&self, status: Option<&str>) -> OrbitResult<Vec<ShipmentResponse>> {
-        GetShipmentsHandler::handle(self.read_repo.as_ref(), status).await
+    pub async fn get_shipments(&self, status: Option<&str>, owner: Option<Uuid>) -> OrbitResult<Vec<ShipmentResponse>> {
+        GetShipmentsHandler::handle(self.read_repo.as_ref(), status, owner).await
     }
 
-    pub async fn get_shipment_by_id(&self, shipment_id: Uuid) -> OrbitResult<ShipmentResponse> {
-        GetShipmentByIdHandler::handle(self.read_repo.as_ref(), shipment_id).await
+    pub async fn get_shipment_by_id(&self, shipment_id: Uuid, owner: Option<Uuid>) -> OrbitResult<ShipmentResponse> {
+        GetShipmentByIdHandler::handle(self.read_repo.as_ref(), shipment_id, owner).await
     }
 
     // Domain Event Handlers (Outbox -> EventBus)

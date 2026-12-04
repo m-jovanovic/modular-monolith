@@ -42,6 +42,23 @@ public final class ShipmentJdbcRepository implements IShipmentRepository {
     }
 
     @Override
+    public void lockOrder(UUID orderId) {
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
+                rs -> { }, orderId);
+    }
+
+    @Override
+    public boolean isCancelled(UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM shipments.cancelled_orders WHERE order_id = ?)", Boolean.class, orderId));
+    }
+
+    @Override
+    public void recordCancellation(UUID orderId) {
+        jdbc.update("INSERT INTO shipments.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING", orderId);
+    }
+
+    @Override
     public Optional<Shipment> getById(UUID id) {
         List<HeadRow> heads = jdbc.query(
                 "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
@@ -85,11 +102,11 @@ public final class ShipmentJdbcRepository implements IShipmentRepository {
     }
 
     @Override
-    public void insert(Shipment s) {
+    public void insert(Shipment s, UUID customerId) {
         jdbc.update(
-                "INSERT INTO shipments.shipments (id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                s.id(), s.shipmentNumber(), s.orderId(), s.orderNumber(), s.recipientName(),
+                "INSERT INTO shipments.shipments (customer_id, id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                customerId, s.id(), s.shipmentNumber(), s.orderId(), s.orderNumber(), s.recipientName(),
                 s.shippingStreet(), s.shippingCity(), s.shippingCountry(), s.shippingPostalCode(),
                 s.status().name(), s.carrier(), s.trackingCode(),
                 Timestamp.from(s.createdAtUtc()), Timestamp.from(s.updatedAtUtc()),

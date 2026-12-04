@@ -203,19 +203,20 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory)
             scope.ServiceProvider.GetRequiredService<IQueryHandler<GetUserPermissionsQuery, PermissionsResponse>>();
         Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery("missing|sub"))).IsFailure);
 
-        // ProvisionExternalUserCommand links an existing email account to a new external IdentityId, then returns idempotently
+        // A matching email never transfers an existing local account to a new OIDC subject.
         ICommandHandler<ProvisionExternalUserCommand, Guid> provisionHandler =
             scope.ServiceProvider.GetRequiredService<ICommandHandler<ProvisionExternalUserCommand, Guid>>();
         string linkedSub = $"auth0|linked-{Guid.NewGuid():N}";
         Result<Guid> linkedRes = await provisionHandler.Handle(
             new ProvisionExternalUserCommand(linkedSub, uniqueEmail, "Updated", "Name"));
-        Assert.True(linkedRes.IsSuccess);
-        Assert.Equal(createdUser.UserId, linkedRes.ValueOrThrow);
+        Assert.True(linkedRes.IsFailure);
+        Assert.Equal(UserErrors.EmailAlreadyInUse, linkedRes.Error);
 
         Result<Guid> repeatRes = await provisionHandler.Handle(
             new ProvisionExternalUserCommand(linkedSub, uniqueEmail, "Updated", "Name"));
-        Assert.True(repeatRes.IsSuccess);
-        Assert.Equal(createdUser.UserId, repeatRes.ValueOrThrow);
+        Assert.True(repeatRes.IsFailure);
+        Assert.Equal(UserErrors.EmailAlreadyInUse, repeatRes.Error);
+        Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery(linkedSub))).IsFailure);
 
         // Deactivate user and verify LoginUserCommand returns UserErrors.Deactivated
         IUserRepository userRepo = scope.ServiceProvider.GetRequiredService<IUserRepository>();
@@ -790,6 +791,9 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory)
         ClaimsPrincipal oidcPrincipal = new(new ClaimsIdentity(
         [
             new Claim("sub", extSub),
+            new Claim("iss", "https://idp.orbit.test"),
+            new Claim("permission", "users:modify"),
+            new Claim("orbit_uid", Guid.Empty.ToString()),
             new Claim("email", $"jit-{Guid.NewGuid():N}@acme.io"),
             new Claim("given_name", "Elena"),
             new Claim("family_name", "Oidc")
@@ -800,9 +804,30 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory)
         Assert.True(transformed.HasClaim(c => c.Type == "orbit_uid"));
         Assert.True(transformed.HasClaim(c => c.Type == "permission" && c.Value == "orders:create"));
 
-        // Second call hits early exit because permission claims are already present
+        Assert.False(transformed.HasClaim("permission", "users:modify"));
+        Assert.NotEqual(Guid.Empty.ToString(), transformed.FindFirstValue("orbit_uid"));
+
+        // A second transformation preserves the locally resolved identity.
         ClaimsPrincipal again = await transformer.TransformAsync(transformed);
         Assert.Same(transformed, again);
+
+        ClaimsPrincipal secondIssuer = new(new ClaimsIdentity(
+        [
+            new Claim("iss", "https://second-idp.orbit.test"),
+            new Claim("sub", extSub),
+            new Claim("email", $"other-{Guid.NewGuid():N}@acme.io")
+        ], "Bearer"));
+        ClaimsPrincipal newAccount = await transformer.TransformAsync(secondIssuer);
+        Assert.NotNull(newAccount.FindFirstValue("orbit_uid"));
+        Assert.NotEqual(transformed.FindFirstValue("orbit_uid"), newAccount.FindFirstValue("orbit_uid"));
+
+        using WebApplicationFactory<Program> missingAudience = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Authentication:Mode", "Oidc");
+            builder.UseSetting("Authentication:Oidc:Authority", "https://idp.orbit.test");
+            builder.UseSetting("Authentication:Oidc:Audience", string.Empty);
+        });
+        Assert.Contains("Audience", Assert.Throws<InvalidOperationException>(() => missingAudience.CreateClient()).Message, StringComparison.Ordinal);
     }
 
     [Fact]

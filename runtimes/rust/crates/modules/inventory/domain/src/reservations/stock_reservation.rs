@@ -29,6 +29,7 @@ impl StockReservation {
     #[allow(clippy::too_many_arguments)]
     pub fn create_reserved(
         order_id: Uuid,
+        customer_id: Option<Uuid>,
         order_number: String,
         recipient_name: String,
         shipping_street: String,
@@ -56,6 +57,7 @@ impl StockReservation {
             utc_now,
             &OrderStockReservedDomainEvent {
                 order_id,
+                customer_id,
                 order_number: order_number.clone(),
                 recipient_name: recipient_name.clone(),
                 shipping_street: shipping_street.clone(),

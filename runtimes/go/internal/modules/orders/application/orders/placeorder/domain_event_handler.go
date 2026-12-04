@@ -33,6 +33,7 @@ func (h *DomainEventHandler) Handle(ctx context.Context, evt orddomain.OrderPlac
 		OrderID:            evt.OrderID,
 		OrderNumber:        evt.OrderNumber,
 		CustomerID:         evt.CustomerID,
+		RecipientName:      evt.RecipientName,
 		CustomerName:       evt.CustomerName,
 		CustomerEmail:      evt.CustomerEmail,
 		ShippingStreet:     evt.ShippingStreet,

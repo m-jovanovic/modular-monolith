@@ -1,3 +1,4 @@
+import { beginSignIn, completeSignIn } from './oidc';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
@@ -53,13 +54,6 @@ function readSession(): AuthSession | null {
   } catch {
     return null;
   }
-}
-
-function authenticate(email: string, password: string, architecture: ArchitectureSnapshot | null) {
-  const auth = architecture?.authentication;
-  return auth?.mode.toLowerCase() === 'oidc' && auth.oidcAuthority
-    ? api.loginWithKeycloak(auth.oidcAuthority, email, password)
-    : api.login(email, password);
 }
 
 const subscribe = (change: () => void) => {
@@ -242,6 +236,8 @@ export default function App() {
   const [architecture, setArchitecture] = useState<ArchitectureSnapshot | null>(null);
   const [account, setAccount] = useState(false);
   const [booting, setBooting] = useState(true);
+  const [signInError, setSignInError] = useState('');
+  const external = architecture?.authentication?.mode.toLowerCase() === 'oidc';
   const route = useSyncExternalStore(subscribe, routeSnapshot);
   function signIn(next: AuthSession) {
     localStorage.setItem(sessionKey, JSON.stringify(next));
@@ -257,11 +253,30 @@ export default function App() {
         api.getArchitecture().catch(() => null)
       ]);
       if (!active) return;
-      setPersonas(people);
+      const mode = arch?.authentication?.mode.toLowerCase();
+      setPersonas(mode === 'oidc' ? [] : people);
       setArchitecture(arch);
-      if (!readSession() && !localStorage.getItem(signedOutKey) && people.length) {
+      const query = new URLSearchParams(window.location.search);
+      if (mode === 'oidc' && query.has('state') && (query.has('code') || query.has('error'))) {
+        const callback = window.location.href;
+        window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+        try {
+          if (!arch?.authentication?.oidcAuthority) throw new Error('Missing identity provider authority.');
+          const token = await completeSignIn(arch.authentication.oidcAuthority, callback);
+          const next = await api.sessionFromAccessToken(token);
+          if (active) signIn(next);
+        } catch (error) {
+          if (active) {
+            setSignInError(error instanceof Error ? error.message : 'Sign-in failed.');
+            setAccount(true);
+          }
+        }
+      } else if (
+        import.meta.env.DEV && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true' &&
+        mode === 'localjwt' && !readSession() && !localStorage.getItem(signedOutKey) && people.length
+      ) {
         const first = people[0];
-        const next = await authenticate(first.email, first.password, arch).catch(() => null);
+        const next = await api.login(first.email, first.password).catch(() => null);
         if (active && next) signIn(next);
       }
       if (active) setBooting(false);
@@ -290,6 +305,7 @@ export default function App() {
       {account && (
         <Modal title="Workspace account" close={() => setAccount(false)}>
           <div className="detail">
+            {signInError && <p role="alert">{signInError}</p>}
             {session && (
               <div className="account-current">
                 <div>
@@ -315,12 +331,18 @@ export default function App() {
               submit="Sign in"
               done={() => setAccount(false)}
               save={async (f) => {
-                signIn(
-                  await authenticate(field(f, 'email'), String(f.get('password')), architecture)
-                );
+                setSignInError('');
+                if (external) {
+                  const authority = architecture?.authentication?.oidcAuthority;
+                  if (!authority) throw new Error('Missing identity provider authority.');
+                  await beginSignIn(authority);
+                } else {
+                  signIn(await api.login(field(f, 'email'), String(f.get('password'))));
+                }
                 return '';
               }}
             >
+              {!external && <>
               <label>
                 Email
                 <input type="email" name="email" autoComplete="username" required />
@@ -329,6 +351,7 @@ export default function App() {
                 Password
                 <input type="password" name="password" autoComplete="current-password" required />
               </label>
+              </>}
             </ActionForm>
             {personas.length > 0 && (
               <details>
@@ -338,7 +361,7 @@ export default function App() {
                   done={() => setAccount(false)}
                   save={async (f) => {
                     const p = personas.find((persona) => persona.email === field(f, 'persona'))!;
-                    signIn(await authenticate(p.email, p.password, architecture));
+                    signIn(await api.login(p.email, p.password));
                     return '';
                   }}
                 >

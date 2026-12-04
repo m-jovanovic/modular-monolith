@@ -12,6 +12,7 @@ public record OrderPlacedDomainEvent(
         String orderNumber,
         UUID customerId,
         String customerName,
+        String recipientName,
         String customerEmail,
         String shippingStreet,
         String shippingCity,
@@ -24,6 +25,7 @@ public record OrderPlacedDomainEvent(
             String orderNumber,
             UUID customerId,
             String customerName,
+            String recipientName,
             String customerEmail,
             String shippingStreet,
             String shippingCity,
@@ -32,7 +34,7 @@ public record OrderPlacedDomainEvent(
             List<OrderLineSnapshot> items,
             Instant occurredOnUtc) {
         this(UUID.randomUUID(), occurredOnUtc, orderId, orderNumber, customerId,
-                customerName, customerEmail, shippingStreet, shippingCity, shippingCountry, shippingPostalCode,
+                customerName, recipientName, customerEmail, shippingStreet, shippingCity, shippingCountry, shippingPostalCode,
                 List.copyOf(items));
     }
 }

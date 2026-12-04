@@ -26,12 +26,14 @@ func (f failingShipmentsStore) GetByID(context.Context, uuid.UUID) (*shpdomain.S
 func (f failingShipmentsStore) GetByOrderID(context.Context, uuid.UUID) (*shpdomain.Shipment, error) {
 	return nil, f.err
 }
-func (f failingShipmentsStore) InsertShipment(context.Context, *shpdomain.Shipment) error { return f.err }
-func (f failingShipmentsStore) SaveShipment(context.Context, *shpdomain.Shipment) error   { return f.err }
-func (f failingShipmentsStore) QueryShipments(context.Context, string) ([]shpapp.ShipmentResponse, error) {
+func (f failingShipmentsStore) InsertShipment(context.Context, *shpdomain.Shipment) error {
+	return f.err
+}
+func (f failingShipmentsStore) SaveShipment(context.Context, *shpdomain.Shipment) error { return f.err }
+func (f failingShipmentsStore) QueryShipments(context.Context, string, *uuid.UUID) ([]shpapp.ShipmentResponse, error) {
 	return nil, f.err
 }
-func (f failingShipmentsStore) QueryShipmentByID(context.Context, uuid.UUID) (*shpapp.ShipmentResponse, error) {
+func (f failingShipmentsStore) QueryShipmentByID(context.Context, uuid.UUID, *uuid.UUID) (*shpapp.ShipmentResponse, error) {
 	return nil, f.err
 }
 

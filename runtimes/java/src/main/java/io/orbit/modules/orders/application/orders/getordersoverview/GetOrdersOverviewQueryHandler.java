@@ -14,6 +14,6 @@ public final class GetOrdersOverviewQueryHandler
 
     @Override
     public Result<OrdersOverviewResponse> handle(GetOrdersOverviewQuery query) {
-        return Result.success(OrdersOverviewResponse.fromRow(readQueries.computeOverview()));
+        return Result.success(OrdersOverviewResponse.fromRow(readQueries.computeOverview(query.customerId())));
     }
 }

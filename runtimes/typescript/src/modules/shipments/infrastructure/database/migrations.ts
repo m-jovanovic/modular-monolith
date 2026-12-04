@@ -5,6 +5,8 @@ import {
 import { SHIPMENTS_SCHEMA } from "./schema.js";
 
 const SHIPMENTS_DOMAIN_DDL = `
+CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY);
+
 CREATE TABLE IF NOT EXISTS shipments.shipments (
     id uuid PRIMARY KEY,
     shipment_number varchar(40) NOT NULL,
@@ -23,6 +25,8 @@ CREATE TABLE IF NOT EXISTS shipments.shipments (
     dispatched_at_utc timestamptz NULL,
     delivered_at_utc timestamptz NULL
 );
+ALTER TABLE shipments.shipments ADD COLUMN IF NOT EXISTS customer_id uuid;
+CREATE INDEX IF NOT EXISTS ix_shipments_customer_id ON shipments.shipments (customer_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.shipments (shipment_number);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_order_id ON shipments.shipments (order_id);
 CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);

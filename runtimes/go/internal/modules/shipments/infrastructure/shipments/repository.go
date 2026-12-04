@@ -79,8 +79,8 @@ func (s *Store) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) erro
 				id, shipment_number, order_id, order_number, recipient_name,
 				shipping_street, shipping_city, shipping_country, shipping_postal_code,
 				status, carrier, tracking_code, created_at_utc, updated_at_utc,
-				dispatched_at_utc, delivered_at_utc
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+				dispatched_at_utc, delivered_at_utc, customer_id
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 			ON CONFLICT (order_id) DO NOTHING`
 		tag, err := tx.Exec(
 			ctx,
@@ -88,7 +88,7 @@ func (s *Store) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) erro
 			sh.ID, sh.ShipmentNumber, sh.OrderID, sh.OrderNumber, sh.RecipientName,
 			sh.ShippingStreet, sh.ShippingCity, sh.ShippingCountry, sh.ShippingPostalCode,
 			string(sh.Status), sh.Carrier, sh.TrackingCode, sh.CreatedAtUTC, sh.UpdatedAtUTC,
-			sh.DispatchedAtUTC, sh.DeliveredAtUTC,
+			sh.DispatchedAtUTC, sh.DeliveredAtUTC, sh.CustomerID,
 		)
 		if err != nil {
 			return err

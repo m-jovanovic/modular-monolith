@@ -10,6 +10,7 @@ const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
 export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrationEvent>(params: {
   pool: PgPool;
   schemaName: string;
+  subscriptionName?: string;
   innerHandler: IIntegrationEventHandler<TEvent>;
 }): IIntegrationEventHandler<TEvent> {
   const { pool, schemaName, innerHandler } = params;
@@ -17,7 +18,7 @@ export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrat
     throw new Error(`Invalid schema name '${schemaName}'.`);
   }
 
-  const consumerName = `${schemaName}.${innerHandler.handlerTypeName}`;
+  const consumerName = params.subscriptionName ?? innerHandler.handlerTypeName;
 
   return {
     handlerTypeName: innerHandler.handlerTypeName,
@@ -38,8 +39,8 @@ export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrat
 
             const consumedCheck = await tx.client.query(
               `SELECT 1 FROM ${schemaName}.inbox_message_consumers
-               WHERE inbox_message_id = $1 AND name = $2`,
-              [integrationEvent.id, consumerName],
+               WHERE inbox_message_id = $1 AND (name = $2 OR name = $3 OR name LIKE '%.' || $3)`,
+              [integrationEvent.id, consumerName, innerHandler.handlerTypeName],
             );
 
             if (consumedCheck.rowCount && consumedCheck.rowCount > 0) {
@@ -58,13 +59,13 @@ export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrat
               ],
             );
 
-            await tx.client.query(
+            const claim = await tx.client.query(
               `INSERT INTO ${schemaName}.inbox_message_consumers (inbox_message_id, name)
-               VALUES ($1, $2)`,
+               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
               [integrationEvent.id, consumerName],
             );
 
-            await innerHandler.handle(integrationEvent);
+            if (claim.rowCount === 1) await innerHandler.handle(integrationEvent);
           });
         },
       );

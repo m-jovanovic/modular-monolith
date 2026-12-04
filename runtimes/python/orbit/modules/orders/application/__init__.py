@@ -49,9 +49,9 @@ from orbit.modules.orders.application.orders import (
 class OrdersApplication:
     place_order: Callable[[PlaceOrderCommand], Awaitable[Result[UUID]]]
     cancel_order: Callable[[CancelOrderCommand], Awaitable[Result[None]]]
-    get_order_by_id: Callable[[UUID], Awaitable[Result[OrderResponse]]]
+    get_order_by_id: Callable[[UUID, UUID | None], Awaitable[Result[OrderResponse]]]
     get_orders: Callable[[GetOrdersQuery], Awaitable[Result[PagedList[OrderResponse]]]]
-    get_overview: Callable[[], Awaitable[Result[OrdersOverviewResponse]]]
+    get_overview: Callable[[UUID | None], Awaitable[Result[OrdersOverviewResponse]]]
 
 
 __all__ = [

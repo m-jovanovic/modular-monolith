@@ -32,9 +32,9 @@ export function createGetShipmentByIdQueryHandler(
           s.dispatched_at_utc,
           s.delivered_at_utc
         FROM shipments.shipments s
-        WHERE s.id = $1::uuid
+        WHERE s.id = $1::uuid AND ($2::uuid IS NULL OR s.customer_id = $2)
       `;
-      const headRows = await db.query<ShipmentHeadSqlRow>(headSql, [query.shipmentId]);
+      const headRows = await db.query<ShipmentHeadSqlRow>(headSql, [query.shipmentId, query.customerId ?? null]);
       const head = headRows[0];
       if (!head) {
         return Result.fail<ShipmentResponse>(ShipmentErrors.notFound(query.shipmentId));

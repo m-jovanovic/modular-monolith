@@ -36,6 +36,8 @@ public final class ReleaseOrderStockCommandHandler implements ICommandHandler<Re
     @Override
     public Result<Void> handle(ReleaseOrderStockCommand cmd) {
         return uow.inTransaction(() -> {
+            reservationRepo.lockOrder(cmd.orderId());
+            reservationRepo.recordCancellation(cmd.orderId());
             Optional<StockReservation> opt = reservationRepo.getReservationByOrderId(cmd.orderId());
             if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
                 return Result.success();

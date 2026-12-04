@@ -11,4 +11,5 @@ public sealed record CreateShipmentForOrderCommand(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<ShipmentItemInput> Items) : ICommand<Guid>;
+    IReadOnlyCollection<ShipmentItemInput> Items,
+    Guid? CustomerId = null) : ICommand<Guid>;

@@ -55,6 +55,9 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 
 	authMode := firstNonEmpty(os.Getenv("Authentication__Mode"), os.Getenv("AUTH_MODE"), "LocalJwt")
+	if !strings.EqualFold(authMode, "LocalJwt") && !strings.EqualFold(authMode, "Oidc") {
+		return Config{}, fmt.Errorf("Authentication__Mode must be LocalJwt or Oidc")
+	}
 	envName := firstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("ORBIT_ENV"), os.Getenv("GO_ENV"))
 	isDevelopment := strings.EqualFold(envName, "Development")
 
@@ -79,17 +82,21 @@ func LoadConfigFromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("Authentication__Oidc__Authority must be configured when Authentication__Mode is Oidc")
 	}
 
+	oidcAudience := firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE"))
+	if strings.EqualFold(authMode, "Oidc") && oidcAudience == "" {
+		return Config{}, fmt.Errorf("Authentication__Oidc__Audience must be configured in Oidc mode")
+	}
 	origins := collectCorsOrigins()
 
 	return Config{
 		Port:                     port,
 		DatabaseURL:              dbURL,
 		ApplyMigrationsOnStartup: parseBoolEnv([]string{"Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"}, true),
-		SeedDemoData:             parseBoolEnv([]string{"Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"}, true),
+		SeedDemoData:             isDevelopment && strings.EqualFold(authMode, "LocalJwt") && parseBoolEnv([]string{"Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"}, true),
 
 		AuthMode:                 authMode,
 		OidcAuthority:            oidcAuthority,
-		OidcAudience:             firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE")),
+		OidcAudience:             oidcAudience,
 		OidcMetadataAddress:      firstNonEmpty(os.Getenv("Authentication__Oidc__MetadataAddress"), os.Getenv("AUTH_OIDC_METADATA_ADDRESS")),
 		OidcRequireHttpsMetadata: parseBoolEnv([]string{"Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"}, true),
 		OidcAutoProvisionUsers:   parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),

@@ -248,6 +248,7 @@ class CommonAndSecurityUnitTests {
         assertEquals("http://localhost:4318/", cfg.otlpReportedEndpoint());
 
         OrbitEnvironmentConfig jdbcCfg = new OrbitEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET,
                 "SPRING_DATASOURCE_URL", "jdbc:postgresql://pg:5432/testdb",
                 "SPRING_DATASOURCE_USERNAME", "pguser",
                 "SPRING_DATASOURCE_PASSWORD", "pgpass",
@@ -258,6 +259,7 @@ class CommonAndSecurityUnitTests {
         assertEquals("http://collector:4318/v1/traces", jdbcCfg.otlpHttpTracesUrl());
 
         OrbitEnvironmentConfig grpcOtelCfg = new OrbitEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET,
                 "OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317",
                 "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"));
         assertNull(grpcOtelCfg.otlpHttpTracesUrl());
@@ -281,10 +283,14 @@ class CommonAndSecurityUnitTests {
 
         OrbitEnvironmentConfig oidcCfg = new OrbitEnvironmentConfig(Map.of(
                 "AUTH_MODE", "Oidc",
+                "ASPNETCORE_ENVIRONMENT", "Development",
+                "DATABASE_SEED_DEMO_DATA", "true",
                 "AUTH_OIDC_AUTHORITY", "https://idp.example.com",
                 "AUTH_OIDC_AUDIENCE", "orbit-api",
                 "AUTH_OIDC_AUTO_PROVISION_USERS", "1"));
         assertTrue(oidcCfg.isOidcMode());
+        assertFalse(oidcCfg.seedDemoData());
+        assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of()));
         assertEquals("https://idp.example.com", oidcCfg.oidcAuthority());
         assertEquals("orbit-api", oidcCfg.oidcAudience());
         assertTrue(oidcCfg.oidcAutoProvisionUsers());
@@ -487,7 +493,7 @@ class CommonAndSecurityUnitTests {
                 @Override
                 public Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo info) {
                     provisioned.add(info);
-                    if ("oidc-sub-fail".equals(info.identityId())) {
+                    if ("no-at-sign".equals(info.email())) {
                         return Result.failure(DomainError.problem("Users.Fail", "Provision failed"));
                     }
                     return Result.success(new PermissionsResponse(UUID.randomUUID(), Set.of("users:read", "orders:read")));
@@ -513,7 +519,10 @@ class CommonAndSecurityUnitTests {
             assertEquals("User", provisioned.get(1).lastName());
 
             assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
-            assertEquals("oidc-sub-3", provisioned.get(2).firstName());
+            assertTrue(provisioned.get(2).identityId().matches("oidc:[0-9a-f]{64}"));
+            String fallbackLocalPart = provisioned.get(2).identityId().substring("oidc:".length());
+            assertEquals(fallbackLocalPart + "@external.idp.local", provisioned.get(2).email());
+            assertEquals(fallbackLocalPart, provisioned.get(2).firstName());
 
             assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
             assertEquals("Aria", provisioned.get(3).firstName());
@@ -563,6 +572,14 @@ class CommonAndSecurityUnitTests {
         UserRegisteredDomainEvent ev = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.parse("2026-12-03T10:00:00Z"));
         String json = serializer.serialize(ev);
         assertEquals(ev, serializer.deserializeDomainEvent(UserRegisteredDomainEvent.class.getName(), json));
+        var payload = (tools.jackson.databind.node.ObjectNode) serializer.objectMapper().readTree(json);
+        payload.remove("id");
+        payload.remove("occurredOnUtc");
+        assertEquals("UserRegisteredDomainEvent.v1", OutboxSerializer.wireName(UserRegisteredDomainEvent.class));
+        for (String alias : List.of("UserRegisteredDomainEvent.v1", "Users.UserRegisteredDomainEvent",
+                "Orbit.Modules.Users.Domain.Users.UserRegisteredDomainEvent")) {
+            assertEquals(ev, serializer.deserializeDomainEvent(alias, payload.toString(), ev.id(), ev.occurredOnUtc()));
+        }
         assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UnknownEvent", "{}"));
         assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent(UserRegisteredDomainEvent.class.getName(), "not-json"));
 

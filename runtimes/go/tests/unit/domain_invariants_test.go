@@ -270,11 +270,11 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	// Reservation aggregate transitions
 	resv := invdomain.CreateReservedReservation(uuid.New(), "ORB-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
 		{ProductID: item.ProductID, SKU: item.SKU, ProductName: item.ProductName, Quantity: 1},
-	}, now)
+	}, now, nil)
 	if !resv.MarkReleased(now) || resv.MarkReleased(now) || resv.MarkCommitted(now) {
 		t.Fatal("unexpected MarkReleased / MarkCommitted transition")
 	}
-	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORB-2", "Rec", "St", "City", "US", "10001", nil, now)
+	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORB-2", "Rec", "St", "City", "US", "10001", nil, now, nil)
 	if !resv2.MarkCommitted(now) || resv2.MarkCommitted(now) {
 		t.Fatal("unexpected MarkCommitted transition")
 	}
@@ -337,7 +337,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	}
 
 	ord.ConfirmStock(now)
-	ord.ConfirmStock(now) // idempotent no-op when not PendingStock
+	ord.ConfirmStock(now)             // idempotent no-op when not PendingStock
 	ord.RejectNoStock("ignored", now) // no-op when not PendingStock
 	if ord.Status != orddomain.OrderStatusConfirmed {
 		t.Fatalf("expected Confirmed status, got %s", ord.Status)

@@ -78,23 +78,26 @@ internal static class MigrationAndSeedExtensions
         logger.LogInformation("Verified strict schema-per-module isolation: 0 tables in 'public' schema.");
     }
 
-    public static async Task SeedDemoWorkspaceAsync(this WebApplication app)
+    public static async Task SeedDemoWorkspaceAsync(this WebApplication app, bool seedPasswordPersonas)
     {
         using IServiceScope scope = app.Services.CreateScope();
         IServiceProvider services = scope.ServiceProvider;
         ILogger logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("Orbit.DemoSeed");
 
-        ICommandHandler<RegisterUserCommand, Guid> registerUser =
-            services.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
-
-        foreach (DemoPersonaDescriptor persona in SystemEndpoints.DemoPersonas)
+        if (seedPasswordPersonas)
         {
-            await registerUser.Handle(new RegisterUserCommand(
-                persona.Email,
-                persona.Password,
-                persona.FirstName,
-                persona.LastName,
-                persona.Role));
+            ICommandHandler<RegisterUserCommand, Guid> registerUser =
+                services.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
+
+            foreach (DemoPersonaDescriptor persona in SystemEndpoints.DemoPersonas)
+            {
+                await registerUser.Handle(new RegisterUserCommand(
+                    persona.Email,
+                    persona.Password,
+                    persona.FirstName,
+                    persona.LastName,
+                    persona.Role));
+            }
         }
 
         IQueryHandler<GetCategoriesQuery, IReadOnlyCollection<CategoryResponse>> getCategories =
@@ -146,7 +149,7 @@ internal static class MigrationAndSeedExtensions
                 computeCategoryId,
                 "GPU-MOD-H200",
                 "Tensor Accelerator Module 141GB",
-                "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
+                "High-bandwidth PCIe Gen5 inference accelerator card â€” scarce allocation.",
                 8900.00m,
                 "USD",
                 3200,

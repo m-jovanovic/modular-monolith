@@ -7,7 +7,7 @@ import {
   resultProblemResponse,
 } from "../../../../common/presentation/index.js";
 import type { CancelOrderCommand } from "../../application/index.js";
-import { ORDERS_CREATE_PERMISSION } from "../permissions.js";
+import { ORDERS_CREATE_PERMISSION, ORDERS_MANAGE_PERMISSION } from "../permissions.js";
 
 export function registerCancelOrderEndpoint(
   router: Hono<OrbitHttpEnv>,
@@ -29,7 +29,11 @@ export function registerCancelOrderEndpoint(
         return resultProblemResponse(c, bodyResult);
       }
 
+      const principal = c.get("principal");
+      if (!principal) return c.body(null, 401);
+      const customerId = principal.permissions.has(ORDERS_MANAGE_PERMISSION) ? null : principal.userId;
       const result = await deps.cancelOrderHandler.handle({
+        customerId,
         orderId: id,
         reason: bodyResult.value.reason ?? "Cancelled via API",
       });

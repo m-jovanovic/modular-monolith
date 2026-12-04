@@ -116,13 +116,14 @@ public sealed class Order : Entity
             order.Id,
             order.OrderNumber,
             order.CustomerId,
-            string.IsNullOrWhiteSpace(recipientName) ? order.CustomerName : recipientName.Trim(),
+            order.CustomerName,
             order.CustomerEmail,
             order.ShippingStreet,
             order.ShippingCity,
             order.ShippingCountry,
             order.ShippingPostalCode,
-            lineSnapshots));
+            lineSnapshots,
+            string.IsNullOrWhiteSpace(recipientName) ? order.CustomerName : recipientName.Trim()));
 
         return order;
     }

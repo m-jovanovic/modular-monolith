@@ -18,6 +18,7 @@ class CreateShipmentForOrderCommandHandler:
         self._uow = uow
 
     async def handle(self, command: CreateShipmentForOrderCommand) -> Result[UUID]:
+        await self._repo.lock_order(command.order_id)
         existing = await self._repo.get_by_order_id(command.order_id)
         if existing is not None:
             return Result.success(existing.id)
@@ -33,6 +34,8 @@ class CreateShipmentForOrderCommandHandler:
             items=command.items,
             utc_now=self._clock.now_utc(),
         )
-        self._repo.insert(shipment)
+        if await self._repo.is_order_cancelled(command.order_id):
+            shipment.cancel_before_dispatch(self._clock.now_utc())
+        self._repo.insert(shipment, command.customer_id)
         await self._uow.save_changes()
         return Result.success(shipment.id)

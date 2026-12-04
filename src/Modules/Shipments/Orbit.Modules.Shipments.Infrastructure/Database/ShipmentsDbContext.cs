@@ -16,6 +16,13 @@ public sealed class ShipmentsDbContext(DbContextOptions<ShipmentsDbContext> opti
     {
         modelBuilder.HasDefaultSchema(Schemas.Shipments);
 
+        modelBuilder.SharedTypeEntity<Dictionary<string, object>>("CancelledOrder", table =>
+        {
+            table.ToTable("cancelled_orders");
+            table.IndexerProperty<Guid>("OrderId").HasColumnName("order_id").ValueGeneratedNever();
+            table.HasKey("OrderId");
+        });
+
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxMessageConsumerConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());

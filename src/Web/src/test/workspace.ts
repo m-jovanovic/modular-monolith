@@ -453,6 +453,7 @@ const SHIPMENTS: Shipment[] = [
 ];
 
 const ARCHITECTURE: ArchitectureSnapshot = {
+  authentication: { mode: 'LocalJwt', authorizationModel: 'Orbit RBAC' },
   service: 'Orbit.Api',
   runtime: 'Rust 1.90',
   databaseEngine: 'PostgreSQL 18',

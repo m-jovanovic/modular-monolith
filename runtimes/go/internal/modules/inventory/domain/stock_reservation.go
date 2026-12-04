@@ -29,6 +29,7 @@ func CreateReservedReservation(
 	orderNumber, recipientName, street, city, country, postal string,
 	snapshots []ReservedLineSnapshot,
 	now time.Time,
+	customerID *uuid.UUID,
 ) *StockReservation {
 	id := uuid.New()
 	ts := now.UTC()
@@ -71,6 +72,7 @@ func CreateReservedReservation(
 		ShippingCountry:    country,
 		ShippingPostalCode: postal,
 		ReservedItems:      snapshots,
+		CustomerID:         customerID,
 	})
 	return res
 }

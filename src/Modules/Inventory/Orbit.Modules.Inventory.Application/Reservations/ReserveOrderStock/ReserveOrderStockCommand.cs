@@ -10,4 +10,5 @@ public sealed record ReserveOrderStockCommand(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<ReserveOrderStockLine> Lines) : ICommand;
+    IReadOnlyCollection<ReserveOrderStockLine> Lines,
+    Guid? CustomerId = null) : ICommand;

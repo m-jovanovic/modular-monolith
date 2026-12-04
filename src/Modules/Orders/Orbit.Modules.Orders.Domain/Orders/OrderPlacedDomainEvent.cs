@@ -12,4 +12,5 @@ public sealed record OrderPlacedDomainEvent(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<OrderLineSnapshot> Items) : DomainEvent;
+    IReadOnlyCollection<OrderLineSnapshot> Items,
+    string? RecipientName = null) : DomainEvent;

@@ -11,7 +11,7 @@ use orbit_common_application::{
     RecordedSpan, SpanKind, SpanSink, TopicSubscriptionTelemetry, W3cTraceContext,
 };
 use orbit_common_domain::{AppError, OrbitResult};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -55,14 +55,19 @@ where
     }
 }
 
+struct Delivery {
+    event: RawIntegrationEvent,
+    acknowledged: oneshot::Sender<bool>,
+}
+
 struct SubscriptionChannel {
     topic_name: String,
     event_type_name: String,
     subscription_name: String,
     handler_type_name: String,
     handler: Arc<dyn RawIntegrationEventHandler>,
-    sender: mpsc::Sender<RawIntegrationEvent>,
-    receiver: Mutex<Option<mpsc::Receiver<RawIntegrationEvent>>>,
+    sender: mpsc::Sender<Delivery>,
+    receiver: Mutex<Option<mpsc::Receiver<Delivery>>>,
     pending_count: AtomicUsize,
     delivered_count: AtomicU64,
     retried_count: AtomicU64,
@@ -95,9 +100,10 @@ impl SubscriptionChannel {
         }
     }
 
-    async fn enqueue(&self, event: RawIntegrationEvent) -> OrbitResult<()> {
+    async fn enqueue(&self, event: RawIntegrationEvent) -> OrbitResult<oneshot::Receiver<bool>> {
+        let (acknowledged, receipt) = oneshot::channel();
         self.pending_count.fetch_add(1, Ordering::SeqCst);
-        if let Err(err) = self.sender.send(event).await {
+        if let Err(err) = self.sender.send(Delivery { event, acknowledged }).await {
             self.pending_count.fetch_sub(1, Ordering::SeqCst);
             return Err(AppError::failure(
                 "EventBus.ChannelClosed",
@@ -107,7 +113,7 @@ impl SubscriptionChannel {
                 ),
             ));
         }
-        Ok(())
+        Ok(receipt)
     }
 }
 
@@ -184,7 +190,7 @@ pub struct ChannelEventBus {
     all_channels: Vec<Arc<SubscriptionChannel>>,
     total_published: AtomicU64,
     active_in_flight: AtomicUsize,
-    dead_letters: RwLock<HashMap<Uuid, StoredDeadLetter>>,
+    dead_letters: RwLock<HashMap<(Uuid, String), StoredDeadLetter>>,
     span_sink: Option<Arc<dyn SpanSink>>,
 }
 
@@ -225,10 +231,11 @@ impl ChannelEventBus {
                 let bus = Arc::clone(self);
                 let sub = Arc::clone(subscription);
                 handles.push(tokio::spawn(async move {
-                    while let Some(envelope) = rx.recv().await {
+                    while let Some(delivery) = rx.recv().await {
                         sub.pending_count.fetch_sub(1, Ordering::SeqCst);
                         bus.active_in_flight.fetch_add(1, Ordering::SeqCst);
-                        bus.deliver_with_retry(&sub, envelope).await;
+                        let succeeded = bus.deliver_with_retry(&sub, delivery.event).await;
+                        let _ = delivery.acknowledged.send(succeeded);
                         bus.active_in_flight.fetch_sub(1, Ordering::SeqCst);
                     }
                 }));
@@ -237,7 +244,7 @@ impl ChannelEventBus {
         handles
     }
 
-    async fn deliver_with_retry(&self, sub: &Arc<SubscriptionChannel>, envelope: RawIntegrationEvent) {
+    async fn deliver_with_retry(&self, sub: &Arc<SubscriptionChannel>, envelope: RawIntegrationEvent) -> bool {
         let max_attempts = self.options.max_delivery_attempts.max(1);
 
         for attempt in 1..=max_attempts {
@@ -282,7 +289,10 @@ impl ChannelEventBus {
                             ],
                         });
                     }
-                    return;
+                    if let Ok(mut letters) = self.dead_letters.write() {
+                        letters.remove(&(envelope.id, sub.subscription_name.clone()));
+                    }
+                    return true;
                 }
                 Err(err_msg) => {
                     if let Some(sink) = &self.span_sink {
@@ -333,30 +343,29 @@ impl ChannelEventBus {
                             error = %err_msg,
                             "Subscription exhausted delivery attempts; moving to dead-letter queue"
                         );
-                        let dl_id = Uuid::new_v4();
-                        let item = DeadLetterItem {
-                            id: dl_id,
-                            event_id: envelope.id,
-                            topic_name: sub.topic_name.clone(),
-                            subscription_name: sub.subscription_name.clone(),
-                            error_message: err_msg,
-                            attempts: attempt,
-                            failed_at_utc: Utc::now(),
-                        };
-                        if let Ok(mut guard) = self.dead_letters.write() {
-                            guard.insert(
-                                dl_id,
-                                StoredDeadLetter {
-                                    item,
-                                    channel: Arc::clone(sub),
-                                    envelope: envelope.clone(),
-                                },
-                            );
+                        if let Ok(mut letters) = self.dead_letters.write() {
+                            let key = (envelope.id, sub.subscription_name.clone());
+                            let id = letters.get(&key).map_or_else(Uuid::new_v4, |entry| entry.item.id);
+                            let item = DeadLetterItem {
+                                id,
+                                event_id: envelope.id,
+                                topic_name: sub.topic_name.clone(),
+                                subscription_name: sub.subscription_name.clone(),
+                                error_message: err_msg,
+                                attempts: attempt,
+                                failed_at_utc: Utc::now(),
+                            };
+                            letters.insert(key, StoredDeadLetter {
+                                item,
+                                channel: Arc::clone(sub),
+                                envelope: envelope.clone(),
+                            });
                         }
                     }
                 }
             }
         }
+        false
     }
 }
 
@@ -388,8 +397,9 @@ impl EventBus for ChannelEventBus {
         let (producer_ctx, parent_span_id) = parent_ctx.child_span();
         event.trace_parent = Some(producer_ctx.to_traceparent());
 
+        let mut receipts = Vec::with_capacity(subscriptions.len());
         for sub in subscriptions {
-            sub.enqueue(event.clone()).await?;
+            receipts.push(sub.enqueue(event.clone()).await?);
         }
 
         let end_ns = unix_time_nanos();
@@ -415,6 +425,11 @@ impl EventBus for ChannelEventBus {
             });
         }
 
+        for receipt in receipts {
+            if !receipt.await.unwrap_or(false) {
+                return Err(AppError::failure("EventBus.Unacknowledged", "Subscriber did not commit delivery"));
+            }
+        }
         Ok(())
     }
 }
@@ -470,7 +485,10 @@ impl EventBusDiagnostics for ChannelEventBus {
             .dead_letters
             .write()
             .ok()
-            .and_then(|mut guard| guard.remove(&dead_letter_id));
+            .and_then(|mut letters| {
+                let key = letters.iter().find(|(_, entry)| entry.item.id == dead_letter_id)?.0.clone();
+                letters.remove(&key)
+            });
         if let Some(entry) = stored {
             entry.channel.enqueue(entry.envelope).await.is_ok()
         } else {
@@ -664,7 +682,7 @@ mod tests {
             },
         )
         .await
-        .expect("publish succeeds");
+        .expect_err("one subscriber did not commit");
 
         assert!(bus.wait_for_idle(Duration::from_secs(3)).await);
 
@@ -768,7 +786,7 @@ mod tests {
             trace_parent: Some(W3cTraceContext::generate_root().to_traceparent()),
         })
         .await
-        .expect("lazy publish ok");
+        .expect_err("the failing subscriber did not acknowledge");
 
         // Publish to topic with no subscribers
         lazy.publish_raw(RawIntegrationEvent {
@@ -792,7 +810,7 @@ mod tests {
             trace_parent: None,
         })
         .await
-        .expect("malformed publish enqueued");
+        .expect_err("malformed payload cannot be committed");
 
         assert!(bus.wait_for_idle(Duration::from_secs(3)).await);
         assert!(!bus.replay_dead_letter(Uuid::new_v4()).await);
@@ -838,7 +856,8 @@ mod tests {
         let bus = ChannelEventBus::from_registrar(registrar, EventBusOptions::default(), None);
         let handles = bus.start_consumers();
 
-        bus.publish_raw(RawIntegrationEvent {
+        let publisher = Arc::clone(&bus);
+        let pending = tokio::spawn(async move { publisher.publish_raw(RawIntegrationEvent {
             id: Uuid::new_v4(),
             event_type_name: "SlowIntegrationEvent".into(),
             topic_name: "slow".into(),
@@ -847,9 +866,12 @@ mod tests {
             trace_parent: None,
         })
         .await
-        .expect("enqueued");
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!pending.is_finished());
 
         assert!(!bus.wait_for_idle(Duration::from_millis(20)).await);
+        pending.await.unwrap().expect("consumer acknowledged");
         assert!(bus.wait_for_idle(Duration::from_secs(2)).await);
         for h in handles {
             h.abort();

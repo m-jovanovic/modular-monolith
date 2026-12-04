@@ -9,21 +9,23 @@ use orbit_common_presentation::{
 };
 use orbit_shipments_application::ShipmentsModuleApi;
 
-use crate::permissions::PERM_READ_SHIPMENTS;
+use crate::permissions::{PERM_MANAGE_SHIPMENTS, PERM_READ_SHIPMENTS};
 
 pub(crate) async fn get_shipment_by_id(
     State(api): State<Arc<ShipmentsModuleApi>>,
     auth: Option<Extension<AuthOutcome>>,
     axum::extract::Path(raw_id): RawIdPath,
 ) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_SHIPMENTS) {
-        return resp;
-    }
+    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_SHIPMENTS) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let owner = (!principal.has_permission(PERM_MANAGE_SHIPMENTS)).then_some(principal.user_id);
     let id = match parse_uuid_param(&raw_id, "id") {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match api.get_shipment_by_id(id).await {
+    match api.get_shipment_by_id(id, owner).await {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => api_problem(err),
     }

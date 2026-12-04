@@ -171,7 +171,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
       line_coverage: ${{ steps.coverage.outputs.line_coverage }}
       branch_coverage: ${{ steps.coverage.outputs.branch_coverage }}
@@ -185,6 +185,11 @@ jobs:
 
       - name: Run .NET 11 Build, Architecture, Unit & Integration Gates (with Coverage)
         run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web --coverage
+
+      - name: Verify API conformance and pending delivery across a runtime switch
+        env:
+          ORBIT_CONFORMANCE_RUNTIMES: dotnet
+        run: dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj -c Release
 
       - name: Merge Coverage & Generate Summary
         id: coverage

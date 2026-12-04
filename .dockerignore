@@ -1,6 +1,7 @@
 **/.git
 **/.github
 .worktrees/
+artifacts/
 **/.vs
 **/.vscode
 **/.idea

@@ -31,7 +31,12 @@ public sealed class OrdersAndShipmentsDomainTests
             customer.Id, customer.FullName, customer.Email,
             "1 St", "Austin", "USA", "78701", "usd",
             [new OrderLineSnapshot(Guid.NewGuid(), "SKU-1", "Switch", 2, 100m)],
-            Now).ValueOrThrow;
+            Now, recipientName: "  Receiving Desk  ").ValueOrThrow;
+
+        OrderPlacedDomainEvent placed = Assert.IsType<OrderPlacedDomainEvent>(Assert.Single(order.DomainEvents));
+        Assert.Equal(customer.Id, placed.CustomerId);
+        Assert.Equal(customer.FullName, placed.CustomerName);
+        Assert.Equal("Receiving Desk", placed.RecipientName);
 
         Assert.Single(order.Items);
         Assert.Equal("USD", order.Currency);

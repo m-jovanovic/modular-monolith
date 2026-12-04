@@ -9,6 +9,7 @@ public record OrderStockReservedIntegrationEvent(
         UUID id,
         Instant occurredOnUtc,
         UUID orderId,
+        UUID customerId,
         String orderNumber,
         String recipientName,
         String shippingStreet,

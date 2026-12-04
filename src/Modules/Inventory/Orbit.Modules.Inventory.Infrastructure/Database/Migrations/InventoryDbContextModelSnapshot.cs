@@ -16,7 +16,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204143824_SupplierPurchaseOrders";
+    public override string LastMigrationId => "20261204144000_CancellationAndOwnership";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,18 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("CancelledOrder", b =>
+            {
+                b.Property<Guid>("OrderId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("order_id");
+
+                b.HasKey("OrderId")
+                    .HasName("pk_cancelled_orders");
+
+                b.ToTable("cancelled_orders", "inventory");
+            });
 
         modelBuilder.Entity("Orbit.Common.Infrastructure.Inbox.InboxMessage", b =>
             {

@@ -13,7 +13,8 @@ export function createShipmentsOrderStockReservedIntegrationEventHandler(
     handlerTypeName: "OrderStockReservedIntegrationEventHandler",
     async handle(integrationEvent: OrderStockReservedIntegrationEvent): Promise<void> {
       const res = await handler.handle({
-        orderId: integrationEvent.orderId,
+        customerId: integrationEvent.customerId ?? null,
+          orderId: integrationEvent.orderId,
         orderNumber: integrationEvent.orderNumber,
         recipientName: integrationEvent.recipientName,
         shippingStreet: integrationEvent.shippingStreet,
