@@ -56,20 +56,22 @@ import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentItemInput;
 import io.orbit.modules.shipments.integrationevents.ShipmentDeliveredIntegrationEvent;
 import io.orbit.modules.shipments.integrationevents.ShipmentDispatchedIntegrationEvent;
 import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.UsersContracts.IUsersReadQueries;
-import io.orbit.modules.users.application.UsersContracts.LoginUserCommand;
-import io.orbit.modules.users.application.UsersContracts.RegisterUserCommand;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IJwtProvider;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IPasswordHasher;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IUserRepository;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IUsersUnitOfWork;
-import io.orbit.modules.users.domain.Permission;
-import io.orbit.modules.users.domain.Role;
-import io.orbit.modules.users.domain.User;
-import io.orbit.modules.users.domain.UserErrors;
-import io.orbit.modules.users.domain.UserRegisteredDomainEvent;
-import io.orbit.modules.users.presentation.UsersAuthEndpoints;
-import io.orbit.modules.users.presentation.UsersProfileEndpoints;
+import io.orbit.modules.users.application.abstractions.IUsersReadQueries;
+import io.orbit.modules.users.application.authentication.loginuser.LoginUserCommand;
+import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
+import io.orbit.modules.users.domain.abstractions.IJwtProvider;
+import io.orbit.modules.users.domain.abstractions.IPasswordHasher;
+import io.orbit.modules.users.domain.abstractions.IUsersUnitOfWork;
+import io.orbit.modules.users.domain.users.IUserRepository;
+import io.orbit.modules.users.domain.users.Permission;
+import io.orbit.modules.users.domain.users.Role;
+import io.orbit.modules.users.domain.users.User;
+import io.orbit.modules.users.domain.users.UserErrors;
+import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
+import io.orbit.modules.users.presentation.authentication.LoginUserEndpoint;
+import io.orbit.modules.users.presentation.authentication.RegisterUserEndpoint;
+import io.orbit.modules.users.presentation.users.GetCurrentUserEndpoint;
+import io.orbit.modules.users.presentation.users.UpdateUserProfileEndpoint;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -257,12 +259,13 @@ class DomainAndFacadeUnitTests {
         UsersApplicationFacade facade = new UsersApplicationFacade(
                 userRepo, readQueries, hasher, jwtProvider, cache, clock, uow, bus);
 
-        UsersAuthEndpoints authEndpoints = new UsersAuthEndpoints(facade);
-        ResponseEntity<Object> regResp = authEndpoints.register(
-                new UsersAuthEndpoints.RegisterPayload("a@b.io", "Password!1", "A", "B"));
+        RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(facade);
+        LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(facade);
+        ResponseEntity<Object> regResp = registerEndpoint.register(
+                new RegisterUserEndpoint.RegisterPayload("a@b.io", "Password!1", "A", "B"));
         assertEquals(HttpStatus.BAD_REQUEST, regResp.getStatusCode());
-        ResponseEntity<Object> loginResp = authEndpoints.login(
-                new UsersAuthEndpoints.LoginPayload("a@b.io", "Password!1"));
+        ResponseEntity<Object> loginResp = loginEndpoint.login(
+                new LoginUserEndpoint.LoginPayload("a@b.io", "Password!1"));
         assertEquals(HttpStatus.BAD_REQUEST, loginResp.getStatusCode());
 
         // Deactivated user login
@@ -294,12 +297,13 @@ class DomainAndFacadeUnitTests {
         assertThrows(OrbitException.class, () -> facade.domainEventHandlers().get(0)
                 .handleRaw(new UserRegisteredDomainEvent(missingUserId, NOW)));
 
-        // UsersProfileEndpoints null caller -> 401
-        UsersProfileEndpoints profileEndpoints = new UsersProfileEndpoints(facade);
+        // Users profile endpoints null caller -> 401
+        GetCurrentUserEndpoint currentUserEndpoint = new GetCurrentUserEndpoint(facade);
+        UpdateUserProfileEndpoint updateProfileEndpoint = new UpdateUserProfileEndpoint(facade);
         MockHttpServletRequest req = new MockHttpServletRequest();
-        assertEquals(HttpStatus.UNAUTHORIZED, profileEndpoints.currentProfile(req).getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, currentUserEndpoint.currentProfile(req).getStatusCode());
         assertEquals(HttpStatus.UNAUTHORIZED,
-                profileEndpoints.editProfile(req, new UsersProfileEndpoints.ProfilePayload("A", "B")).getStatusCode());
+                updateProfileEndpoint.editProfile(req, new UpdateUserProfileEndpoint.ProfilePayload("A", "B")).getStatusCode());
     }
 
     @Test

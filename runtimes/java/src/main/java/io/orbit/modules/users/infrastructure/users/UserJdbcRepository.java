@@ -1,13 +1,13 @@
-package io.orbit.modules.users.infrastructure;
+package io.orbit.modules.users.infrastructure.users;
 
 import io.orbit.common.application.IPermissionService;
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
-import io.orbit.modules.users.application.UsersContracts.IUsersReadQueries;
-import io.orbit.modules.users.application.UsersContracts.UserResponse;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IUserRepository;
-import io.orbit.modules.users.domain.Role;
-import io.orbit.modules.users.domain.User;
+import io.orbit.modules.users.application.abstractions.IUsersReadQueries;
+import io.orbit.modules.users.application.abstractions.UserRow;
+import io.orbit.modules.users.domain.users.IUserRepository;
+import io.orbit.modules.users.domain.users.Role;
+import io.orbit.modules.users.domain.users.User;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,7 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
+public final class UserJdbcRepository implements IUserRepository, IUsersReadQueries {
     private record FlatUserRow(
             UUID id,
             String email,
@@ -37,7 +37,7 @@ final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
     private final ModuleOutboxSupport outbox;
     private final OrbitEnvironmentConfig config;
 
-    UsersJdbcStore(JdbcTemplate jdbc, ModuleOutboxSupport outbox, OrbitEnvironmentConfig config) {
+    public UserJdbcRepository(JdbcTemplate jdbc, ModuleOutboxSupport outbox, OrbitEnvironmentConfig config) {
         this.jdbc = jdbc;
         this.outbox = outbox;
         this.config = config;
@@ -127,7 +127,7 @@ final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
     }
 
     @Override
-    public Optional<UserResponse> findUserById(UUID userId) {
+    public Optional<UserRow> findUserById(UUID userId) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
                         + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ?",
@@ -142,12 +142,12 @@ final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
                 .distinct()
                 .sorted()
                 .toList();
-        return Optional.of(new UserResponse(
+        return Optional.of(new UserRow(
                 first.id(), first.email(), first.firstName(), first.lastName(), first.active(), first.createdAtUtc(), roles));
     }
 
     @Override
-    public List<UserResponse> findAllUsers() {
+    public List<UserRow> findAllUsers() {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
                         + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC");
@@ -155,7 +155,7 @@ final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
         for (FlatUserRow r : rows) {
             grouped.computeIfAbsent(r.id(), k -> new ArrayList<>()).add(r);
         }
-        List<UserResponse> result = new ArrayList<>(grouped.size());
+        List<UserRow> result = new ArrayList<>(grouped.size());
         for (List<FlatUserRow> group : grouped.values()) {
             FlatUserRow head = group.get(0);
             List<String> roles = group.stream()
@@ -164,7 +164,7 @@ final class UsersJdbcStore implements IUserRepository, IUsersReadQueries {
                     .distinct()
                     .sorted()
                     .toList();
-            result.add(new UserResponse(
+            result.add(new UserRow(
                     head.id(), head.email(), head.firstName(), head.lastName(), head.active(), head.createdAtUtc(), roles));
         }
         return result;

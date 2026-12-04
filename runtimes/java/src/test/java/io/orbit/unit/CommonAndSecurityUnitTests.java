@@ -56,7 +56,7 @@ import io.orbit.common.presentation.GlobalRestExceptionHandler;
 import io.orbit.common.presentation.OrbitAuthContext;
 import io.orbit.common.presentation.OrbitFunctionalRoutes;
 import io.orbit.common.presentation.RequirePermission;
-import io.orbit.modules.users.domain.UserRegisteredDomainEvent;
+import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;

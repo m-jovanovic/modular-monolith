@@ -1,4 +1,4 @@
-package io.orbit.modules.users.domain;
+package io.orbit.modules.users.domain.users;
 
 public final class Role {
     public static final Role ADMIN = new Role("Admin");

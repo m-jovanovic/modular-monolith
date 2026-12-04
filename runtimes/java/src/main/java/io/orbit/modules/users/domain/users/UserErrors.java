@@ -1,4 +1,4 @@
-package io.orbit.modules.users.domain;
+package io.orbit.modules.users.domain.users;
 
 import io.orbit.common.domain.DomainError;
 import java.util.UUID;

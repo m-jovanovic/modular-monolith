@@ -11,7 +11,7 @@ import io.orbit.modules.catalog.application.CatalogContracts.CategoryResponse;
 import io.orbit.modules.catalog.application.CatalogContracts.CreateCategoryCommand;
 import io.orbit.modules.catalog.application.CatalogContracts.CreateProductCommand;
 import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.UsersContracts.RegisterUserCommand;
+import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
