@@ -3,7 +3,7 @@ use std::future::Future;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use orbit_common_domain::{iso_utc, AppError, ErrorType, OrbitResult, ValidationIssue};
-use rand::RngCore;
+use rand::Rng;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -215,7 +215,7 @@ pub struct W3cTraceContext {
 
 impl W3cTraceContext {
     pub fn generate_root() -> Self {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut trace_bytes = [0u8; 16];
         let mut span_bytes = [0u8; 8];
         rng.fill_bytes(&mut trace_bytes);
@@ -265,7 +265,7 @@ impl W3cTraceContext {
     }
 
     pub fn child_span(&self) -> (Self, String) {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut span_bytes = [0u8; 8];
         rng.fill_bytes(&mut span_bytes);
         if span_bytes.iter().all(|&b| b == 0) {

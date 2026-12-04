@@ -15,7 +15,7 @@ use orbit_common_application::{
 use orbit_common_domain::{AppError, OrbitResult};
 use orbit_common_event_bus::TypedIntegrationEventHandler;
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -244,7 +244,7 @@ const PBKDF2_ITERATIONS: u32 = 100_000;
 
 pub fn hash_password_pbkdf2(password: &str) -> String {
     let mut salt = [0u8; PBKDF2_SALT_SIZE];
-    rand::thread_rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut salt);
     hash_password_with_salt(password, &salt)
 }
 
