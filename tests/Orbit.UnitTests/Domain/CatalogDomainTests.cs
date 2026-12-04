@@ -1,4 +1,5 @@
 using Orbit.Common.Domain;
+using Orbit.Modules.Catalog.Domain.Categories;
 using Orbit.Modules.Catalog.Domain.Products;
 using Xunit;
 

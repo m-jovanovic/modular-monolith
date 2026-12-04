@@ -12,7 +12,7 @@ using Orbit.Common.Application.Data;
 using Orbit.Common.Application.EventBus;
 using Orbit.Common.Application.Paging;
 using Orbit.Common.Infrastructure.Outbox;
-using Orbit.Modules.Catalog.Application;
+using Orbit.Modules.Catalog.Application.Categories.GetCategories;
 using Orbit.Modules.Inventory.Application;
 using Orbit.Modules.Orders.Application;
 using Orbit.Modules.Shipments.Application;
