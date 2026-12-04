@@ -35,14 +35,16 @@ from orbit.common.event_bus import (
 )
 from orbit.common.infrastructure import (
     ActiveUnitOfWorkScope,
-    Hs256JwtProvider,
+    Argon2idPasswordHasher,
+    Hs512JwtProvider,
     InMemoryCacheService,
+    OidcJwtVerifier,
     OrbitSettings,
     OtlpHttpSpanExporter,
     OutboxWakeupSignal,
-    Pbkdf2PasswordHasher,
     _parse_bool,
     _parse_int,
+    is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
 from orbit.modules.catalog.application import (
@@ -277,27 +279,46 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
-    def test_pbkdf2_hmac_sha512_matches_canonical_cross_runtime_vector(self) -> None:
-        hasher = Pbkdf2PasswordHasher()
+    def test_argon2id_phc_and_legacy_pbkdf2_match_canonical_cross_runtime_vectors(self) -> None:
+        hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
         encoded = hasher.hash_password("Orbit!Admin123", salt=salt)
-        expected = (
+        expected_argon2 = (
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$"
+            "ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+        )
+        legacy_pbkdf2 = (
             "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-"
             "000102030405060708090A0B0C0D0E0F"
         )
-        self.assertEqual(expected, encoded)
-        self.assertTrue(hasher.verify_password("Orbit!Admin123", expected))
-        self.assertFalse(hasher.verify_password("WrongPassword123", expected))
+        self.assertEqual(expected_argon2, encoded)
+        self.assertTrue(hasher.verify_password("Orbit!Admin123", expected_argon2))
+        self.assertFalse(hasher.verify_password("WrongPassword123", expected_argon2))
+        self.assertTrue(hasher.verify_password("Orbit!Admin123", legacy_pbkdf2))
+        self.assertFalse(hasher.verify_password("WrongPassword123", legacy_pbkdf2))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", ""))
         self.assertFalse(hasher.verify_password("Orbit!Admin123", "malformed-hash"))
         self.assertFalse(hasher.verify_password("Orbit!Admin123", "not-hex-parts-here"))
         self.assertFalse(hasher.verify_password("Orbit!Admin123", "ZZZZ-YYYY"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$bad$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"))
 
         random_hash = hasher.hash_password("Orbit!Random123")
+        self.assertTrue(random_hash.startswith("$argon2id$v=19$m=19456,t=2,p=1$"))
         self.assertTrue(hasher.verify_password("Orbit!Random123", random_hash))
 
-    def test_hs256_jwt_sign_and_verify_roundtrip_and_failure_cases(self) -> None:
-        secret = "unit-test-super-secret-jwt-signing-key-2026!"
-        provider = Hs256JwtProvider(
+    def test_hs512_jwt_and_oidc_jwks_roundtrip_and_failure_cases(self) -> None:
+        import http.server
+        import threading
+
+        import jwt as pyjwt
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit"
+        provider = Hs512JwtProvider(
             issuer="orbit-api",
             audience="orbit-web",
             secret_key=secret,
@@ -314,52 +335,128 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertEqual("orbit-web", claims["aud"])
 
         # Wrong secret
-        wrong_provider = Hs256JwtProvider(
+        wrong_provider = Hs512JwtProvider(
             issuer="orbit-api",
             audience="orbit-web",
-            secret_key="different-secret-jwt-signing-key-000000000000!",
+            secret_key="different-secret-hs512-jwt-signing-key-0000000000000000000000000000!",
         )
         self.assertIsNone(wrong_provider.verify_token(token))
 
-        # Wrong part count & invalid base64/json
+        # Malformed & wrong algorithm (HS256 rejected)
         self.assertIsNone(provider.verify_token("only.two"))
         self.assertIsNone(provider.verify_token("!!!.@@@.###"))
-
-        # Helper to craft custom signed JWT
-        def _sign(header: Any, payload: Any) -> str:
-            import hashlib
-            import hmac
-
-            h = base64.urlsafe_b64encode(json.dumps(header).encode()).rstrip(b"=").decode()
-            p = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
-            sig = hmac.new(secret.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
-            s = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
-            return f"{h}.{p}.{s}"
-
         future = int(time.time()) + 3600
-        # Wrong algorithm
-        tok_rs = _sign({"alg": "RS256"}, {"iss": "orbit-api", "aud": "orbit-web", "exp": future})
-        self.assertIsNone(provider.verify_token(tok_rs))
-        # Non-dict payload
-        self.assertIsNone(provider.verify_token(_sign({"alg": "HS256"}, ["not-a-dict"])))
-        # Wrong issuer
-        tok_iss = _sign({"alg": "HS256"}, {"iss": "other", "aud": "orbit-web", "exp": future})
-        self.assertIsNone(provider.verify_token(tok_iss))
-        # Audience mismatches (str, list miss, non-str/list) and list hit
-        tok_aud_str = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": "other", "exp": future})
-        tok_aud_list_miss = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": ["a", "b"], "exp": future})
-        tok_aud_int = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": 123, "exp": future})
-        tok_aud_list_hit = _sign(
-            {"alg": "HS256"},
-            {"iss": "orbit-api", "aud": ["orbit-web", "other"], "exp": future},
+        tok_hs256 = pyjwt.encode(
+            {"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web", "exp": future},
+            secret,
+            algorithm="HS256",
         )
-        self.assertIsNone(provider.verify_token(tok_aud_str))
-        self.assertIsNone(provider.verify_token(tok_aud_list_miss))
-        self.assertIsNone(provider.verify_token(tok_aud_int))
-        self.assertIsNotNone(provider.verify_token(tok_aud_list_hit))
-        # Expired token
-        tok_exp = _sign({"alg": "HS256"}, {"iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) - 100})
-        self.assertIsNone(provider.verify_token(tok_exp))
+        self.assertIsNone(provider.verify_token(tok_hs256))
+
+        # Issuer, audience, expiration, and missing-exp checks
+        self.assertIsNone(
+            provider.verify_token(
+                pyjwt.encode(
+                    {"sub": str(uid), "iss": "other", "aud": "orbit-web", "exp": future},
+                    secret,
+                    algorithm="HS512",
+                )
+            )
+        )
+        self.assertIsNone(
+            provider.verify_token(
+                pyjwt.encode(
+                    {"sub": str(uid), "iss": "orbit-api", "aud": "other", "exp": future},
+                    secret,
+                    algorithm="HS512",
+                )
+            )
+        )
+        self.assertIsNotNone(
+            provider.verify_token(
+                pyjwt.encode(
+                    {"sub": str(uid), "iss": "orbit-api", "aud": ["orbit-web", "other"], "exp": future},
+                    secret,
+                    algorithm="HS512",
+                )
+            )
+        )
+        self.assertIsNone(
+            provider.verify_token(
+                pyjwt.encode(
+                    {"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) - 100},
+                    secret,
+                    algorithm="HS512",
+                )
+            )
+        )
+        self.assertIsNone(
+            provider.verify_token(
+                pyjwt.encode({"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web"}, secret, algorithm="HS512")
+            )
+        )
+
+        # Real OIDC Discovery + ECDSA ES256 JWKS verification
+        priv_key = ec.generate_private_key(ec.SECP256R1())
+        pub_numbers = priv_key.public_key().public_numbers()
+        kid = "orbit-py-es256-1"
+        jwk_doc = {
+            "keys": [
+                {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "use": "sig",
+                    "alg": "ES256",
+                    "kid": kid,
+                    "x": base64.urlsafe_b64encode(pub_numbers.x.to_bytes(32, "big")).rstrip(b"=").decode(),
+                    "y": base64.urlsafe_b64encode(pub_numbers.y.to_bytes(32, "big")).rstrip(b"=").decode(),
+                }
+            ]
+        }
+
+        class _MockOidcHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/.well-known/openid-configuration":
+                    body = json.dumps({"issuer": base_url, "jwks_uri": f"{base_url}/jwks"}).encode()
+                elif self.path == "/jwks":
+                    body = json.dumps(jwk_doc).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _MockOidcHandler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            authority = f"http://127.0.0.1:{srv.server_address[1]}"
+            strict_verifier = OidcJwtVerifier(authority=authority, audience="orbit-web", require_https_metadata=True)
+            oidc_tok = pyjwt.encode(
+                {"sub": "ext-1", "iss": authority, "aud": "orbit-web", "exp": future},
+                priv_key,
+                algorithm="ES256",
+                headers={"kid": kid},
+            )
+            self.assertIsNone(strict_verifier.verify_token(oidc_tok))
+
+            verifier = OidcJwtVerifier(authority=authority, audience="orbit-web", require_https_metadata=False)
+            verified = verifier.verify_token(oidc_tok)
+            self.assertIsNotNone(verified)
+            assert verified is not None
+            self.assertEqual("ext-1", verified["sub"])
+            # Symmetric HS512 token MUST be rejected in OIDC mode
+            self.assertIsNone(verifier.verify_token(token))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_parse_helpers_dsn_and_settings_from_env(self) -> None:
         self.assertTrue(_parse_bool(None, True))
@@ -396,7 +493,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             "Database__ApplyMigrationsOnStartup": "false",
             "Database__SeedDemoData": "false",
             "Authentication__Mode": "LocalJwt",
-            "Jwt__SecretKey": "12345678901234567890123456789012",
+            "Jwt__SecretKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-prod",
             "Cors__AllowedOrigins__0": "https://app.orbit.io",
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318",
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
@@ -410,12 +507,43 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             self.assertEqual(["https://app.orbit.io"], cfg.cors_allowed_origins)
             self.assertEqual("http://otel:4318", cfg.otlp_http_endpoint)
 
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
+            OrbitSettings.from_env()
+
+        with (
+            patch.dict(
+                os.environ,
+                {"Jwt__SecretKey": "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"},
+                clear=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            OrbitSettings.from_env()
+
+        self.assertTrue(is_known_insecure_jwt_secret("replace-with-key"))
+
+        with patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True):
+            dev_cfg = OrbitSettings.from_env()
+            self.assertGreaterEqual(len(dev_cfg.jwt_secret_key), 64)
+
         with patch.dict(os.environ, {"Jwt__SecretKey": "too-short"}, clear=True), self.assertRaises(ValueError):
             OrbitSettings.from_env()
 
-        with patch.dict(os.environ, {"Authentication__Mode": "Oidc", "Jwt__SecretKey": "short"}, clear=True):
+        with patch.dict(os.environ, {"Authentication__Mode": "Oidc"}, clear=True), self.assertRaises(ValueError):
+            OrbitSettings.from_env()
+
+        with patch.dict(
+            os.environ,
+            {
+                "Authentication__Mode": "Oidc",
+                "Authentication__Oidc__Authority": "https://idp.orbit.io",
+                "Jwt__SecretKey": "short",
+            },
+            clear=True,
+        ):
             oidc_cfg = OrbitSettings.from_env()
             self.assertTrue(oidc_cfg.is_oidc_mode)
+            self.assertTrue(oidc_cfg.oidc_require_https_metadata)
 
     def test_w3c_traceparent_context_propagation(self) -> None:
         incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"

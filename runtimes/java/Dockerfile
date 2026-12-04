@@ -8,7 +8,7 @@ RUN mvn -B dependency:go-offline
 COPY runtimes/java/src ./src
 RUN mvn -B test-compile package -DskipTests
 
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM eclipse-temurin:27-jre-alpine AS runtime
 WORKDIR /app
 
 COPY --from=build /src/target/orbit-api-java.jar /app/orbit-api-java.jar

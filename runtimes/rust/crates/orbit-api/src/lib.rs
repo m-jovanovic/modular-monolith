@@ -22,9 +22,10 @@ use orbit_common_event_bus::{
     ChannelEventBus, EventBusOptions, LazyEventBus, SubscriptionRegistrar,
 };
 use orbit_common_infrastructure::{
-    check_schema_health, create_pg_pool, unix_time_nanos, verify_hs256_jwt,
-    verify_zero_public_schema_tables, AuthConfig, InMemoryCacheService, OtlpHttpExporter,
-    OutboxActivityTracker, RegisteredModuleSchema, SystemDateTimeProvider,
+    check_schema_health, create_pg_pool, is_known_insecure_jwt_secret, unix_time_nanos,
+    verify_hs512_jwt, verify_zero_public_schema_tables, AuthConfig, InMemoryCacheService,
+    OidcJwtVerifier, OtlpHttpExporter, OutboxActivityTracker, RegisteredModuleSchema,
+    SystemDateTimeProvider,
 };
 use orbit_common_presentation::{
     parse_uuid_param, require_permission, AuthOutcome, AuthenticatedPrincipal, RawIdPath,
@@ -114,6 +115,7 @@ pub struct AppConfig {
     pub otlp_endpoint: Option<String>,
     pub expose_demo_personas: bool,
     pub allowed_origins: Vec<String>,
+    pub is_development: bool,
 }
 
 impl AppConfig {
@@ -149,8 +151,29 @@ impl AppConfig {
             read_non_empty(&lookup, &["Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY"]);
         let oidc_audience =
             read_non_empty(&lookup, &["Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE"]);
-        let oidc_auto_provision =
-            read_bool(&lookup, &["Authentication__Oidc__AutoProvisionUsers"], true);
+        let is_dev = read_non_empty(
+            &lookup,
+            &["ASPNETCORE_ENVIRONMENT", "RUST_ENV", "ORBIT_ENV"],
+        )
+        .map(|s| s.eq_ignore_ascii_case("Development"))
+        .unwrap_or(false);
+
+        let oidc_require_https_metadata = read_bool(
+            &lookup,
+            &[
+                "Authentication__Oidc__RequireHttpsMetadata",
+                "AUTH_OIDC_REQUIRE_HTTPS",
+            ],
+            true,
+        );
+        let oidc_auto_provision = read_bool(
+            &lookup,
+            &[
+                "Authentication__Oidc__AutoProvisionUsers",
+                "AUTH_OIDC_AUTO_PROVISION_USERS",
+            ],
+            true,
+        );
 
         let jwt_issuer = read_non_empty(&lookup, &["Jwt__Issuer", "JWT_ISSUER"])
             .unwrap_or_else(|| "orbit-api".into());
@@ -158,7 +181,12 @@ impl AppConfig {
             .unwrap_or_else(|| "orbit-web".into());
         let jwt_secret_key = read_non_empty(&lookup, &["Jwt__SecretKey", "JWT_SECRET_KEY"])
             .unwrap_or_else(|| {
-                "orbit-local-development-jwt-signing-key-change-in-production!".to_string()
+                if is_dev {
+                    "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+                        .to_string()
+                } else {
+                    String::new()
+                }
             });
         let jwt_expiration_minutes =
             read_i64(&lookup, &["Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"], 480);
@@ -167,6 +195,7 @@ impl AppConfig {
             mode: auth_mode,
             oidc_authority,
             oidc_audience,
+            oidc_require_https_metadata,
             oidc_auto_provision_users: oidc_auto_provision,
             jwt_issuer,
             jwt_audience,
@@ -187,10 +216,6 @@ impl AppConfig {
                 "OTEL_EXPORTER_OTLP_ENDPOINT",
             ],
         );
-
-        let is_dev = read_non_empty(&lookup, &["ASPNETCORE_ENVIRONMENT", "RUST_ENV"])
-            .map(|s| s.eq_ignore_ascii_case("Development"))
-            .unwrap_or(false);
 
         let mut allowed_origins = Vec::new();
         for idx in 0..10 {
@@ -213,17 +238,28 @@ impl AppConfig {
             otlp_endpoint,
             expose_demo_personas: seed_demo_data || is_dev,
             allowed_origins,
+            is_development: is_dev,
         };
         cfg.validate()?;
         Ok(cfg)
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !self.auth_config.is_oidc_mode() && self.auth_config.jwt_secret_key.len() < 32 {
-            return Err(
-                "Jwt:SecretKey must be at least 32 characters when Authentication:Mode is LocalJwt."
-                    .to_string(),
-            );
+        if !self.auth_config.is_oidc_mode() {
+            if self.auth_config.jwt_secret_key.len() < 64 {
+                return Err(
+                    "Jwt:SecretKey must be at least 64 bytes for HS512 when Authentication:Mode is LocalJwt."
+                        .to_string(),
+                );
+            }
+            if !self.is_development
+                && is_known_insecure_jwt_secret(&self.auth_config.jwt_secret_key)
+            {
+                return Err(
+                    "Jwt:SecretKey cannot use a development or placeholder secret outside Development."
+                        .to_string(),
+                );
+            }
         }
         if self.auth_config.is_oidc_mode()
             && self
@@ -289,6 +325,7 @@ struct SystemState {
 #[derive(Clone)]
 struct MiddlewareState {
     auth_config: AuthConfig,
+    oidc_verifier: Option<Arc<OidcJwtVerifier>>,
     cache: Arc<dyn CacheService>,
     permission_service: Arc<dyn PermissionService>,
     span_sink: Option<Arc<dyn SpanSink>>,
@@ -427,8 +464,23 @@ pub async fn build_app_with_span_sink(
         expose_demo_personas: config.expose_demo_personas,
     };
 
+    let oidc_verifier = if config.auth_config.is_oidc_mode() {
+        Some(Arc::new(OidcJwtVerifier::new(
+            config
+                .auth_config
+                .oidc_authority
+                .clone()
+                .unwrap_or_default(),
+            config.auth_config.oidc_audience.clone(),
+            config.auth_config.oidc_require_https_metadata,
+        )))
+    } else {
+        None
+    };
+
     let mw_state = MiddlewareState {
         auth_config: config.auth_config.clone(),
+        oidc_verifier,
         cache: Arc::clone(&cache),
         permission_service: Arc::clone(&users_runtime.permission_service),
         span_sink,
@@ -619,7 +671,7 @@ async fn openapi_endpoint() -> Response {
             "/api/system/demo-personas": { "get": { "tags": ["System"], "summary": "Seeded demo personas" } },
             "/api/system/event-bus/dead-letters/{id}/replay": { "post": { "tags": ["System"], "summary": "Replay dead-lettered integration event" } },
             "/api/users/register": { "post": { "tags": ["Users"], "summary": "Register local user" } },
-            "/api/users/login": { "post": { "tags": ["Users"], "summary": "Authenticate and issue HS256 JWT" } },
+            "/api/users/login": { "post": { "tags": ["Users"], "summary": "Authenticate and issue HS512 JWT" } },
             "/api/users/me": { "get": { "tags": ["Users"], "summary": "Current user profile" } },
             "/api/users": { "get": { "tags": ["Users"], "summary": "List all users" } },
             "/api/users/me/profile": { "put": { "tags": ["Users"], "summary": "Update current user profile" } },
@@ -735,7 +787,7 @@ async fn resolve_auth_outcome(
     };
 
     if !state.auth_config.is_oidc_mode() {
-        let Ok(claims) = verify_hs256_jwt(&state.auth_config, token) else {
+        let Ok(claims) = verify_hs512_jwt(&state.auth_config, token) else {
             return AuthOutcome::InvalidToken;
         };
 
@@ -758,7 +810,10 @@ async fn resolve_auth_outcome(
         });
     }
 
-    let Ok(claims) = verify_hs256_jwt(&state.auth_config, token) else {
+    let Some(verifier) = &state.oidc_verifier else {
+        return AuthOutcome::InvalidToken;
+    };
+    let Ok(claims) = verifier.verify_token(token).await else {
         return AuthOutcome::InvalidToken;
     };
     let identity_id = claims.sub.trim().to_string();
@@ -1138,7 +1193,16 @@ mod tests {
 
     #[test]
     fn app_config_defaults_and_custom_overrides_parse_cleanly() {
-        let default_cfg = AppConfig::from_lookup(map_lookup(&[])).expect("default config valid");
+        // Outside Development, missing JWT_SECRET_KEY must fail fast
+        assert!(AppConfig::from_lookup(map_lookup(&[])).is_err());
+        assert!(AppConfig::from_lookup(map_lookup(&[(
+            "JWT_SECRET_KEY",
+            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+        )]))
+        .is_err());
+
+        let default_cfg = AppConfig::from_lookup(map_lookup(&[("ASPNETCORE_ENVIRONMENT", "Development")]))
+            .expect("development default config valid");
         assert_eq!(default_cfg.port, 8080);
         assert!(default_cfg.apply_migrations);
         assert!(default_cfg.seed_demo_data);
@@ -1204,11 +1268,13 @@ mod tests {
         .expect("valid OIDC config");
         assert!(valid_oidc.auth_config.is_oidc_mode());
         assert!(valid_oidc.auth_config.oidc_auto_provision_users);
+        assert!(valid_oidc.auth_config.oidc_require_https_metadata);
     }
 
     #[test]
-    fn app_config_from_env_uses_valid_defaults() {
-        let cfg = AppConfig::from_env().expect("env config valid");
+    fn app_config_from_env_uses_valid_defaults_in_development() {
+        let cfg = AppConfig::from_lookup(map_lookup(&[("ORBIT_ENV", "Development")]))
+            .expect("env config valid");
         assert!(cfg.port > 0);
     }
 }

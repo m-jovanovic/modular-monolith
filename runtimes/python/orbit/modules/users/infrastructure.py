@@ -14,12 +14,12 @@ from orbit.common.application import (
 )
 from orbit.common.domain import Result
 from orbit.common.infrastructure import (
-    Hs256JwtProvider,
+    Argon2idPasswordHasher,
+    Hs512JwtProvider,
     InboxSql,
     ModuleDatabase,
     OrbitSettings,
     OutboxSql,
-    Pbkdf2PasswordHasher,
 )
 from orbit.modules.users.application import (
     ChangeUserRoleCommandHandler,
@@ -404,7 +404,7 @@ def build_users_module(
     cache: CacheService,
     clock: Clock,
     settings: OrbitSettings,
-    jwt_provider: Hs256JwtProvider,
+    jwt_provider: Hs512JwtProvider,
 ) -> tuple[UsersApplication, ModuleDatabase, UsersPermissionService]:
     module_db = ModuleDatabase(
         pool=pool,
@@ -415,7 +415,7 @@ def build_users_module(
         inbox_sql=_USERS_INBOX_SQL,
     )
     repo = PostgresUserRepository(module_db)
-    hasher = Pbkdf2PasswordHasher()
+    hasher = Argon2idPasswordHasher()
 
     get_user_q = GetUserQueryHandler(query_executor)
     get_users_q = GetUsersQueryHandler(query_executor)
@@ -423,7 +423,7 @@ def build_users_module(
 
     register_h = RegisterUserCommandHandler(repo, hasher, clock, module_db)
     provision_h = ProvisionExternalUserCommandHandler(repo, clock, module_db)
-    login_h = LoginUserCommandHandler(repo, hasher, jwt_provider, get_perms_q)
+    login_h = LoginUserCommandHandler(repo, hasher, jwt_provider, get_perms_q, module_db)
     update_profile_h = UpdateUserProfileCommandHandler(repo, module_db)
     change_role_h = ChangeUserRoleCommandHandler(repo, cache, module_db)
 

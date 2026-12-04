@@ -13,13 +13,13 @@ public final class JwtRequestAuthenticator implements IRequestAuthenticator {
     private static final Duration PERMISSION_CACHE_TTL = Duration.ofMinutes(5);
 
     private final OrbitEnvironmentConfig config;
-    private final Hs256JwtCodec jwtCodec;
+    private final OrbitJwtCodec jwtCodec;
     private final ICacheService cacheService;
     private final Supplier<IPermissionService> permissionServiceSupplier;
 
     public JwtRequestAuthenticator(
             OrbitEnvironmentConfig config,
-            Hs256JwtCodec jwtCodec,
+            OrbitJwtCodec jwtCodec,
             ICacheService cacheService,
             Supplier<IPermissionService> permissionServiceSupplier) {
         this.config = config;
@@ -38,12 +38,12 @@ public final class JwtRequestAuthenticator implements IRequestAuthenticator {
             return AuthResult.unauthorized();
         }
 
-        Optional<Hs256JwtCodec.VerifiedClaims> verifiedOpt = jwtCodec.verifyToken(rawToken);
+        Optional<OrbitJwtCodec.VerifiedClaims> verifiedOpt = jwtCodec.verifyToken(rawToken);
         if (verifiedOpt.isEmpty()) {
             return AuthResult.unauthorized();
         }
 
-        Hs256JwtCodec.VerifiedClaims claims = verifiedOpt.get();
+        OrbitJwtCodec.VerifiedClaims claims = verifiedOpt.get();
         String cacheKey = "auth:permissions:" + claims.identityId();
 
         IPermissionService.PermissionsResponse resolved = cacheService
@@ -63,7 +63,7 @@ public final class JwtRequestAuthenticator implements IRequestAuthenticator {
     }
 
     private IPermissionService.PermissionsResponse resolveAndCachePermissions(
-            Hs256JwtCodec.VerifiedClaims claims,
+            OrbitJwtCodec.VerifiedClaims claims,
             String cacheKey) {
         IPermissionService permissionService = permissionServiceSupplier.get();
         Result<IPermissionService.PermissionsResponse> result =

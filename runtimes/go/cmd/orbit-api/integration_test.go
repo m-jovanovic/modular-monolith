@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,7 +50,7 @@ func baseTestConfig(dbURL string) infrastructure.Config {
 		AuthMode:                    "LocalJwt",
 		JwtIssuer:                   "orbit-api",
 		JwtAudience:                 "orbit-web",
-		JwtSecretKey:                "orbit-local-development-jwt-signing-key-change-in-production!",
+		JwtSecretKey:                "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!",
 		JwtExpirationInMinutes:      60,
 		EventBusChannelCapacity:     256,
 		EventBusMaxDeliveryAttempts: 2,
@@ -963,17 +967,55 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 	})
 
-	// 7. OIDC mode: local auth disabled + JIT external user provisioning + linking existing email
+	// 7. OIDC mode: local auth disabled + real JWKS asymmetric verification + JIT provisioning
 	t.Run("OidcModeAndJITProvisioning", func(t *testing.T) {
 		oidcCtx, oidcCancel := context.WithCancel(ctx)
 		defer oidcCancel()
+
+		privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("failed generating ECDSA key: %v", err)
+		}
+		const kid = "orbit-integration-es256"
+		xBytes := privKey.PublicKey.X.FillBytes(make([]byte, 32))
+		yBytes := privKey.PublicKey.Y.FillBytes(make([]byte, 32))
+		var idpSrv *httptest.Server
+		idpSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/.well-known/openid-configuration":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":                                idpSrv.URL,
+					"jwks_uri":                              idpSrv.URL + "/jwks",
+					"id_token_signing_alg_values_supported": []string{"ES256"},
+				})
+			case "/jwks":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"keys": []map[string]any{
+						{
+							"kty": "EC",
+							"crv": "P-256",
+							"use": "sig",
+							"alg": "ES256",
+							"kid": kid,
+							"x":   base64.RawURLEncoding.EncodeToString(xBytes),
+							"y":   base64.RawURLEncoding.EncodeToString(yBytes),
+						},
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer idpSrv.Close()
 
 		oidcCfg := baseTestConfig(dbURL)
 		oidcCfg.ApplyMigrationsOnStartup = false
 		oidcCfg.SeedDemoData = false
 		oidcCfg.AuthMode = "Oidc"
-		oidcCfg.OidcAuthority = "https://idp.example.com"
+		oidcCfg.OidcAuthority = idpSrv.URL
 		oidcCfg.OidcAudience = "orbit-api"
+		oidcCfg.OidcRequireHttpsMetadata = false
 		oidcCfg.OidcAutoProvisionUsers = true
 
 		oidcApp, err := newApp(oidcCtx, pool, oidcCfg)
@@ -983,7 +1025,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		// Architecture endpoint reflects OIDC authority
 		archRec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/system/architecture", "", nil)
-		if archRec.Code != http.StatusOK || !strings.Contains(archRec.Body.String(), "https://idp.example.com") {
+		if archRec.Code != http.StatusOK || !strings.Contains(archRec.Body.String(), idpSrv.URL) {
 			t.Fatalf("expected oidcAuthority in architecture response: %s", archRec.Body.String())
 		}
 
@@ -995,9 +1037,9 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 400 local login disabled in Oidc mode, got %d", rec.Code)
 		}
 
-		// Brand-new OIDC user JIT provisioned on first call
+		// Brand-new OIDC user JIT provisioned on first call (ES256 signed via mock IdP JWKS)
 		signOidc := func(sub, email string) string {
-			tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			tok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
 				"sub":         sub,
 				"email":       email,
 				"given_name":  "Oidc",
@@ -1006,7 +1048,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 				"aud":         []string{oidcCfg.OidcAudience},
 				"exp":         time.Now().Add(time.Hour).Unix(),
 			})
-			s, err := tok.SignedString([]byte(oidcCfg.JwtSecretKey))
+			tok.Header["kid"] = kid
+			s, err := tok.SignedString(privKey)
 			if err != nil {
 				t.Fatalf("sign oidc token failed: %v", err)
 			}

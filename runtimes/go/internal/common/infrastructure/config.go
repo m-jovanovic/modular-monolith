@@ -15,10 +15,11 @@ type Config struct {
 	ApplyMigrationsOnStartup bool
 	SeedDemoData             bool
 
-	AuthMode               string
-	OidcAuthority          string
-	OidcAudience           string
-	OidcAutoProvisionUsers bool
+	AuthMode                 string
+	OidcAuthority            string
+	OidcAudience             string
+	OidcRequireHttpsMetadata bool
+	OidcAutoProvisionUsers   bool
 
 	JwtIssuer              string
 	JwtAudience            string
@@ -53,13 +54,28 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 
 	authMode := firstNonEmpty(os.Getenv("Authentication__Mode"), os.Getenv("AUTH_MODE"), "LocalJwt")
+	envName := firstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("ORBIT_ENV"), os.Getenv("GO_ENV"))
+	isDevelopment := strings.EqualFold(envName, "Development")
+
 	secretKey := firstNonEmpty(
 		os.Getenv("Jwt__SecretKey"),
 		os.Getenv("JWT_SECRET_KEY"),
-		"orbit-local-development-jwt-signing-key-change-in-production!",
 	)
-	if strings.EqualFold(authMode, "LocalJwt") && len(secretKey) < 32 {
-		return Config{}, fmt.Errorf("Jwt__SecretKey must be at least 32 characters when Authentication__Mode is LocalJwt")
+	if secretKey == "" && isDevelopment {
+		secretKey = "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+	}
+	if strings.EqualFold(authMode, "LocalJwt") {
+		if len([]byte(secretKey)) < 64 {
+			return Config{}, fmt.Errorf("Jwt__SecretKey must be at least 64 bytes for HS512 when Authentication__Mode is LocalJwt")
+		}
+		if !isDevelopment && isKnownInsecureJwtSecret(secretKey) {
+			return Config{}, fmt.Errorf("Jwt__SecretKey cannot use a development or placeholder secret outside Development")
+		}
+	}
+
+	oidcAuthority := firstNonEmpty(os.Getenv("Authentication__Oidc__Authority"), os.Getenv("AUTH_OIDC_AUTHORITY"))
+	if strings.EqualFold(authMode, "Oidc") && oidcAuthority == "" {
+		return Config{}, fmt.Errorf("Authentication__Oidc__Authority must be configured when Authentication__Mode is Oidc")
 	}
 
 	origins := collectCorsOrigins()
@@ -70,10 +86,11 @@ func LoadConfigFromEnv() (Config, error) {
 		ApplyMigrationsOnStartup: parseBoolEnv([]string{"Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"}, true),
 		SeedDemoData:             parseBoolEnv([]string{"Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"}, true),
 
-		AuthMode:               authMode,
-		OidcAuthority:          firstNonEmpty(os.Getenv("Authentication__Oidc__Authority"), os.Getenv("AUTH_OIDC_AUTHORITY")),
-		OidcAudience:           firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE")),
-		OidcAutoProvisionUsers: parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),
+		AuthMode:                 authMode,
+		OidcAuthority:            oidcAuthority,
+		OidcAudience:             firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE")),
+		OidcRequireHttpsMetadata: parseBoolEnv([]string{"Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"}, true),
+		OidcAutoProvisionUsers:   parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),
 
 		JwtIssuer:              firstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "orbit-api"),
 		JwtAudience:            firstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "orbit-web"),
@@ -173,6 +190,14 @@ func collectCorsOrigins() []string {
 		}
 	}
 	return out
+}
+
+func isKnownInsecureJwtSecret(secret string) bool {
+	lower := strings.ToLower(strings.TrimSpace(secret))
+	return lower == "" ||
+		strings.HasPrefix(lower, "orbit-local-development-jwt-signing-key") ||
+		strings.HasPrefix(lower, "replace-with-") ||
+		strings.Contains(lower, "change-in-production")
 }
 
 func firstNonEmpty(vals ...string) string {

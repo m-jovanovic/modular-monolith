@@ -17,10 +17,10 @@ import io.orbit.common.domain.Result;
 import io.orbit.common.eventbus.ChannelEventBus;
 import io.orbit.common.eventbus.EventBusOptions;
 import io.orbit.common.eventbus.TopicSubscriptionRegistry;
-import io.orbit.common.infrastructure.Hs256JwtCodec;
+import io.orbit.common.infrastructure.Argon2idPasswordHasher;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
+import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.OutboxSerializer;
-import io.orbit.common.infrastructure.Pbkdf2PasswordHasher;
 import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductDiscontinuedDomainEvent;
 import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPriceUpdatedDomainEvent;
 import io.orbit.modules.catalog.domain.CatalogDomainTypes.ProductPublishedDomainEvent;
@@ -64,15 +64,24 @@ class DomainAndEventBusTests {
     }
 
     @Test
-    void pbkdf2HmacSha512MatchesCanonicalCrossRuntimeVector() {
-        Pbkdf2PasswordHasher hasher = new Pbkdf2PasswordHasher();
+    void argon2idAndLegacyPbkdf2MatchCanonicalCrossRuntimeVectors() {
+        Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
         byte[] salt = HexFormat.of().parseHex("000102030405060708090A0B0C0D0E0F");
-        String expected = "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
+        String expectedArgon2id =
+                "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
 
         String encoded = hasher.hashWithSalt("Orbit!Admin123", salt);
-        assertEquals(expected, encoded);
-        assertTrue(hasher.verify("Orbit!Admin123", expected));
-        assertFalse(hasher.verify("WrongPassword!", expected));
+        assertEquals(expectedArgon2id, encoded);
+        assertTrue(hasher.verify("Orbit!Admin123", expectedArgon2id));
+        assertFalse(hasher.verify("WrongPassword!", expectedArgon2id));
+        assertFalse(hasher.needsRehash(expectedArgon2id));
+
+        // Legacy PBKDF2-HMAC-SHA512 vector stays verifiable for transparent login upgrade
+        String legacyPbkdf2 =
+                "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
+        assertTrue(hasher.verify("Orbit!Admin123", legacyPbkdf2));
+        assertFalse(hasher.verify("WrongPassword!", legacyPbkdf2));
+        assertTrue(hasher.needsRehash(legacyPbkdf2));
     }
 
     @Test
@@ -96,13 +105,13 @@ class DomainAndEventBusTests {
     @Test
     void jwtCodecTraceContextAndJacksonSerializationFollowWireContracts() throws Exception {
         OrbitEnvironmentConfig cfg = new OrbitEnvironmentConfig(Map.of(
-                "Jwt__SecretKey", "unit-test-jwt-secret-key-at-least-32-bytes!!",
+                "Jwt__SecretKey", "unit-test-jwt-secret-key-at-least-64-bytes-long-for-hs512-tests!",
                 "Jwt__Issuer", "orbit-api",
                 "Jwt__Audience", "orbit-web"));
-        Hs256JwtCodec codec = new Hs256JwtCodec(cfg);
+        OrbitJwtCodec codec = new OrbitJwtCodec(cfg);
         UUID uid = UUID.randomUUID();
         String token = codec.createToken(uid, uid.toString(), "admin@orbit.io", List.of("Admin"));
-        Hs256JwtCodec.VerifiedClaims verified = codec.verifyToken(token).orElseThrow();
+        OrbitJwtCodec.VerifiedClaims verified = codec.verifyToken(token).orElseThrow();
         assertEquals(uid.toString(), verified.subject());
         assertEquals("admin@orbit.io", verified.email());
         assertTrue(verified.roles().contains("Admin"));

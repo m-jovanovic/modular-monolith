@@ -273,6 +273,18 @@ class DomainAndFacadeUnitTests {
         assertEquals(UserErrors.DEACTIVATED,
                 facade.authenticateLocal(new LoginUserCommand("off@orbit.io", "Password!1")).error());
 
+        // Transparent legacy PBKDF2 -> Argon2id password hash upgrade on login
+        User legacyUser = User.rehydrate(
+                UUID.randomUUID(), "legacy@orbit.io", "Leg", "Acy", "legacy-hash", "legacy-id", true, NOW, List.of(Role.CUSTOMER));
+        when(userRepo.getByEmail("legacy@orbit.io")).thenReturn(Optional.of(legacyUser));
+        when(hasher.verify("Password!1", "legacy-hash")).thenReturn(true);
+        when(hasher.needsRehash("legacy-hash")).thenReturn(true);
+        when(hasher.hash("Password!1")).thenReturn("$argon2id$v=19$m=19456,t=2,p=1$upgraded$hash");
+        when(jwtProvider.createToken(legacyUser.id(), "legacy-id", "legacy@orbit.io", List.of("Customer"))).thenReturn("tok");
+        when(readQueries.findActivePermissions("legacy-id")).thenReturn(Optional.empty());
+        assertTrue(facade.authenticateLocal(new LoginUserCommand("legacy@orbit.io", "Password!1")).isSuccess());
+        assertEquals("$argon2id$v=19$m=19456,t=2,p=1$upgraded$hash", legacyUser.passwordHash());
+
         // Invalid role on register
         assertTrue(facade.register(new RegisterUserCommand("x@orbit.io", "Password!1", "X", "Y", "BogusRole")).isFailure());
 

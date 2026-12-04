@@ -783,6 +783,83 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory)
         Assert.Same(transformed, again);
     }
 
+    [Fact]
+    public async Task Argon2idPasswordHasher_And_Hs512Jwt_VerifyVectorsRejectMalformedAndUpgradeLegacyHashes()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        Orbit.Modules.Users.Domain.Abstractions.IPasswordHasher hasher =
+            scope.ServiceProvider.GetRequiredService<Orbit.Modules.Users.Domain.Abstractions.IPasswordHasher>();
+
+        const string canonicalArgon2idVector =
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+        const string legacyPbkdf2Vector =
+            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
+
+        Assert.True(hasher.Verify("Orbit!Admin123", canonicalArgon2idVector));
+        Assert.False(hasher.Verify("Wrong!Password", canonicalArgon2idVector));
+        Assert.True(hasher.Verify("Orbit!Admin123", legacyPbkdf2Vector));
+        Assert.False(hasher.Verify("Orbit!Admin123", ""));
+        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
+        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
+        Assert.False(hasher.Verify("Orbit!Admin123", "not-valid-hex"));
+        Assert.False(hasher.Verify("Orbit!Admin123", new string('Z', 64) + "-000102030405060708090A0B0C0D0E0F"));
+
+        string freshHash = hasher.Hash("Orbit!Fresh123");
+        Assert.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$", freshHash, StringComparison.Ordinal);
+        Assert.True(hasher.Verify("Orbit!Fresh123", freshHash));
+
+        // Login returns an HS512 JWT and transparently upgrades legacy PBKDF2 hashes to Argon2id
+        using HttpClient anon = factory.CreateClient();
+        string legacyEmail = $"legacy-{Guid.NewGuid():N}@orbit.io";
+        HttpResponseMessage regResp = await anon.PostAsJsonAsync("/api/users/register", new
+        {
+            email = legacyEmail,
+            password = "Orbit!Admin123",
+            firstName = "Legacy",
+            lastName = "Migrator"
+        });
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+
+        // Overwrite DB password_hash with legacy PBKDF2 hash to verify transparent upgrade on login
+        Orbit.Common.Application.Data.IDbConnectionFactory dbFactory =
+            scope.ServiceProvider.GetRequiredService<Orbit.Common.Application.Data.IDbConnectionFactory>();
+        await using System.Data.Common.DbConnection conn = await dbFactory.OpenConnectionAsync();
+        await Dapper.SqlMapper.ExecuteAsync(
+            conn,
+            "UPDATE users.users SET password_hash = @LegacyHash WHERE email = @Email;",
+            new { LegacyHash = legacyPbkdf2Vector, Email = legacyEmail });
+
+        HttpResponseMessage loginResp = await anon.PostAsJsonAsync("/api/users/login", new
+        {
+            email = legacyEmail,
+            password = "Orbit!Admin123"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+        AuthTokenResponse? auth = await loginResp.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        Assert.NotNull(auth);
+
+        // Verify JWT header declares HS512
+        string headerB64 = auth.AccessToken.Split('.')[0];
+        int rem = headerB64.Length % 4;
+        string paddedHeader = headerB64.Replace('-', '+').Replace('_', '/') + (rem == 0 ? "" : new string('=', 4 - rem));
+        using JsonDocument jwtHeader = JsonDocument.Parse(Convert.FromBase64String(paddedHeader));
+        Assert.Equal("HS512", jwtHeader.RootElement.GetProperty("alg").GetString());
+
+        // Verify password hash in DB was transparently upgraded to Argon2id PHC
+        string? upgradedHash = await Dapper.SqlMapper.ExecuteScalarAsync<string>(
+            conn,
+            "SELECT password_hash FROM users.users WHERE email = @Email;",
+            new { Email = legacyEmail });
+        Assert.NotNull(upgradedHash);
+        Assert.StartsWith("$argon2id$v=19$", upgradedHash, StringComparison.Ordinal);
+        Assert.True(hasher.Verify("Orbit!Admin123", upgradedHash));
+    }
+
     private sealed record CreatedUserDto(Guid UserId);
 
     private sealed record CreatedCategoryDto(Guid CategoryId);

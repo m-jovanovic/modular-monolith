@@ -3,7 +3,8 @@ package io.orbit.modules.users.infrastructure;
 import io.orbit.common.application.ICacheService;
 import io.orbit.common.application.IDateTimeProvider;
 import io.orbit.common.application.IEventBus;
-import io.orbit.common.infrastructure.Hs256JwtCodec;
+import io.orbit.common.infrastructure.Argon2idPasswordHasher;
+import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
 import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
@@ -11,7 +12,6 @@ import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
-import io.orbit.common.infrastructure.Pbkdf2PasswordHasher;
 import io.orbit.common.infrastructure.RegisteredModuleSchema;
 import io.orbit.modules.users.application.UsersApplicationFacade;
 import io.orbit.modules.users.domain.IUsersDomainPorts.IJwtProvider;
@@ -49,8 +49,8 @@ public class UsersModuleConfiguration {
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal usersOutboxSignal,
             OrbitEnvironmentConfig config,
-            Pbkdf2PasswordHasher pbkdf2Hasher,
-            Hs256JwtCodec jwtCodec,
+            Argon2idPasswordHasher argon2Hasher,
+            OrbitJwtCodec jwtCodec,
             ICacheService cacheService,
             IDateTimeProvider dateTimeProvider,
             IEventBus eventBus) {
@@ -64,12 +64,22 @@ public class UsersModuleConfiguration {
         IPasswordHasher hasherPort = new IPasswordHasher() {
             @Override
             public String hash(String password) {
-                return pbkdf2Hasher.hash(password);
+                return argon2Hasher.hash(password);
             }
 
             @Override
             public boolean verify(String password, String passwordHash) {
-                return pbkdf2Hasher.verify(password, passwordHash);
+                return argon2Hasher.verify(password, passwordHash);
+            }
+
+            @Override
+            public boolean needsRehash(String passwordHash) {
+                return argon2Hasher.needsRehash(passwordHash);
+            }
+
+            @Override
+            public void verifyDummy(String password) {
+                argon2Hasher.verifyDummy(password);
             }
         };
 

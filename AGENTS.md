@@ -50,7 +50,7 @@ git worktree prune
 
 | Module | Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | `users` | Accounts, `PBKDF2-HMAC-SHA512` credentials, `HS256` JWT / OIDC JIT, RBAC permissions. | `Users.IntegrationEvents` | — |
+| **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.IntegrationEvents` | — |
 | **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` | — |
 | **Inventory** | `inventory` | Warehouse stock, `FOR UPDATE` order stock reservations, movements, low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
 | **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.IntegrationEvents` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
@@ -62,10 +62,10 @@ git worktree prune
 | :--- | :--- | :--- | :--- |
 | **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `Orbit.ArchitectureTests` (`NetArchTest` + SQL scanner) |
 | **`rust`** | `runtimes/rust/` | Multi-crate Cargo workspace, `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
-| **`go`** | `runtimes/go/` | Go 1.24 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
-| **`typescript`** | `runtimes/typescript/` | Node 24, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
-| **`python`** | `runtimes/python/` | Python 3.13, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
-| **`java`** | `runtimes/java/` | Java 21 Virtual Threads, Spring Boot 3.4, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
+| **`go`** | `runtimes/go/` | Go 1.27 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
+| **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
+| **`python`** | `runtimes/python/` | Python 3.15, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
+| **`java`** | `runtimes/java/` | Java 27 Virtual Threads, Spring Boot 4.2, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
 
 ## 4. Software Factory Skills Routing
 

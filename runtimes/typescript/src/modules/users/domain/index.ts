@@ -115,7 +115,7 @@ export interface UserProps {
   readonly email: string;
   firstName: string;
   lastName: string;
-  readonly passwordHash: string | null;
+  passwordHash: string | null;
   identityId: string;
   isActive: boolean;
   readonly createdAtUtc: Date;
@@ -270,6 +270,12 @@ export class User extends Entity {
 
   public setSingleRole(role: Role): void {
     this.props.roles = [role];
+  }
+
+  public upgradePasswordHash(newPasswordHash: string): void {
+    if (newPasswordHash.trim().length > 0) {
+      this.props.passwordHash = newPasswordHash;
+    }
   }
 
   public deactivate(): void {

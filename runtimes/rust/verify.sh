@@ -91,7 +91,7 @@ if command -v cargo >/dev/null 2>&1; then
         cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE"
     fi
 else
-    echo "==> [Rust] Local cargo not found; running verification inside rust:1-bookworm Docker container..."
+    echo "==> [Rust] Local cargo not found; running verification inside rust:1-trixie Docker container..."
     if [[ "$FAST" == "true" ]]; then
         docker run --rm \
             -v "${RUST_ROOT}:/workspace" \
@@ -100,7 +100,7 @@ else
             -v "orbit-cargo-git:/usr/local/cargo/git" \
             -v "orbit-rust-target:/workspace/target" \
             -w /workspace \
-            rust:1-bookworm \
+            rust:1-trixie \
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
     else
         DOCKER_EXTRA_ARGS=()
@@ -152,7 +152,7 @@ cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/test
             -v "orbit-cargo-tools:/opt/orbit-cargo-tools" \
             -v "orbit-rust-target:/workspace/target" \
             -w /workspace \
-            rust:1-bookworm \
+            rust:1-trixie \
             sh -c "$CONTAINER_CMD"
     fi
 fi

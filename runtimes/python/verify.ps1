@@ -83,7 +83,7 @@ try {
     # Full mode: check whether local Python has all runtime + test dependencies installed
     $HasLocalDeps = $false
     if ($PythonBin) {
-        & $PythonBin -c "import fastapi, psycopg, coverage, httpx" *> $null
+        & $PythonBin -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" *> $null
         if ($LASTEXITCODE -eq 0) {
             $HasLocalDeps = $true
         }
@@ -139,7 +139,7 @@ try {
             throw "Local Python lacks runtime/test dependencies and Docker is not available."
         }
 
-        Write-Host "==> Local Python lacks full dependencies; running verification inside python:3.13-slim container..."
+        Write-Host "==> Local Python lacks full dependencies; running verification inside python:3.15-slim container..."
 
         $DockerNetArgs = @()
         if (-not $env:ORBIT_TEST_DATABASE_URL) {
@@ -170,11 +170,12 @@ try {
 set -euo pipefail
 VENV="/opt/orbit-venv"
 STAMP="$VENV/.pyproject.sha256"
-HASH="$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
+HASH="$(python -V 2>&1)-$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
 
-if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -c "import fastapi, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
-    echo "==> Provisioning cached Python 3.13 test environment in volume orbit-python-venv..."
-    if [ ! -x "$VENV/bin/python" ]; then
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
+    echo "==> Provisioning cached Python 3.15 test environment in volume orbit-python-venv..."
+    if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+        find "$VENV" -mindepth 1 -delete
         python -m venv "$VENV"
     fi
     DEPS="$(python -c "import pathlib, tomllib; d = tomllib.loads(pathlib.Path('/workspace/pyproject.toml').read_text()); pkgs = list(d['project'].get('dependencies', [])) + list(d['project'].get('optional-dependencies', {}).get('dev', [])); print('\n'.join(pkgs))")"
@@ -208,7 +209,7 @@ echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
             "-e", "PYTHONUNBUFFERED=1",
             "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
             "-e", "ORBIT_TEST_DATABASE_URL=$ContainerDbUrl",
-            "python:3.13-slim",
+            "python:3.15-slim",
             "bash", "-c", $ContainerScript
         )
 

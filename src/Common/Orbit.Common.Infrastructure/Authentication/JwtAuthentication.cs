@@ -49,6 +49,7 @@ public sealed class OidcOptions
 public sealed class JwtOptions
 {
     public const string SectionName = "Jwt";
+    public const int MinimumSecretKeyBytes = 64;
 
     public string Issuer { get; set; } = "orbit-api";
 
@@ -57,6 +58,46 @@ public sealed class JwtOptions
     public string SecretKey { get; set; } = string.Empty;
 
     public int ExpirationInMinutes { get; set; } = 480;
+}
+
+public static class JwtSecretValidator
+{
+    public static bool IsKnownInsecurePlaceholder(string? secretKey)
+    {
+        if (string.IsNullOrWhiteSpace(secretKey))
+        {
+            return true;
+        }
+
+        string normalized = secretKey.Trim();
+        return normalized.StartsWith("orbit-local-development-jwt-signing-key", StringComparison.OrdinalIgnoreCase)
+            || normalized.StartsWith("replace-with-", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("change-in-production", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static byte[] ValidateLocalJwtSecret(string? secretKey, bool isDevelopment)
+    {
+        if (string.IsNullOrWhiteSpace(secretKey))
+        {
+            throw new InvalidOperationException(
+                $"Jwt:SecretKey must be configured and at least {JwtOptions.MinimumSecretKeyBytes} bytes long when Authentication:Mode is 'LocalJwt'.");
+        }
+
+        if (!isDevelopment && IsKnownInsecurePlaceholder(secretKey))
+        {
+            throw new InvalidOperationException(
+                "Jwt:SecretKey cannot use a development or placeholder secret outside the Development environment.");
+        }
+
+        byte[] keyBytes = System.Text.Encoding.UTF8.GetBytes(secretKey);
+        if (keyBytes.Length < JwtOptions.MinimumSecretKeyBytes)
+        {
+            throw new InvalidOperationException(
+                $"Jwt:SecretKey must be at least {JwtOptions.MinimumSecretKeyBytes} bytes long for HS512 when Authentication:Mode is 'LocalJwt'.");
+        }
+
+        return keyBytes;
+    }
 }
 
 public static class CustomClaims
