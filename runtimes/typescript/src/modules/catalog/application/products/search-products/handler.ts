@@ -1,0 +1,89 @@
+import {
+  type DbQueryExecutor,
+  type PagedList,
+  type QueryHandler,
+  createPagedList,
+  isValidUuid,
+} from "../../../../../common/application/index.js";
+import { Errors, Result } from "../../../../../common/domain/index.js";
+import { type ProductSqlRow, mapProductRow } from "../../abstractions/product-row.js";
+import type { ProductResponse } from "../get-product-by-id/response.js";
+import type { SearchProductsQuery } from "./query.js";
+
+export function createSearchProductsQueryHandler(
+  db: DbQueryExecutor,
+): QueryHandler<SearchProductsQuery, PagedList<ProductResponse>> {
+  return {
+    async handle(query: SearchProductsQuery): Promise<Result<PagedList<ProductResponse>>> {
+      const page = Math.max(1, Math.trunc(query.page ?? 1));
+      const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
+      const offset = (page - 1) * pageSize;
+
+      const categoryId =
+        query.categoryId && query.categoryId.trim().length > 0 ? query.categoryId.trim() : null;
+      if (categoryId !== null && !isValidUuid(categoryId)) {
+        return Result.fail<PagedList<ProductResponse>>(
+          Errors.validation([
+            Errors.validationItem("CategoryId.Invalid", "categoryId must be a valid UUID."),
+          ]),
+        );
+      }
+
+      const status = query.status && query.status.trim().length > 0 ? query.status.trim() : null;
+      const searchPattern =
+        query.searchTerm && query.searchTerm.trim().length > 0
+          ? `%${query.searchTerm.trim()}%`
+          : null;
+
+      const countSql = `
+        SELECT COUNT(*)::int AS total_count
+        FROM catalog.products p
+        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
+          AND ($2::varchar IS NULL OR p.status = $2::varchar)
+          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+      `;
+      const countRows = await db.query<{ total_count: number | string }>(countSql, [
+        categoryId,
+        status,
+        searchPattern,
+      ]);
+      const totalCount = Number(countRows[0]?.total_count ?? 0);
+
+      const itemsSql = `
+        SELECT
+          p.id,
+          p.category_id,
+          c.name AS category_name,
+          p.sku,
+          p.name,
+          p.description,
+          p.unit_price,
+          p.currency,
+          p.weight_grams,
+          p.initial_stock_quantity,
+          p.reorder_threshold,
+          p.status,
+          p.created_at_utc,
+          p.updated_at_utc
+        FROM catalog.products p
+        JOIN catalog.categories c ON c.id = p.category_id
+        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
+          AND ($2::varchar IS NULL OR p.status = $2::varchar)
+          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+        ORDER BY p.created_at_utc DESC
+        LIMIT $4 OFFSET $5
+      `;
+      const itemRows = await db.query<ProductSqlRow>(itemsSql, [
+        categoryId,
+        status,
+        searchPattern,
+        pageSize,
+        offset,
+      ]);
+
+      return Result.ok(
+        createPagedList(itemRows.map(mapProductRow), page, pageSize, totalCount),
+      );
+    },
+  };
+}

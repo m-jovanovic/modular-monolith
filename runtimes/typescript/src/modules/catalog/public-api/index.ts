@@ -1,14 +1,2 @@
-export interface ProductSnapshot {
-  readonly productId: string;
-  readonly sku: string;
-  readonly name: string;
-  readonly unitPrice: number;
-  readonly currency: string;
-  readonly weightGrams: number;
-}
-
-export interface ICatalogPublicApi {
-  getActiveProductsByIds(
-    productIds: readonly string[],
-  ): Promise<ReadonlyMap<string, ProductSnapshot>>;
-}
+export type { ICatalogPublicApi } from "./catalog-public-api.js";
+export type { ProductSnapshot } from "./product-snapshot.js";
