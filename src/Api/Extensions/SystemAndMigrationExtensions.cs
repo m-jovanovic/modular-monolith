@@ -19,7 +19,7 @@ using Orbit.Modules.Catalog.Infrastructure;
 using Orbit.Modules.Inventory.Infrastructure;
 using Orbit.Modules.Orders.Infrastructure;
 using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Users.Application.Users;
+using Orbit.Modules.Users.Application.Authentication.RegisterUser;
 using Orbit.Modules.Users.Infrastructure;
 
 namespace Orbit.Api.Extensions;

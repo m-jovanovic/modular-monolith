@@ -16,7 +16,8 @@ using Orbit.Modules.Catalog.Application;
 using Orbit.Modules.Inventory.Application;
 using Orbit.Modules.Orders.Application;
 using Orbit.Modules.Shipments.Application;
-using Orbit.Modules.Users.Application.Users;
+using Orbit.Modules.Users.Application.Authentication.LoginUser;
+using Orbit.Modules.Users.Application.Users.GetUser;
 using Testcontainers.PostgreSql;
 using Xunit;
 
