@@ -10,7 +10,8 @@ afterEach(() => {
 });
 
 async function openWorkspace(
-  page: string, permissions = ADMIN_SESSION.permissions,
+  page: string,
+  permissions = ADMIN_SESSION.permissions,
   override?: Parameters<typeof installFetchMock>[0]
 ) {
   const requests = installFetchMock(override);
@@ -30,7 +31,10 @@ function fill(label: string | RegExp, value: string) {
 }
 
 function expectWrite(
-  requests: ReturnType<typeof installFetchMock>, path: string, method: string, body?: object
+  requests: ReturnType<typeof installFetchMock>,
+  path: string,
+  method: string,
+  body?: object
 ) {
   const call = requests.mock.calls.find(([url, init]) => url === path && init?.method === method);
   expect(call, method + ' ' + path).toBeDefined();
@@ -48,7 +52,9 @@ describe('Product catalog', () => {
     expect(screen.getByText('No products match this view.')).toBeVisible();
     fill('Search the catalog', '');
     clickButton(/Quantum Prototype/);
-    expect(screen.getByRole('dialog', { name: 'Quantum Prototype' })).toHaveTextContent('Unpublished draft hardware');
+    expect(screen.getByRole('dialog', { name: 'Quantum Prototype' })).toHaveTextContent(
+      'Unpublished draft hardware'
+    );
     clickButton('Close dialog');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -64,7 +70,9 @@ describe('Product catalog', () => {
     clickButton('Create category');
     await screen.findByText('Category created.');
     expectWrite(requests, '/api/catalog/categories', 'POST', {
-      name: 'Power systems', slug: 'power-systems', description: 'Rack power supplies'
+      name: 'Power systems',
+      slug: 'power-systems',
+      description: 'Rack power supplies'
     });
 
     clickButton('Product');
@@ -82,9 +90,16 @@ describe('Product catalog', () => {
     clickButton('Create product');
     await screen.findByText('Product created.');
     expectWrite(requests, '/api/catalog/products', 'POST', {
-      name: 'Leaf switch', sku: 'NET-L3', categoryId: 'cat-2', description: '48-port managed switch',
-      unitPrice: 321.50, currency: 'USD', weightGrams: 1500, initialStockQuantity: 7,
-      reorderThreshold: 3, publishImmediately: true
+      name: 'Leaf switch',
+      sku: 'NET-L3',
+      categoryId: 'cat-2',
+      description: '48-port managed switch',
+      unitPrice: 321.5,
+      currency: 'USD',
+      weightGrams: 1500,
+      initialStockQuantity: 7,
+      reorderThreshold: 3,
+      publishImmediately: true
     });
   });
 
@@ -139,12 +154,19 @@ describe('Sales orders', () => {
     clickButton('Add line');
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove line' })[1]);
     fireEvent.change(screen.getAllByLabelText('Product')[1], { target: { value: 'prod-4' } });
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent('$11,200.00');
     clickButton('Place order');
-    await screen.findByText(/submitted for stock confirmation/);
+    await screen.findByText('ORD-NEW-1 · Confirmed.');
     expectWrite(requests, '/api/orders', 'POST', {
-      recipientName: 'Rina Cole', shippingStreet: '14 Dock Road', shippingCity: 'York',
-      shippingCountry: 'UK', shippingPostalCode: 'YO1',
-      items: [{ productId: 'prod-1', quantity: 2 }, { productId: 'prod-4', quantity: 1 }]
+      recipientName: 'Rina Cole',
+      shippingStreet: '14 Dock Road',
+      shippingCity: 'York',
+      shippingCountry: 'UK',
+      shippingPostalCode: 'YO1',
+      items: [
+        { productId: 'prod-1', quantity: 2 },
+        { productId: 'prod-4', quantity: 1 }
+      ]
     });
   });
 
@@ -179,6 +201,39 @@ describe('Sales orders', () => {
   });
 });
 
+it.each(['shortage', 'lookup unavailable'])(
+  'keeps the order submitted after %s',
+  async (outcome) => {
+    let polls = 0;
+    const requests = await openWorkspace('orders', ADMIN_SESSION.permissions, (url) => {
+      if (url !== '/api/orders/ord-created-1') return undefined;
+      if (outcome === 'lookup unavailable') return jsonResponse({}, 503);
+      return jsonResponse({
+        orderNumber: 'ORD-341',
+        status: ++polls === 1 ? 'PendingStock' : 'StockRejected',
+        rejectionReason: 'Only one unit available.'
+      });
+    });
+    clickButton('Sales order');
+    fill('Recipient name', 'Jordan Gray');
+    fill('Street address', '12 Water Lane');
+    fill('City', 'London');
+    fill('Postal code', 'E1 4AA');
+    fill('Country', 'UK');
+    fill('Product', 'prod-1');
+    clickButton('Place order');
+    const message =
+      outcome === 'shortage'
+        ? 'ORD-341 rejected: Only one unit available.'
+        : 'Order submitted. Stock confirmation is pending.';
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(
+      requests.mock.calls.filter(([url, init]) => url === '/api/orders' && init?.method === 'POST')
+    ).toHaveLength(1);
+  }
+);
+
 describe('Shipment fulfillment', () => {
   it.each([
     ['SHP-5001', 'Start picking', '/api/shipments/shp-1/start-picking'],
@@ -194,7 +249,12 @@ describe('Shipment fulfillment', () => {
     }
     clickButton(action);
     await screen.findByText(shipment + ' updated.');
-    expectWrite(requests, path, 'POST', action === 'Dispatch shipment' ? { carrier: 'UPS', trackingCode: '1Z-719' } : undefined);
+    expectWrite(
+      requests,
+      path,
+      'POST',
+      action === 'Dispatch shipment' ? { carrier: 'UPS', trackingCode: '1Z-719' } : undefined
+    );
   });
 
   it('filters the queue and retains tracking details for delivered shipments', async () => {
@@ -212,7 +272,7 @@ describe('Shipment fulfillment', () => {
 
   it('keeps failed dispatches open so the operator can correct the request and retry', async () => {
     let first = true;
-    await openWorkspace('shipments', ADMIN_SESSION.permissions, url => {
+    await openWorkspace('shipments', ADMIN_SESSION.permissions, (url) => {
       if (url.endsWith('/dispatch') && first) {
         first = false;
         return jsonResponse({ detail: 'Tracking reference already assigned.' }, 409);
@@ -221,7 +281,9 @@ describe('Shipment fulfillment', () => {
     clickButton('SHP-5003');
     fill('Carrier', 'DHL');
     clickButton('Dispatch shipment');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Tracking reference already assigned.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Tracking reference already assigned.'
+    );
     fill('Tracking code (optional)', 'DHL-920');
     clickButton('Dispatch shipment');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

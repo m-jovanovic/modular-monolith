@@ -9,59 +9,134 @@ import type { WorkspaceData } from './workspace';
 
 const date = '2026-12-02T10:30:00Z';
 const cable: StockItem = {
-  id: 'stock-1', productId: '1', sku: 'NET-10', productName: 'Network cable',
-  quantityOnHand: 4, quantityReserved: 1, availableQuantity: 3, reorderThreshold: 4,
-  isLowStock: true, isDiscontinued: false, updatedAtUtc: date
+  id: 'stock-1',
+  productId: '1',
+  sku: 'NET-10',
+  productName: 'Network cable',
+  quantityOnHand: 4,
+  quantityReserved: 1,
+  availableQuantity: 3,
+  reorderThreshold: 4,
+  isLowStock: true,
+  isDiscontinued: false,
+  updatedAtUtc: date
 };
 const active: PurchaseOrder = {
-  id: 'a0000001-001', productId: cable.productId, sku: cable.sku, productName: cable.productName,
-  supplier: 'Allied Electric', orderedQuantity: 12, receivedQuantity: 4,
-  status: 'PartiallyReceived', createdAtUtc: date, updatedAtUtc: date
+  id: 'a0000001-001',
+  productId: cable.productId,
+  sku: cable.sku,
+  productName: cable.productName,
+  supplier: 'Allied Electric',
+  orderedQuantity: 12,
+  receivedQuantity: 4,
+  status: 'PartiallyReceived',
+  createdAtUtc: date,
+  updatedAtUtc: date
 };
 const data: WorkspaceData = {
   stock: [
-    { ...cable, id: 'stock-2', productId: '2', sku: 'SRV-11', productName: 'Rack kit', isLowStock: false },
+    {
+      ...cable,
+      id: 'stock-2',
+      productId: '2',
+      sku: 'SRV-11',
+      productName: 'Rack kit',
+      isLowStock: false
+    },
     cable,
-    { ...cable, id: 'stock-3', productId: '3', sku: 'EDG-01', productName: 'Edge switch', availableQuantity: 0 },
-    { ...cable, id: 'stock-4', productId: '4', sku: 'GPU-02', productName: 'Legacy card', isDiscontinued: true }
+    {
+      ...cable,
+      id: 'stock-3',
+      productId: '3',
+      sku: 'EDG-01',
+      productName: 'Edge switch',
+      availableQuantity: 0
+    },
+    {
+      ...cable,
+      id: 'stock-4',
+      productId: '4',
+      sku: 'GPU-02',
+      productName: 'Legacy card',
+      isDiscontinued: true
+    }
   ],
   movements: [
-    { id: 'm1', productId: '1', sku: cable.sku, reference: 'Receipt 42', quantityDelta: 4, occurredAtUtc: date, movementType: 'Restock' },
-    { id: 'm2', productId: '1', sku: cable.sku, reference: 'Order 88', quantityDelta: -1, occurredAtUtc: date, movementType: 'Reserved' }
+    {
+      id: 'm1',
+      productId: '1',
+      sku: cable.sku,
+      reference: 'Receipt 42',
+      quantityDelta: 4,
+      occurredAtUtc: date,
+      movementType: 'Restock'
+    },
+    {
+      id: 'm2',
+      productId: '1',
+      sku: cable.sku,
+      reference: 'Order 88',
+      quantityDelta: -1,
+      occurredAtUtc: date,
+      movementType: 'Reserved'
+    }
   ],
   purchases: [
     active,
     { ...active, id: 'b0000002-002', status: 'Cancelled', supplier: 'City Supply' },
     { ...active, id: 'c0000003-003', status: 'Received', supplier: 'Depot', receivedQuantity: 12 }
   ],
-  orders: [], products: [], categories: [], shipments: []
+  orders: [],
+  products: [],
+  categories: [],
+  shipments: []
 };
 const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
-  data, filter: '', can: perm => ADMIN_SESSION.permissions.includes(perm),
-  done: vi.fn(), token: ADMIN_SESSION.accessToken, ...overrides
+  data,
+  filter: '',
+  can: (perm) => ADMIN_SESSION.permissions.includes(perm),
+  done: vi.fn(),
+  token: ADMIN_SESSION.accessToken,
+  ...overrides
 });
 
 function movementResponse(url: string) {
   if (!url.startsWith('/api/inventory/movements')) return undefined;
   const id = new URL(url, 'http://localhost').searchParams.get('productId');
-  return jsonResponse(data.movements.filter(m => !id || m.productId === id));
+  return jsonResponse(data.movements.filter((m) => !id || m.productId === id));
 }
 
-beforeEach(() => { installFetchMock(movementResponse); });
+beforeEach(() => {
+  installFetchMock(movementResponse);
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Inventory and supplier receiving', () => {
   it('links the work queue to the matching filters and shows outstanding units only to warehouse staff', () => {
     const { rerender } = render(<Inventory {...props()} overview />);
-    expect(screen.getByRole('link', { name: /Needs replenishment\s*2/ })).toHaveAttribute('href', '#inventory/low');
-    expect(screen.getByRole('link', { name: /Awaiting receipt\s*1/ })).toHaveAttribute('href', '#purchasing/outstanding');
-    expect(screen.getByRole('link', { name: /Ready to pick\s*0/ })).toHaveAttribute('href', '#shipments/Pending');
+    expect(screen.getByRole('link', { name: /Needs replenishment\s*2/ })).toHaveAttribute(
+      'href',
+      '#inventory/low'
+    );
+    expect(screen.getByRole('link', { name: /Awaiting receipt\s*1/ })).toHaveAttribute(
+      'href',
+      '#purchasing/outstanding'
+    );
+    expect(screen.getByRole('link', { name: /Ready to pick\s*0/ })).toHaveAttribute(
+      'href',
+      '#shipments/Pending'
+    );
     expect(screen.getByText('On order').nextElementSibling).toHaveTextContent('8');
-    expect(screen.getByRole('link', { name: /View inventory/ })).toHaveAttribute('href', '#inventory');
+    expect(screen.getByRole('link', { name: /View inventory/ })).toHaveAttribute(
+      'href',
+      '#inventory'
+    );
 
     rerender(<Inventory {...props({ can: () => false })} overview />);
     expect(screen.queryByText('On order')).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /Awaiting receipt|Ready to pick/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: /Awaiting receipt|Ready to pick/ })
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Purchase order' })).not.toBeInTheDocument();
   });
 
@@ -86,8 +161,11 @@ describe('Inventory and supplier receiving', () => {
 
   it('opens a purchase order for a selected SKU and submits the supplier and quantity', async () => {
     const user = userEvent.setup();
-    const fetch = installFetchMock((url, init) => init?.method === 'POST'
-      ? jsonResponse({ purchaseOrderId: active.id }, 201) : movementResponse(url));
+    const fetch = installFetchMock((url, init) =>
+      init?.method === 'POST'
+        ? jsonResponse({ purchaseOrderId: active.id }, 201)
+        : movementResponse(url)
+    );
     const screenProps = props();
     render(<Inventory {...screenProps} />);
     await user.click(screen.getByRole('button', { name: 'View NET-10' }));
@@ -101,9 +179,13 @@ describe('Inventory and supplier receiving', () => {
     await user.type(dialog.getByLabelText('Quantity ordered'), '12');
     await user.click(dialog.getByRole('button', { name: 'Create purchase order' }));
     await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('PO-A0000001 created.'));
-    expect(fetch).toHaveBeenCalledWith('/api/inventory/purchase-orders', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ productId: '1', supplier: 'Allied Electric', quantity: 12 })
-    }));
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/inventory/purchase-orders',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ productId: '1', supplier: 'Allied Electric', quantity: 12 })
+      })
+    );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Purchase order' }));
     expect(screen.getByLabelText('Product')).toHaveValue('');
@@ -120,9 +202,12 @@ describe('Inventory and supplier receiving', () => {
     await user.type(screen.getByLabelText('Reference'), 'Count 19');
     await user.click(screen.getByRole('button', { name: 'Add stock' }));
     await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('Stock added to NET-10.'));
-    expect(fetch).toHaveBeenCalledWith('/api/inventory/stock/1/restock', expect.objectContaining({
-      body: JSON.stringify({ quantity: 3, reference: 'Count 19' })
-    }));
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/inventory/stock/1/restock',
+      expect.objectContaining({
+        body: JSON.stringify({ quantity: 3, reference: 'Count 19' })
+      })
+    );
 
     rerender(<Inventory {...props({ can: () => false })} />);
     await user.click(screen.getByRole('button', { name: 'View NET-10' }));
@@ -148,7 +233,9 @@ describe('Inventory and supplier receiving', () => {
     await user.type(screen.getByLabelText('Search purchase orders'), 'xyz');
     expect(screen.getByText('No purchase orders match this view.')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Purchase order' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close dialog' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Close dialog' })
+    );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -156,7 +243,9 @@ describe('Inventory and supplier receiving', () => {
     const user = userEvent.setup();
     const fetch = installFetchMock((_url, init) => {
       const { receiptReference } = JSON.parse(String(init?.body));
-      return receiptReference === 'Used' ? jsonResponse({detail:'Reference already used.'}, 409) : jsonResponse(null, 204);
+      return receiptReference === 'Used'
+        ? jsonResponse({ detail: 'Reference already used.' }, 409)
+        : jsonResponse(null, 204);
     });
     const screenProps = props();
     render(<Purchasing {...screenProps} />);
@@ -172,10 +261,16 @@ describe('Inventory and supplier receiving', () => {
     await user.clear(dialog.getByLabelText('Delivery reference'));
     await user.type(dialog.getByLabelText('Delivery reference'), 'Note 33');
     await user.click(dialog.getByRole('button', { name: 'Record receipt' }));
-    await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('Receipt recorded for PO-A0000001.'));
-    expect(fetch).toHaveBeenLastCalledWith('/api/inventory/purchase-orders/a0000001-001/receive', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ quantity: 5, receiptReference: 'Note 33' })
-    }));
+    await waitFor(() =>
+      expect(screenProps.done).toHaveBeenCalledWith('Receipt recorded for PO-A0000001.')
+    );
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/inventory/purchase-orders/a0000001-001/receive',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ quantity: 5, receiptReference: 'Note 33' })
+      })
+    );
   });
 
   it('requires confirmation before cancelling only the outstanding balance', async () => {
@@ -188,8 +283,13 @@ describe('Inventory and supplier receiving', () => {
     expect(screen.getByText(/Cancel the remaining 8 units/)).toBeVisible();
     expect(fetch).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
-    await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('Outstanding balance cancelled.'));
-    expect(fetch).toHaveBeenCalledWith('/api/inventory/purchase-orders/a0000001-001/cancel', expect.objectContaining({method:'POST'}));
+    await waitFor(() =>
+      expect(screenProps.done).toHaveBeenCalledWith('Outstanding balance cancelled.')
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/inventory/purchase-orders/a0000001-001/cancel',
+      expect.objectContaining({ method: 'POST' })
+    );
 
     rerender(<Purchasing {...props({ can: () => false })} />);
     expect(screen.queryByRole('button', { name: 'Purchase order' })).not.toBeInTheDocument();

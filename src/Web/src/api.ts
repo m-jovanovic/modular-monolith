@@ -431,8 +431,8 @@ export const api = {
       token
     ),
 
-  getMovements: (token: string) =>
-    request<StockMovement[]>('/api/inventory/movements?limit=40', {}, token),
+  getMovements: (token: string, productId?: string) =>
+    request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
   getPurchaseOrders: (token: string) =>
     request<PurchaseOrder[]>('/api/inventory/purchase-orders', {}, token),
