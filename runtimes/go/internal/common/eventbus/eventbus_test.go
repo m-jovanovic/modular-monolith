@@ -98,8 +98,8 @@ func TestChannelEventBusIsolatesFailingSubscriberRetriesDeadLettersAndReplays(t 
 		occurred: time.Now().UTC(),
 		typeName: "OrderStockReservedIntegrationEvent",
 	}
-	if err := bus.Publish(ctx, evt1); err != nil {
-		t.Fatalf("Publish failed: %v", err)
+	if err := bus.Publish(application.WithConfirmedDelivery(ctx), evt1); err == nil {
+		t.Fatal("confirmed publication must report a failed subscriber")
 	}
 	// Publish a second failing event so GetSnapshot sorts multiple dead letters.
 	evt2 := sampleEvent{
@@ -169,6 +169,42 @@ func TestChannelEventBusIsolatesFailingSubscriberRetriesDeadLettersAndReplays(t 
 	}
 }
 
+func TestRepeatedConfirmedFailuresKeepOneReplayableDeadLetter(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	registry := eventbus.NewRegistry()
+	var fail atomic.Bool
+	fail.Store(true)
+	registry.Subscribe("SampleIntegrationEvent", "orders.sample", "SampleHandler", func(context.Context, application.IntegrationEvent) error {
+		if fail.Load() {
+			return errors.New("temporary")
+		}
+		return nil
+	})
+	bus := eventbus.NewChannelEventBus(registry, eventbus.Options{MaxDeliveryAttempts: 1}, nil)
+	bus.Start(ctx)
+	event := sampleEvent{id: uuid.New(), occurred: time.Now().UTC(), typeName: "SampleIntegrationEvent"}
+	confirmed := application.WithConfirmedDelivery(ctx)
+	var firstID string
+	for i := 0; i < 2; i++ {
+		if err := bus.Publish(confirmed, event); err == nil {
+			t.Fatal("failed subscriber acknowledged")
+		}
+		letters := bus.GetSnapshot().DeadLetters
+		if len(letters) != 1 || (i > 0 && letters[0].ID != firstID) {
+			t.Fatalf("unstable dead letter: %+v", letters)
+		}
+		firstID = letters[0].ID
+	}
+	fail.Store(false)
+	if err := bus.Publish(confirmed, event); err != nil {
+		t.Fatal(err)
+	}
+	if len(bus.GetSnapshot().DeadLetters) != 0 {
+		t.Fatal("recovered message remained dead-lettered")
+	}
+}
+
 func TestSubscribingAfterFreezeAndEmptyNamePanic(t *testing.T) {
 	t.Run("empty subscription name panics", func(t *testing.T) {
 		reg := eventbus.NewRegistry()
@@ -182,7 +218,7 @@ func TestSubscribingAfterFreezeAndEmptyNamePanic(t *testing.T) {
 
 	t.Run("subscribe after freeze panics", func(t *testing.T) {
 		reg := eventbus.NewRegistry()
-		reg.Freeze(4) // also tests capacity clamping < 16
+		reg.Freeze(4)  // also tests capacity clamping < 16
 		reg.Freeze(16) // idempotent freeze
 
 		defer func() {

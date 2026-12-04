@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,6 +156,10 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatalf("expected Development fallback secret >= 64 bytes, got err=%v len=%d", err, len(devCfg.JwtSecretKey))
 	}
 
+	t.Setenv("Authentication__Mode", "invalid")
+	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+		t.Fatal("invalid authentication mode must fail")
+	}
 	// Default CORS origins when none configured + Oidc mode requires authority
 	t.Setenv("Cors__AllowedOrigins__0", "")
 	t.Setenv("Authentication__Mode", "Oidc")
@@ -162,6 +168,10 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatal("expected error for missing OidcAuthority in Oidc mode")
 	}
 	t.Setenv("Authentication__Oidc__Authority", "https://idp.orbit.io")
+	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+		t.Fatal("missing OIDC audience must fail")
+	}
+	t.Setenv("Authentication__Oidc__Audience", "orbit-api")
 	cfgOidc, err := infrastructure.LoadConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadConfigFromEnv in Oidc mode failed: %v", err)
@@ -320,8 +330,18 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OIDC VerifyToken failed: %v", err)
 	}
-	if !oidcClaims.IsOIDC || oidcClaims.IdentityID != "ext-sub-42" || oidcClaims.FirstName != "Grace" || oidcClaims.LastName != "Hopper" {
+	expectedDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(idp.URL+"\x00ext-sub-42")))
+	if !oidcClaims.IsOIDC || oidcClaims.IdentityID != "oidc:"+expectedDigest || oidcClaims.Email != "ext@orbit.io" || oidcClaims.FirstName != "Grace" || oidcClaims.LastName != "Hopper" {
 		t.Fatalf("unexpected OIDC claims: %+v", oidcClaims)
+	}
+	delete(oidcTok.Claims.(jwt.MapClaims), "email")
+	withoutEmail, err := oidcTok.SignedString(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous, err := oidcMgr.VerifyToken(withoutEmail)
+	if err != nil || anonymous.Email != expectedDigest+"@external.idp.local" {
+		t.Fatalf("unexpected email fallback: %v, %v", anonymous.Email, err)
 	}
 }
 

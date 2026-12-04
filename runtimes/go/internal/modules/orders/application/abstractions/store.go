@@ -26,5 +26,5 @@ type Store interface {
 
 	QueryOrderByID(ctx context.Context, id uuid.UUID) (*OrderResponse, error)
 	QueryOrders(ctx context.Context, customerID *uuid.UUID, status string, page, pageSize int) (application.PagedList[OrderResponse], error)
-	QueryOrdersOverview(ctx context.Context) (OrdersOverviewResponse, error)
+	QueryOrdersOverview(ctx context.Context, customerID *uuid.UUID) (OrdersOverviewResponse, error)
 }

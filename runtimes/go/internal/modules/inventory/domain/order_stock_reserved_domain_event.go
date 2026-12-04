@@ -11,6 +11,7 @@ type OrderStockReservedDomainEvent struct {
 	domain.BaseDomainEvent
 	OrderID            uuid.UUID              `json:"orderId"`
 	OrderNumber        string                 `json:"orderNumber"`
+	CustomerID         *uuid.UUID             `json:"customerId,omitempty"`
 	RecipientName      string                 `json:"recipientName"`
 	ShippingStreet     string                 `json:"shippingStreet"`
 	ShippingCity       string                 `json:"shippingCity"`

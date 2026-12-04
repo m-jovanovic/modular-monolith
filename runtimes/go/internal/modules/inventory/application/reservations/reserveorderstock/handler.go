@@ -98,6 +98,7 @@ func (h *Handler) Handle(ctx context.Context, cmd Command) error {
 			cmd.ShippingPostalCode,
 			snapshots,
 			now,
+			cmd.CustomerID,
 		)
 		return h.store.SaveReservationBatch(txCtx, mutated, movements, reservation, true)
 	})

@@ -35,7 +35,7 @@ func (h *Handler) Handle(ctx context.Context, cmd Command) (domain.Result[struct
 	if err != nil {
 		return domain.Result[struct{}]{}, err
 	}
-	if order == nil {
+	if order == nil || (cmd.CustomerID != nil && order.CustomerID != *cmd.CustomerID) {
 		return domain.FailureUnit(orddomain.ErrOrderNotFound(cmd.OrderID)), nil
 	}
 

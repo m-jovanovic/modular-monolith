@@ -27,7 +27,9 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
 	catapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/application"
 	invapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/application"
+	invie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/integrationevents"
 	ordapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/application"
+	ordie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/integrationevents"
 	shpapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/application"
 	usersapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/application"
 )
@@ -638,6 +640,40 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("LegacyOutboxAndEarlyCancellation", func(t *testing.T) {
+		eventID, orderID := uuid.New(), uuid.New()
+		_, err := pool.Exec(ctx, `
+            INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
+            VALUES ($1,'io.orbit.modules.orders.domain.orders.OrderCancelledDomainEvent',
+                    jsonb_build_object('orderId',$2::uuid,'orderNumber','RECOVERY','reason','Cancelled'),now(),now(),'Failed dispatch')
+            `, eventID, orderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 10*time.Second, func() bool {
+			var delivered bool
+			err := pool.QueryRow(ctx, `
+               SELECT processed_on_utc IS NOT NULL AND error IS NULL
+                 AND EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1)
+                 AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)
+               FROM orders.outbox_messages WHERE id=$1 `, eventID).Scan(&delivered)
+			return err == nil && delivered
+		}, "consumer commits before outbox completion")
+		confirmed := application.WithConfirmedDelivery(ctx)
+		if err = app.Bus.Publish(confirmed, ordie.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+			t.Fatal(err)
+		}
+		if err = app.Bus.Publish(confirmed, invie.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		err = pool.QueryRow(ctx, ` SELECT (SELECT count(*) FROM inventory.stock_reservations WHERE order_id=$1)
+                                          + (SELECT count(*) FROM shipments.shipments WHERE order_id=$1) `, orderID).Scan(&count)
+		if err != nil || count != 0 {
+			t.Fatalf("late reservation or shipment created: count=%d, err=%v", count, err)
+		}
+	})
+
 	// 5. Orders & Shipments Sagas (Happy Path -> Delivery, Stock Shortage Compensation, Order Cancellation, Concurrent FOR UPDATE)
 	t.Run("OrdersAndShipmentsSagas", func(t *testing.T) {
 		// Error paths for PlaceOrder
@@ -712,12 +748,38 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		var happyShipmentID string
 		for _, s := range shps {
 			if s.OrderID == happyOrderID {
+				if s.RecipientName != "Ops Dock A" {
+					t.Fatalf("expected separately selected recipient, got %s", s.RecipientName)
+				}
 				happyShipmentID = s.ID
 				break
 			}
 		}
 		if happyShipmentID == "" {
 			t.Fatalf("expected Pending shipment for order %s", happyOrderID)
+		}
+
+		foreignEmail := "foreign-buyer@orbit.test"
+		registration := doJSON(t, app.Handler, http.MethodPost, "/api/users/register", "", map[string]string{
+			"email": foreignEmail, "password": "OwnerCheck123!", "firstName": "Foreign", "lastName": "Buyer",
+		})
+		if registration.Code != http.StatusCreated {
+			t.Fatal(registration.Body.String())
+		}
+		other := loginAs(t, app.Handler, foreignEmail, "OwnerCheck123!")
+		for _, route := range []string{"/api/orders/" + happyOrderID, "/api/shipments/" + happyShipmentID} {
+			if rec := doJSON(t, app.Handler, http.MethodGet, route, other.AccessToken, nil); rec.Code != http.StatusNotFound {
+				t.Fatalf("foreign GET %s returned %d", route, rec.Code)
+			}
+		}
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/orders/"+happyOrderID+"/cancel", other.AccessToken, map[string]string{"reason": "Wrong owner"}); rec.Code != http.StatusNotFound {
+			t.Fatalf("foreign cancellation returned %d", rec.Code)
+		}
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments", other.AccessToken, nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Fatal("unexpected foreign shipment list", rec.Body.String())
+		}
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments/"+happyShipmentID, buyerAuth.AccessToken, nil); rec.Code != http.StatusOK {
+			t.Fatal("owner cannot read shipment", rec.Code)
 		}
 
 		// Shipment GET by ID + bad UUID + 404
@@ -1061,16 +1123,14 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("OIDC JIT /me failed: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Existing user linked by email when OIDC sub differs
+		// An existing account cannot be claimed by an unrelated OIDC subject.
 		linkTok := signOidc("auth0|linked-buyer-1", "buyer@orbit.io")
-		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "buyer@orbit.io") {
+		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("OIDC email link /me failed: %d %s", rec.Code, rec.Body.String())
 		}
-		// Second JIT call for already-linked identity returns existing user
-		if _, err := oidcApp.Users.Service.ProvisionExternalUser(oidcCtx, usersapp.ProvisionExternalUserCommand{
-			IdentityID: "auth0|linked-buyer-1", Email: "buyer@orbit.io", FirstName: "Liam", LastName: "O'Connor",
-		}); err != nil {
-			t.Fatalf("idempotent ProvisionExternalUser failed: %v", err)
+		// Repeated JIT requests for the original external user remain idempotent.
+		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", jitTok, nil); rec.Code != http.StatusOK {
+			t.Fatalf("idempotent JIT lookup failed: %d", rec.Code)
 		}
 	})
 

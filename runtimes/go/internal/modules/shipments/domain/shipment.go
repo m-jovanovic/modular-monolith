@@ -15,6 +15,7 @@ type Shipment struct {
 	ShipmentNumber     string
 	OrderID            uuid.UUID
 	OrderNumber        string
+	CustomerID         *uuid.UUID
 	RecipientName      string
 	ShippingStreet     string
 	ShippingCity       string

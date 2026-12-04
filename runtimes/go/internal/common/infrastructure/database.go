@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 // SystemClock provides production UTC timestamps.
 type SystemClock struct{}
 
-func NewSystemClock() SystemClock      { return SystemClock{} }
+func NewSystemClock() SystemClock     { return SystemClock{} }
 func (SystemClock) NowUTC() time.Time { return time.Now().UTC() }
 
 type cacheEntry struct {
@@ -157,11 +158,11 @@ func (s *OutboxSignal) Chan() <-chan struct{} {
 
 // OutboxSQL holds explicit schema-qualified SQL statements supplied by each module's infrastructure package.
 type OutboxSQL struct {
-	InsertMessageSQL   string
-	FetchPendingSQL    string
-	FetchConsumersSQL  string
-	InsertConsumerSQL  string
-	MarkProcessedSQL   string
+	InsertMessageSQL    string
+	FetchPendingSQL     string
+	FetchConsumersSQL   string
+	InsertConsumerSQL   string
+	MarkProcessedSQL    string
 	CountUnprocessedSQL string
 }
 
@@ -184,7 +185,7 @@ func InsertOutboxEvents(ctx context.Context, tx pgx.Tx, insertSQL string, events
 			ctx,
 			insertSQL,
 			evt.EventID(),
-			evt.EventType(),
+			evt.EventType()+".v1",
 			payload,
 			traceParent,
 			evt.OccurredOnUTC(),
@@ -260,14 +261,16 @@ type outboxRow struct {
 	eventType   string
 	content     []byte
 	traceParent *string
+	occurredAt  time.Time
 }
 
 func (p *OutboxProcessor) ProcessPending(ctx context.Context) error {
 	p.busyCount.Add(1)
 	defer p.busyCount.Add(-1)
 
+	deferred := []uuid.UUID{}
 	for {
-		processedAny, err := p.processBatch(ctx)
+		processedAny, err := p.processBatch(ctx, &deferred)
 		if err != nil {
 			return err
 		}
@@ -277,14 +280,14 @@ func (p *OutboxProcessor) ProcessPending(ctx context.Context) error {
 	}
 }
 
-func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
+func (p *OutboxProcessor) processBatch(ctx context.Context, deferred *[]uuid.UUID) (bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, err := tx.Query(ctx, p.queries.FetchPendingSQL, 25)
+	rows, err := tx.Query(ctx, p.queries.FetchPendingSQL, 25, *deferred)
 	if err != nil {
 		return false, err
 	}
@@ -292,7 +295,7 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
 	var batch []outboxRow
 	for rows.Next() {
 		var r outboxRow
-		if err := rows.Scan(&r.id, &r.eventType, &r.content, &r.traceParent); err != nil {
+		if err := rows.Scan(&r.id, &r.eventType, &r.content, &r.traceParent, &r.occurredAt); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -319,7 +322,7 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
 				cRows.Close()
 				return false, err
 			}
-			alreadyRan[name] = struct{}{}
+			alreadyRan[name[strings.LastIndexByte(name, '.')+1:]] = struct{}{}
 		}
 		cRows.Close()
 
@@ -327,16 +330,26 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
 		if msg.traceParent != nil {
 			tp = *msg.traceParent
 		}
-		msgCtx := application.WithTraceParent(ctx, tp)
+		msgCtx := application.WithConfirmedDelivery(application.WithTraceParent(ctx, tp))
 
 		var errText *string
-		dispatchers := p.handlers[msg.eventType]
+		wireType := strings.TrimSuffix(msg.eventType, ".v1")
+		simpleType := wireType[strings.LastIndexByte(wireType, '.')+1:]
+		dispatchers := p.handlers[simpleType]
+		if len(dispatchers) == 0 {
+			reason := "Unsupported outbox event type: " + msg.eventType
+			errText = &reason
+		}
+		payload, payloadErr := decodeOutboxPayload(msg.content, msg.id, msg.occurredAt)
 		for _, d := range dispatchers {
 			if _, done := alreadyRan[d.HandlerName]; done {
 				continue
 			}
 			startUTC := time.Now().UTC()
-			dErr := d.Dispatch(msgCtx, msg.content)
+			dErr := payloadErr
+			if dErr == nil {
+				dErr = d.Dispatch(msgCtx, payload)
+			}
 			endUTC := time.Now().UTC()
 
 			errStr := ""
@@ -377,6 +390,8 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
 		if errText == nil {
 			now := time.Now().UTC()
 			processedAt = &now
+		} else {
+			*deferred = append(*deferred, msg.id)
 		}
 		if _, err := tx.Exec(ctx, p.queries.MarkProcessedSQL, processedAt, errText, msg.id); err != nil {
 			return false, err
@@ -387,6 +402,47 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Legacy writers may omit event metadata or encode monetary fields as decimal strings.
+func decodeOutboxPayload(content []byte, id uuid.UUID, occurred time.Time) ([]byte, error) {
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return nil, fmt.Errorf("outbox payload must be an object")
+	}
+	if fields["id"] == nil {
+		fields["id"] = id
+	}
+	if fields["occurredOnUtc"] == nil {
+		fields["occurredOnUtc"] = occurred.UTC()
+	}
+	normalizeOutboxPrices(fields)
+	return json.Marshal(fields)
+}
+
+func normalizeOutboxPrices(value any) {
+	switch fields := value.(type) {
+	case []any:
+		for _, item := range fields {
+			normalizeOutboxPrices(item)
+		}
+	case map[string]any:
+		for key, item := range fields {
+			switch key {
+			case "unitPrice", "newUnitPrice", "previousUnitPrice":
+				if price, ok := item.(string); ok {
+					fields[key] = json.Number(price)
+				}
+			default:
+				normalizeOutboxPrices(item)
+			}
+		}
+	}
 }
 
 // InboxSQL holds explicit schema-qualified SQL statements for a module's idempotent transactional inbox.
@@ -482,8 +538,11 @@ func ExecuteIdempotentInbox(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || ':' || $2, 1))", evt.EventID(), consumerName); err != nil {
+		return err
+	}
 	var alreadyConsumed bool
-	if err := tx.QueryRow(ctx, queries.CheckConsumerExistsSQL, evt.EventID(), consumerName).Scan(&alreadyConsumed); err != nil {
+	if err := tx.QueryRow(ctx, queries.CheckConsumerExistsSQL, evt.EventID(), consumerName, evt.EventTypeName()+"Handler").Scan(&alreadyConsumed); err != nil {
 		return err
 	}
 	if alreadyConsumed {

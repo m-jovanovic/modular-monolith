@@ -20,7 +20,7 @@ func formatOptUTC(t *time.Time) *string {
 	return &s
 }
 
-func (s *Store) QueryShipments(ctx context.Context, status string) ([]shpapp.ShipmentResponse, error) {
+func (s *Store) QueryShipments(ctx context.Context, status string, customerID *uuid.UUID) ([]shpapp.ShipmentResponse, error) {
 	var statusPtr *string
 	if strings.TrimSpace(status) != "" {
 		st := strings.TrimSpace(status)
@@ -32,11 +32,11 @@ func (s *Store) QueryShipments(ctx context.Context, status string) ([]shpapp.Shi
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
-		WHERE ($1::text IS NULL OR s.status = $1)
+		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
 		ORDER BY s.created_at_utc DESC
 		LIMIT 100`
 
-	rows, err := s.pool.Query(ctx, headsSQL, statusPtr)
+	rows, err := s.pool.Query(ctx, headsSQL, statusPtr, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,19 +103,19 @@ func (s *Store) QueryShipments(ctx context.Context, status string) ([]shpapp.Shi
 	return heads, iRows.Err()
 }
 
-func (s *Store) QueryShipmentByID(ctx context.Context, id uuid.UUID) (*shpapp.ShipmentResponse, error) {
+func (s *Store) QueryShipmentByID(ctx context.Context, id uuid.UUID, customerID *uuid.UUID) (*shpapp.ShipmentResponse, error) {
 	const headSQL = `
 		SELECT s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name,
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
-		WHERE s.id = $1`
+		WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)`
 
 	var sid, oid uuid.UUID
 	var r shpapp.ShipmentResponse
 	var createdAt time.Time
 	var dispatchedAt, deliveredAt *time.Time
-	err := s.pool.QueryRow(ctx, headSQL, id).Scan(
+	err := s.pool.QueryRow(ctx, headSQL, id, customerID).Scan(
 		&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
 		&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
 		&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,

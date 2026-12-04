@@ -7,9 +7,9 @@ var Queries = infrastructure.OutboxSQL{
 		INSERT INTO inventory.outbox_messages (id, type, content, trace_parent, occurred_on_utc, processed_on_utc, error)
 		VALUES ($1, $2, $3, $4, $5, NULL, NULL)`,
 	FetchPendingSQL: `
-		SELECT id, type, content, trace_parent
+		SELECT id, type, content, trace_parent, occurred_on_utc
 		FROM inventory.outbox_messages
-		WHERE processed_on_utc IS NULL
+		WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($2::uuid[])
 		ORDER BY occurred_on_utc ASC
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED`,

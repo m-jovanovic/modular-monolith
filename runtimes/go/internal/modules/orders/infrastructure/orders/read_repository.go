@@ -179,7 +179,7 @@ func (s *Store) QueryOrders(ctx context.Context, customerID *uuid.UUID, status s
 	return application.NewPagedList(heads, page, pageSize, totalCount), nil
 }
 
-func (s *Store) QueryOrdersOverview(ctx context.Context) (ordapp.OrdersOverviewResponse, error) {
+func (s *Store) QueryOrdersOverview(ctx context.Context, customerID *uuid.UUID) (ordapp.OrdersOverviewResponse, error) {
 	const sql = `
 		SELECT
 			COUNT(*)::int,
@@ -189,9 +189,9 @@ func (s *Store) QueryOrdersOverview(ctx context.Context) (ordapp.OrdersOverviewR
 			COUNT(*) FILTER (WHERE status = 'Delivered')::int,
 			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int,
 			COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0)::float8
-		FROM orders.orders`
+		FROM orders.orders WHERE ($1::uuid IS NULL OR customer_id = $1)`
 	var ov ordapp.OrdersOverviewResponse
-	if err := s.pool.QueryRow(ctx, sql).Scan(
+	if err := s.pool.QueryRow(ctx, sql, customerID).Scan(
 		&ov.TotalOrders,
 		&ov.PendingStockCount,
 		&ov.ConfirmedCount,

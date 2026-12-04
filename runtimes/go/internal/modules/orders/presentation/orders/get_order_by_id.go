@@ -13,7 +13,11 @@ func GetOrderByIDHandler(svc *ordapp.Service) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		res, err := svc.GetOrderByID(r.Context(), id)
+		customerID, ok := presentation.CustomerScope(w, r, "orders:manage")
+		if !ok {
+			return
+		}
+		res, err := svc.GetOrderByID(r.Context(), id, customerID)
 		if err != nil {
 			presentation.WriteUnexpectedError(w, err)
 			return

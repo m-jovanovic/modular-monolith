@@ -8,6 +8,7 @@ import (
 type Command struct {
 	OrderID            uuid.UUID
 	OrderNumber        string
+	CustomerID         *uuid.UUID
 	RecipientName      string
 	ShippingStreet     string
 	ShippingCity       string

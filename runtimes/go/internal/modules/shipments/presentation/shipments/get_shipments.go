@@ -9,7 +9,11 @@ import (
 
 func GetShipmentsHandler(svc *shpapp.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		res, err := svc.GetShipments(r.Context(), r.URL.Query().Get("status"))
+		customerID, ok := presentation.CustomerScope(w, r, "shipments:manage")
+		if !ok {
+			return
+		}
+		res, err := svc.GetShipments(r.Context(), r.URL.Query().Get("status"), customerID)
 		if err != nil {
 			presentation.WriteUnexpectedError(w, err)
 			return

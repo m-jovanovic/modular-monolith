@@ -16,7 +16,7 @@ func NewHandler(store abstractions.Store) *Handler {
 }
 
 func (h *Handler) Handle(ctx context.Context, query Query) (domain.Result[[]abstractions.ShipmentResponse], error) {
-	list, err := h.store.QueryShipments(ctx, query.Status)
+	list, err := h.store.QueryShipments(ctx, query.Status, query.CustomerID)
 	if err != nil {
 		return domain.Result[[]abstractions.ShipmentResponse]{}, err
 	}

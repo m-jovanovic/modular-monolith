@@ -34,12 +34,16 @@ func (s *fakeShipmentsStore) GetByID(context.Context, uuid.UUID) (*shpdomain.Shi
 func (s *fakeShipmentsStore) GetByOrderID(context.Context, uuid.UUID) (*shpdomain.Shipment, error) {
 	return s.sh, s.getByOrdErr
 }
-func (s *fakeShipmentsStore) InsertShipment(context.Context, *shpdomain.Shipment) error { return s.insErr }
-func (s *fakeShipmentsStore) SaveShipment(context.Context, *shpdomain.Shipment) error   { return s.saveErr }
-func (s *fakeShipmentsStore) QueryShipments(context.Context, string) ([]shpapp.ShipmentResponse, error) {
+func (s *fakeShipmentsStore) InsertShipment(context.Context, *shpdomain.Shipment) error {
+	return s.insErr
+}
+func (s *fakeShipmentsStore) SaveShipment(context.Context, *shpdomain.Shipment) error {
+	return s.saveErr
+}
+func (s *fakeShipmentsStore) QueryShipments(context.Context, string, *uuid.UUID) ([]shpapp.ShipmentResponse, error) {
 	return nil, s.qListErr
 }
-func (s *fakeShipmentsStore) QueryShipmentByID(context.Context, uuid.UUID) (*shpapp.ShipmentResponse, error) {
+func (s *fakeShipmentsStore) QueryShipmentByID(context.Context, uuid.UUID, *uuid.UUID) (*shpapp.ShipmentResponse, error) {
 	return nil, s.qByIDErr
 }
 
@@ -146,15 +150,15 @@ func TestShipmentsServiceValidationErrorAndInboundBranches(t *testing.T) {
 
 	// Queries
 	st.qListErr = boom
-	if _, err := svc.GetShipments(ctx, ""); !errors.Is(err, boom) {
+	if _, err := svc.GetShipments(ctx, "", nil); !errors.Is(err, boom) {
 		t.Fatal("expected qListErr")
 	}
 	st.qListErr = nil
-	if r, err := svc.GetShipments(ctx, ""); err != nil || r.Value() == nil {
+	if r, err := svc.GetShipments(ctx, "", nil); err != nil || r.Value() == nil {
 		t.Fatal("expected non-nil empty shipments slice")
 	}
 	st.qByIDErr = boom
-	if _, err := svc.GetShipmentByID(ctx, uuid.New()); !errors.Is(err, boom) {
+	if _, err := svc.GetShipmentByID(ctx, uuid.New(), nil); !errors.Is(err, boom) {
 		t.Fatal("expected qByIDErr")
 	}
 

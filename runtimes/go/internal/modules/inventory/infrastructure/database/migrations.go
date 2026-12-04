@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS inventory.stock_reservation_lines (
 CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id
     ON inventory.stock_reservation_lines (stock_reservation_id);
 
+CREATE TABLE IF NOT EXISTS inventory.cancelled_orders (order_id uuid PRIMARY KEY);
+
 INSERT INTO inventory.schema_migrations (version)
 VALUES ('20261202105254_InitialCreate')
 ON CONFLICT DO NOTHING;

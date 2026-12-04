@@ -9,7 +9,11 @@ import (
 
 func GetOrdersOverviewHandler(svc *ordapp.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		res, err := svc.GetOrdersOverview(r.Context())
+		customerID, ok := presentation.CustomerScope(w, r, "orders:manage")
+		if !ok {
+			return
+		}
+		res, err := svc.GetOrdersOverview(r.Context(), customerID)
 		if err != nil {
 			presentation.WriteUnexpectedError(w, err)
 			return

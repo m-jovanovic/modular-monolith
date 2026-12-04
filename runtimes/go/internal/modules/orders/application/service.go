@@ -45,19 +45,19 @@ type (
 )
 
 type Service struct {
-	placeOrder                  *placeorder.Handler
-	orderPlacedHandler          *placeorder.DomainEventHandler
-	cancelOrder                 *cancelorder.Handler
-	orderCancelledHandler       *cancelorder.DomainEventHandler
-	confirmOrderStockHandler    *confirmorderstock.OrderStockReservedIntegrationEventHandler
-	rejectOrderStockHandler     *rejectorderstock.OrderStockRejectedIntegrationEventHandler
-	markOrderShippedHandler     *markordershipped.ShipmentDispatchedIntegrationEventHandler
-	markOrderDeliveredHandler   *markorderdelivered.ShipmentDeliveredIntegrationEventHandler
-	getOrderByID                *getorderbyid.Handler
-	getOrders                   *getorders.Handler
-	getOrdersOverview           *getordersoverview.Handler
-	userRegisteredHandler       *upsertcustomer.UserRegisteredIntegrationEventHandler
-	userProfileUpdatedHandler   *updatecustomerprofile.UserProfileUpdatedIntegrationEventHandler
+	placeOrder                *placeorder.Handler
+	orderPlacedHandler        *placeorder.DomainEventHandler
+	cancelOrder               *cancelorder.Handler
+	orderCancelledHandler     *cancelorder.DomainEventHandler
+	confirmOrderStockHandler  *confirmorderstock.OrderStockReservedIntegrationEventHandler
+	rejectOrderStockHandler   *rejectorderstock.OrderStockRejectedIntegrationEventHandler
+	markOrderShippedHandler   *markordershipped.ShipmentDispatchedIntegrationEventHandler
+	markOrderDeliveredHandler *markorderdelivered.ShipmentDeliveredIntegrationEventHandler
+	getOrderByID              *getorderbyid.Handler
+	getOrders                 *getorders.Handler
+	getOrdersOverview         *getordersoverview.Handler
+	userRegisteredHandler     *upsertcustomer.UserRegisteredIntegrationEventHandler
+	userProfileUpdatedHandler *updatecustomerprofile.UserProfileUpdatedIntegrationEventHandler
 }
 
 func NewService(store Store, catalog publicapi.CatalogPublicAPI, clock application.Clock, eventBus application.EventBus) *Service {
@@ -89,12 +89,12 @@ func (s *Service) PlaceOrder(ctx context.Context, cmd PlaceOrderCommand) (domain
 	return s.placeOrder.Handle(ctx, cmd)
 }
 
-func (s *Service) CancelOrder(ctx context.Context, orderID uuid.UUID, reason string) (domain.Result[struct{}], error) {
-	return s.cancelOrder.Handle(ctx, cancelorder.Command{OrderID: orderID, Reason: reason})
+func (s *Service) CancelOrder(ctx context.Context, orderID uuid.UUID, reason string, customerID *uuid.UUID) (domain.Result[struct{}], error) {
+	return s.cancelOrder.Handle(ctx, cancelorder.Command{OrderID: orderID, Reason: reason, CustomerID: customerID})
 }
 
-func (s *Service) GetOrderByID(ctx context.Context, orderID uuid.UUID) (domain.Result[OrderResponse], error) {
-	return s.getOrderByID.Handle(ctx, getorderbyid.Query{OrderID: orderID})
+func (s *Service) GetOrderByID(ctx context.Context, orderID uuid.UUID, customerID *uuid.UUID) (domain.Result[OrderResponse], error) {
+	return s.getOrderByID.Handle(ctx, getorderbyid.Query{OrderID: orderID, CustomerID: customerID})
 }
 
 func (s *Service) GetOrders(ctx context.Context, customerID *uuid.UUID, status string, page, pageSize int) (domain.Result[application.PagedList[OrderResponse]], error) {
@@ -106,8 +106,8 @@ func (s *Service) GetOrders(ctx context.Context, customerID *uuid.UUID, status s
 	})
 }
 
-func (s *Service) GetOrdersOverview(ctx context.Context) (domain.Result[OrdersOverviewResponse], error) {
-	return s.getOrdersOverview.Handle(ctx, getordersoverview.Query{})
+func (s *Service) GetOrdersOverview(ctx context.Context, customerID *uuid.UUID) (domain.Result[OrdersOverviewResponse], error) {
+	return s.getOrdersOverview.Handle(ctx, getordersoverview.Query{CustomerID: customerID})
 }
 
 func (s *Service) HandleOrderPlacedDomainEvent(ctx context.Context, evt orddomain.OrderPlacedDomainEvent) error {

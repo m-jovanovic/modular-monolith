@@ -1,5 +1,8 @@
 package getshipments
 
+import "github.com/google/uuid"
+
 type Query struct {
-	Status string
+	CustomerID *uuid.UUID
+	Status     string
 }

@@ -38,7 +38,7 @@ func (f failingOrdersStore) QueryOrderByID(context.Context, uuid.UUID) (*ordapp.
 func (f failingOrdersStore) QueryOrders(context.Context, *uuid.UUID, string, int, int) (application.PagedList[ordapp.OrderResponse], error) {
 	return application.PagedList[ordapp.OrderResponse]{}, f.err
 }
-func (f failingOrdersStore) QueryOrdersOverview(context.Context) (ordapp.OrdersOverviewResponse, error) {
+func (f failingOrdersStore) QueryOrdersOverview(context.Context, *uuid.UUID) (ordapp.OrdersOverviewResponse, error) {
 	return ordapp.OrdersOverviewResponse{}, f.err
 }
 
