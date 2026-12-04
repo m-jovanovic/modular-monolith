@@ -600,7 +600,7 @@ class CommonAndSecurityUnitTests {
         assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(new IllegalArgumentException("bad")).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(new IllegalArgumentException()).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND,
-                handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "/missing")).getStatusCode());
+                handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "/missing", "/missing")).getStatusCode());
         MockHttpServletRequest req500 = new MockHttpServletRequest("GET", "/boom");
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
                 handler.handleUnexpected(new RuntimeException("kaboom"), req500).getStatusCode());

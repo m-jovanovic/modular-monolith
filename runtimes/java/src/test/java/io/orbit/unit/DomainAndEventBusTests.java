@@ -5,8 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.orbit.common.application.DeadLetterItem;
 import io.orbit.common.application.EventBusDiagnosticsSnapshot;
 import io.orbit.common.application.IIntegrationEvent;
@@ -120,7 +120,7 @@ class DomainAndEventBusTests {
         JsonNode json = om.readTree(om.writeValueAsString(stockDto));
         assertTrue(json.get("isLowStock").asBoolean());
         assertFalse(json.get("isDiscontinued").asBoolean());
-        assertEquals("2026-12-03T12:00:00Z", json.get("updatedAtUtc").asText());
+        assertEquals("2026-12-03T12:00:00Z", json.get("updatedAtUtc").asString());
 
         JsonNode numNode = om.readTree(om.writeValueAsString(Map.of("unitPrice", new BigDecimal("1250.50"))));
         assertTrue(numNode.get("unitPrice").isNumber());

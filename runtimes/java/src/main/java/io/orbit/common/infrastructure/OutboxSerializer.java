@@ -1,14 +1,14 @@
 package io.orbit.common.infrastructure;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.orbit.common.domain.IDomainEvent;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 public final class OutboxSerializer {
     private final ObjectMapper mapper;
@@ -19,12 +19,11 @@ public final class OutboxSerializer {
     }
 
     public static ObjectMapper createObjectMapper() {
-        ObjectMapper om = new ObjectMapper();
-        om.registerModule(new JavaTimeModule());
-        om.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        om.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-        om.enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN);
-        return om;
+        return JsonMapper.builder()
+                .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+                .build();
     }
 
     public void registerDomainEvent(Class<? extends IDomainEvent> eventClass) {
@@ -35,7 +34,7 @@ public final class OutboxSerializer {
     public String serialize(Object event) {
         try {
             return mapper.writeValueAsString(event);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize event " + event.getClass().getName(), ex);
         }
     }
@@ -47,7 +46,7 @@ public final class OutboxSerializer {
         }
         try {
             return mapper.readValue(json, target);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to deserialize domain event '" + typeName + "'.", ex);
         }
     }
