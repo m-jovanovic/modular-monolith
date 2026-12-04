@@ -46,7 +46,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["json", "macros"] }
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
-jsonwebtoken = "9"
+jsonwebtoken = "10"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 rand = "0.8"
 regex = "1"
