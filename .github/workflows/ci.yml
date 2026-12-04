@@ -148,8 +148,7 @@ jobs:
           else
             [[ "$F_DOTNET" == "true" ]] && RUN_DOTNET="true"
             [[ "$F_WEB" == "true" ]] && RUN_WEB="true"
-            [[ "$F_CLI" == "true" ]] && RUNTIMES_CLI_DIRECT="true"
-            [[ "${RUNTIMES_CLI_DIRECT:-}" == "true" ]] && RUN_CLI="true"
+            [[ "$F_CLI" == "true" ]] && RUN_CLI="true"
             [[ "$F_RUST" == "true" ]] && RUNTIMES+=("rust")
             [[ "$F_GO" == "true" ]] && RUNTIMES+=("go")
             [[ "$F_TS" == "true" ]] && RUNTIMES+=("typescript")
@@ -214,14 +213,14 @@ jobs:
         with:
           global-json-file: global.json
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
           restore-keys: |
             nuget-${{ runner.os }}-
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: reportgen-cache
         with:
           path: ~/.orbit-tools/reportgenerator
@@ -356,8 +355,9 @@ jobs:
           npm --prefix src/Web run build > "$LOG_DIR/build.log" 2>&1 &
           PID_BUILD=$!
 
+          wait "$PID_PULL"
+
           (
-            wait "$PID_PULL"
             TCID=$(docker run -d --rm \
               -v "$PWD/infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro" \
               -v "$PWD/infra/gateway/dynamic:/etc/traefik/dynamic:ro" \
@@ -417,7 +417,7 @@ jobs:
           go-version-file: runtimes/go/go.mod
           cache-dependency-path: runtimes/go/go.sum
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
@@ -452,7 +452,7 @@ jobs:
         with:
           workspaces: "runtimes/rust -> target"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: matrix.runtime == 'rust'
         with:
           path: ~/.cargo/bin/cargo-llvm-cov
@@ -478,7 +478,7 @@ jobs:
           cache: "pip"
           cache-dependency-path: runtimes/python/pyproject.toml
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: matrix.runtime == 'python'
         id: py-venv-cache
         with:
@@ -505,7 +505,6 @@ jobs:
   # ---------------------------------------------------------------------------
   # 5b. Black-Box Docker Conformance & SQL Schema Audit (all 6 runtimes!)
   #     Runs in PARALLEL with verify-dotnet & verify-polyglot-runtime
-  #     using BuildKit GHA layer cache + lightweight Conformance project build
   # ---------------------------------------------------------------------------
   verify-polyglot-conformance:
     name: Verify ${{ matrix.runtime }} Black-Box Conformance
@@ -528,7 +527,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-conformance-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', 'tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj') }}
@@ -536,30 +535,25 @@ jobs:
             nuget-conformance-${{ runner.os }}-
             nuget-${{ runner.os }}-
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
+        if: matrix.runtime == 'rust'
 
-      - name: Build ${{ matrix.runtime }} Container Image (BuildKit GHA Cache)
-        uses: docker/build-push-action@v6
+      - name: Build Rust Container Image (BuildKit GHA Cache + CI Profile)
+        if: matrix.runtime == 'rust'
+        uses: docker/build-push-action@v7
         with:
           context: .
-          file: runtimes/${{ matrix.runtime }}/Dockerfile
-          tags: orbit-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
+          file: runtimes/rust/Dockerfile
+          tags: orbit-api-rust:conformance-${{ steps.tag.outputs.hash }}
           load: true
-          build-args: ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || '' }}
-          cache-from: type=gha,scope=orbit-docker-${{ matrix.runtime }}
-          cache-to: type=gha,mode=max,scope=orbit-docker-${{ matrix.runtime }}
+          build-args: CARGO_PROFILE=ci
+          cache-from: type=gha,scope=orbit-docker-rust
+          cache-to: type=gha,mode=max,scope=orbit-docker-rust,compression=zstd
 
-      - name: Build TypeScript Successor Image for .NET Runtime-Switch Conformance
-        if: matrix.runtime == 'dotnet'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: runtimes/typescript/Dockerfile
-          tags: orbit-api-typescript:conformance-${{ steps.tag.outputs.hash }}
-          load: true
-          cache-from: type=gha,scope=orbit-docker-typescript
-
-      - name: Run SQL Schema Audit & Black-Box Conformance Suite
+      - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
+        env:
+          TARGET_RUNTIME: ${{ matrix.runtime }}
+          TAG_HASH: ${{ steps.tag.outputs.hash }}
         run: |
           set -euo pipefail
           LOG_DIR="$(mktemp -d)"
@@ -570,12 +564,27 @@ jobs:
           docker pull -q testcontainers/ryuk:0.14.0 >/dev/null 2>&1 &
           PID_RYUK=$!
 
+          PID_IMG=""
+          PID_TS_IMG=""
+          if [ "$TARGET_RUNTIME" != "rust" ]; then
+            docker build -f "runtimes/${TARGET_RUNTIME}/Dockerfile" \
+              -t "orbit-api-${TARGET_RUNTIME}:conformance-${TAG_HASH}" . \
+              > "$LOG_DIR/img.log" 2>&1 &
+            PID_IMG=$!
+          fi
+          if [ "$TARGET_RUNTIME" = "dotnet" ]; then
+            docker build -f runtimes/typescript/Dockerfile \
+              -t "orbit-api-typescript:conformance-${TAG_HASH}" . \
+              > "$LOG_DIR/ts-img.log" 2>&1 &
+            PID_TS_IMG=$!
+          fi
+
           dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj > "$LOG_DIR/build.log" 2>&1 &
           PID_BUILD=$!
 
           PID_SQL=""
-          if [ "${{ matrix.runtime }}" != "dotnet" ]; then
-            dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "${{ matrix.runtime }}" > "$LOG_DIR/sql.log" 2>&1 &
+          if [ "$TARGET_RUNTIME" != "dotnet" ]; then
+            dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$TARGET_RUNTIME" > "$LOG_DIR/sql.log" 2>&1 &
             PID_SQL=$!
           fi
 
@@ -586,6 +595,12 @@ jobs:
             wait "$PID_SQL" || FAIL=1
             cat "$LOG_DIR/sql.log"
           fi
+          if [ -n "$PID_IMG" ]; then
+            wait "$PID_IMG" || { echo "--- Docker Build ($TARGET_RUNTIME) Failed ---"; cat "$LOG_DIR/img.log"; FAIL=1; }
+          fi
+          if [ -n "$PID_TS_IMG" ]; then
+            wait "$PID_TS_IMG" || { echo "--- Docker Build (typescript successor) Failed ---"; cat "$LOG_DIR/ts-img.log"; FAIL=1; }
+          fi
           wait "$PID_PG" 2>/dev/null || true
           wait "$PID_RYUK" 2>/dev/null || true
 
@@ -593,5 +608,5 @@ jobs:
             exit 1
           fi
 
-          ORBIT_SKIP_IMAGE_BUILD=true ORBIT_CONFORMANCE_RUNTIMES="${{ matrix.runtime }}" \
+          ORBIT_SKIP_IMAGE_BUILD=true ORBIT_CONFORMANCE_RUNTIMES="$TARGET_RUNTIME" \
             dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"

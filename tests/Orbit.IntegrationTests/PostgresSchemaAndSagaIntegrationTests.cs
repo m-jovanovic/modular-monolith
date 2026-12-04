@@ -31,7 +31,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
         .WithDatabase("orbit_integration_tests")
         .WithUsername("orbit_test")
         .WithPassword("orbit_test_pw")
-        .WithCommand("postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
+        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
         .Build();
 
     public string ConnectionString => _postgres.GetConnectionString();
