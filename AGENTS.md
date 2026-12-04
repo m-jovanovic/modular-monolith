@@ -2,6 +2,37 @@
 
 Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, Clean Architecture module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 37-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
+## Parallel Development & Git Worktrees (Mandatory)
+
+All code changes, feature branches, bug fixes, and agent sessions in this repository **MUST** run inside an isolated Git worktree under `.worktrees/` (untracked/gitignored) rather than editing the primary checkout directly. This keeps the root working tree clean and allows multiple agents and developers to work in parallel without colliding on files, builds, or branches.
+
+Every agent owns the full lifecycle from worktree creation through PR merge and cleanup:
+
+```sh
+# 1. Fetch latest main and create an isolated worktree under .worktrees/<task-name>
+git fetch origin
+git worktree add -b feat/<task-name> .worktrees/<task-name> origin/main
+
+# 2. Do ALL edits, builds, verification gates, and small commits inside .worktrees/<task-name>
+cd .worktrees/<task-name>
+
+# 3. Push the branch, open a PR to main, and follow CI checks until green
+git push -u origin feat/<task-name>
+gh pr create --fill
+gh pr checks --watch
+
+# 4. After the PR is merged into main, clean up the worktree and branch (from repo root)
+git worktree remove .worktrees/<task-name>
+git branch -d feat/<task-name>
+git worktree prune
+```
+
+- **Never** edit, commit, or run destructive git operations directly in the primary repo root unless explicitly instructed by the user.
+- **Never** track or commit anything under `.worktrees/` (kept ignored in `.gitignore` and `.dockerignore`).
+- Give every concurrent task a unique branch name and `.worktrees/<task-name>` folder.
+- **Follow PR & CI to completion**: After opening a PR, monitor CI checks (`gh pr checks --watch`) and address any failing checks or review feedback on the branch.
+- **Clean up after merge**: Once the PR is merged into `main`, remove the `.worktrees/<task-name>` worktree and delete the merged local branch so stale worktrees never accumulate.
+
 ## 1. Golden Architectural Rules (Non-Negotiable Across All 6 Languages)
 
 1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`, and optional `PublicApi`). Never reference another module's `Domain`, `Application`, `Presentation`, or `Infrastructure` packages/crates/projects. Only the `Api` composition root may depend on module `Infrastructure`.
