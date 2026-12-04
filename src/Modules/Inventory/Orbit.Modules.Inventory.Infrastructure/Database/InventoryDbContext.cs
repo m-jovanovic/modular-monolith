@@ -5,6 +5,7 @@ using Orbit.Modules.Inventory.Domain.Abstractions;
 using Orbit.Modules.Inventory.Domain.Reservations;
 using Orbit.Modules.Inventory.Domain.Stock;
 using Orbit.Modules.Inventory.Infrastructure.Reservations;
+using Orbit.Modules.Inventory.Infrastructure.PurchaseOrders;
 using Orbit.Modules.Inventory.Infrastructure.Stock;
 
 namespace Orbit.Modules.Inventory.Infrastructure;
@@ -18,6 +19,14 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
 
     internal DbSet<StockReservation> StockReservations => Set<StockReservation>();
 
+    public async Task<T> RunInTransactionAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    {
+        await using var transaction = await Database.BeginTransactionAsync(cancellationToken);
+        T result = await work();
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schemas.Inventory);
@@ -28,6 +37,8 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
         modelBuilder.ApplyConfiguration(new InboxMessageConsumerConfiguration());
 
         modelBuilder.ApplyConfiguration(new StockItemConfiguration());
+        modelBuilder.ApplyConfiguration(new PurchaseOrderConfiguration());
+        modelBuilder.ApplyConfiguration(new PurchaseOrderReceiptConfiguration());
         modelBuilder.ApplyConfiguration(new StockMovementConfiguration());
         modelBuilder.ApplyConfiguration(new StockReservationConfiguration());
         modelBuilder.ApplyConfiguration(new StockReservationLineConfiguration());
