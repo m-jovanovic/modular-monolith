@@ -68,7 +68,7 @@ function PurchaseForm({ data, token, done, initial }: ScreenProps & { initial?: 
       </label>
       <label>
         Supplier
-        <input name="supplier" required maxLength={120} />
+        <input name="supplier" required pattern=".{1,120}" title="Up to 120 characters" />
       </label>
       <label>
         Quantity ordered
@@ -557,7 +557,7 @@ export function Purchasing(props: ScreenProps) {
                       <input
                         name="reference"
                         required
-                        maxLength={100}
+                        pattern=".{1,100}"
                         placeholder="Supplier delivery note"
                       />
                     </label>

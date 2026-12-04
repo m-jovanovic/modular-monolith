@@ -74,7 +74,7 @@ function NewOrder({ data, token, done }: ScreenProps) {
     >
       <label>
         Recipient name
-        <input name="recipient" maxLength={200} required autoComplete="name" />
+        <input name="recipient" pattern=".{1,200}" required autoComplete="name" />
       </label>
       <label>
         Street address
