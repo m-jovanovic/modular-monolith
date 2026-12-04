@@ -169,12 +169,13 @@ export function extractExternalIdentity(
     return null;
   }
 
+  const digest = createHash("sha256").update(issuer + "\0" + rawIdentity).digest("hex");
   const email =
     readClaimString(claims, oidc.emailClaimType) ??
     readClaimString(claims, "preferred_username") ??
     readClaimString(claims, "upn") ??
     readClaimString(claims, "email") ??
-    `${rawIdentity}@external.idp.local`;
+    `${digest}@external.idp.local`;
 
   let firstName = readClaimString(claims, oidc.firstNameClaimType);
   let lastName = readClaimString(claims, oidc.lastNameClaimType);
@@ -198,7 +199,7 @@ export function extractExternalIdentity(
   }
 
   return {
-    identityId: "oidc:" + createHash("sha256").update(issuer + "\0" + rawIdentity).digest("hex"),
+    identityId: "oidc:" + digest,
     email: email.trim().toLowerCase(),
     firstName: firstName.trim(),
     lastName: lastName && lastName.trim().length > 0 ? lastName.trim() : "User",

@@ -314,7 +314,7 @@ def _build_auth_resolver(
         email = str(payload.get("email") or payload.get("preferred_username") or "").strip() or None
 
         if settings.is_oidc_mode and settings.oidc_auto_provision_users:
-            resolved_email = email or f"{raw_identity}@external.idp.local"
+            resolved_email = email or f"{raw_identity.removeprefix('oidc:')}@external.idp.local"
             first_name = str(payload.get("given_name") or "").strip()
             last_name = str(payload.get("family_name") or "").strip()
             if not first_name:

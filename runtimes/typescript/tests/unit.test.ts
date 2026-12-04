@@ -429,10 +429,12 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
 
     const fromFallbackEmail = extractExternalIdentity({ iss: oidc.authority, sub: "ext-99" }, oidc);
+    const secondIssuer = extractExternalIdentity({ iss: "https://second.orbit.test", sub: "ext-99" }, oidc);
+    assert.notEqual(secondIssuer?.email, fromFallbackEmail?.email);
     assert.deepEqual(fromFallbackEmail, {
       identityId: "oidc:27f9cd6387d00f7f9c6226789d11c2b67c2ad538792bde4a83256d2835981f95",
-      email: "ext-99@external.idp.local",
-      firstName: "ext-99",
+      email: "27f9cd6387d00f7f9c6226789d11c2b67c2ad538792bde4a83256d2835981f95@external.idp.local",
+      firstName: "27f9cd6387d00f7f9c6226789d11c2b67c2ad538792bde4a83256d2835981f95",
       lastName: "User",
     });
   });

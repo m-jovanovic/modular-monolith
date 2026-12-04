@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import time
@@ -1285,8 +1286,14 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                 self.assertEqual("Grace", r2.json()["firstName"])
                 self.assertEqual("Hopper", r2.json()["lastName"])
 
-                # An object ID cannot substitute for the issuer-assigned OIDC subject.
                 sub3 = f"oidc-sub-{uuid4().hex[:8]}"
+                no_email = _sign_oidc({"sub": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
+                profile = client.get("/api/users/me", headers={"Authorization": f"Bearer {no_email}"})
+                self.assertEqual(200, profile.status_code)
+                digest = hashlib.sha256((authority + "\0" + sub3).encode()).hexdigest()
+                self.assertEqual(f"{digest}@external.idp.local", profile.json()["email"])
+
+                # An object ID cannot substitute for the issuer-assigned OIDC subject.
                 tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
                 r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
                 self.assertEqual(401, r3.status_code)
