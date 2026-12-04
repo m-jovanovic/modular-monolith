@@ -1,4 +1,6 @@
 mod inventory_errors;
+mod purchase_order;
+pub use purchase_order::{PurchaseOrder, PurchaseReceipt};
 pub mod reservations;
 pub mod stock;
 

@@ -141,7 +141,8 @@ public class SystemHttpRouter {
                 "/api/catalog/products/{id}/discontinue",
                 "/api/inventory/stock", "/api/inventory/stock/{productId}",
                 "/api/inventory/stock/{productId}/restock", "/api/inventory/stock/{productId}/adjust",
-                "/api/inventory/movements",
+                "/api/inventory/movements", "/api/inventory/purchase-orders",
+                "/api/inventory/purchase-orders/{id}/receive", "/api/inventory/purchase-orders/{id}/cancel",
                 "/api/orders", "/api/orders/{id}", "/api/orders/overview", "/api/orders/{id}/cancel",
                 "/api/shipments", "/api/shipments/{id}", "/api/shipments/{id}/start-picking",
                 "/api/shipments/{id}/pack", "/api/shipments/{id}/dispatch", "/api/shipments/{id}/deliver")) {

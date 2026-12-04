@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Orbit.Modules.Inventory.Infrastructure.Database.Migrations;
 
 /// <inheritdoc />
-public partial class _20261204143417_CancellationAndOwnership : Migration
+public partial class _20261204144000_CancellationAndOwnership : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

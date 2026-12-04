@@ -234,6 +234,61 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(stock, f"Stock item for {product_id} was not provisioned in time.")
         return product_id, sku
 
+    def test_purchase_order_deliveries_increment_stock_once(self) -> None:
+        product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="INBOUND", initial_stock=2)
+        route = "/api/inventory/purchase-orders"
+        create = {"productId": product_id, "supplier": "  North Supply  ", "quantity": 9}
+        headers = self.warehouse_headers
+        self.assertEqual(401, self.client.get(route).status_code)
+        self.assertEqual(403, self.client.get(route, headers=self.catalog_headers).status_code)
+        self.assertEqual(403, self.client.post(route, headers=self.buyer_headers, json=create).status_code)
+        self.assertEqual(400, self.client.post(route, headers=headers, json={**create, "supplier": " "}).status_code)
+        self.assertEqual(
+            404, self.client.post(route, headers=headers, json={**create, "productId": str(uuid4())}).status_code
+        )
+        self.assertEqual(404, self.client.post(f"{route}/{uuid4()}/cancel", headers=headers).status_code)
+        self.assertEqual(
+            404,
+            self.client.post(
+                f"{route}/{uuid4()}/receive", headers=headers, json={"quantity": 1, "receiptReference": "R1"}
+            ).status_code,
+        )
+        created = self.client.post(route, headers=headers, json=create)
+        self.assertEqual(201, created.status_code, created.text)
+        order_id = created.json()["purchaseOrderId"]
+
+        def row():
+            return next(p for p in self.client.get(route, headers=headers).json() if p["id"] == order_id)
+
+        def receive(reference, qty):
+            return self.client.post(
+                f"{route}/{order_id}/receive", headers=headers, json={"receiptReference": reference, "quantity": qty}
+            ).status_code
+
+        self.assertEqual((sku, "North Supply", "Open"), (row()["sku"], row()["supplier"], row()["status"]))
+        self.assertEqual(400, receive("Packing slip", 0))
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda _: receive("  R1  ", 4), range(2)))
+        self.assertEqual([204, 204], results)
+        self.assertEqual(("PartiallyReceived", 4), (row()["status"], row()["receivedQuantity"]))
+        self.assertEqual(409, receive("R1", 2))
+        self.assertEqual(409, receive("R2", 6))
+        self.assertEqual(204, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
+        self.assertEqual(204, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
+        self.assertEqual(("Cancelled", 4), (row()["status"], row()["receivedQuantity"]))
+        self.assertEqual(204, receive("R1", 4))
+        self.assertEqual(409, receive("R2", 1))
+        self.assertEqual(6, self.client.get(f"/api/inventory/stock/{product_id}").json()["quantityOnHand"])
+        movements = self.client.get(
+            "/api/inventory/movements", headers=headers, params={"productId": product_id}
+        ).json()
+        self.assertEqual([4], [m["quantityDelta"] for m in movements if m["reference"] == "R1"])
+
+        order_id = self.client.post(route, headers=headers, json=create).json()["purchaseOrderId"]
+        self.assertEqual(204, receive("R1", 9))
+        self.assertEqual("Received", row()["status"])
+        self.assertEqual(409, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
+
     def test_01_system_health_ready_architecture_personas_openapi_and_w3c_tracing(self) -> None:
         trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         incoming = f"00-{trace_id}-00f067aa0ba902b7-01"

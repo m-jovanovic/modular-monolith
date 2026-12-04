@@ -89,6 +89,24 @@ const MIGRATION_STATEMENTS: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id
         ON inventory.stock_reservation_lines (stock_reservation_id)"#,
     "CREATE TABLE IF NOT EXISTS inventory.cancelled_orders (order_id uuid PRIMARY KEY)",
+    r#"CREATE TABLE IF NOT EXISTS inventory.purchase_orders (
+    id uuid PRIMARY KEY,
+    product_id uuid NOT NULL REFERENCES inventory.stock_items(product_id) ON DELETE RESTRICT,
+    supplier varchar(120) NOT NULL,
+    ordered_quantity integer NOT NULL CHECK (ordered_quantity BETWEEN 1 AND 1000000),
+    received_quantity integer NOT NULL CHECK (received_quantity BETWEEN 0 AND ordered_quantity),
+    status varchar(30) NOT NULL CHECK (status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')),
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+)"#,
+    "CREATE INDEX IF NOT EXISTS ix_purchase_orders_product_id ON inventory.purchase_orders (product_id)",
+    "CREATE INDEX IF NOT EXISTS ix_purchase_orders_created_at_utc ON inventory.purchase_orders (created_at_utc)",
+    r#"CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
+    purchase_order_id uuid NOT NULL REFERENCES inventory.purchase_orders(id) ON DELETE CASCADE,
+    receipt_reference varchar(100) NOT NULL,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
+    PRIMARY KEY (purchase_order_id, receipt_reference)
+)"#,
 ];
 
 pub async fn migrate_inventory_schema(pool: &PgPool) -> Result<(), String> {
@@ -99,7 +117,7 @@ pub async fn migrate_inventory_schema(pool: &PgPool) -> Result<(), String> {
             .map_err(|e| format!("Inventory DDL failed: {e}"))?;
     }
     sqlx::query(
-        "INSERT INTO inventory.schema_migrations (version) VALUES ('20261202105254_InitialCreate') ON CONFLICT (version) DO NOTHING",
+        "INSERT INTO inventory.schema_migrations (version) VALUES ('20261202105254_InitialCreate'), ('20261204143824_SupplierPurchaseOrders') ON CONFLICT (version) DO NOTHING",
     )
     .execute(pool)
     .await

@@ -19,7 +19,7 @@ using Xunit.Abstractions;
 
 namespace Orbit.ConformanceTests;
 
-public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
+public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 {
     private static readonly string[] AllRuntimes = ["dotnet", "rust", "go", "typescript", "python", "java"];
     private static readonly string[] RequiredSchemas = ["users", "catalog", "inventory", "orders", "shipments"];
@@ -159,18 +159,21 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         // Phase 7: Multi-Subscriber Order Cancellation Fan-Out
         await VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db);
 
+        // Phase 8: Supplier purchase orders and idempotent receiving
+        PurchaseOrderDto cancelledPurchase = await VerifySupplierReceivingAsync(baseUri, anonClient);
+
         if (runtime == "dotnet")
         {
             string successorImage = await EnsureRuntimeImageBuiltAsync(repoRoot, "typescript");
             await using IContainer successor = CreateApiContainer("typescript", successorImage);
-            await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db);
+            await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db, cancelledPurchase);
         }
 
-        output.WriteLine($"[{runtime}] Passed all 7 Orbit Modular Monolith conformance phases.");
+        output.WriteLine($"[{runtime}] Passed all 8 Orbit Modular Monolith conformance phases.");
     }
 
     private static async Task VerifyPendingDeliverySurvivesRuntimeSwitchAsync(
-        IContainer producer, IContainer successor, HttpClient client, NpgsqlConnection db)
+        IContainer producer, IContainer successor, HttpClient client, NpgsqlConnection db, PurchaseOrderDto cancelledPurchase)
     {
         string email = $"cutover-{Guid.NewGuid():N}@orbit.io";
         Guid userId;
@@ -194,7 +197,8 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         }
 
         await successor.StartAsync();
-        using HttpClient replacement = new() { BaseAddress = new Uri($"http://{successor.Hostname}:{successor.GetMappedPublicPort(8080)}") };
+        Uri successorUri = new($"http://{successor.Hostname}:{successor.GetMappedPublicPort(8080)}");
+        using HttpClient replacement = new() { BaseAddress = successorUri };
         await WaitForOutboxAndBusIdleAsync(replacement, db);
         Assert.Equal(email, await db.QuerySingleAsync<string>("SELECT email FROM orders.customers WHERE id = @Id", new { Id = userId }));
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("""
@@ -203,6 +207,16 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
             """, new { EventId = eventId }));
         Assert.True(await db.ExecuteScalarAsync<bool>(
             "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = @EventId", new { EventId = eventId }));
+
+        using HttpClient warehouse = await CreateAuthenticatedClientAsync(successorUri, "warehouse@orbit.io", "Orbit!Warehouse123");
+        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, cancelledPurchase.Id,
+            cancelledPurchase.ReceivedQuantity, SupplierReceiptReference));
+        PurchaseOrderDto replayed = await ReadSupplierOrderAsync(warehouse, cancelledPurchase.Id);
+        Assert.Equal(cancelledPurchase.Status, replayed.Status);
+        Assert.Equal(cancelledPurchase.ReceivedQuantity, replayed.ReceivedQuantity);
+        StockMovementDto[] movements = (await warehouse.GetFromJsonAsync<StockMovementDto[]>(
+            $"/api/inventory/movements?productId={cancelledPurchase.ProductId}"))!;
+        Assert.Single(movements, m => m.Reference == SupplierReceiptReference);
     }
 
     private static async Task VerifySchemaIsolationAsync(string runtime, NpgsqlConnection db)
@@ -424,11 +438,22 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         const string customTraceId = "4bf92f3577b34da6a3ce929d0e0e4736";
         const string traceParentHeader = $"00-{customTraceId}-00f067aa0ba902b7-01";
 
+        using HttpResponseMessage invalidRecipient = await buyerClient.PostAsJsonAsync("/api/orders", new
+        {
+            recipientName = new string('X', 201),
+            shippingStreet = "742 Evergreen Terrace",
+            shippingCity = "Austin",
+            shippingCountry = "USA",
+            shippingPostalCode = "78701",
+            items = new[] { new { productId = createdProduct.ProductId, quantity = 1 } }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRecipient.StatusCode);
+
         using HttpRequestMessage orderReq = new(HttpMethod.Post, "/api/orders")
         {
             Content = JsonContent.Create(new
             {
-                recipientName = "Liam O'Connor",
+                recipientName = "  Taylor at the receiving dock  ",
                 shippingStreet = "742 Evergreen Terrace",
                 shippingCity = "Austin",
                 shippingCountry = "USA",
@@ -456,11 +481,13 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         Assert.Equal("Confirmed", confirmedOrder.Status);
         Assert.StartsWith("ORB-", confirmedOrder.OrderNumber, StringComparison.Ordinal);
         Assert.Equal(3750.00m, confirmedOrder.TotalAmount);
+        Assert.Equal("Liam O'Connor", confirmedOrder.CustomerName);
 
         ShipmentDto[] shipments = (await warehouseClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!;
         ShipmentDto shipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", shipment.Status);
         Assert.StartsWith("SHP-", shipment.ShipmentNumber, StringComparison.Ordinal);
+        Assert.Equal("Taylor at the receiving dock", shipment.RecipientName);
 
         string otherEmail = $"isolated-{Guid.NewGuid():N}@orbit.test";
         const string otherPassword = "TestBuyer!12345";
@@ -959,6 +986,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
     private sealed record OrderDto(
         Guid Id,
         string OrderNumber,
+        string CustomerName,
         decimal TotalAmount,
         string Status,
         string? TrackingCode,

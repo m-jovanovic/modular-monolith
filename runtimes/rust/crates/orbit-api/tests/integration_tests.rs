@@ -1,3 +1,5 @@
+mod supplier_receiving;
+
 use std::env;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -1064,6 +1066,8 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert!(movs.as_array().unwrap().len() >= 3);
+
+    supplier_receiving::verify(&client, &base, &warehouse_token, &buyer_token, nvme_id).await;
 
     // Discontinue nvme_id -> Inventory marks stock discontinued -> restock fails
     assert_eq!(

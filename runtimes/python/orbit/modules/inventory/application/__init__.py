@@ -11,6 +11,9 @@ from orbit.modules.inventory.application.movements import (
     GetStockMovementsQueryHandler,
     StockMovementResponse,
 )
+from orbit.modules.inventory.application.purchase_orders.create.command import CreatePurchaseOrder
+from orbit.modules.inventory.application.purchase_orders.list_orders.response import PurchaseOrderResponse
+from orbit.modules.inventory.application.purchase_orders.receive.command import ReceivePurchaseOrder
 from orbit.modules.inventory.application.reservations import (
     CommitDispatchedStockCommand,
     CommitDispatchedStockCommandHandler,
@@ -47,6 +50,10 @@ from orbit.modules.inventory.application.stock import (
 
 @dataclass(frozen=True)
 class InventoryApplication:
+    create_purchase_order: Callable[[CreatePurchaseOrder], Awaitable[Result[UUID]]]
+    receive_purchase_order: Callable[[ReceivePurchaseOrder], Awaitable[Result[None]]]
+    cancel_purchase_order: Callable[[UUID], Awaitable[Result[None]]]
+    list_purchase_orders: Callable[[], Awaitable[list[PurchaseOrderResponse]]]
     restock_item: Callable[[RestockItemCommand], Awaitable[Result[None]]]
     adjust_stock: Callable[[AdjustStockCommand], Awaitable[Result[None]]]
     get_stock_items: Callable[[bool], Awaitable[Result[list[StockItemResponse]]]]

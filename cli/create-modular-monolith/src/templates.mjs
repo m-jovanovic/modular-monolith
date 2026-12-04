@@ -663,6 +663,12 @@ Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your 
 `
       : "";
 
+  const receivingQuickstart = mode === "reference" && includeUi ? `
+### Receive a supplier delivery
+
+In a seeded workspace, open your account at the bottom of the sidebar and switch to **Warehouse Operator** under **Sample accounts**. From **Inventory**, open a SKU and choose **Order stock**. Order 10 units from a supplier, then open the order under **Purchase orders** and record a delivery of 4 units with its packing slip reference. The stock ledger gains 4 units and the order shows 6 outstanding. Receive the balance later or cancel the outstanding units.
+` : "";
+
   return `<p align="center">
   <img src="./docs/assets/banner.svg" alt="${projectName} — Modular Monolith Software Factory" width="100%" />
 </p>
@@ -692,7 +698,7 @@ docker compose up -d --build
 ### Local Endpoints
 ${includeUi ? "- **Operations Console (React 19)**: `http://localhost:3000`\n" : ""}- **Traefik v3 Edge Gateway & API**: \`http://localhost:5000\` (\`/health\`, \`/ready\`, \`/openapi/v1.json\`, \`/api/system/architecture\`)
 ${keycloakEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
-${authSection}${
+${authSection}${receivingQuickstart}${
     mode === "skeleton"
       ? `
 ## Next Step: Adapt to Your Business Domain

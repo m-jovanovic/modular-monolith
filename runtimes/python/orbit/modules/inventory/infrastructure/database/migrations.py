@@ -57,6 +57,26 @@ CREATE TABLE IF NOT EXISTS inventory.stock_items (
 CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_product_id ON inventory.stock_items (product_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_sku ON inventory.stock_items (sku);
 
+CREATE TABLE IF NOT EXISTS inventory.purchase_orders (
+    id uuid PRIMARY KEY,
+    product_id uuid NOT NULL REFERENCES inventory.stock_items(product_id) ON DELETE RESTRICT,
+    supplier varchar(120) NOT NULL,
+    ordered_quantity integer NOT NULL CHECK (ordered_quantity BETWEEN 1 AND 1000000),
+    received_quantity integer NOT NULL CHECK (received_quantity BETWEEN 0 AND ordered_quantity),
+    status varchar(30) NOT NULL CHECK (status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')),
+    created_at_utc timestamptz NOT NULL,
+    updated_at_utc timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_orders_created_at_utc ON inventory.purchase_orders (created_at_utc);
+CREATE INDEX IF NOT EXISTS ix_purchase_orders_product_id ON inventory.purchase_orders (product_id);
+
+CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
+    purchase_order_id uuid NOT NULL REFERENCES inventory.purchase_orders(id) ON DELETE CASCADE,
+    receipt_reference varchar(100) NOT NULL,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
+    PRIMARY KEY (purchase_order_id, receipt_reference)
+);
+
 CREATE TABLE IF NOT EXISTS inventory.stock_movements (
     id uuid PRIMARY KEY,
     stock_item_id uuid NOT NULL,
@@ -107,3 +127,4 @@ async def apply_inventory_migrations(pool: Any) -> None:
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(INVENTORY_MIGRATION_DDL)
         await cur.execute(_RECORD_MIGRATION_SQL, ("20261202105254_InitialCreate",))
+        await cur.execute(_RECORD_MIGRATION_SQL, ("20261204143824_SupplierPurchaseOrders",))

@@ -31,7 +31,7 @@ public final class StockJdbcRepository implements IStockRepository {
     public Optional<StockItem> getByProductId(UUID productId) {
         List<StockItem> rows = jdbc.query(
                 "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
-                        + "FROM inventory.stock_items WHERE product_id = ?",
+                        + "FROM inventory.stock_items WHERE product_id = ? FOR UPDATE",
                 (rs, n) -> mapStockItem(rs),
                 productId);
         return rows.stream().findFirst();

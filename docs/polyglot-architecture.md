@@ -18,7 +18,7 @@ Most teams assume switching languages requires inventing a new architecture. In 
 ```mermaid
 flowchart TB
     Web["Shared React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
-    GW --> Contract["Identical 37-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
+    GW --> Contract["Identical 41-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
     subgraph Swap["Drop-In Monolith Host (ORBIT_RUNTIME=dotnet|rust|go|typescript|python|java)"]
         Contract --> M1["Users (users)"]
@@ -92,10 +92,12 @@ ORBIT_RUNTIME=java docker compose up -d --build
 `tests/Orbit.ConformanceTests` boots each runtime's container image against an isolated `postgres:18-alpine` container via Testcontainers and verifies:
 1. `0` base tables in `public` and complete per-schema Outbox/Inbox/Migration isolation across `users`, `catalog`, `inventory`, `orders`, and `shipments`.
 2. `/health`, `/ready` (`5/5` schema checks), `/openapi/v1.json`, `/api/system/demo-personas`, and `/api/system/architecture` (`13` active bounded-channel subscriptions).
-3. Cross-runtime `PBKDF2-HMAC-SHA512` password verification, `HS256` JWT RBAC (`401`/`403`), role promotion cache eviction, `UserRegistered` -> `orders.customers` sync, and RFC 7231/9457 `ProblemDetails` validation arrays.
-4. Full Catalog -> Inventory -> Orders -> Shipments saga, shortage compensation (`StockRejected`), and W3C `traceparent` persistence into `orders.outbox_messages.trace_parent`.
-5. **5-Way Concurrent Last-Unit Checkout Race** (`1 Confirmed` winner, `4 StockRejected` losers, `0` oversold units, `0` dead-letters).
-6. **Multi-Subscriber Order Cancellation** releasing reserved warehouse stock and cancelling pending shipments simultaneously.
+3. Seeded catalog and inventory balances, including stock provisioning when a draft product is published.
+4. Cross-runtime Argon2id password verification, JWT authorization (`401`/`403`), role promotion, customer projection and validation responses.
+5. Full Catalog -> Inventory -> Orders -> Shipments saga, shortage compensation (`StockRejected`), and W3C `traceparent` persistence into `orders.outbox_messages.trace_parent`.
+6. **5-Way Concurrent Last-Unit Checkout Race** (`1 Confirmed` winner, `4 StockRejected` losers, `0` oversold units, `0` dead-letters).
+7. **Multi-Subscriber Order Cancellation** releasing reserved warehouse stock and cancelling pending shipments simultaneously.
+8. **Supplier receiving** with duplicate delivery references, competing receipts for the final units, cancellation of the unreceived balance, and reconciliation of stock and movement records.
 
 ```powershell
 # Verify a single runtime or all 6 runtimes end-to-end:

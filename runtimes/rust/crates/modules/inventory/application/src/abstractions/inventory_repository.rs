@@ -6,7 +6,7 @@ use orbit_inventory_domain::{StockItem, StockMovement, StockReservation};
 use uuid::Uuid;
 
 #[async_trait]
-pub trait InventoryRepository: Send + Sync {
+pub trait InventoryRepository: super::PurchaseOrderRepository + Send + Sync {
     async fn get_by_product_id(&self, product_id: Uuid) -> OrbitResult<Option<StockItem>>;
     async fn get_by_product_ids_for_update(
         &self,

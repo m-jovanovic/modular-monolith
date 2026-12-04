@@ -97,7 +97,7 @@ public final class Order extends Entity {
         o.totalAmount = sum.setScale(2, RoundingMode.HALF_EVEN);
 
         String effectiveRecipient = (recipientName != null && !recipientName.isBlank())
-                ? recipientName.trim()
+                ? recipientName.strip()
                 : o.customerName;
 
         o.raise(new OrderPlacedDomainEvent(

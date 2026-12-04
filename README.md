@@ -54,7 +54,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 - **Pluggable Topic-Routed Bounded-Channel Service Bus** (defaulting to `O(1)` in-memory bounded channels per subscriber and swappable to RabbitMQ, Kafka, Azure Service Bus, or NATS via `WireBrokerEventBusTransportBase`, paired with per-module **Transactional Outbox & Idempotent Inbox**)
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
-- **Polished React 19 + TailwindCSS v4 Operations Console** (`src/Web`) with live runtime detection, 1-click persona switching, EventBus telemetry, and an interactive **4-Way Concurrent Last-Unit Checkout Race** lab
+- **Warehouse workspace** (`src/Web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
 - **Unified C# Black-Box Conformance Suite** (`tests/Orbit.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
@@ -116,11 +116,23 @@ flowchart TB
    - **Live Architecture & EventBus Telemetry**: `http://localhost:5000/api/system/architecture`
    - **Grafana OpenTelemetry UI (Tempo Traces, Loki Logs, Prometheus)**: `http://localhost:3001`
 
-### Seeded Demo Personas (Development)
+### Receive a supplier delivery
 
-Demo seeding defaults to off. For a disposable local workspace, set `DATABASE_SEED_DEMO_DATA=true`, `ASPNETCORE_ENVIRONMENT=Development` and `AUTH_MODE=LocalJwt` in `.env` before starting Compose. Existing deployments need to review seeded accounts and OIDC bindings. [Upgrade and account migration guide](docs/security-upgrade.md)
+![Warehouse overview showing stock balances, the work queue and the stock ledger](docs/assets/warehouse-overview.webp)
 
-The React UI includes a 1-click **Persona Switcher** in the header (backed by real `POST /api/users/login` JWT issuance and RBAC permissions across every runtime):
+For a disposable local demo, set `DATABASE_SEED_DEMO_DATA=true`, `ASPNETCORE_ENVIRONMENT=Development` and `AUTH_MODE=LocalJwt` before starting Compose. Then open the workspace at `http://localhost:3000`. To use the warehouse operator account, open your account at the bottom of the sidebar, expand **Sample accounts**, select **Warehouse Operator**, and choose **Switch account**.
+
+1. From **Inventory**, open `GPU-MOD-H200` and choose **Order stock**. Enter `Northline Supply` as the supplier and order 10 units. The 10 units count as **On order** until a delivery arrives.
+2. In **Purchase orders**, open the new order and record 4 units with delivery reference `Northline-104`. The order shows **Partially Received**. The stock record gains four units on hand and a **Restock** movement with that reference.
+3. If the supplier cancels the backorder, select **Cancel outstanding balance** and confirm. The six undelivered units leave **On order**. The four units already received remain available for sales orders.
+
+The receipt reference identifies one delivery on one purchase order. Submitting the same reference and quantity again leaves the stock balance unchanged. A second delivery needs its own reference.
+
+### Development accounts
+
+Demo seeding defaults to off. Existing installations should review seeded accounts and OIDC bindings using the [upgrade guide](docs/security-upgrade.md).
+
+Use **Workspace account** in the sidebar to sign in with credentials or switch among seeded accounts. The available screens and actions follow the signed-in user's permissions.
 
 | Persona | Role | Email | Password |
 | :--- | :--- | :--- | :--- |
@@ -137,7 +149,7 @@ The React UI includes a 1-click **Persona Switcher** in the header (backed by re
 | :--- | :--- | :--- | :--- |
 | **Users** | `users` | `User`, `Role`, `Permission` | Issues JWTs, resolves RBAC permissions, publishes `UserRegisteredIntegrationEvent` & `UserProfileUpdatedIntegrationEvent`. |
 | **Catalog** | `catalog` | `Category`, `Product` | Exposes `CatalogPublicApi` for active SKU/price snapshotting; publishes `ProductPublishedIntegrationEvent`, `ProductPriceUpdatedIntegrationEvent`, `ProductDiscontinuedIntegrationEvent`. |
-| **Inventory** | `inventory` | `StockItem`, `StockReservation`, `StockMovement` | Subscribes to Catalog, Orders, and Shipments events; executes deadlock-free `SELECT *, xmin ... FOR UPDATE` stock reservations; publishes `OrderStockReservedIntegrationEvent`, `OrderStockRejectedIntegrationEvent`, `LowStockDetectedIntegrationEvent`. |
+| **Inventory** | `inventory` | `PurchaseOrder`, `PurchaseOrderReceipt`, `StockItem`, `StockReservation`, `StockMovement` | Receives supplier deliveries into stock and records each receipt and movement in one transaction. Reserves stock for sales orders, releases it on cancellation and deducts shipped units on dispatch. Publishes stock reservation outcomes and low-stock alerts. |
 | **Orders** | `orders` | `Customer`, `Order`, `OrderItem` | Maintains local `Customer` projection; validates SKUs via `CatalogPublicApi`; confirms orders on `OrderStockReserved` or compensates to `StockRejected` on `OrderStockRejected`. |
 | **Shipments** | `shipments` | `Shipment`, `ShipmentItem` | Automatically creates warehouse pick-lists on `OrderStockReserved`; cancels pending shipments on `OrderCancelled`; publishes `ShipmentDispatchedIntegrationEvent` & `ShipmentDeliveredIntegrationEvent`. |
 

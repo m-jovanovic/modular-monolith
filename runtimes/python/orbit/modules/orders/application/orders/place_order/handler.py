@@ -36,6 +36,7 @@ class PlaceOrderCommandHandler:
         v = (
             Validator()
             .not_empty_uuid("CustomerId", command.customer_id)
+            .max_length("RecipientName", (command.recipient_name or "").strip(), 200)
             .not_empty("ShippingStreet", command.shipping_street)
             .max_length("ShippingStreet", command.shipping_street, 250)
             .not_empty("ShippingCity", command.shipping_city)

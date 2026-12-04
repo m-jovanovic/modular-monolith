@@ -170,6 +170,21 @@ describe("create-modular-monolith CLI", () => {
         assert.match(unit, /^from decimal import Decimal$/m);
         assert.match(unit, /^class PasswordConcurrencyTests\(/m);
       }
+
+      if (runtime === "go") {
+        assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/integration_test.go")), false);
+      }
+      const staticSpecs = {
+        go: "cmd/orbit-api/main.go",
+        rust: "crates/orbit-api/src/lib.rs",
+        typescript: "src/api/openapi.ts",
+        java: "src/main/java/io/orbit/api/SystemHttpRouter.java",
+      };
+      if (staticSpecs[runtime]) {
+        const spec = fs.readFileSync(path.join(targetDir, staticSpecs[runtime]), "utf8");
+        assert.ok(spec.includes('"/api/users/login"'));
+        assert.equal(spec.includes('"/api/inventory/purchase-orders"'), false);
+      }
     });
   }
 

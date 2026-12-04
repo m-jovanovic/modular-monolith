@@ -3,6 +3,7 @@ package placeorder
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
@@ -26,6 +27,9 @@ func (h *Handler) Handle(ctx context.Context, cmd Command) (domain.Result[uuid.U
 	var verrs []domain.Error
 	if cmd.CustomerID == uuid.Nil {
 		verrs = append(verrs, domain.NewValidationFieldError("CustomerId.Invalid", "CustomerId is required."))
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(cmd.RecipientName)) > 200 {
+		verrs = append(verrs, domain.NewValidationFieldError("RecipientName.MaxLength", "Recipient name must be at most 200 characters."))
 	}
 	if strings.TrimSpace(cmd.ShippingStreet) == "" || len(strings.TrimSpace(cmd.ShippingStreet)) > 250 {
 		verrs = append(verrs, domain.NewValidationFieldError("ShippingStreet.Invalid", "ShippingStreet is required and up to 250 characters."))

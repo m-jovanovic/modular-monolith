@@ -32,6 +32,10 @@ from orbit.modules.inventory.application import (
     RestockItemCommandHandler,
     ShipmentDispatchedIntegrationEventHandler,
 )
+from orbit.modules.inventory.application.purchase_orders.cancel.handler import CancelPurchaseOrderHandler
+from orbit.modules.inventory.application.purchase_orders.create.handler import CreatePurchaseOrderHandler
+from orbit.modules.inventory.application.purchase_orders.list_orders.handler import ListPurchaseOrdersHandler
+from orbit.modules.inventory.application.purchase_orders.receive.handler import ReceivePurchaseOrderHandler
 from orbit.modules.inventory.domain import (
     LowStockDetectedDomainEvent,
     OrderStockRejectedDomainEvent,
@@ -45,6 +49,7 @@ from orbit.modules.inventory.infrastructure.database import (
 )
 from orbit.modules.inventory.infrastructure.inbox import INVENTORY_INBOX_SQL
 from orbit.modules.inventory.infrastructure.outbox import INVENTORY_OUTBOX_SQL
+from orbit.modules.inventory.infrastructure.purchase_orders.repository import PostgresPurchaseOrderRepository
 from orbit.modules.inventory.infrastructure.stock import PostgresStockRepository
 from orbit.modules.orders.integration_events import (
     OrderCancelledIntegrationEvent,
@@ -238,7 +243,14 @@ def build_inventory_module(
         ),
     )
 
+    orders = PostgresPurchaseOrderRepository(module_db)
     inventory_app = InventoryApplication(
+        create_purchase_order=module_db.wrap_command(CreatePurchaseOrderHandler(orders, repo, clock).handle),
+        receive_purchase_order=module_db.wrap_command(
+            ReceivePurchaseOrderHandler(orders, repo, clock, module_db).handle
+        ),
+        cancel_purchase_order=module_db.wrap_command(CancelPurchaseOrderHandler(orders, clock).handle),
+        list_purchase_orders=ListPurchaseOrdersHandler(query_executor).handle,
         restock_item=module_db.wrap_command(restock_h.handle),
         adjust_stock=module_db.wrap_command(adjust_h.handle),
         get_stock_items=get_items_q.handle,

@@ -10,6 +10,8 @@ using Orbit.Modules.Inventory.Application.Reservations.ReserveOrderStock;
 using Orbit.Modules.Inventory.Application.Stock.MarkStockDiscontinued;
 using Orbit.Modules.Inventory.Application.Stock.ProvisionStockItem;
 using Orbit.Modules.Inventory.Domain.Abstractions;
+using Orbit.Modules.Inventory.Domain.PurchaseOrders;
+using Orbit.Modules.Inventory.Infrastructure.PurchaseOrders;
 using Orbit.Modules.Inventory.Domain.Stock;
 using Orbit.Modules.Inventory.Infrastructure.Stock;
 using Orbit.Modules.Orders.IntegrationEvents;
@@ -33,6 +35,7 @@ public static class InventoryModule
             domainAssembly: typeof(StockItem).Assembly);
 
         services.AddScoped<IStockRepository, StockRepository>();
+        services.AddScoped<IPurchaseOrderRepository, PurchaseOrderRepository>();
         services.AddScoped<IInventoryUnitOfWork>(sp => sp.GetRequiredService<InventoryDbContext>());
 
         services.AddIdempotentIntegrationEventHandler<

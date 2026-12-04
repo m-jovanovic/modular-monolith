@@ -19,6 +19,7 @@ impl PlaceOrderHandler {
     ) -> OrbitResult<Uuid> {
         let mut v = Validator::new();
         v.not_nil_uuid(cmd.customer_id, "CustomerId");
+        v.max_len(cmd.recipient_name.as_deref().unwrap_or_default().trim(), 200, "RecipientName");
         v.not_empty(&cmd.shipping_street, "ShippingStreet");
         v.max_len(&cmd.shipping_street, 250, "ShippingStreet");
         v.not_empty(&cmd.shipping_city, "ShippingCity");

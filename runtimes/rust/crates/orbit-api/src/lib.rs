@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::collections::HashSet;
 use std::env;
 use std::sync::Arc;
@@ -703,6 +705,9 @@ async fn openapi_endpoint() -> Response {
             "/api/inventory/stock/{productId}": { "get": { "tags": ["Inventory"] } },
             "/api/inventory/stock/{productId}/restock": { "post": { "tags": ["Inventory"] } },
             "/api/inventory/stock/{productId}/adjust": { "put": { "tags": ["Inventory"] } },
+            "/api/inventory/purchase-orders": { "get": { "tags": ["Inventory"] }, "post": { "tags": ["Inventory"] } },
+            "/api/inventory/purchase-orders/{id}/receive": { "post": { "tags": ["Inventory"] } },
+            "/api/inventory/purchase-orders/{id}/cancel": { "post": { "tags": ["Inventory"] } },
             "/api/inventory/movements": { "get": { "tags": ["Inventory"] } },
             "/api/orders": { "get": { "tags": ["Orders"] }, "post": { "tags": ["Orders"] } },
             "/api/orders/overview": { "get": { "tags": ["Orders"] } },
