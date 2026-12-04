@@ -18,6 +18,7 @@ type Config struct {
 	AuthMode                 string
 	OidcAuthority            string
 	OidcAudience             string
+	OidcMetadataAddress      string
 	OidcRequireHttpsMetadata bool
 	OidcAutoProvisionUsers   bool
 
@@ -89,6 +90,7 @@ func LoadConfigFromEnv() (Config, error) {
 		AuthMode:                 authMode,
 		OidcAuthority:            oidcAuthority,
 		OidcAudience:             firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE")),
+		OidcMetadataAddress:      firstNonEmpty(os.Getenv("Authentication__Oidc__MetadataAddress"), os.Getenv("AUTH_OIDC_METADATA_ADDRESS")),
 		OidcRequireHttpsMetadata: parseBoolEnv([]string{"Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"}, true),
 		OidcAutoProvisionUsers:   parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),
 

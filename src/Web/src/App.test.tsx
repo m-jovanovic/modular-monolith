@@ -1321,5 +1321,53 @@ describe('Orbit Operations Console (App)', () => {
         )
       ).toBeInTheDocument();
     });
+
+    it('authenticates via Keycloak token endpoint when API reports OIDC mode', async () => {
+      const oidcArch: ArchitectureSnapshot = {
+        ...ARCHITECTURE,
+        authentication: {
+          mode: 'Oidc',
+          authorizationModel: 'In-App RBAC',
+          oidcAuthority: 'http://localhost:8081/realms/orbit'
+        }
+      };
+
+      const fetchMock = installFetchMock((url, init) => {
+        if (url === '/api/system/architecture') {
+          return jsonResponse(oidcArch);
+        }
+        if (
+          url === 'http://localhost:8081/realms/orbit/protocol/openid-connect/token' &&
+          init?.method === 'POST'
+        ) {
+          return jsonResponse({ access_token: 'kc-oidc-jwt' });
+        }
+        if (url === '/api/users/me') {
+          return jsonResponse({
+            id: 'usr-admin',
+            email: 'admin@orbit.io',
+            firstName: 'Elena',
+            lastName: 'Vance',
+            isActive: true,
+            createdAtUtc: '2026-01-01T00:00:00Z',
+            roles: ['Admin']
+          });
+        }
+        return undefined;
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+
+      expect(await screen.findByText('admin@orbit.io')).toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some(
+          ([u]) => String(u) === 'http://localhost:8081/realms/orbit/protocol/openid-connect/token'
+        )
+      ).toBe(true);
+
+      await user.click(screen.getByRole('button', { name: 'admin@orbit.io' }));
+      expect(screen.getByText('Sign In with Keycloak OIDC')).toBeInTheDocument();
+    });
   });
 });

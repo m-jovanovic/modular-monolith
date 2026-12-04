@@ -124,11 +124,16 @@ export class OidcJwtVerifier {
       return null;
     }
     const base = this.oidc.authority.replace(/\/+$/, "");
-    if (this.oidc.requireHttpsMetadata && !base.toLowerCase().startsWith("https://")) {
+    const metadataUrl = this.oidc.metadataAddress?.trim();
+    const discoveryUrl = metadataUrl && metadataUrl.length > 0 ? metadataUrl : `${base}/.well-known/openid-configuration`;
+    if (
+      this.oidc.requireHttpsMetadata &&
+      (!base.toLowerCase().startsWith("https://") || !discoveryUrl.toLowerCase().startsWith("https://"))
+    ) {
       return null;
     }
 
-    const discoveryResp = await fetch(`${base}/.well-known/openid-configuration`);
+    const discoveryResp = await fetch(discoveryUrl);
     if (!discoveryResp.ok) {
       return null;
     }

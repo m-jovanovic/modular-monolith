@@ -25,7 +25,8 @@ npx create-modular-monolith@latest
 # Or non-interactive with flags
 npx create-modular-monolith@latest my-app --runtime rust
 npx create-modular-monolith@latest my-app --runtime dotnet --mode skeleton
-npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
+npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider keycloak
+npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider clerk --no-ui
 ```
 
 Also works with `npm create modular-monolith@latest`, `pnpm create modular-monolith`, and `bun create modular-monolith`.
@@ -38,6 +39,7 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 | `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 commerce modules; `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
 | `--skeleton` | — | Shorthand for `--mode skeleton`. |
 | `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `Argon2id` + `HS512` JWT or external OIDC IdP. |
+| `--oidc-provider <idp>` | `keycloak` *(local Docker)*, `clerk`, `auth0`, `entra`, `cognito`, `workos`, `supabase`, `zitadel` | When using `--auth oidc`: `keycloak` wires a ready-to-run local Docker Keycloak container + `orbit` realm; all other providers generate pre-filled manual `.env.example` templates. |
 | `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
 | `-y, --yes` | — | Skip interactive prompts and accept defaults. |
 

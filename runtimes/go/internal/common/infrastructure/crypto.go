@@ -135,9 +135,10 @@ type JWTManager struct {
 	audience         string
 	secretKey        []byte
 	expMinutes       int
-	oidcAuthority    string
-	oidcAudience     string
-	oidcRequireHttps bool
+	oidcAuthority       string
+	oidcAudience        string
+	oidcMetadataAddress string
+	oidcRequireHttps    bool
 
 	oidcMu       sync.Mutex
 	oidcVerifier *oidc.IDTokenVerifier
@@ -150,9 +151,10 @@ func NewJWTManager(cfg Config) *JWTManager {
 		audience:         cfg.JwtAudience,
 		secretKey:        []byte(cfg.JwtSecretKey),
 		expMinutes:       cfg.JwtExpirationInMinutes,
-		oidcAuthority:    strings.TrimRight(strings.TrimSpace(cfg.OidcAuthority), "/"),
-		oidcAudience:     strings.TrimSpace(cfg.OidcAudience),
-		oidcRequireHttps: cfg.OidcRequireHttpsMetadata,
+		oidcAuthority:       strings.TrimRight(strings.TrimSpace(cfg.OidcAuthority), "/"),
+		oidcAudience:        strings.TrimSpace(cfg.OidcAudience),
+		oidcMetadataAddress: strings.TrimSpace(cfg.OidcMetadataAddress),
+		oidcRequireHttps:    cfg.OidcRequireHttpsMetadata,
 	}
 }
 
@@ -251,11 +253,24 @@ func (m *JWTManager) getOIDCVerifier(ctx context.Context) (*oidc.IDTokenVerifier
 	if m.oidcAuthority == "" {
 		return nil, fmt.Errorf("oidc authority is not configured")
 	}
-	if m.oidcRequireHttps && !strings.HasPrefix(strings.ToLower(m.oidcAuthority), "https://") {
+
+	discoveryBase := m.oidcAuthority
+	if m.oidcMetadataAddress != "" {
+		discoveryBase = strings.TrimRight(
+			strings.TrimSuffix(m.oidcMetadataAddress, "/.well-known/openid-configuration"),
+			"/",
+		)
+	}
+	if m.oidcRequireHttps && (!strings.HasPrefix(strings.ToLower(m.oidcAuthority), "https://") || !strings.HasPrefix(strings.ToLower(discoveryBase), "https://")) {
 		return nil, fmt.Errorf("oidc authority must use https when RequireHttpsMetadata is enabled")
 	}
 
-	provider, err := oidc.NewProvider(ctx, m.oidcAuthority)
+	discoveryCtx := ctx
+	if discoveryBase != m.oidcAuthority {
+		discoveryCtx = oidc.InsecureIssuerURLContext(ctx, m.oidcAuthority)
+	}
+
+	provider, err := oidc.NewProvider(discoveryCtx, discoveryBase)
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery failed: %w", err)
 	}

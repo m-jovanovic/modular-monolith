@@ -11,6 +11,7 @@ export interface PgConnectionOptions {
 export interface OidcConfig {
   readonly authority: string;
   readonly audience: string;
+  readonly metadataAddress?: string;
   readonly requireHttpsMetadata: boolean;
   readonly autoProvisionUsers: boolean;
   readonly identityClaimType: string;
@@ -160,6 +161,11 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
   const oidc: OidcConfig = {
     authority: (env["Authentication__Oidc__Authority"] ?? env["AUTH_OIDC_AUTHORITY"] ?? "").trim(),
     audience: (env["Authentication__Oidc__Audience"] ?? env["AUTH_OIDC_AUDIENCE"] ?? "").trim(),
+    metadataAddress: (
+      env["Authentication__Oidc__MetadataAddress"] ??
+      env["AUTH_OIDC_METADATA_ADDRESS"] ??
+      ""
+    ).trim(),
     requireHttpsMetadata: parseBool(
       env["Authentication__Oidc__RequireHttpsMetadata"] ?? env["AUTH_OIDC_REQUIRE_HTTPS"],
       true,
