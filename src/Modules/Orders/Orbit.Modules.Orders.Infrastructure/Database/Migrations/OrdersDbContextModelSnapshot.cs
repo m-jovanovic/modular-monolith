@@ -139,7 +139,7 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("outbox_message_consumers", "orders");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Orders.Domain.Orders.Customer", b =>
+        modelBuilder.Entity("Orbit.Modules.Orders.Domain.Customers.Customer", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
