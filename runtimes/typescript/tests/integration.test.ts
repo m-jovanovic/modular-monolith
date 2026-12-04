@@ -1,0 +1,1736 @@
+import assert from "node:assert/strict";
+import { createSign, generateKeyPairSync } from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { type OrbitRuntimeInstance, bootstrapOrbitApp } from "../src/api/app.js";
+import { type IIntegrationEvent, getSpanExporter, setSpanExporter } from "../src/common/application/index.js";
+import { newUuid } from "../src/common/domain/index.js";
+import {
+  HmacJwtProvider,
+  createIdempotentIntegrationEventHandler,
+  createPgPool,
+  loadOrbitConfig,
+  parseDatabaseConnection,
+  runInSchemaTransaction,
+  verifyZeroPublicSchemaTables,
+} from "../src/common/infrastructure/index.js";
+
+const TEST_DATABASE_URL = process.env["ORBIT_TEST_DATABASE_URL"]?.trim() ?? "";
+
+async function drainAsyncPipeline(runtime: OrbitRuntimeInstance, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let consecutiveIdle = 0;
+
+  while (Date.now() < deadline) {
+    let processed = 0;
+    for (const processor of runtime.outboxProcessors) {
+      processed += await processor.processBatch();
+    }
+    const busIdle = await runtime.eventBus.waitForIdle(100);
+    if (processed === 0 && busIdle) {
+      consecutiveIdle += 1;
+      if (consecutiveIdle >= 2) {
+        return;
+      }
+    } else {
+      consecutiveIdle = 0;
+    }
+    await delay(20);
+  }
+}
+
+async function reqJson<T = Record<string, unknown>>(
+  runtime: OrbitRuntimeInstance,
+  method: string,
+  path: string,
+  options: {
+    token?: string;
+    body?: unknown;
+    rawBody?: string;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<{ status: number; data: T; headers: Headers }> {
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  if (options.token) {
+    headers["Authorization"] = `Bearer ${options.token}`;
+  }
+
+  let body: string | undefined;
+  if (options.rawBody !== undefined) {
+    body = options.rawBody;
+    headers["Content-Type"] = headers["Content-Type"] ?? "application/json";
+  } else if (options.body !== undefined) {
+    body = JSON.stringify(options.body);
+    headers["Content-Type"] = "application/json";
+  }
+
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) {
+    init.body = body;
+  }
+
+  const response = await runtime.app.request(path, init);
+  const text = await response.text();
+  const data = (text.length > 0 ? JSON.parse(text) : null) as T;
+  return { status: response.status, data, headers: response.headers };
+}
+
+async function login(
+  runtime: OrbitRuntimeInstance,
+  email: string,
+  password: string,
+): Promise<{
+  accessToken: string;
+  userId: string;
+  email: string;
+  roles: string[];
+  permissions: string[];
+}> {
+  const res = await reqJson<{
+    accessToken: string;
+    userId: string;
+    email: string;
+    roles: string[];
+    permissions: string[];
+  }>(runtime, "POST", "/api/users/login", { body: { email, password } });
+  assert.equal(res.status, 200, `Login failed for ${email}: ${JSON.stringify(res.data)}`);
+  return res.data;
+}
+
+describe(
+  "Orbit TypeScript Full-Stack PostgreSQL Integration Tests",
+  { skip: TEST_DATABASE_URL.length === 0 },
+  () => {
+    let runtime: OrbitRuntimeInstance;
+    let adminToken: string;
+    let catalogToken: string;
+    let warehouseToken: string;
+    let buyerToken: string;
+    let buyerUserId: string;
+
+    before(async () => {
+      const config = loadOrbitConfig({
+        DATABASE_URL: TEST_DATABASE_URL,
+        Database__ApplyMigrationsOnStartup: "true",
+        Database__SeedDemoData: "true",
+        Authentication__Mode: "LocalJwt",
+        Jwt__Issuer: "orbit-api",
+        Jwt__Audience: "orbit-web",
+        Jwt__SecretKey: "orbit-integration-test-jwt-signing-key-at-least-32-bytes!",
+        Jwt__ExpirationInMinutes: "60",
+        EventBus__ChannelCapacity: "128",
+        EventBus__MaxDeliveryAttempts: "2",
+        EventBus__InitialRetryDelayMs: "10",
+      });
+
+      runtime = await bootstrapOrbitApp(config);
+      await drainAsyncPipeline(runtime);
+
+      const adminAuth = await login(runtime, "admin@orbit.io", "Orbit!Admin123");
+      adminToken = adminAuth.accessToken;
+      catalogToken = (await login(runtime, "catalog@orbit.io", "Orbit!Catalog123")).accessToken;
+      warehouseToken = (await login(runtime, "warehouse@orbit.io", "Orbit!Warehouse123"))
+        .accessToken;
+      const buyerAuth = await login(runtime, "buyer@orbit.io", "Orbit!Buyer123");
+      buyerToken = buyerAuth.accessToken;
+      buyerUserId = buyerAuth.userId;
+    });
+
+    after(async () => {
+      if (runtime) {
+        await runtime.shutdown();
+      }
+    });
+
+    it("System endpoints (/health, /ready, /architecture, /demo-personas, /openapi, dead-letters) and auth middleware work end-to-end", async () => {
+      const incomingTp = "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01";
+      const health = await reqJson<{ status: string }>(runtime, "GET", "/health", {
+        headers: { traceparent: incomingTp },
+      });
+      assert.equal(health.status, 200);
+      assert.equal(health.data.status, "Healthy");
+      assert.match(health.headers.get("traceparent") ?? "", /^00-abcdef0123456789abcdef0123456789-/);
+
+      const ready = await reqJson<{ status: string; checks: Array<{ name: string; status: string }> }>(
+        runtime,
+        "GET",
+        "/ready",
+      );
+      assert.equal(ready.status, 200);
+      assert.equal(ready.data.status, "Healthy");
+      assert.equal(ready.data.checks.length, 5);
+
+      const arch = await reqJson<{
+        service: string;
+        modules: Array<{ schemaName: string }>;
+        eventBus: { subscriptions: unknown[] };
+      }>(runtime, "GET", "/api/system/architecture");
+      assert.equal(arch.status, 200);
+      assert.equal(arch.data.modules.length, 5);
+      assert.ok(arch.data.eventBus.subscriptions.length >= 10);
+
+      const personas = await reqJson<Array<{ email: string }>>(
+        runtime,
+        "GET",
+        "/api/system/demo-personas",
+      );
+      assert.equal(personas.status, 200);
+      assert.equal(personas.data.length, 4);
+
+      const openapi = await reqJson<{ openapi: string; paths: Record<string, unknown> }>(
+        runtime,
+        "GET",
+        "/openapi/v1.json",
+      );
+      assert.equal(openapi.status, 200);
+      assert.equal(openapi.data.openapi, "3.1.0");
+      assert.ok(Object.keys(openapi.data.paths).length >= 25);
+
+      // Dead-letter replay authorization & 404 paths
+      assert.equal(
+        (await reqJson(runtime, "POST", `/api/system/event-bus/dead-letters/${newUuid()}/replay`))
+          .status,
+        401,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/system/event-bus/dead-letters/${newUuid()}/replay`, {
+            token: buyerToken,
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/system/event-bus/dead-letters/not-a-uuid/replay", {
+            token: adminToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/system/event-bus/dead-letters/${newUuid()}/replay`, {
+            token: adminToken,
+          })
+        ).status,
+        404,
+      );
+
+      // Auth middleware edge cases: non-Bearer, invalid token, valid token for non-existent user
+      assert.equal(
+        (await reqJson(runtime, "GET", "/api/users/me", { headers: { Authorization: "Basic abc" } }))
+          .status,
+        401,
+      );
+      assert.equal(
+        (await reqJson(runtime, "GET", "/api/users/me", { token: "invalid.jwt.token" })).status,
+        401,
+      );
+      const orphanJwt = new HmacJwtProvider({
+        issuer: "orbit-api",
+        audience: "orbit-web",
+        secretKey: "orbit-integration-test-jwt-signing-key-at-least-32-bytes!",
+        expirationInMinutes: 60,
+      }).createToken(newUuid(), newUuid(), "ghost@orbit.io", ["Admin"]);
+      assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: orphanJwt })).status, 401);
+
+      // Verify zero public tables
+      await verifyZeroPublicSchemaTables(runtime.pool);
+    });
+
+    it("Users module handles registration, login errors, profile update sync, role RBAC & cache eviction", async () => {
+      // Validation & bad credentials on login
+      assert.equal(
+        (await reqJson(runtime, "POST", "/api/users/login", { rawBody: "" })).status,
+        400,
+      );
+      assert.equal(
+        (await reqJson(runtime, "POST", "/api/users/login", { body: { email: "bad", password: "" } }))
+          .status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/users/login", {
+            body: { email: "buyer@orbit.io", password: "WrongPassword!" },
+          })
+        ).status,
+        400,
+      );
+
+      // Register validation error
+      const regInvalid = await reqJson<{ errors: unknown[] }>(runtime, "POST", "/api/users/register", {
+        body: { email: "not-email", password: "123", firstName: "", lastName: "" },
+      });
+      assert.equal(regInvalid.status, 400);
+      assert.ok(regInvalid.data.errors.length >= 4);
+      assert.equal(
+        (await reqJson(runtime, "POST", "/api/users/register", { rawBody: "{" })).status,
+        400,
+      );
+
+      // Register fresh user
+      const uniqueEmail = `int-${newUuid().slice(0, 8)}@orbit.io`;
+      const regOk = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: {
+          email: uniqueEmail,
+          password: "Orbit!User123",
+          firstName: "Grace",
+          lastName: "Hopper",
+        },
+      });
+      assert.equal(regOk.status, 201);
+      const newUserId = regOk.data.userId;
+
+      // Duplicate registration -> 409
+      const regDup = await reqJson(runtime, "POST", "/api/users/register", {
+        body: {
+          email: uniqueEmail,
+          password: "Orbit!User123",
+          firstName: "Grace",
+          lastName: "Hopper",
+        },
+      });
+      assert.equal(regDup.status, 409);
+
+      await drainAsyncPipeline(runtime);
+
+      const newUserAuth = await login(runtime, uniqueEmail, "Orbit!User123");
+      const userToken = newUserAuth.accessToken;
+
+      // GET /api/users/me twice (second request hits 5-min permission cache)
+      const me1 = await reqJson<{ id: string; firstName: string }>(runtime, "GET", "/api/users/me", {
+        token: userToken,
+      });
+      assert.equal(me1.status, 200);
+      assert.equal(me1.data.firstName, "Grace");
+      assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: userToken })).status, 200);
+
+      // PUT /api/users/me/profile (invalid body, validation error, valid update -> propagates to Orders)
+      assert.equal(
+        (await reqJson(runtime, "PUT", "/api/users/me/profile", { token: userToken, rawBody: "" }))
+          .status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/users/me/profile", {
+            token: userToken,
+            body: { firstName: "", lastName: "Murray" },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/users/me/profile", {
+            token: userToken,
+            body: { firstName: "Admiral", lastName: "Hopper" },
+          })
+        ).status,
+        204,
+      );
+      await drainAsyncPipeline(runtime);
+
+      const me2 = await reqJson<{ firstName: string; lastName: string }>(
+        runtime,
+        "GET",
+        "/api/users/me",
+        { token: userToken },
+      );
+      assert.equal(me2.data.firstName, "Admiral");
+      assert.equal(me2.data.lastName, "Hopper");
+
+      // GET /api/users: forbidden for Customer, allowed for Admin
+      assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 403);
+      const allUsers = await reqJson<Array<{ id: string }>>(runtime, "GET", "/api/users", {
+        token: adminToken,
+      });
+      assert.equal(allUsers.status, 200);
+      assert.ok(allUsers.data.some((u) => u.id === newUserId));
+
+      // PUT /api/users/:id/role error paths & promotion with cache eviction
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/users/not-a-uuid/role", {
+            token: adminToken,
+            body: { roleName: "Admin" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+            token: adminToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+            token: adminToken,
+            body: { roleName: "" },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+            token: adminToken,
+            body: { roleName: "SuperHero" },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/users/${newUuid()}/role`, {
+            token: adminToken,
+            body: { roleName: "Admin" },
+          })
+        ).status,
+        404,
+      );
+
+      // Before promotion, user cannot list all users; after promotion to Admin, cache is evicted and same token works!
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+            token: adminToken,
+            body: { roleName: "Admin" },
+          })
+        ).status,
+        204,
+      );
+      assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 200);
+    });
+
+    it("Catalog & Inventory modules cover categories, product lifecycle, pricing, stock, restock, adjust, low-stock & movements", async () => {
+      // Categories list & create + duplicate + validation + RBAC
+      const catsBefore = await reqJson<Array<{ id: string; slug: string }>>(
+        runtime,
+        "GET",
+        "/api/catalog/categories",
+      );
+      assert.equal(catsBefore.status, 200);
+      assert.ok(catsBefore.data.length >= 3);
+
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/categories", {
+            token: buyerToken,
+            body: { slug: "denied", name: "Denied", description: "" },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/categories", {
+            token: catalogToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/categories", {
+            token: catalogToken,
+            body: { slug: "bad slug!", name: "", description: "x".repeat(501) },
+          })
+        ).status,
+        400,
+      );
+
+      const catSlug = `quantum-${newUuid().slice(0, 6)}`;
+      const catCreate = await reqJson<{ categoryId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/categories",
+        {
+          token: catalogToken,
+          body: { slug: catSlug, name: "Quantum Modules", description: "Cryo compute" },
+        },
+      );
+      assert.equal(catCreate.status, 201);
+      const categoryId = catCreate.data.categoryId;
+
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/categories", {
+            token: catalogToken,
+            body: { slug: catSlug, name: "Duplicate", description: "" },
+          })
+        ).status,
+        409,
+      );
+
+      // Product validation & error paths
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products", {
+            token: catalogToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products", {
+            token: catalogToken,
+            body: {
+              categoryId: "bad",
+              sku: "bad sku",
+              name: "",
+              description: "x".repeat(2001),
+              unitPrice: -5,
+              currency: "US",
+              weightGrams: 0,
+              initialStockQuantity: -1,
+              reorderThreshold: -1,
+            },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products", {
+            token: catalogToken,
+            body: {
+              categoryId: newUuid(),
+              sku: "MISS-CAT-1",
+              name: "Missing Cat",
+              description: "",
+              unitPrice: 100,
+              currency: "USD",
+              weightGrams: 500,
+              initialStockQuantity: 5,
+              reorderThreshold: 1,
+              publishImmediately: false,
+            },
+          })
+        ).status,
+        404,
+      );
+
+      // Create Draft product
+      const sku = `QTM-${newUuid().slice(0, 6).toUpperCase()}`;
+      const prodCreate = await reqJson<{ productId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/products",
+        {
+          token: catalogToken,
+          body: {
+            categoryId,
+            sku,
+            name: "Quantum Controller v1",
+            description: "Initial draft",
+            unitPrice: 1200,
+            currency: "USD",
+            weightGrams: 2500,
+            initialStockQuantity: 10,
+            reorderThreshold: 3,
+            publishImmediately: false,
+          },
+        },
+      );
+      assert.equal(prodCreate.status, 201);
+      const productId = prodCreate.data.productId;
+
+      // Duplicate SKU -> 409
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products", {
+            token: catalogToken,
+            body: {
+              categoryId,
+              sku,
+              name: "Dup",
+              description: "",
+              unitPrice: 100,
+              currency: "USD",
+              weightGrams: 500,
+              initialStockQuantity: 1,
+              reorderThreshold: 1,
+              publishImmediately: false,
+            },
+          })
+        ).status,
+        409,
+      );
+
+      // Search products with filters & invalid categoryId
+      const searchRes = await reqJson<{ items: Array<{ id: string }>; totalCount: number }>(
+        runtime,
+        "GET",
+        `/api/catalog/products?search=${sku}&categoryId=${categoryId}&status=Draft&page=1&pageSize=10`,
+      );
+      assert.equal(searchRes.status, 200);
+      assert.equal(searchRes.data.totalCount, 1);
+
+      assert.equal(
+        (await reqJson(runtime, "GET", "/api/catalog/products?categoryId=invalid")).status,
+        400,
+      );
+      assert.equal((await reqJson(runtime, "GET", "/api/catalog/products/bad-uuid")).status, 404);
+      assert.equal((await reqJson(runtime, "GET", `/api/catalog/products/${newUuid()}`)).status, 404);
+
+      const getProd = await reqJson<{ status: string }>(
+        runtime,
+        "GET",
+        `/api/catalog/products/${productId}`,
+      );
+      assert.equal(getProd.status, 200);
+      assert.equal(getProd.data.status, "Draft");
+
+      // Update details & price & error paths
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/catalog/products/bad-uuid", {
+            token: catalogToken,
+            body: { name: "X", description: "Y", weightGrams: 10 },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}`, {
+            token: catalogToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}`, {
+            token: catalogToken,
+            body: { name: "", description: "x".repeat(2001), weightGrams: 0 },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${newUuid()}`, {
+            token: catalogToken,
+            body: { name: "Ghost", description: "Ghost", weightGrams: 100 },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}`, {
+            token: catalogToken,
+            body: { name: "Quantum Controller v2", description: "Refined", weightGrams: 2600 },
+          })
+        ).status,
+        204,
+      );
+
+      // Publish product -> drains ProductPublishedIntegrationEvent -> provisions Inventory stock item
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products/bad-uuid/publish", {
+            token: catalogToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${newUuid()}/publish`, {
+            token: catalogToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${productId}/publish`, {
+            token: catalogToken,
+          })
+        ).status,
+        204,
+      );
+      // Double publish -> 409
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${productId}/publish`, {
+            token: catalogToken,
+          })
+        ).status,
+        409,
+      );
+
+      // Update price on Active product -> triggers ProductPriceUpdatedDomainEvent
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/catalog/products/bad-uuid/price", {
+            token: catalogToken,
+            body: { unitPrice: 10 },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}/price`, {
+            token: catalogToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}/price`, {
+            token: catalogToken,
+            body: { unitPrice: 0 },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${newUuid()}/price`, {
+            token: catalogToken,
+            body: { unitPrice: 1300 },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/catalog/products/${productId}/price`, {
+            token: catalogToken,
+            body: { unitPrice: 1350 },
+          })
+        ).status,
+        204,
+      );
+
+      await drainAsyncPipeline(runtime);
+
+      // Inventory stock checks
+      const allStock = await reqJson<Array<{ productId: string }>>(
+        runtime,
+        "GET",
+        "/api/inventory/stock",
+      );
+      assert.equal(allStock.status, 200);
+      assert.ok(allStock.data.some((s) => s.productId === productId));
+
+      const lowStock = await reqJson<Array<{ isLowStock: boolean }>>(
+        runtime,
+        "GET",
+        "/api/inventory/stock?lowStockOnly=true",
+      );
+      assert.equal(lowStock.status, 200);
+      assert.ok(lowStock.data.every((s) => s.isLowStock));
+
+      assert.equal((await reqJson(runtime, "GET", "/api/inventory/stock/bad-uuid")).status, 404);
+      assert.equal((await reqJson(runtime, "GET", `/api/inventory/stock/${newUuid()}`)).status, 404);
+
+      const stockBefore = await reqJson<{ quantityOnHand: number; availableQuantity: number }>(
+        runtime,
+        "GET",
+        `/api/inventory/stock/${productId}`,
+      );
+      assert.equal(stockBefore.status, 200);
+      assert.equal(stockBefore.data.quantityOnHand, 10);
+
+      // Restock error paths & valid restock
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/inventory/stock/bad-uuid/restock", {
+            token: warehouseToken,
+            body: { quantity: 5, reference: "PO-1" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/inventory/stock/${productId}/restock`, {
+            token: warehouseToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/inventory/stock/${productId}/restock`, {
+            token: warehouseToken,
+            body: { quantity: 0, reference: "x".repeat(251) },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/inventory/stock/${newUuid()}/restock`, {
+            token: warehouseToken,
+            body: { quantity: 5, reference: "PO-Missing" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/inventory/stock/${productId}/restock`, {
+            token: warehouseToken,
+            body: { quantity: 5, reference: "PO-2026-01" },
+          })
+        ).status,
+        204,
+      );
+
+      // Adjust stock error paths & adjust down triggering LowStockDetectedDomainEvent
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", "/api/inventory/stock/bad-uuid/adjust", {
+            token: warehouseToken,
+            body: { quantityDelta: -1, reason: "test" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/inventory/stock/${productId}/adjust`, {
+            token: warehouseToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/inventory/stock/${productId}/adjust`, {
+            token: warehouseToken,
+            body: { quantityDelta: 1.5, reason: "" },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/inventory/stock/${newUuid()}/adjust`, {
+            token: warehouseToken,
+            body: { quantityDelta: -1, reason: "missing" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/inventory/stock/${productId}/adjust`, {
+            token: warehouseToken,
+            body: { quantityDelta: -99, reason: "Too low" },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "PUT", `/api/inventory/stock/${productId}/adjust`, {
+            token: warehouseToken,
+            body: { quantityDelta: -13, reorderThreshold: 4, reason: "Audit shrinkage" },
+          })
+        ).status,
+        204,
+      );
+      await drainAsyncPipeline(runtime);
+
+      // Movements ledger
+      assert.equal(
+        (
+          await reqJson(runtime, "GET", "/api/inventory/movements?productId=bad-uuid", {
+            token: warehouseToken,
+          })
+        ).status,
+        400,
+      );
+      const movements = await reqJson<Array<{ movementType: string }>>(
+        runtime,
+        "GET",
+        `/api/inventory/movements?productId=${productId}&limit=20`,
+        { token: warehouseToken },
+      );
+      assert.equal(movements.status, 200);
+      assert.ok(movements.data.some((m) => m.movementType === "InitialStock"));
+      assert.ok(movements.data.some((m) => m.movementType === "Restock"));
+      assert.ok(movements.data.some((m) => m.movementType === "Adjustment"));
+
+      // Discontinue product -> drains ProductDiscontinuedIntegrationEvent -> Inventory marks discontinued -> restock forbidden
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/catalog/products/bad-uuid/discontinue", {
+            token: catalogToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${newUuid()}/discontinue`, {
+            token: catalogToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${productId}/discontinue`, {
+            token: catalogToken,
+          })
+        ).status,
+        204,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/catalog/products/${productId}/discontinue`, {
+            token: catalogToken,
+          })
+        ).status,
+        400,
+      );
+      await drainAsyncPipeline(runtime);
+
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/inventory/stock/${productId}/restock`, {
+            token: warehouseToken,
+            body: { quantity: 5, reference: "Should fail" },
+          })
+        ).status,
+        400,
+      );
+    });
+
+    it("Orders & Shipments sagas: happy path to delivery, stock rejection, cancellation, and concurrent FOR UPDATE contention", async () => {
+      // Create fresh category & two active products (USD + EUR) to test full sagas + mixed currency rejection
+      const catRes = await reqJson<{ categoryId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/categories",
+        {
+          token: catalogToken,
+          body: {
+            slug: `fulfillment-${newUuid().slice(0, 6)}`,
+            name: "Fulfillment Test",
+            description: "Saga test products",
+          },
+        },
+      );
+      assert.equal(catRes.status, 201);
+      const categoryId = catRes.data.categoryId;
+
+      const usdProdRes = await reqJson<{ productId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/products",
+        {
+          token: catalogToken,
+          body: {
+            categoryId,
+            sku: `SAGA-USD-${newUuid().slice(0, 5).toUpperCase()}`,
+            name: "Saga Blade USD",
+            description: "Active USD product",
+            unitPrice: 500,
+            currency: "USD",
+            weightGrams: 1200,
+            initialStockQuantity: 20,
+            reorderThreshold: 2,
+            publishImmediately: true,
+          },
+        },
+      );
+      assert.equal(usdProdRes.status, 201);
+      const usdProductId = usdProdRes.data.productId;
+
+      const eurProdRes = await reqJson<{ productId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/products",
+        {
+          token: catalogToken,
+          body: {
+            categoryId,
+            sku: `SAGA-EUR-${newUuid().slice(0, 5).toUpperCase()}`,
+            name: "Saga Blade EUR",
+            description: "Active EUR product",
+            unitPrice: 400,
+            currency: "EUR",
+            weightGrams: 1200,
+            initialStockQuantity: 10,
+            reorderThreshold: 2,
+            publishImmediately: true,
+          },
+        },
+      );
+      assert.equal(eurProdRes.status, 201);
+      const eurProductId = eurProdRes.data.productId;
+
+      await drainAsyncPipeline(runtime);
+
+      // Validation & domain errors on POST /api/orders
+      assert.equal(
+        (await reqJson(runtime, "POST", "/api/orders", { token: buyerToken, rawBody: "" })).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/orders", {
+            token: buyerToken,
+            body: {
+              shippingStreet: "",
+              shippingCity: "",
+              shippingCountry: "",
+              shippingPostalCode: "",
+              items: [],
+            },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/orders", {
+            token: buyerToken,
+            body: {
+              shippingStreet: "1 Main",
+              shippingCity: "SF",
+              shippingCountry: "USA",
+              shippingPostalCode: "94105",
+              items: [{ productId: "bad", quantity: 0 }],
+            },
+          })
+        ).status,
+        400,
+      );
+      // Unavailable product
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/orders", {
+            token: buyerToken,
+            body: {
+              shippingStreet: "1 Main",
+              shippingCity: "SF",
+              shippingCountry: "USA",
+              shippingPostalCode: "94105",
+              items: [{ productId: newUuid(), quantity: 1 }],
+            },
+          })
+        ).status,
+        400,
+      );
+      // Mixed currencies
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/orders", {
+            token: buyerToken,
+            body: {
+              shippingStreet: "1 Main",
+              shippingCity: "SF",
+              shippingCountry: "USA",
+              shippingPostalCode: "94105",
+              items: [
+                { productId: usdProductId, quantity: 1 },
+                { productId: eurProductId, quantity: 1 },
+              ],
+            },
+          })
+        ).status,
+        400,
+      );
+
+      // 1) HAPPY PATH SAGA: Place order with duplicate lines (consolidation) -> Reserve -> Shipment -> Pick -> Pack -> Dispatch -> Deliver
+      const happyOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          recipientName: "Liam Receiving Dock",
+          shippingStreet: "100 Market St",
+          shippingCity: "San Francisco",
+          shippingCountry: "USA",
+          shippingPostalCode: "94105",
+          items: [
+            { productId: usdProductId, quantity: 2 },
+            { productId: usdProductId, quantity: 1 },
+          ],
+        },
+      });
+      assert.equal(happyOrderRes.status, 201);
+      const happyOrderId = happyOrderRes.data.orderId;
+
+      await drainAsyncPipeline(runtime);
+
+      const confirmedOrder = await reqJson<{
+        id: string;
+        status: string;
+        totalAmount: number;
+        items: Array<{ quantity: number }>;
+      }>(runtime, "GET", `/api/orders/${happyOrderId}`, { token: buyerToken });
+      assert.equal(confirmedOrder.status, 200);
+      assert.equal(confirmedOrder.data.status, "Confirmed");
+      assert.equal(confirmedOrder.data.totalAmount, 1500);
+      assert.equal(confirmedOrder.data.items[0]?.quantity, 3);
+
+      // List orders (buyer mineOnly + admin all + empty status filter) & overview
+      const myOrders = await reqJson<{ items: Array<{ id: string }> }>(
+        runtime,
+        "GET",
+        "/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
+        { token: buyerToken },
+      );
+      assert.equal(myOrders.status, 200);
+      assert.ok(myOrders.data.items.some((o) => o.id === happyOrderId));
+
+      const adminOrders = await reqJson<{ items: Array<{ id: string }> }>(
+        runtime,
+        "GET",
+        "/api/orders?status=NoSuchStatus",
+        { token: adminToken },
+      );
+      assert.equal(adminOrders.status, 200);
+      assert.equal(adminOrders.data.items.length, 0);
+
+      const overview = await reqJson<{ totalOrders: number; confirmedRevenue: number }>(
+        runtime,
+        "GET",
+        "/api/orders/overview",
+        { token: adminToken },
+      );
+      assert.equal(overview.status, 200);
+      assert.ok(overview.data.totalOrders >= 1);
+      assert.ok(overview.data.confirmedRevenue >= 1500);
+
+      // Find shipment created by OrderStockReservedIntegrationEvent
+      const shipmentsList = await reqJson<Array<{ id: string; orderId: string; status: string }>>(
+        runtime,
+        "GET",
+        "/api/shipments?status=Pending",
+        { token: warehouseToken },
+      );
+      assert.equal(shipmentsList.status, 200);
+      const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
+      assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
+
+      const shipmentDetail = await reqJson<{ id: string; items: unknown[] }>(
+        runtime,
+        "GET",
+        `/api/shipments/${shipment.id}`,
+        { token: warehouseToken },
+      );
+      assert.equal(shipmentDetail.status, 200);
+      assert.equal(shipmentDetail.data.items.length, 1);
+
+      // Shipment error paths (invalid UUIDs, not found, invalid transitions, invalid dispatch body)
+      assert.equal(
+        (await reqJson(runtime, "GET", "/api/shipments/bad-uuid", { token: warehouseToken })).status,
+        404,
+      );
+      assert.equal(
+        (await reqJson(runtime, "GET", `/api/shipments/${newUuid()}`, { token: warehouseToken }))
+          .status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/shipments/bad-uuid/start-picking", {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${newUuid()}/start-picking`, {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/shipments/bad-uuid/pack", {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${newUuid()}/pack`, {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/shipments/bad-uuid/dispatch", {
+            token: warehouseToken,
+            body: { carrier: "DHL" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/dispatch`, {
+            token: warehouseToken,
+            rawBody: "",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/dispatch`, {
+            token: warehouseToken,
+            body: { carrier: "", trackingCode: "x".repeat(81) },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${newUuid()}/dispatch`, {
+            token: warehouseToken,
+            body: { carrier: "DHL" },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", "/api/shipments/bad-uuid/deliver", {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${newUuid()}/deliver`, {
+            token: warehouseToken,
+          })
+        ).status,
+        404,
+      );
+      // Deliver before dispatch -> 409
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/deliver`, {
+            token: warehouseToken,
+          })
+        ).status,
+        409,
+      );
+
+      // Progress shipment: start-picking -> pack -> dispatch -> deliver
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/start-picking`, {
+            token: warehouseToken,
+          })
+        ).status,
+        204,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/start-picking`, {
+            token: warehouseToken,
+          })
+        ).status,
+        409,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/pack`, {
+            token: warehouseToken,
+          })
+        ).status,
+        204,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/pack`, {
+            token: warehouseToken,
+          })
+        ).status,
+        409,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/dispatch`, {
+            token: warehouseToken,
+            body: { carrier: "FedEx Priority", trackingCode: "FDX-99001" },
+          })
+        ).status,
+        204,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/dispatch`, {
+            token: warehouseToken,
+            body: { carrier: "FedEx Priority" },
+          })
+        ).status,
+        409,
+      );
+
+      await drainAsyncPipeline(runtime);
+
+      const shippedOrder = await reqJson<{ status: string; carrier: string; trackingCode: string }>(
+        runtime,
+        "GET",
+        `/api/orders/${happyOrderId}`,
+        { token: buyerToken },
+      );
+      assert.equal(shippedOrder.data.status, "Shipped");
+      assert.equal(shippedOrder.data.carrier, "FedEx Priority");
+      assert.equal(shippedOrder.data.trackingCode, "FDX-99001");
+
+      // Inventory committed dispatched stock: 20 - 3 = 17 on hand, 0 reserved
+      const stockAfterDispatch = await reqJson<{ quantityOnHand: number; quantityReserved: number }>(
+        runtime,
+        "GET",
+        `/api/inventory/stock/${usdProductId}`,
+      );
+      assert.equal(stockAfterDispatch.data.quantityOnHand, 17);
+      assert.equal(stockAfterDispatch.data.quantityReserved, 0);
+
+      // Cannot cancel shipped order -> 409
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/orders/${happyOrderId}/cancel`, {
+            token: buyerToken,
+            body: { reason: "Too late" },
+          })
+        ).status,
+        409,
+      );
+
+      // Confirm delivery -> Orders transitions to Delivered
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/deliver`, {
+            token: warehouseToken,
+          })
+        ).status,
+        204,
+      );
+      await drainAsyncPipeline(runtime);
+
+      const deliveredOrder = await reqJson<{ status: string }>(
+        runtime,
+        "GET",
+        `/api/orders/${happyOrderId}`,
+        { token: buyerToken },
+      );
+      assert.equal(deliveredOrder.data.status, "Delivered");
+
+      // 2) STOCK SHORTAGE COMPENSATION SAGA
+      const shortageOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          shippingStreet: "100 Market St",
+          shippingCity: "San Francisco",
+          shippingCountry: "USA",
+          shippingPostalCode: "94105",
+          items: [{ productId: usdProductId, quantity: 999 }],
+        },
+      });
+      assert.equal(shortageOrderRes.status, 201);
+      await drainAsyncPipeline(runtime);
+
+      const rejectedOrder = await reqJson<{ status: string; rejectionReason: string | null }>(
+        runtime,
+        "GET",
+        `/api/orders/${shortageOrderRes.data.orderId}`,
+        { token: buyerToken },
+      );
+      assert.equal(rejectedOrder.data.status, "StockRejected");
+      assert.match(rejectedOrder.data.rejectionReason ?? "", /requested 999/);
+
+      // 3) ORDER CANCELLATION SAGA (releases reserved stock + cancels shipment)
+      const cancelOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          shippingStreet: "100 Market St",
+          shippingCity: "San Francisco",
+          shippingCountry: "USA",
+          shippingPostalCode: "94105",
+          items: [{ productId: usdProductId, quantity: 4 }],
+        },
+      });
+      assert.equal(cancelOrderRes.status, 201);
+      const cancelOrderId = cancelOrderRes.data.orderId;
+      await drainAsyncPipeline(runtime);
+
+      // Cancel error paths first
+      assert.equal(
+        (await reqJson(runtime, "GET", "/api/orders/bad-uuid", { token: buyerToken })).status,
+        404,
+      );
+      assert.equal(
+        (await reqJson(runtime, "GET", `/api/orders/${newUuid()}`, { token: buyerToken })).status,
+        404,
+      );
+      assert.equal(
+        (await reqJson(runtime, "POST", "/api/orders/bad-uuid/cancel", { token: buyerToken })).status,
+        404,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/orders/${newUuid()}/cancel`, {
+            token: buyerToken,
+            rawBody: "{",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await reqJson(runtime, "POST", `/api/orders/${newUuid()}/cancel`, {
+            token: buyerToken,
+            body: { reason: "x".repeat(501) },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await reqJson(runtime, "POST", `/api/orders/${newUuid()}/cancel`, { token: buyerToken }))
+          .status,
+        404,
+      );
+
+      // Cancel with empty body (allowEmpty=true)
+      assert.equal(
+        (await reqJson(runtime, "POST", `/api/orders/${cancelOrderId}/cancel`, { token: buyerToken }))
+          .status,
+        204,
+      );
+      await drainAsyncPipeline(runtime);
+
+      const cancelledOrder = await reqJson<{ status: string }>(
+        runtime,
+        "GET",
+        `/api/orders/${cancelOrderId}`,
+        { token: buyerToken },
+      );
+      assert.equal(cancelledOrder.data.status, "Cancelled");
+
+      const stockAfterCancel = await reqJson<{ quantityReserved: number }>(
+        runtime,
+        "GET",
+        `/api/inventory/stock/${usdProductId}`,
+      );
+      assert.equal(stockAfterCancel.data.quantityReserved, 0);
+
+      const cancelledShipments = await reqJson<Array<{ orderId: string; status: string }>>(
+        runtime,
+        "GET",
+        "/api/shipments?status=Cancelled",
+        { token: warehouseToken },
+      );
+      assert.ok(cancelledShipments.data.some((s) => s.orderId === cancelOrderId));
+
+      // 4) CONCURRENT ORDER RESERVATION (FOR UPDATE row lock prevents overselling)
+      const scarceProdRes = await reqJson<{ productId: string }>(
+        runtime,
+        "POST",
+        "/api/catalog/products",
+        {
+          token: catalogToken,
+          body: {
+            categoryId,
+            sku: `SCARCE-${newUuid().slice(0, 5).toUpperCase()}`,
+            name: "Scarce Accelerator",
+            description: "Only 5 in stock",
+            unitPrice: 999,
+            currency: "USD",
+            weightGrams: 800,
+            initialStockQuantity: 5,
+            reorderThreshold: 1,
+            publishImmediately: true,
+          },
+        },
+      );
+      assert.equal(scarceProdRes.status, 201);
+      const scarceProductId = scarceProdRes.data.productId;
+      await drainAsyncPipeline(runtime);
+
+      const concurrentCreates = await Promise.all(
+        [1, 2, 3].map(() =>
+          reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+            token: buyerToken,
+            body: {
+              shippingStreet: "500 Contention Way",
+              shippingCity: "Austin",
+              shippingCountry: "USA",
+              shippingPostalCode: "78701",
+              items: [{ productId: scarceProductId, quantity: 3 }],
+            },
+          }),
+        ),
+      );
+      for (const r of concurrentCreates) {
+        assert.equal(r.status, 201);
+      }
+
+      await drainAsyncPipeline(runtime);
+
+      const statuses = await Promise.all(
+        concurrentCreates.map(async (r) => {
+          const detail = await reqJson<{ status: string }>(
+            runtime,
+            "GET",
+            `/api/orders/${r.data.orderId}`,
+            { token: buyerToken },
+          );
+          return detail.data.status;
+        }),
+      );
+      assert.equal(statuses.filter((s) => s === "Confirmed").length, 1);
+      assert.equal(statuses.filter((s) => s === "StockRejected").length, 2);
+
+      const scarceStock = await reqJson<{ quantityReserved: number; availableQuantity: number }>(
+        runtime,
+        "GET",
+        `/api/inventory/stock/${scarceProductId}`,
+      );
+      assert.equal(scarceStock.data.quantityReserved, 3);
+      assert.equal(scarceStock.data.availableQuantity, 2);
+      assert.ok(buyerUserId.length > 0);
+    });
+
+    it("OIDC mode JIT provisions external users, links existing emails, disables local auth, and exercises OTLP + DB helpers", async () => {
+      const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "oidc-test-kid" };
+
+      const mockIdp = http.createServer((req, res) => {
+        const addr = mockIdp.address() as AddressInfo;
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+        if (req.url === "/.well-known/openid-configuration") {
+          res.writeHead(200, { "Content-Type": "application/json" }).end(
+            JSON.stringify({ issuer: baseUrl, jwks_uri: `${baseUrl}/jwks.json` }),
+          );
+          return;
+        }
+        if (req.url === "/jwks.json") {
+          res
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ keys: [rsaJwk] }));
+          return;
+        }
+        if (req.url === "/v1/traces") {
+          res.writeHead(200).end();
+          return;
+        }
+        res.writeHead(404).end();
+      });
+
+      await new Promise<void>((resolve) => mockIdp.listen(0, "127.0.0.1", resolve));
+      const idpPort = (mockIdp.address() as AddressInfo).port;
+      const authority = `http://127.0.0.1:${idpPort}`;
+
+      const signOidc = (payload: Record<string, unknown>): string => {
+        const header = Buffer.from(
+          JSON.stringify({ alg: "RS256", typ: "JWT", kid: "oidc-test-kid" }),
+        ).toString("base64url");
+        const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+        const signer = createSign("RSA-SHA256");
+        signer.update(`${header}.${body}`);
+        return `${header}.${body}.${signer.sign(rsaPair.privateKey).toString("base64url")}`;
+      };
+
+      const prevExporter = getSpanExporter();
+      const oidcConfig = loadOrbitConfig({
+        DATABASE_URL: TEST_DATABASE_URL,
+        Database__ApplyMigrationsOnStartup: "false",
+        Database__SeedDemoData: "false",
+        Authentication__Mode: "Oidc",
+        Authentication__Oidc__Authority: authority,
+        Authentication__Oidc__Audience: "orbit-web",
+        Authentication__Oidc__AutoProvisionUsers: "true",
+        OTEL_EXPORTER_OTLP_ENDPOINT: authority,
+      });
+
+      const oidcRuntime = await bootstrapOrbitApp(oidcConfig);
+      try {
+        // Local register/login disabled in OIDC mode
+        assert.equal(
+          (
+            await reqJson(oidcRuntime, "POST", "/api/users/register", {
+              body: { email: "x@y.io", password: "Password123!", firstName: "A", lastName: "B" },
+            })
+          ).status,
+          400,
+        );
+        assert.equal(
+          (
+            await reqJson(oidcRuntime, "POST", "/api/users/login", {
+              body: { email: "x@y.io", password: "Password123!" },
+            })
+          ).status,
+          400,
+        );
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        // Brand-new external user -> JIT provisioned automatically
+        const extSub = `oidc-${newUuid().slice(0, 8)}`;
+        const extEmail = `${extSub}@sso.orbit.io`;
+        const extToken = signOidc({
+          sub: extSub,
+          email: extEmail,
+          given_name: "External",
+          family_name: "Buyer",
+          iss: authority,
+          aud: "orbit-web",
+          exp: nowSec + 300,
+        });
+
+        const extMe = await reqJson<{ email: string; firstName: string }>(
+          oidcRuntime,
+          "GET",
+          "/api/users/me",
+          { token: extToken },
+        );
+        assert.equal(extMe.status, 200);
+        assert.equal(extMe.data.email, extEmail);
+
+        // Place an order immediately BEFORE outbox syncs orders.customers -> exercises fallback customer creation!
+        const activeProducts = await reqJson<{ items: Array<{ id: string }> }>(
+          oidcRuntime,
+          "GET",
+          "/api/catalog/products?status=Active",
+        );
+        const firstActiveId = activeProducts.data.items[0]?.id;
+        assert.ok(firstActiveId);
+
+        const fallbackOrder = await reqJson<{ orderId: string }>(
+          oidcRuntime,
+          "POST",
+          "/api/orders",
+          {
+            token: extToken,
+            body: {
+              shippingStreet: "1 SSO Plaza",
+              shippingCity: "Seattle",
+              shippingCountry: "USA",
+              shippingPostalCode: "98101",
+              items: [{ productId: firstActiveId, quantity: 1 }],
+            },
+          },
+        );
+        assert.equal(fallbackOrder.status, 201);
+
+        // External user matching existing local email -> links external identity
+        const linkToken = signOidc({
+          sub: `linked-${newUuid().slice(0, 8)}`,
+          email: "buyer@orbit.io",
+          given_name: "Liam",
+          family_name: "O'Connor",
+          iss: authority,
+          aud: "orbit-web",
+          exp: nowSec + 300,
+        });
+        const linkedMe = await reqJson<{ email: string }>(oidcRuntime, "GET", "/api/users/me", {
+          token: linkToken,
+        });
+        assert.equal(linkedMe.status, 200);
+        assert.equal(linkedMe.data.email, "buyer@orbit.io");
+
+        // Token with no identity claim -> 401
+        const noSubToken = signOidc({
+          iss: authority,
+          aud: "orbit-web",
+          exp: nowSec + 300,
+        });
+        assert.equal(
+          (await reqJson(oidcRuntime, "GET", "/api/users/me", { token: noSubToken })).status,
+          401,
+        );
+
+        // Database infrastructure edge cases: nested runInSchemaTransaction, rollback, idempotent inbox redelivery, non-connectionString pool
+        let innerInvocations = 0;
+        interface DummyEvent extends IIntegrationEvent {
+          readonly eventTypeName: "DummyTestIntegrationEvent";
+        }
+        const idempotentHandler = createIdempotentIntegrationEventHandler<DummyEvent>({
+          pool: oidcRuntime.pool,
+          schemaName: "orders",
+          innerHandler: {
+            handlerTypeName: "TestIdempotentConsumer",
+            async handle() {
+              innerInvocations += 1;
+            },
+          },
+        });
+        const dummyEvent: DummyEvent = {
+          id: newUuid(),
+          eventTypeName: "DummyTestIntegrationEvent",
+          occurredOnUtc: new Date(),
+        };
+        await idempotentHandler.handle(dummyEvent);
+        await idempotentHandler.handle(dummyEvent);
+        assert.equal(innerInvocations, 1, "Idempotent inbox must skip duplicate event delivery");
+
+        let afterCommitCalled = false;
+        await runInSchemaTransaction(oidcRuntime.pool, "orders", async (tx1) => {
+          tx1.onAfterCommit(() => {
+            afterCommitCalled = true;
+          });
+          await runInSchemaTransaction(oidcRuntime.pool, "orders", async (tx2) => {
+            assert.equal(tx1, tx2, "Nested schema transaction should reuse active context");
+          });
+        });
+        assert.equal(afterCommitCalled, true);
+
+        await assert.rejects(
+          () =>
+            runInSchemaTransaction(oidcRuntime.pool, "orders", async () => {
+              throw new Error("force-rollback");
+            }),
+          /force-rollback/,
+        );
+
+        // Host/port createPgPool path
+        const parsedUrl = new URL(TEST_DATABASE_URL);
+        const hostPool = createPgPool(
+          parseDatabaseConnection(
+            `Host=${parsedUrl.hostname};Port=${parsedUrl.port || "5432"};Database=${parsedUrl.pathname.slice(1)};Username=${decodeURIComponent(parsedUrl.username)};Password=${decodeURIComponent(parsedUrl.password)};`,
+          ),
+        );
+        try {
+          const res = await hostPool.query<{ ok: number }>("SELECT 1 AS ok");
+          assert.equal(res.rows[0]?.ok, 1);
+        } finally {
+          await hostPool.end();
+        }
+      } finally {
+        await oidcRuntime.shutdown();
+        setSpanExporter(prevExporter);
+        mockIdp.close();
+      }
+    });
+  },
+);

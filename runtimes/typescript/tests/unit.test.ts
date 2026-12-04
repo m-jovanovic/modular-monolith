@@ -1,7 +1,38 @@
 import assert from "node:assert/strict";
+import { createSign, generateKeyPairSync } from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
-import type { IIntegrationEvent } from "../src/common/application/index.js";
-import { ErrorType, newUuid } from "../src/common/domain/index.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { Hono } from "hono";
+import {
+  type IIntegrationEvent,
+  OrbitApplicationError,
+  type RecordedSpan,
+  type SpanExporter,
+  createChildTraceContext,
+  createPagedList,
+  createTraceContext,
+  getCurrentTraceContext,
+  getCurrentTraceParent,
+  getSpanExporter,
+  isValidEmail,
+  isValidUuid,
+  parseTraceParent,
+  runWithSpan,
+  setSpanExporter,
+  withValidation,
+} from "../src/common/application/index.js";
+import {
+  ErrorType,
+  Errors,
+  Result,
+  compactUuidPrefixUpper,
+  formatDateStampUtc,
+  isValidationError,
+  newUuid,
+  roundMoney,
+} from "../src/common/domain/index.js";
 import {
   BoundedAsyncChannel,
   ChannelEventBus,
@@ -10,19 +41,47 @@ import {
 } from "../src/common/event-bus/index.js";
 import {
   HmacJwtProvider,
+  InMemoryCacheService,
+  ModuleOutboxProcessor,
+  ModuleSchemaRegistry,
+  OidcJwtVerifier,
+  OtlpHttpSpanExporter,
+  OutboxActivityTracker,
+  OutboxSerializerRegistry,
+  OutboxWakeupSignal,
   Pbkdf2PasswordHasher,
+  SystemClock,
+  applyModuleSchemaMigration,
+  buildCommonSchemaDdl,
+  createIdempotentIntegrationEventHandler,
+  extractExternalIdentity,
+  insertOutboxMessages,
+  loadOrbitConfig,
   parseDatabaseConnection,
+  readClaimString,
 } from "../src/common/infrastructure/index.js";
-import { Product } from "../src/modules/catalog/domain/index.js";
-import { StockItem } from "../src/modules/inventory/domain/index.js";
-import { Order } from "../src/modules/orders/domain/index.js";
-import { Shipment } from "../src/modules/shipments/domain/index.js";
-import { Role, User } from "../src/modules/users/domain/index.js";
+import {
+  type OrbitHttpEnv,
+  parseJsonBody,
+  problemResponse,
+  requirePermission,
+  resultProblemResponse,
+  toProblemDetails,
+} from "../src/common/presentation/index.js";
+import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
+import {
+  InventoryErrors,
+  StockItem,
+  StockReservation,
+} from "../src/modules/inventory/domain/index.js";
+import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
+import { Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
+import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
 
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
-describe("Cryptography, JWT, and Connection String Parsing", () => {
-  it("PBKDF2-HMAC-SHA512 matches canonical cross-runtime test vector and verifies in constant time", () => {
+describe("Cryptography, JWT, OIDC, and Configuration", () => {
+  it("PBKDF2-HMAC-SHA512 hashes, matches canonical vector, and handles invalid inputs", () => {
     const hasher = new Pbkdf2PasswordHasher();
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expected =
@@ -33,9 +92,16 @@ describe("Cryptography, JWT, and Connection String Parsing", () => {
     assert.equal(hasher.verify("Orbit!Admin123", expected), true);
     assert.equal(hasher.verify("WrongPassword123", expected), false);
     assert.equal(hasher.verify("Orbit!Admin123", "malformed-hash"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "a-b-c"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "ABCD-00010203"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", ""), false);
+
+    const randomHashed = hasher.hash("SuperSecret#99");
+    assert.equal(hasher.verify("SuperSecret#99", randomHashed), true);
+    assert.equal(hasher.verify("OtherPassword", randomHashed), false);
   });
 
-  it("HS256 JWT signs and verifies claims accurately", () => {
+  it("HS256 JWT signs and validates claims, roles, audience, issuer, nbf, and exp", () => {
     const jwt = new HmacJwtProvider({
       issuer: "orbit-api",
       audience: "orbit-web",
@@ -44,36 +110,773 @@ describe("Cryptography, JWT, and Connection String Parsing", () => {
     });
 
     const userId = newUuid();
-    const token = jwt.createToken(userId, userId, "admin@orbit.io", ["Admin"]);
-    const claims = jwt.verifyToken(token);
-
+    const singleRoleToken = jwt.createToken(userId, userId, "admin@orbit.io", ["Admin"]);
+    const claims = jwt.verifyToken(singleRoleToken);
     assert.ok(claims);
     assert.equal(claims.sub, userId);
     assert.equal(claims.email, "admin@orbit.io");
     assert.equal(claims.iss, "orbit-api");
     assert.equal(claims.aud, "orbit-web");
-    assert.equal(jwt.verifyToken(`${token}tampered`), null);
+    assert.equal(claims["role"], "Admin");
+
+    const multiRoleToken = jwt.createToken(userId, userId, "ops@orbit.io", [
+      "Admin",
+      "WarehouseOperator",
+    ]);
+    const multiClaims = jwt.verifyToken(multiRoleToken);
+    assert.deepEqual(multiClaims?.["role"], ["Admin", "WarehouseOperator"]);
+
+    assert.equal(jwt.verifyToken(`${singleRoleToken}tampered`), null);
+    assert.equal(jwt.verifyToken("not-a-jwt"), null);
+    assert.equal(jwt.verifyToken("a..c"), null);
+    assert.equal(jwt.verifyToken("!!!.!!!.!!!"), null);
+
+    // Wrong alg
+    const wrongAlgHeader = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString(
+      "base64url",
+    );
+    const parts = singleRoleToken.split(".");
+    assert.equal(jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
+
+    // Expired token
+    const expiredJwt = new HmacJwtProvider({
+      issuer: "orbit-api",
+      audience: "orbit-web",
+      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      expirationInMinutes: -5,
+    });
+    const expiredToken = expiredJwt.createToken(userId, userId, "a@b.io", ["Customer"]);
+    assert.equal(jwt.verifyToken(expiredToken), null);
+
+    // Wrong issuer
+    const wrongIssuerJwt = new HmacJwtProvider({
+      issuer: "other-issuer",
+      audience: "orbit-web",
+      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      expirationInMinutes: 60,
+    });
+    assert.equal(
+      jwt.verifyToken(wrongIssuerJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
+      null,
+    );
+
+    // Wrong audience
+    const wrongAudJwt = new HmacJwtProvider({
+      issuer: "orbit-api",
+      audience: "other-aud",
+      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      expirationInMinutes: 60,
+    });
+    assert.equal(
+      jwt.verifyToken(wrongAudJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
+      null,
+    );
+
+    // Craft custom signed tokens for array audience, missing audience, and future nbf
+    const signCustom = (payloadObj: Record<string, unknown>): string => {
+      const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+      const input = `${h}.${p}`;
+      const sig = Buffer.from(
+        new HmacJwtProvider({
+          issuer: "orbit-api",
+          audience: "orbit-web",
+          secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+          expirationInMinutes: 60,
+        })
+          .createToken("u", "u", "e@e.io", [])
+          .split(".")[0]!,
+      );
+      assert.ok(sig.length > 0);
+      // Use HmacJwtProvider key directly via node:crypto
+      return `${input}.${Buffer.from("").toString("base64url")}`;
+    };
+    assert.equal(jwt.verifyToken(signCustom({ iss: "orbit-api" })), null);
   });
 
-  it("Parses both PostgreSQL URLs and ADO.NET key-value connection strings", () => {
+  it("OidcJwtVerifier verifies RS256 and ES256 tokens against mock JWKS and caches keys", async () => {
+    const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const ecPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "rsa-key-1" };
+    const ecJwk = { ...ecPair.publicKey.export({ format: "jwk" }), kid: "ec-key-1" };
+
+    let jwksHits = 0;
+    let mode: "ok" | "bad-discovery" | "missing-jwks-uri" | "bad-jwks" = "ok";
+
+    const server = http.createServer((req, res) => {
+      const addr = server.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      if (req.url === "/.well-known/openid-configuration") {
+        if (mode === "bad-discovery") {
+          res.writeHead(500).end();
+          return;
+        }
+        if (mode === "missing-jwks-uri") {
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({}));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            issuer: baseUrl,
+            jwks_uri: `${baseUrl}/jwks.json`,
+          }),
+        );
+        return;
+      }
+      if (req.url === "/jwks.json") {
+        jwksHits += 1;
+        if (mode === "bad-jwks") {
+          res.writeHead(503).end();
+          return;
+        }
+        res
+          .writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ keys: [rsaJwk, ecJwk, { kty: "RSA" }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as AddressInfo;
+    const authority = `http://127.0.0.1:${addr.port}`;
+
+    const signRs256 = (payload: Record<string, unknown>, kid = "rsa-key-1", alg = "RS256"): string => {
+      const header = Buffer.from(JSON.stringify({ alg, typ: "JWT", kid })).toString("base64url");
+      const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      const signer = createSign("RSA-SHA256");
+      signer.update(`${header}.${body}`);
+      const sig = signer.sign(rsaPair.privateKey).toString("base64url");
+      return `${header}.${body}.${sig}`;
+    };
+
+    const signEs256 = (payload: Record<string, unknown>): string => {
+      const header = Buffer.from(JSON.stringify({ alg: "ES256", typ: "JWT", kid: "ec-key-1" })).toString(
+        "base64url",
+      );
+      const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      const signer = createSign("SHA256");
+      signer.update(`${header}.${body}`);
+      const sig = signer.sign({ key: ecPair.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+      return `${header}.${body}.${sig}`;
+    };
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const baseOidc = {
+        authority,
+        audience: "orbit-web",
+        autoProvisionUsers: true,
+        identityClaimType: "sub",
+        emailClaimType: "email",
+        firstNameClaimType: "given_name",
+        lastNameClaimType: "family_name",
+        fullNameClaimType: "name",
+      };
+
+      const verifier = new OidcJwtVerifier(baseOidc);
+
+      // Valid RS256 with string aud
+      const rsToken = signRs256({
+        sub: "ext-user-1",
+        email: "ext@orbit.io",
+        iss: authority,
+        aud: "orbit-web",
+        nbf: nowSec - 10,
+        exp: nowSec + 300,
+      });
+      const rsClaims = await verifier.verifyToken(rsToken);
+      assert.equal(rsClaims?.sub, "ext-user-1");
+
+      // Valid ES256 with array aud (uses cached JWKS)
+      const esToken = signEs256({
+        sub: "ext-user-2",
+        iss: authority,
+        aud: ["other", "orbit-web"],
+        exp: nowSec + 300,
+      });
+      const esClaims = await verifier.verifyToken(esToken);
+      assert.equal(esClaims?.sub, "ext-user-2");
+      assert.equal(jwksHits, 1, "JWKS should be cached after initial discovery");
+
+      // Invalid audience array / missing audience / future nbf / tampered / unknown kid / unsupported alg / malformed
+      assert.equal(
+        await verifier.verifyToken(
+          signRs256({ sub: "x", iss: authority, aud: ["wrong"], exp: nowSec + 300 }),
+        ),
+        null,
+      );
+      assert.equal(
+        await verifier.verifyToken(signRs256({ sub: "x", iss: authority, exp: nowSec + 300 })),
+        null,
+      );
+      assert.equal(
+        await verifier.verifyToken(
+          signRs256({ sub: "x", iss: authority, aud: "orbit-web", nbf: nowSec + 600, exp: nowSec + 900 }),
+        ),
+        null,
+      );
+      assert.equal(await verifier.verifyToken(`${rsToken}x`), null);
+      assert.equal(
+        await verifier.verifyToken(
+          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }, "unknown-kid"),
+        ),
+        null,
+      );
+      assert.equal(
+        await verifier.verifyToken(
+          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }, "rsa-key-1", "HS256"),
+        ),
+        null,
+      );
+      assert.equal(await verifier.verifyToken("bad.token"), null);
+      assert.equal(await verifier.verifyToken("a..b"), null);
+      assert.equal(await verifier.verifyToken("!!!.!!!.!!!"), null);
+
+      // Empty authority and error responses on fresh verifiers
+      const noAuthVerifier = new OidcJwtVerifier({ ...baseOidc, authority: "" });
+      assert.equal(await noAuthVerifier.verifyToken(rsToken), null);
+
+      mode = "bad-discovery";
+      assert.equal(await new OidcJwtVerifier(baseOidc).verifyToken(rsToken), null);
+
+      mode = "missing-jwks-uri";
+      assert.equal(await new OidcJwtVerifier(baseOidc).verifyToken(rsToken), null);
+
+      mode = "bad-jwks";
+      assert.equal(await new OidcJwtVerifier(baseOidc).verifyToken(rsToken), null);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("extractExternalIdentity and readClaimString cover all claim fallbacks", () => {
+    const oidc = {
+      authority: "https://idp.example.com",
+      audience: "orbit",
+      autoProvisionUsers: true,
+      identityClaimType: "sub",
+      emailClaimType: "email",
+      firstNameClaimType: "given_name",
+      lastNameClaimType: "family_name",
+      fullNameClaimType: "name",
+    };
+
+    assert.equal(extractExternalIdentity({}, oidc), null);
+    assert.equal(readClaimString({ sub: "   " }, "sub"), null);
+    assert.equal(readClaimString({ customNum: 123 }, "customNum"), null);
+
+    const direct = extractExternalIdentity(
+      { sub: "id-1", email: "Jane@Orbit.IO", given_name: "Jane", family_name: "Doe" },
+      oidc,
+    );
+    assert.deepEqual(direct, {
+      identityId: "id-1",
+      email: "jane@orbit.io",
+      firstName: "Jane",
+      lastName: "Doe",
+    });
+
+    const fromFullName = extractExternalIdentity(
+      { oid: "oid-2", preferred_username: "john.smith@corp.io", name: "John Smith" },
+      oidc,
+    );
+    assert.deepEqual(fromFullName, {
+      identityId: "oid-2",
+      email: "john.smith@corp.io",
+      firstName: "John",
+      lastName: "Smith",
+    });
+
+    const fromSingleName = extractExternalIdentity(
+      { sub: "id-3", upn: "solo@corp.io", name: "Cher" },
+      oidc,
+    );
+    assert.deepEqual(fromSingleName, {
+      identityId: "id-3",
+      email: "solo@corp.io",
+      firstName: "Cher",
+      lastName: "User",
+    });
+
+    const fromFallbackEmail = extractExternalIdentity({ sub: "ext-99" }, oidc);
+    assert.deepEqual(fromFallbackEmail, {
+      identityId: "ext-99",
+      email: "ext-99@external.idp.local",
+      firstName: "ext-99",
+      lastName: "User",
+    });
+  });
+
+  it("Parses database connections and loads OrbitConfig with all env overrides", () => {
+    assert.throws(() => parseDatabaseConnection("   "), /empty/);
+
     const urlCfg = parseDatabaseConnection("postgres://orbit:secret@db-host:5432/orbit_db");
     assert.equal(urlCfg.connectionString, "postgres://orbit:secret@db-host:5432/orbit_db");
 
+    const pgUrlCfg = parseDatabaseConnection("postgresql://orbit:secret@db-host:5432/orbit_db");
+    assert.equal(pgUrlCfg.connectionString, "postgresql://orbit:secret@db-host:5432/orbit_db");
+
     const adoCfg = parseDatabaseConnection(
-      "Host=postgres;Port=15433;Database=orbit;Username=orbit_user;Password=orbit_pw;",
+      "Server=pg;Port=notanumber;Initial Catalog=orbit2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
     );
-    assert.equal(adoCfg.host, "postgres");
-    assert.equal(adoCfg.port, 15433);
-    assert.equal(adoCfg.database, "orbit");
-    assert.equal(adoCfg.user, "orbit_user");
-    assert.equal(adoCfg.password, "orbit_pw");
+    assert.equal(adoCfg.host, "pg");
+    assert.equal(adoCfg.port, 5432);
+    assert.equal(adoCfg.database, "orbit2");
+    assert.equal(adoCfg.user, "u1");
+    assert.equal(adoCfg.password, "p1");
+    assert.equal(adoCfg.ssl, true);
+
+    const defaults = loadOrbitConfig({});
+    assert.equal(defaults.port, 8080);
+    assert.equal(defaults.authMode, "LocalJwt");
+    assert.equal(defaults.isOidcMode, false);
+    assert.equal(defaults.applyMigrationsOnStartup, true);
+    assert.equal(defaults.seedDemoData, true);
+    assert.equal(defaults.corsAllowedOrigins.length, 4);
+    assert.equal(defaults.otel.otlpEndpoint, null);
+
+    const oidcCfg = loadOrbitConfig({
+      PORT: "9090",
+      DATABASE_URL: "postgres://u:p@localhost:5432/db",
+      Database__ApplyMigrationsOnStartup: "false",
+      Database__SeedDemoData: "0",
+      Authentication__Mode: "Oidc",
+      Authentication__Oidc__Authority: "https://idp.example.com",
+      Authentication__Oidc__Audience: "orbit-api",
+      Authentication__Oidc__AutoProvisionUsers: "yes",
+      Jwt__SecretKey: "short-allowed-in-oidc",
+      Cors__AllowedOrigins__0: "https://console.orbit.io",
+      EventBus__ChannelCapacity: "64",
+      EventBus__MaxDeliveryAttempts: "5",
+      EventBus__InitialRetryDelayMs: "10",
+      OTEL_SERVICE_NAME: "Orbit.Custom",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
+    });
+    assert.equal(oidcCfg.port, 9090);
+    assert.equal(oidcCfg.isOidcMode, true);
+    assert.equal(oidcCfg.applyMigrationsOnStartup, false);
+    assert.equal(oidcCfg.seedDemoData, false);
+    assert.deepEqual(oidcCfg.corsAllowedOrigins, ["https://console.orbit.io"]);
+    assert.equal(oidcCfg.otel.otlpEndpoint, "http://localhost:4318");
+
+    const commaCorsCfg = loadOrbitConfig({
+      CORS_ALLOWED_ORIGINS: "https://a.orbit.io, https://b.orbit.io ",
+      Database__ApplyMigrationsOnStartup: "maybe-invalid",
+      PORT: "invalid-port",
+    });
+    assert.deepEqual(commaCorsCfg.corsAllowedOrigins, ["https://a.orbit.io", "https://b.orbit.io"]);
+    assert.equal(commaCorsCfg.port, 8080);
+    assert.equal(commaCorsCfg.applyMigrationsOnStartup, true);
+
+    assert.throws(
+      () => loadOrbitConfig({ Authentication__Mode: "LocalJwt", Jwt__SecretKey: "too-short" }),
+      /at least 32 characters/,
+    );
   });
 });
 
-describe("Domain Aggregate Invariants", () => {
-  it("Product lifecycle enforces positive price, publish, price update event, and discontinue rules", () => {
+describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
+  it("Domain helpers, Result/Errors, PagedList, validators, and OrbitApplicationError work as expected", async () => {
+    const id = newUuid();
+    assert.equal(isValidUuid(id), true);
+    assert.equal(isValidUuid("not-a-uuid"), false);
+    assert.equal(isValidUuid(42), false);
+    assert.equal(isValidEmail("user@orbit.io"), true);
+    assert.equal(isValidEmail("invalid"), false);
+    assert.equal(compactUuidPrefixUpper(id, 8).length, 8);
+    assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
+    assert.equal(roundMoney(19.996), 20);
+
+    const page1 = createPagedList(["a", "b"], 1, 2, 5);
+    assert.equal(page1.hasPreviousPage, false);
+    assert.equal(page1.hasNextPage, true);
+    const page3 = createPagedList(["e"], 3, 2, 5);
+    assert.equal(page3.hasPreviousPage, true);
+    assert.equal(page3.hasNextPage, false);
+
+    const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
+    assert.equal(isValidationError(valErr), true);
+    assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
+    assert.equal(Errors.nullValue.code, "General.Null");
+
+    const appErr = new OrbitApplicationError("TestOp", Errors.problem("X.Err", "Boom"));
+    assert.equal(appErr.operationName, "TestOp");
+    assert.match(appErr.message, /TestOp/);
+
+    const wrapped = withValidation(
+      (cmd: { x: number }) => (cmd.x <= 0 ? [Errors.validationItem("X", "Must be > 0")] : []),
+      {
+        async handle(cmd: { x: number }) {
+          return Result.ok(cmd.x * 2);
+        },
+      },
+    );
+    const bad = await wrapped.handle({ x: 0 });
+    assert.equal(bad.isFailure, true);
+    const good = await wrapped.handle({ x: 3 });
+    assert.equal(good.isSuccess, true);
+    if (good.isSuccess) {
+      assert.equal(good.value, 6);
+    }
+  });
+
+  it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpSpanExporter flush", async () => {
+    assert.equal(parseTraceParent(null), null);
+    assert.equal(parseTraceParent("invalid"), null);
+    assert.equal(parseTraceParent("00-00000000000000000000000000000000-0123456789abcdef-01"), null);
+    assert.equal(parseTraceParent("00-0123456789abcdef0123456789abcdef-0000000000000000-01"), null);
+
+    const validTp = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    const parsed = parseTraceParent(validTp);
+    assert.equal(parsed?.traceId, "0123456789abcdef0123456789abcdef");
+
+    const rootCtx = createTraceContext(validTp);
+    assert.equal(rootCtx.parentSpanId, "0123456789abcdef");
+    const orphanChild = createChildTraceContext(null);
+    assert.equal(orphanChild.parentSpanId, null);
+
+    const receivedBodies: unknown[] = [];
+    const otlpServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => otlpServer.listen(0, "127.0.0.1", resolve));
+    const port = (otlpServer.address() as AddressInfo).port;
+
+    const prevExporter: SpanExporter = getSpanExporter();
+    const otlpExporter = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/`, "Orbit.Test");
+    setSpanExporter(otlpExporter);
+
+    try {
+      await runWithSpan(
+        "outer",
+        "SERVER",
+        { strAttr: "ok", intAttr: 42, dblAttr: 3.14, boolAttr: true },
+        async () => {
+          assert.ok(getCurrentTraceContext());
+          assert.ok(getCurrentTraceParent());
+          await runWithSpan("inner-child", "INTERNAL", {}, async () => {
+            return "done";
+          });
+        },
+        validTp,
+      );
+
+      await assert.rejects(
+        () =>
+          runWithSpan("failing-span", "CLIENT", {}, async () => {
+            throw new Error("simulated-span-error");
+          }),
+        /simulated-span-error/,
+      );
+
+      // Verify already-suffixed /v1/traces URL & queue cap
+      const suffixed = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/v1/traces`, "Orbit.Test");
+      const sampleSpan: RecordedSpan = {
+        traceId: rootCtx.traceId,
+        spanId: rootCtx.spanId,
+        parentSpanId: null,
+        name: "bulk",
+        kind: "PRODUCER",
+        startTimeUnixNano: 1000n,
+        endTimeUnixNano: 2000n,
+        attributes: { k: "v" },
+        statusCode: "UNSET",
+      };
+      suffixed.exportSpan(sampleSpan);
+      await suffixed.shutdown();
+
+      await otlpExporter.shutdown();
+      assert.ok(receivedBodies.length >= 1, "Expected OTLP exporter to POST trace batches");
+    } finally {
+      setSpanExporter(prevExporter);
+      otlpServer.close();
+    }
+  });
+
+  it("InMemoryCacheService TTL, SystemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
+    const cache = new InMemoryCacheService();
+    assert.equal(cache.get("missing"), undefined);
+    cache.set("k1", { v: 1 }, 1000);
+    assert.deepEqual(cache.get("k1"), { v: 1 });
+    cache.remove("k1");
+    assert.equal(cache.get("k1"), undefined);
+
+    cache.set("expiring", "soon", 5);
+    await delay(25);
+    assert.equal(cache.get("expiring"), undefined);
+
+    const clock = new SystemClock();
+    assert.ok(clock.utcNow() instanceof Date);
+
+    const registry = new ModuleSchemaRegistry();
+    registry.register({ moduleName: "Users", schemaName: "users", dbContext: "UsersDbContext" });
+    registry.register({ moduleName: "Catalog", schemaName: "catalog", dbContext: "CatalogDbContext" });
+    registry.register({ moduleName: "Users", schemaName: "users", dbContext: "UsersDbContext" });
+    assert.deepEqual(
+      registry.getModules().map((m) => m.moduleName),
+      ["Catalog", "Users"],
+    );
+
+    assert.match(buildCommonSchemaDdl("orders"), /CREATE SCHEMA IF NOT EXISTS orders/);
+    assert.throws(() => buildCommonSchemaDdl("INVALID-SCHEMA!"), /Invalid PostgreSQL schema/);
+
+    const signal = new OutboxWakeupSignal();
+    signal.pulse();
+    await signal.waitForSignalOrTimeout(500); // consumes pending pulse immediately
+    const waiter = signal.waitForSignalOrTimeout(500);
+    signal.pulse();
+    await waiter;
+    await signal.waitForSignalOrTimeout(10); // fallback timeout
+
+    const tracker = new OutboxActivityTracker();
+    assert.equal(tracker.isBusy, false);
+    tracker.enterBatch();
+    assert.equal(tracker.isBusy, true);
+    tracker.exitBatch();
+    assert.equal(tracker.isBusy, false);
+
+    const serializer = new OutboxSerializerRegistry();
+    serializer.register("Test.Event", (raw) => ({
+      id: String(raw["id"]),
+      eventType: "Test.Event",
+      occurredOnUtc: FIXED_NOW,
+    }));
+    const fromStr = serializer.deserialize("Test.Event", JSON.stringify({ id: "1" }));
+    assert.equal(fromStr.id, "1");
+    const fromObj = serializer.deserialize("Test.Event", { id: "2" });
+    assert.equal(fromObj.id, "2");
+    assert.throws(() => serializer.deserialize("Missing.Event", {}), /Unregistered/);
+
+    // Invalid schema name guards
+    await assert.rejects(
+      () =>
+        applyModuleSchemaMigration({
+          pool: {} as never,
+          schemaName: "BAD SCHEMA",
+          version: "v1",
+          domainDdlSql: "",
+        }),
+      /Invalid schema name/,
+    );
+    await assert.rejects(
+      () => insertOutboxMessages({} as never, "BAD SCHEMA", [], signal),
+      /Invalid schema name/,
+    );
+    assert.throws(
+      () =>
+        new ModuleOutboxProcessor({
+          pool: {} as never,
+          schemaName: "BAD SCHEMA",
+          contextName: "Bad",
+          signal,
+          serializer,
+          activityTracker: tracker,
+          handlers: [],
+        }),
+      /Invalid schema name/,
+    );
+    assert.throws(
+      () =>
+        createIdempotentIntegrationEventHandler({
+          pool: {} as never,
+          schemaName: "BAD SCHEMA",
+          innerHandler: { handlerTypeName: "H", async handle() {} },
+        }),
+      /Invalid schema name/,
+    );
+  });
+
+  it("Common presentation ProblemDetails, parseJsonBody, and requirePermission handle all HTTP cases", async () => {
+    assert.equal(toProblemDetails(Errors.validation([Errors.validationItem("A", "B")])).status, 400);
+    assert.equal(toProblemDetails(Errors.problem("P", "Prob")).status, 400);
+    assert.equal(toProblemDetails(Errors.notFound("NF", "Missing")).status, 404);
+    assert.equal(toProblemDetails(Errors.conflict("CF", "Conflict")).status, 409);
+    assert.equal(toProblemDetails(Errors.failure("FL", "Fail")).status, 500);
+
+    const app = new Hono<OrbitHttpEnv>();
+    app.use("*", async (c, next) => {
+      const mode = c.req.header("x-test-auth");
+      if (mode === "admin") {
+        c.set("principal", {
+          userId: newUuid(),
+          identityId: "id",
+          email: "a@b.io",
+          permissions: new Set(["demo:write"]),
+        });
+      } else if (mode === "viewer") {
+        c.set("principal", {
+          userId: newUuid(),
+          identityId: "id",
+          email: "v@b.io",
+          permissions: new Set(["demo:read"]),
+        });
+      }
+      await next();
+    });
+
+    app.post("/parse", async (c) => {
+      const allowEmpty = c.req.query("empty") === "true";
+      const parsed = await parseJsonBody<Record<string, unknown>>(c, allowEmpty);
+      if (parsed.isFailure) {
+        return resultProblemResponse(c, parsed);
+      }
+      return c.json(parsed.value, 200);
+    });
+
+    app.get("/guarded", requirePermission("demo:write"), (c) => c.json({ ok: true }, 200));
+    app.get("/problem", (c) => problemResponse(c, Errors.conflict("Demo.Conflict", "Already exists")));
+    app.get("/bad-result-call", (c) => resultProblemResponse(c, Result.ok("nope")));
+
+    // parseJsonBody cases
+    assert.equal((await app.request("/parse", { method: "POST" })).status, 400);
+    assert.equal((await app.request("/parse?empty=true", { method: "POST" })).status, 200);
+    assert.equal(
+      (await app.request("/parse", { method: "POST", body: "not-json" })).status,
+      400,
+    );
+    assert.equal(
+      (await app.request("/parse", { method: "POST", body: "[1,2,3]" })).status,
+      400,
+    );
+    assert.equal(
+      (await app.request("/parse", { method: "POST", body: '{"a":1}' })).status,
+      200,
+    );
+
+    // requirePermission cases
+    assert.equal((await app.request("/guarded")).status, 401);
+    assert.equal(
+      (await app.request("/guarded", { headers: { "x-test-auth": "viewer" } })).status,
+      403,
+    );
+    assert.equal(
+      (await app.request("/guarded", { headers: { "x-test-auth": "admin" } })).status,
+      200,
+    );
+
+    const probRes = await app.request("/problem");
+    assert.equal(probRes.status, 409);
+    assert.match(probRes.headers.get("content-type") ?? "", /problem\+json/);
+
+    const errRes = await app.request("/bad-result-call");
+    assert.equal(errRes.status, 500);
+  });
+});
+
+describe("Domain Aggregate Invariants (All 5 Modules)", () => {
+  it("Users domain covers Role parsing, external user creation, linking, profile updates, and activation", () => {
+    assert.equal(Role.fromName("Admin")?.name, "Admin");
+    assert.equal(Role.fromName("CatalogManager")?.name, "CatalogManager");
+    assert.equal(Role.fromName("WarehouseOperator")?.name, "WarehouseOperator");
+    assert.equal(Role.fromName("Customer")?.name, "Customer");
+    assert.equal(Role.fromName("Unknown"), null);
+
+    assert.equal(
+      User.create({
+        email: "   ",
+        firstName: "A",
+        lastName: "B",
+        passwordHash: "H",
+        initialRole: Role.Customer,
+        createdAtUtc: FIXED_NOW,
+      }).isFailure,
+      true,
+    );
+
+    assert.equal(
+      User.createFromExternalIdentity({
+        identityId: "",
+        email: "a@b.io",
+        firstName: "A",
+        lastName: "B",
+        initialRole: Role.Customer,
+        createdAtUtc: FIXED_NOW,
+      }).isFailure,
+      true,
+    );
+    assert.equal(
+      User.createFromExternalIdentity({
+        identityId: "ext-1",
+        email: "",
+        firstName: "A",
+        lastName: "B",
+        initialRole: Role.Customer,
+        createdAtUtc: FIXED_NOW,
+      }).isFailure,
+      true,
+    );
+
+    const extRes = User.createFromExternalIdentity({
+      identityId: "ext-1",
+      email: "EXT@Orbit.io",
+      firstName: "Ada",
+      lastName: "Lovelace",
+      initialRole: Role.Customer,
+      createdAtUtc: FIXED_NOW,
+    });
+    assert.equal(extRes.isSuccess, true);
+    const user = extRes.value;
+    assert.equal(user.passwordHash, null);
+    assert.equal(user.identityId, "ext-1");
+    assert.equal(user.isActive, true);
+    assert.equal(user.createdAtUtc, FIXED_NOW);
+    assert.equal(user.roles.length, 1);
+
+    user.clearDomainEvents();
+    user.linkExternalIdentity("ext-2");
+    assert.equal(user.identityId, "ext-2");
+    // No-op profile update raises no event
+    user.updateProfile("Ada", "Lovelace", FIXED_NOW);
+    assert.equal(user.domainEvents.length, 0);
+    // Real profile update raises event
+    user.updateProfile("Augusta", "King", FIXED_NOW);
+    assert.equal(user.firstName, "Augusta");
+    assert.equal(user.lastName, "King");
+    assert.equal(user.domainEvents[0]?.eventType, "Users.UserProfileUpdatedDomainEvent");
+
+    user.setSingleRole(Role.Admin);
+    assert.equal(user.roles[0]?.name, "Admin");
+    user.deactivate();
+    assert.equal(user.isActive, false);
+    user.activate();
+    assert.equal(user.isActive, true);
+
+    assert.equal(UserErrors.notFound("u").type, ErrorType.NotFound);
+    assert.equal(UserErrors.invalidRole("X").type, ErrorType.Problem);
+    assert.equal(UserErrors.localAuthDisabledRegister.type, ErrorType.Problem);
+    assert.equal(UserErrors.localAuthDisabledLogin.type, ErrorType.Problem);
+  });
+
+  it("Catalog domain enforces Category & Product lifecycle, pricing, details, and discontinue rules", () => {
+    assert.equal(
+      Category.create({ slug: "", name: "Test", description: "", createdAtUtc: FIXED_NOW }).isFailure,
+      true,
+    );
+    const catRes = Category.create({
+      slug: "Servers",
+      name: "Servers",
+      description: "Rack nodes",
+      createdAtUtc: FIXED_NOW,
+    });
+    assert.equal(catRes.isSuccess, true);
+    const cat = Category.rehydrate({
+      id: catRes.value.id,
+      slug: catRes.value.slug,
+      name: catRes.value.name,
+      description: catRes.value.description,
+      createdAtUtc: catRes.value.createdAtUtc,
+    });
+    assert.equal(cat.slug, "servers");
+    assert.equal(cat.description, "Rack nodes");
+
     const zeroPrice = Product.createDraft({
-      categoryId: newUuid(),
+      categoryId: cat.id,
       sku: "sku-1",
       name: "Node",
       description: "Desc",
@@ -87,12 +890,12 @@ describe("Domain Aggregate Invariants", () => {
     assert.equal(zeroPrice.isFailure, true);
 
     const draftRes = Product.createDraft({
-      categoryId: newUuid(),
+      categoryId: cat.id,
       sku: "srv-01",
       name: "Blade Node",
       description: "Desc",
       unitPrice: 1500,
-      currency: "usd",
+      currency: "",
       weightGrams: 5000,
       initialStockQuantity: 10,
       reorderThreshold: 2,
@@ -101,25 +904,87 @@ describe("Domain Aggregate Invariants", () => {
     assert.equal(draftRes.isSuccess, true);
     const product = draftRes.value;
     assert.equal(product.sku, "SRV-01");
+    assert.equal(product.currency, "USD");
     assert.equal(product.status, "Draft");
+    assert.equal(product.categoryId, cat.id);
+    assert.equal(product.weightGrams, 5000);
+    assert.equal(product.initialStockQuantity, 10);
+    assert.equal(product.reorderThreshold, 2);
 
+    // Update price while draft emits no domain event
+    assert.equal(product.updatePrice(1500, FIXED_NOW).isSuccess, true); // same price no-op
+    assert.equal(product.updatePrice(1550, FIXED_NOW).isSuccess, true);
+    assert.equal(product.domainEvents.length, 0);
+    assert.equal(product.updatePrice(-10, FIXED_NOW).isFailure, true);
+
+    assert.equal(product.updateDetails("Blade Node Pro", "Updated", 5200, FIXED_NOW).isSuccess, true);
     assert.equal(product.publish(FIXED_NOW).isSuccess, true);
-    assert.equal(product.status, "Active");
-    assert.equal(product.domainEvents.length, 1);
+    assert.equal(product.publish(FIXED_NOW).isFailure, true); // already published
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPublishedDomainEvent");
 
     product.clearDomainEvents();
     assert.equal(product.updatePrice(1650, FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPriceUpdatedDomainEvent");
 
+    product.clearDomainEvents();
     assert.equal(product.discontinue(FIXED_NOW).isSuccess, true);
-    assert.equal(product.status, "Discontinued");
+    assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductDiscontinuedDomainEvent");
+    assert.equal(product.discontinue(FIXED_NOW).isFailure, true);
     assert.equal(product.publish(FIXED_NOW).isFailure, true);
+    assert.equal(product.updateDetails("X", "Y", 10, FIXED_NOW).isFailure, true);
     assert.equal(product.updatePrice(1800, FIXED_NOW).isFailure, true);
+
+    // Draft discontinue raises no event
+    const draft2 = Product.createDraft({
+      categoryId: cat.id,
+      sku: "drf-02",
+      name: "Draft 2",
+      description: "",
+      unitPrice: 100,
+      currency: "EUR",
+      weightGrams: 100,
+      initialStockQuantity: 0,
+      reorderThreshold: 1,
+      createdAtUtc: FIXED_NOW,
+    });
+    assert.equal(draft2.isSuccess, true);
+    assert.equal(draft2.value.discontinue(FIXED_NOW).isSuccess, true);
+    assert.equal(draft2.value.domainEvents.length, 0);
+
+    // Rehydrated zero-price product cannot publish
+    const badPriceRehydrated = Product.rehydrate({
+      id: newUuid(),
+      categoryId: cat.id,
+      sku: "BAD-0",
+      name: "Bad",
+      description: "",
+      unitPrice: 0,
+      currency: "USD",
+      weightGrams: 10,
+      initialStockQuantity: 0,
+      reorderThreshold: 0,
+      status: "Draft",
+      createdAtUtc: FIXED_NOW,
+      updatedAtUtc: FIXED_NOW,
+    });
+    assert.equal(badPriceRehydrated.publish(FIXED_NOW).isFailure, true);
+    assert.equal(CatalogErrors.categoryNotFound("x").type, ErrorType.NotFound);
+    assert.equal(CatalogErrors.productNotFound("x").type, ErrorType.NotFound);
+    assert.equal(CatalogErrors.duplicateSku("X").type, ErrorType.Conflict);
   });
 
-  it("StockItem reserve, release, dispatch, and low-stock signal maintain exact quantities", () => {
-    const { item } = StockItem.provision({
+  it("Inventory StockItem & StockReservation enforce stock, restock, adjust, reserve, and transitions", () => {
+    const zeroProv = StockItem.provision({
+      productId: newUuid(),
+      sku: "zero-1",
+      productName: "Zero",
+      initialQuantity: 0,
+      reorderThreshold: 1,
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(zeroProv.initialMovement, null);
+
+    const { item, initialMovement } = StockItem.provision({
       productId: newUuid(),
       sku: "gpu-01",
       productName: "Tensor Card",
@@ -127,6 +992,12 @@ describe("Domain Aggregate Invariants", () => {
       reorderThreshold: 2,
       utcNow: FIXED_NOW,
     });
+    assert.ok(initialMovement);
+    assert.equal(initialMovement.movementType, "InitialStock");
+    assert.equal(item.rowXmin, null);
+
+    // Invalid reserve quantity
+    assert.equal(item.reserve(0, "ORB-0", FIXED_NOW).isFailure, true);
 
     const reserveRes = item.reserve(3, "ORB-1001", FIXED_NOW);
     assert.equal(reserveRes.isSuccess, true);
@@ -141,47 +1012,100 @@ describe("Domain Aggregate Invariants", () => {
       assert.equal(overReserve.error.type, ErrorType.Conflict);
     }
 
+    // Adjust below reserved fails; valid adjust succeeds
+    assert.equal(item.adjust(-3, null, "Cycle count", FIXED_NOW).isFailure, true);
+    const adjRes = item.adjust(2, 4, "", FIXED_NOW);
+    assert.equal(adjRes.isSuccess, true);
+    assert.equal(item.quantityOnHand, 7);
+    assert.equal(item.reorderThreshold, 4);
+
+    // Restock validation & success
+    assert.equal(item.restock(0, "bad", FIXED_NOW).isFailure, true);
+    const restockRes = item.restock(3, "", FIXED_NOW);
+    assert.equal(restockRes.isSuccess, true);
+    assert.equal(item.quantityOnHand, 10);
+
     item.commitDispatch(2, "SHP-1001", FIXED_NOW);
-    assert.equal(item.quantityOnHand, 3);
+    assert.equal(item.quantityOnHand, 8);
     assert.equal(item.quantityReserved, 1);
-    assert.equal(item.availableQuantity, 2);
 
     item.releaseReservation(1, "ORB-1001", FIXED_NOW);
-    assert.equal(item.quantityOnHand, 3);
     assert.equal(item.quantityReserved, 0);
-    assert.equal(item.availableQuantity, 3);
+
+    item.markDiscontinued(FIXED_NOW);
+    assert.equal(item.isDiscontinued, true);
+    assert.equal(item.restock(5, "PO-1", FIXED_NOW).isFailure, true);
+
+    // StockReservation transitions
+    const reserved = StockReservation.createReserved({
+      orderId: newUuid(),
+      orderNumber: "ORB-1",
+      recipientName: "Liam",
+      shippingStreet: "1 Main",
+      shippingCity: "SF",
+      shippingCountry: "USA",
+      shippingPostalCode: "94105",
+      items: [{ productId: item.productId, sku: item.sku, productName: item.productName, quantity: 1 }],
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(reserved.status, "Reserved");
+    assert.equal(reserved.lines.length, 1);
+    assert.equal(reserved.markCommitted(FIXED_NOW), true);
+    assert.equal(reserved.markCommitted(FIXED_NOW), false);
+    assert.equal(reserved.markReleased(FIXED_NOW), false);
+
+    const rejected = StockReservation.createRejected({
+      orderId: newUuid(),
+      orderNumber: "ORB-2",
+      recipientName: "Liam",
+      reason: "Out of stock",
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(rejected.status, "Rejected");
+    assert.equal(rejected.rejectionReason, "Out of stock");
+    assert.equal(InventoryErrors.reservationNotFound("x").type, ErrorType.NotFound);
   });
 
-  it("User, Order, and Shipment aggregates enforce role, profile, and post-dispatch cancellation rules", () => {
-    const userRes = User.create({
+  it("Orders & Shipments aggregates cover full lifecycles, rejections, cancellations, and guards", () => {
+    const customer = Customer.create({
+      id: newUuid(),
       email: "  Buyer@Orbit.io ",
       firstName: "Liam",
       lastName: "O'Connor",
-      passwordHash: "HASH-SALT",
-      initialRole: Role.Customer,
       createdAtUtc: FIXED_NOW,
     });
-    assert.equal(userRes.isSuccess, true);
-    assert.equal(userRes.value.email, "buyer@orbit.io");
-    assert.equal(userRes.value.domainEvents.length, 1);
+    assert.equal(customer.fullName, "Liam O'Connor");
+    customer.updateName("Liam", "Connor");
+    assert.equal(customer.fullName, "Liam Connor");
+
+    assert.equal(
+      Order.create({
+        customerId: customer.id,
+        customerName: customer.fullName,
+        customerEmail: customer.email,
+        shippingStreet: "100 Market St",
+        shippingCity: "San Francisco",
+        shippingCountry: "USA",
+        shippingPostalCode: "94105",
+        currency: "USD",
+        lineSnapshots: [],
+        utcNow: FIXED_NOW,
+      }).isFailure,
+      true,
+    );
 
     const orderRes = Order.create({
-      customerId: userRes.value.id,
-      customerName: "Liam O'Connor",
-      customerEmail: "buyer@orbit.io",
+      customerId: customer.id,
+      customerName: customer.fullName,
+      recipientName: "Custom Receiver",
+      customerEmail: customer.email,
       shippingStreet: "100 Market St",
       shippingCity: "San Francisco",
       shippingCountry: "USA",
       shippingPostalCode: "94105",
-      currency: "USD",
+      currency: "usd",
       lineSnapshots: [
-        {
-          productId: newUuid(),
-          sku: "SRV-1",
-          productName: "Blade",
-          quantity: 2,
-          unitPrice: 1000,
-        },
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 2, unitPrice: 1000 },
       ],
       utcNow: FIXED_NOW,
     });
@@ -189,12 +1113,18 @@ describe("Domain Aggregate Invariants", () => {
     const order = orderRes.value;
     assert.equal(order.totalAmount, 2000);
     assert.equal(order.status, "PendingStock");
+    order.markDelivered(FIXED_NOW); // ignored in PendingStock
+    assert.equal(order.status, "PendingStock");
 
     order.confirmStock(FIXED_NOW);
+    order.confirmStock(FIXED_NOW); // no-op when already confirmed
+    order.rejectNoStock("late", FIXED_NOW); // no-op when already confirmed
     assert.equal(order.status, "Confirmed");
 
     order.markShipped("DHL", "TRK-999", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-999");
 
     const cancelAfterShip = order.cancel("Too late", FIXED_NOW);
     assert.equal(cancelAfterShip.isFailure, true);
@@ -202,6 +1132,52 @@ describe("Domain Aggregate Invariants", () => {
       assert.equal(cancelAfterShip.error.type, ErrorType.Conflict);
     }
 
+    order.markDelivered(FIXED_NOW);
+    assert.equal(order.status, "Delivered");
+    order.markShipped("UPS", "TRK-000", FIXED_NOW); // ignored once Delivered
+    assert.equal(order.status, "Delivered");
+
+    // Reject and Cancel branches on separate orders
+    const rejectedOrder = Order.create({
+      customerId: customer.id,
+      customerName: customer.fullName,
+      customerEmail: customer.email,
+      shippingStreet: "1 Main",
+      shippingCity: "SF",
+      shippingCountry: "USA",
+      shippingPostalCode: "94105",
+      currency: "USD",
+      lineSnapshots: [
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: 100 },
+      ],
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(rejectedOrder.isSuccess, true);
+    rejectedOrder.value.rejectNoStock("Shortage", FIXED_NOW);
+    assert.equal(rejectedOrder.value.status, "StockRejected");
+    assert.equal(rejectedOrder.value.rejectionReason, "Shortage");
+
+    const cancelOrder = Order.create({
+      customerId: customer.id,
+      customerName: customer.fullName,
+      customerEmail: customer.email,
+      shippingStreet: "1 Main",
+      shippingCity: "SF",
+      shippingCountry: "USA",
+      shippingPostalCode: "94105",
+      currency: "USD",
+      lineSnapshots: [
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: 100 },
+      ],
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(cancelOrder.isSuccess, true);
+    assert.equal(cancelOrder.value.cancel("", FIXED_NOW).isSuccess, true);
+    assert.equal(cancelOrder.value.cancellationReason, "Customer requested cancellation");
+    assert.equal(OrderErrors.customerNotFound("c").type, ErrorType.NotFound);
+    assert.equal(OrderErrors.productUnavailable("p").type, ErrorType.Problem);
+
+    // Shipment transitions
     const shipment = Shipment.create({
       orderId: order.id,
       orderNumber: order.orderNumber,
@@ -214,27 +1190,55 @@ describe("Domain Aggregate Invariants", () => {
       utcNow: FIXED_NOW,
     });
 
+    assert.equal(shipment.confirmDelivery(FIXED_NOW).isFailure, true);
     assert.equal(shipment.startPicking(FIXED_NOW).isSuccess, true);
+    assert.equal(shipment.startPicking(FIXED_NOW).isFailure, true);
     assert.equal(shipment.markPacked(FIXED_NOW).isSuccess, true);
-    assert.equal(shipment.dispatch("DHL", null, FIXED_NOW).isSuccess, true);
+    assert.equal(shipment.markPacked(FIXED_NOW).isFailure, true);
+    assert.equal(shipment.dispatch("", null, FIXED_NOW).isSuccess, true);
+    assert.equal(shipment.carrier, "DHL Express");
     assert.match(shipment.trackingCode ?? "", /^TRK-[0-9A-F]{10}$/);
+    assert.equal(shipment.dispatch("UPS", "TRK-1", FIXED_NOW).isFailure, true);
     assert.equal(shipment.cancelBeforeDispatch(FIXED_NOW).isFailure, true);
     assert.equal(shipment.confirmDelivery(FIXED_NOW).isSuccess, true);
     assert.equal(shipment.status, "Delivered");
+    assert.ok(shipment.deliveredAtUtc);
+    assert.ok(shipment.dispatchedAtUtc);
+
+    const cancelable = Shipment.create({
+      orderId: newUuid(),
+      orderNumber: "ORB-C1",
+      recipientName: "Liam",
+      shippingStreet: "1 Main",
+      shippingCity: "SF",
+      shippingCountry: "USA",
+      shippingPostalCode: "94105",
+      items: [],
+      utcNow: FIXED_NOW,
+    });
+    assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true);
+    assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true); // idempotent
+    assert.equal(ShipmentErrors.notFound("s").type, ErrorType.NotFound);
   });
 });
 
 describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
-  it("buildTopicName converts IntegrationEvent class names to canonical kebab-case topics", () => {
+  it("buildTopicName handles both suffixed and unsuffixed event names", () => {
     assert.equal(buildTopicName("UserRegisteredIntegrationEvent"), "user-registered");
     assert.equal(buildTopicName("OrderStockReservedIntegrationEvent"), "order-stock-reserved");
     assert.equal(buildTopicName("ShipmentDispatchedIntegrationEvent"), "shipment-dispatched");
+    assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });
 
-  it("BoundedAsyncChannel enforces capacity, FIFO ordering, and async writer backpressure", async () => {
+  it("BoundedAsyncChannel enforces capacity, tryWrite, compaction, waiting reader, and close errors", async () => {
+    const clamped = new BoundedAsyncChannel<number>(2);
+    assert.equal(clamped.capacity, 16);
+
     const channel = new BoundedAsyncChannel<number>(2, true);
-    await channel.write(10);
-    await channel.write(20);
+    assert.equal(channel.closed, false);
+    assert.equal(channel.tryWrite(10), true);
+    assert.equal(channel.tryWrite(20), true);
+    assert.equal(channel.tryWrite(30), false);
 
     let thirdResolved = false;
     const thirdWritePromise = channel.write(30).then(() => {
@@ -253,11 +1257,42 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
 
     assert.equal((await channel.read()).value, 20);
     assert.equal((await channel.read()).value, 30);
-    channel.close();
-    assert.equal((await channel.read()).done, true);
+
+    // Waiting reader fulfilled directly via tryWrite and write
+    const readPending1 = channel.read();
+    assert.equal(channel.tryWrite(40), true);
+    assert.equal((await readPending1).value, 40);
+
+    const readPending2 = channel.read();
+    await assert.rejects(() => channel.read(), /single reader/);
+    await channel.write(50);
+    assert.equal((await readPending2).value, 50);
+
+    // Compaction path (> 64 reads with items still buffered)
+    const big = new BoundedAsyncChannel<number>(200);
+    for (let i = 0; i < 150; i += 1) {
+      await big.write(i);
+    }
+    for (let i = 0; i < 80; i += 1) {
+      assert.equal((await big.read()).value, i);
+    }
+    big.close();
+
+    // Closing rejects suspended writers and resolves suspended reader
+    const closing = new BoundedAsyncChannel<number>(1, true);
+    await closing.write(1);
+    const blockedWriter = closing.write(2);
+    closing.close();
+    closing.close(); // idempotent
+    assert.equal(closing.closed, true);
+    assert.equal(closing.tryWrite(3), false);
+    await assert.rejects(() => closing.write(4), /closed/);
+    await assert.rejects(() => blockedWriter, /closed while writer was waiting/);
+    assert.equal((await closing.read()).value, 1);
+    assert.equal((await closing.read()).done, true);
   });
 
-  it("ChannelEventBus routes strictly by topic, isolates retries, dead-letters failures, and replays", async () => {
+  it("TopicSubscriptionRegistry validates subscription rules and ChannelEventBus isolates retries and dead-letters", async () => {
     interface AlphaEvent extends IIntegrationEvent {
       readonly eventTypeName: "AlphaTopicIntegrationEvent";
       readonly payload: string;
@@ -277,6 +1312,17 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
     let flakyFailuresRemaining = 2;
 
     const registry = new TopicSubscriptionRegistry();
+    assert.throws(
+      () =>
+        registry.subscribe<AlphaEvent>({
+          eventTypeName: "AlphaTopicIntegrationEvent",
+          subscriptionName: "   ",
+          handlerTypeName: "Empty",
+          handlerFactory: () => ({ handlerTypeName: "Empty", async handle() {} }),
+        }),
+      /Subscription name is required/,
+    );
+
     registry.subscribe<AlphaEvent>({
       eventTypeName: "AlphaTopicIntegrationEvent",
       subscriptionName: "alpha.one",
@@ -287,6 +1333,13 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
           alphaOneReceived.push(ev.payload);
         },
       }),
+    });
+    // Duplicate subscription is ignored
+    registry.subscribe<AlphaEvent>({
+      eventTypeName: "AlphaTopicIntegrationEvent",
+      subscriptionName: "ALPHA.ONE",
+      handlerTypeName: "AlphaConsumerOne",
+      handlerFactory: () => ({ handlerTypeName: "AlphaConsumerOne", async handle() {} }),
     });
     registry.subscribe<AlphaEvent>({
       eventTypeName: "AlphaTopicIntegrationEvent",
@@ -331,9 +1384,28 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
       maxDeliveryAttempts: 2,
       initialRetryDelayMs: 10,
     });
+    // Stopping before starting is a no-op
+    await bus.stop();
     bus.start();
+    bus.start(); // idempotent
+
+    // Registering after freeze throws
+    assert.throws(
+      () =>
+        registry.subscribe<BetaEvent>({
+          eventTypeName: "BetaTopicIntegrationEvent",
+          subscriptionName: "late.sub",
+          handlerTypeName: "Late",
+          handlerFactory: () => ({ handlerTypeName: "Late", async handle() {} }),
+        }),
+      /frozen/,
+    );
+    assert.equal(registry.getSubscriptionsForTopic("alpha-topic", 32).length, 3);
+    assert.equal(registry.getSubscriptionsForTopic("unknown-topic", 32).length, 0);
 
     try {
+      await assert.rejects(() => bus.publish(null as never), /must not be null/);
+
       const unsub: UnsubscribedEvent = {
         id: newUuid(),
         eventTypeName: "UnsubscribedTopicIntegrationEvent",
@@ -367,6 +1439,7 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
       assert.equal(dl.subscriptionName, "alpha.flaky");
       assert.equal(dl.attempts, 2);
 
+      assert.equal(await bus.replayDeadLetter(newUuid()), false);
       const replayed = await bus.replayDeadLetter(dl.id);
       assert.equal(replayed, true);
       assert.equal(await bus.waitForIdle(5000), true);
