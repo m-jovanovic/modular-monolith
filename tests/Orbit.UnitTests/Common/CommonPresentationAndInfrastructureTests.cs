@@ -161,6 +161,21 @@ public sealed class CommonPresentationAndInfrastructureTests
     }
 
     [Fact]
+    public void JwtSecretValidator_EnforcesLengthAndBlocksDevPlaceholdersOutsideDevelopment()
+    {
+        string validProdSecret = new('k', 64);
+        string devPlaceholder = "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!";
+
+        Assert.Equal(64, JwtSecretValidator.ValidateLocalJwtSecret(validProdSecret, isDevelopment: false).Length);
+        Assert.Equal(devPlaceholder.Length, JwtSecretValidator.ValidateLocalJwtSecret(devPlaceholder, isDevelopment: true).Length);
+
+        Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret("", isDevelopment: true));
+        Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret("short-key", isDevelopment: true));
+        Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret(devPlaceholder, isDevelopment: false));
+        Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret("replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!", isDevelopment: false));
+    }
+
+    [Fact]
     public void ModuleSchemaRegistry_EnforcesUniqueSchemaOwnership()
     {
         ModuleSchemaRegistry empty = new();

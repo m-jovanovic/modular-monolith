@@ -78,7 +78,7 @@ services:
       Authentication__Oidc__AutoProvisionUsers: \${AUTH_OIDC_AUTO_PROVISION_USERS:-true}
       Jwt__Issuer: \${JWT_ISSUER:-orbit-api}
       Jwt__Audience: \${JWT_AUDIENCE:-orbit-web}
-      Jwt__SecretKey: \${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-change-in-production!}
+      Jwt__SecretKey: \${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
       EventBus__Transport: \${EVENTBUS_TRANSPORT:-Channels}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -95,7 +95,7 @@ services:
       - "8080"
 
   gateway:
-    image: traefik:v3.3
+    image: traefik:v3.8
     container_name: ${safeSlug}-gateway
     restart: unless-stopped
     depends_on:
@@ -168,10 +168,10 @@ AUTH_OIDC_AUDIENCE=${isOidc ? "orbit-api" : ""}
 AUTH_OIDC_REQUIRE_HTTPS=true
 AUTH_OIDC_AUTO_PROVISION_USERS=true
 
-# --- Local JWT Settings (used when AUTH_MODE=LocalJwt; >= 32 characters) ---
+# --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=orbit-api
 JWT_AUDIENCE=orbit-web
-JWT_SECRET_KEY=replace-with-at-least-32-character-random-signing-secret-key!
+JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
 JWT_EXPIRATION_MINUTES=480
 
 # --- Bounded-Channel Pub/Sub Event Bus ---
@@ -258,20 +258,20 @@ export function buildCiWorkflow({ runtime, includeUi }) {
         run: chmod +x ./verify.sh && ./verify.sh`,
     go: `      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           cache-dependency-path: go.sum
       - name: Run Go Vet, AST Architecture/SQL Guardrails & Unit Gates
         run: chmod +x ./verify.sh && ./verify.sh`,
     typescript: `      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
       - name: Install Dependencies & Run Strict TS + AST Guardrail Gates
         run: npm ci && chmod +x ./verify.sh && ./verify.sh`,
     python: `      - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Install Ruff + Package & Run AST Architecture/SQL + Unit Gates
         run: |
           python -m pip install "ruff>=0.8.0,<1.0.0" .
@@ -280,9 +280,9 @@ export function buildCiWorkflow({ runtime, includeUi }) {
     java: `      - uses: actions/setup-java@v6
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "27"
           cache: "maven"
-      - name: Run Java 21 (-Werror), ArchUnit & JUnit 5 Gates
+      - name: Run Java 27 (-Werror), ArchUnit & JUnit 5 Gates
         run: mvn -B test`,
   };
 
@@ -296,7 +296,7 @@ export function buildCiWorkflow({ runtime, includeUi }) {
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: ${webDir}/package-lock.json
       - name: Build Production Web Bundle
@@ -346,11 +346,11 @@ export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi 
     mode === "skeleton"
       ? `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`PBKDF2-HMAC-SHA512\` credentials, \`HS256\` JWT / OIDC JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
+| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
 | *(Your Domain Modules)* | \`<module_schema>\` | Define your Bounded Contexts in \`DOMAIN_BRIEF.md\` and scaffold via \`.agents/skills/domain-adaptation/SKILL.md\`. | \`<Module>.IntegrationEvents\` | — |`
       : `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`PBKDF2-HMAC-SHA512\` credentials, \`HS256\` JWT / OIDC JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
+| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
 | **Catalog** | \`catalog\` | Categories, SKUs, pricing, lifecycle (\`Draft\` -> \`Active\` -> \`Discontinued\`). | \`Catalog.IntegrationEvents\`, \`Catalog.PublicApi\` | — |
 | **Inventory** | \`inventory\` | Warehouse stock, \`FOR UPDATE\` order stock reservations, movements, low-stock alerts. | \`Inventory.IntegrationEvents\` | \`product-published\`, \`product-discontinued\`, \`order-placed\`, \`order-cancelled\`, \`shipment-dispatched\` |
 | **Orders** | \`orders\` | Local customer projection, purchase orders, stock confirmation / \`StockRejected\` saga compensation. | \`Orders.IntegrationEvents\` | \`user-registered\`, \`user-profile-updated\`, \`order-stock-reserved\`, \`order-stock-rejected\`, \`shipment-dispatched\`, \`shipment-delivered\` |

@@ -220,11 +220,24 @@ func (s *Service) LoginUser(ctx context.Context, cmd LoginUserCommand) (domain.R
 	if err != nil {
 		return domain.Result[AuthTokenResponse]{}, err
 	}
-	if user == nil || user.PasswordHash == nil || *user.PasswordHash == "" || !s.passwordHasher.Verify(cmd.Password, *user.PasswordHash) {
+	const dummyArgon2idHash = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+	if user == nil || user.PasswordHash == nil || *user.PasswordHash == "" {
+		_ = s.passwordHasher.Verify(cmd.Password, dummyArgon2idHash)
+		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
+	}
+	if !s.passwordHasher.Verify(cmd.Password, *user.PasswordHash) {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
 	}
 	if !user.IsActive {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrUserDeactivated), nil
+	}
+	if !strings.HasPrefix(*user.PasswordHash, "$argon2id$") {
+		if upgraded, hashErr := s.passwordHasher.Hash(cmd.Password); hashErr == nil {
+			user.PasswordHash = &upgraded
+			if saveErr := s.store.SaveUser(ctx, user); saveErr != nil {
+				return domain.Result[AuthTokenResponse]{}, saveErr
+			}
+		}
 	}
 
 	roles := make([]string, 0, len(user.Roles))

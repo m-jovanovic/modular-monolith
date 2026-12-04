@@ -10,10 +10,10 @@ use orbit_common_application::{
 };
 use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
 use orbit_common_infrastructure::{
-    define_module_messaging_sql, hash_password_pbkdf2, insert_outbox_events_in_tx,
-    issue_hs256_jwt, spawn_module_outbox_processor, try_active_module_tx, verify_password_pbkdf2,
-    AuthConfig, ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker,
-    OutboxWakeupSignal, RegisteredModuleSchema,
+    define_module_messaging_sql, hash_password, insert_outbox_events_in_tx, issue_hs512_jwt,
+    spawn_module_outbox_processor, try_active_module_tx, verify_password, AuthConfig,
+    ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker, OutboxWakeupSignal,
+    RegisteredModuleSchema,
 };
 use orbit_users_application::{
     JwtTokenProvider, PasswordHasher, ProvisionExternalUserCommand, UserResponse, UsersModuleApi,
@@ -195,23 +195,23 @@ pub async fn migrate_users_schema(pool: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
-struct Pbkdf2PasswordHasher;
+struct Argon2idPasswordHasher;
 
-impl PasswordHasher for Pbkdf2PasswordHasher {
+impl PasswordHasher for Argon2idPasswordHasher {
     fn hash(&self, password: &str) -> String {
-        hash_password_pbkdf2(password)
+        hash_password(password)
     }
 
     fn verify(&self, password: &str, encoded_hash: &str) -> bool {
-        verify_password_pbkdf2(password, encoded_hash)
+        verify_password(password, encoded_hash)
     }
 }
 
-struct Hs256JwtTokenProvider {
+struct Hs512JwtTokenProvider {
     config: AuthConfig,
 }
 
-impl JwtTokenProvider for Hs256JwtTokenProvider {
+impl JwtTokenProvider for Hs512JwtTokenProvider {
     fn create_token(
         &self,
         user_id: Uuid,
@@ -219,7 +219,7 @@ impl JwtTokenProvider for Hs256JwtTokenProvider {
         email: &str,
         roles: &[String],
     ) -> OrbitResult<String> {
-        issue_hs256_jwt(&self.config, user_id, identity_id, email, roles)
+        issue_hs512_jwt(&self.config, user_id, identity_id, email, roles)
     }
 }
 
@@ -701,8 +701,8 @@ pub fn build_users_module(
         wakeup: wakeup.clone(),
     });
     let read_repo = Arc::new(PgUsersReadRepository { pool: pool.clone() });
-    let hasher = Arc::new(Pbkdf2PasswordHasher);
-    let jwt_provider = Arc::new(Hs256JwtTokenProvider {
+    let hasher = Arc::new(Argon2idPasswordHasher);
+    let jwt_provider = Arc::new(Hs512JwtTokenProvider {
         config: auth_config,
     });
 

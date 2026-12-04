@@ -93,7 +93,7 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
     }
 }
 else {
-    Write-Host "==> [Rust] Local cargo not found; running verification inside rust:1-bookworm Docker container..."
+    Write-Host "==> [Rust] Local cargo not found; running verification inside rust:1-trixie Docker container..."
     if ($Fast) {
         docker run --rm `
             -v "${RustRoot}:/workspace" `
@@ -102,7 +102,7 @@ else {
             -v "orbit-cargo-git:/usr/local/cargo/git" `
             -v "orbit-rust-target:/workspace/target" `
             -w /workspace `
-            rust:1-bookworm `
+            rust:1-trixie `
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -170,7 +170,7 @@ cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|
                 -v "orbit-cargo-tools:/opt/orbit-cargo-tools" `
                 -v "orbit-rust-target:/workspace/target" `
                 -w /workspace `
-                rust:1-bookworm `
+                rust:1-trixie `
                 sh -c $ContainerCmd
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

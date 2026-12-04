@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM rust:1-bookworm AS build
+FROM rust:1-trixie AS build
 WORKDIR /src/runtimes/rust
 
 COPY runtimes/rust/Cargo.toml ./Cargo.toml
@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p orbit-api && \
     cp /src/runtimes/rust/target/release/orbit-api /usr/local/bin/orbit-api
 
-FROM debian:bookworm-slim AS final
+FROM debian:trixie-slim AS final
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \

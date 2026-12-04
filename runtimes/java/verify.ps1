@@ -9,7 +9,7 @@ $MountPath = $ScriptDir -replace '\\', '/'
 $HasLocalMvn = $null -ne (Get-Command mvn -ErrorAction SilentlyContinue)
 
 if ($Fast) {
-    Write-Host "==> Orbit Java 21 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)" -ForegroundColor Cyan
+    Write-Host "==> Orbit Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)" -ForegroundColor Cyan
 
     if ($HasLocalMvn) {
         Push-Location $ScriptDir
@@ -24,23 +24,23 @@ if ($Fast) {
         }
     }
     else {
-        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.9-eclipse-temurin-21) with orbit-m2-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with orbit-m2-cache..." -ForegroundColor DarkGray
         & docker run --rm `
             -v "${MountPath}:/workspace" `
             -v "orbit-m2-cache:/root/.m2" `
             -w /workspace `
-            maven:3.9-eclipse-temurin-21 `
+            maven:3.10.0-eclipse-temurin-27 `
             mvn -B test
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }
     }
 
-    Write-Host "==> Orbit Java 21 fast verification passed with zero warnings!" -ForegroundColor Green
+    Write-Host "==> Orbit Java 27 fast verification passed with zero warnings!" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "==> Orbit Java 21 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)" -ForegroundColor Cyan
+Write-Host "==> Orbit Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)" -ForegroundColor Cyan
 
 $ExternalDbConfigured = (-not [string]::IsNullOrWhiteSpace($env:ORBIT_TEST_DATABASE_URL)) -or (-not [string]::IsNullOrWhiteSpace($env:SPRING_DATASOURCE_URL))
 $Suffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -107,7 +107,7 @@ try {
         }
     }
     else {
-        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.9-eclipse-temurin-21) with orbit-m2-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with orbit-m2-cache..." -ForegroundColor DarkGray
         if (-not $ExternalDbConfigured) {
             & docker network create $NetName | Out-Null
             if ($LASTEXITCODE -ne 0) {
@@ -140,7 +140,7 @@ try {
                 -e "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/orbit" `
                 -e "SPRING_DATASOURCE_USERNAME=orbit" `
                 -e "SPRING_DATASOURCE_PASSWORD=orbit_dev_password" `
-                maven:3.9-eclipse-temurin-21 `
+                maven:3.10.0-eclipse-temurin-27 `
                 mvn -B verify
             $RunExitCode = $LASTEXITCODE
         }
@@ -159,7 +159,7 @@ try {
                 -v "${MountPath}:/workspace" `
                 -v "orbit-m2-cache:/root/.m2" `
                 -w /workspace `
-                maven:3.9-eclipse-temurin-21 `
+                maven:3.10.0-eclipse-temurin-27 `
                 mvn -B verify
             $RunExitCode = $LASTEXITCODE
         }
@@ -183,4 +183,4 @@ if ($RunExitCode -ne 0) {
     exit $RunExitCode
 }
 
-Write-Host "==> Orbit Java 21 full verification passed with zero warnings and >= 90% JaCoCo line coverage!" -ForegroundColor Green
+Write-Host "==> Orbit Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!" -ForegroundColor Green

@@ -238,11 +238,16 @@ impl UsersModuleApi {
         v.not_empty(&cmd.password, "Password");
         v.finish()?;
 
+        const DUMMY_ARGON2ID_HASH: &str =
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
-        let Some(user) = self.repo.get_by_email(&normalized_email).await? else {
+        let Some(mut user) = self.repo.get_by_email(&normalized_email).await? else {
+            let _ = self.hasher.verify(&cmd.password, DUMMY_ARGON2ID_HASH);
             return Err(UserErrors::invalid_credentials());
         };
         let Some(ref stored_hash) = user.password_hash else {
+            let _ = self.hasher.verify(&cmd.password, DUMMY_ARGON2ID_HASH);
             return Err(UserErrors::invalid_credentials());
         };
         if stored_hash.trim().is_empty() || !self.hasher.verify(&cmd.password, stored_hash) {
@@ -250,6 +255,10 @@ impl UsersModuleApi {
         }
         if !user.is_active {
             return Err(UserErrors::deactivated());
+        }
+        if !stored_hash.starts_with("$argon2id$") {
+            user.password_hash = Some(self.hasher.hash(&cmd.password));
+            self.repo.update(&user, &[]).await?;
         }
 
         let mut roles: Vec<String> = user.roles.iter().map(|r| r.as_str().to_string()).collect();

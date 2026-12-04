@@ -59,7 +59,7 @@ services:
       Authentication__Oidc__AutoProvisionUsers: ${AUTH_OIDC_AUTO_PROVISION_USERS:-true}
       Jwt__Issuer: ${JWT_ISSUER:-orbit-api}
       Jwt__Audience: ${JWT_AUDIENCE:-orbit-web}
-      Jwt__SecretKey: ${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-change-in-production!}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-480}
       EventBus__Transport: ${EVENTBUS_TRANSPORT:-Channels}
       EventBus__ChannelCapacity: ${EVENTBUS_CHANNEL_CAPACITY:-1024}

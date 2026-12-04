@@ -24,6 +24,13 @@ public interface IUsersDomainPorts {
         String hash(String password);
 
         boolean verify(String password, String passwordHash);
+
+        default boolean needsRehash(String passwordHash) {
+            return false;
+        }
+
+        default void verifyDummy(String password) {
+        }
     }
 
     interface IJwtProvider {

@@ -1,6 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Reflection;
-using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -163,6 +162,21 @@ public static class InfrastructureConfiguration
                         ValidIssuers = authSettings.Oidc.ValidIssuers.Length > 0
                             ? authSettings.Oidc.ValidIssuers
                             : null,
+                        ValidateIssuerSigningKey = true,
+                        ValidAlgorithms =
+                        [
+                            SecurityAlgorithms.RsaSha256,
+                            SecurityAlgorithms.RsaSha384,
+                            SecurityAlgorithms.RsaSha512,
+                            SecurityAlgorithms.RsaSsaPssSha256,
+                            SecurityAlgorithms.RsaSsaPssSha384,
+                            SecurityAlgorithms.RsaSsaPssSha512,
+                            SecurityAlgorithms.EcdsaSha256,
+                            SecurityAlgorithms.EcdsaSha384,
+                            SecurityAlgorithms.EcdsaSha512
+                        ],
+                        RequireSignedTokens = true,
+                        RequireExpirationTime = true,
                         ValidateLifetime = true,
                         ClockSkew = TimeSpan.FromSeconds(30)
                     };
@@ -173,13 +187,15 @@ public static class InfrastructureConfiguration
                         .GetSection(JwtOptions.SectionName)
                         .Get<JwtOptions>() ?? new JwtOptions();
 
-                    if (string.IsNullOrWhiteSpace(jwtOptions.SecretKey) || jwtOptions.SecretKey.Length < 32)
-                    {
-                        throw new InvalidOperationException(
-                            "Jwt:SecretKey must be configured and at least 32 characters long when Authentication:Mode is 'LocalJwt'.");
-                    }
+                    string? envName = configuration["ASPNETCORE_ENVIRONMENT"]
+                        ?? configuration["DOTNET_ENVIRONMENT"]
+                        ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                        ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+                    bool isDevelopment = string.Equals(envName, "Development", StringComparison.OrdinalIgnoreCase);
 
-                    byte[] signingKeyBytes = Encoding.UTF8.GetBytes(jwtOptions.SecretKey);
+                    byte[] signingKeyBytes = JwtSecretValidator.ValidateLocalJwtSecret(
+                        jwtOptions.SecretKey,
+                        isDevelopment);
 
                     options.TokenValidationParameters = new TokenValidationParameters
                     {
@@ -189,6 +205,9 @@ public static class InfrastructureConfiguration
                         ValidAudience = jwtOptions.Audience,
                         ValidateIssuerSigningKey = true,
                         IssuerSigningKey = new SymmetricSecurityKey(signingKeyBytes),
+                        ValidAlgorithms = [SecurityAlgorithms.HmacSha512],
+                        RequireSignedTokens = true,
+                        RequireExpirationTime = true,
                         ValidateLifetime = true,
                         ClockSkew = TimeSpan.FromSeconds(30)
                     };

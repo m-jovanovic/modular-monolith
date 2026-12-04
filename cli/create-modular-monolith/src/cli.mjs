@@ -215,7 +215,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
           {
             value: "local-jwt",
             label: "Local JWT (Zero external dependencies)",
-            hint: "PBKDF2-HMAC-SHA512 + HS256 JWT + In-App RBAC",
+            hint: "Argon2id + HS512 JWT + In-App RBAC",
           },
           {
             value: "oidc",

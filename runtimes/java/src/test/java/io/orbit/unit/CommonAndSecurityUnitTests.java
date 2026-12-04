@@ -12,7 +12,12 @@ import static org.mockito.Mockito.when;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
@@ -35,14 +40,14 @@ import io.orbit.common.domain.ValidationDomainError;
 import io.orbit.common.eventbus.ChannelEventBus;
 import io.orbit.common.eventbus.EventBusOptions;
 import io.orbit.common.eventbus.TopicSubscriptionRegistry;
-import io.orbit.common.infrastructure.Hs256JwtCodec;
+import io.orbit.common.infrastructure.Argon2idPasswordHasher;
 import io.orbit.common.infrastructure.InMemoryCacheService;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
+import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.OtlpHttpTraceExporter;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
-import io.orbit.common.infrastructure.Pbkdf2PasswordHasher;
 import io.orbit.common.infrastructure.JwtRequestAuthenticator;
 import io.orbit.common.infrastructure.SystemDateTimeProvider;
 import io.orbit.common.presentation.ApiResults;
@@ -83,7 +88,8 @@ import org.springframework.web.servlet.function.ServerResponse;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 class CommonAndSecurityUnitTests {
-    private static final String TEST_SECRET = "unit-test-secret-key-at-least-32-characters-long!";
+    private static final String TEST_SECRET =
+            "unit-test-secret-key-at-least-64-bytes-long-for-hs512-signing!!!!";
 
     public record SampleIntegrationEvent(UUID id, Instant occurredOnUtc, String data) implements IIntegrationEvent {
     }
@@ -276,9 +282,18 @@ class CommonAndSecurityUnitTests {
         assertEquals("https://idp.example.com", oidcCfg.oidcAuthority());
         assertEquals("orbit-api", oidcCfg.oidcAudience());
         assertTrue(oidcCfg.oidcAutoProvisionUsers());
+        assertTrue(oidcCfg.oidcRequireHttpsMetadata());
 
         assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of("Jwt__SecretKey", "too-short")));
         assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of("AUTH_MODE", "Oidc")));
+        assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of(
+                "AUTH_MODE", "Oidc",
+                "AUTH_OIDC_AUTHORITY", "http://insecure.idp.local")));
+        assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of(
+                "ASPNETCORE_ENVIRONMENT", "Production")));
+        assertThrows(IllegalStateException.class, () -> new OrbitEnvironmentConfig(Map.of(
+                "ASPNETCORE_ENVIRONMENT", "Production",
+                "Jwt__SecretKey", OrbitEnvironmentConfig.DEV_JWT_SECRET_FALLBACK)));
     }
 
     @Test
@@ -287,42 +302,52 @@ class CommonAndSecurityUnitTests {
                 "Jwt__SecretKey", TEST_SECRET,
                 "Jwt__Issuer", "orbit-api",
                 "Jwt__Audience", "orbit-web"));
-        Hs256JwtCodec localCodec = new Hs256JwtCodec(localCfg);
+        OrbitJwtCodec localCodec = new OrbitJwtCodec(localCfg);
 
         assertTrue(localCodec.verifyToken("not-a-jwt").isEmpty());
 
-        byte[] wrongSecret = "another-secret-key-that-is-32-bytes-minimum!".getBytes(StandardCharsets.UTF_8);
+        byte[] wrongSecret = "another-secret-key-that-is-at-least-64-bytes-long-for-hs512-test!"
+                .getBytes(StandardCharsets.UTF_8);
         String wrongSigJwt = signCustom(new JWTClaimsSet.Builder()
                 .subject(UUID.randomUUID().toString())
                 .issuer("orbit-api")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), wrongSecret, JWSAlgorithm.HS256);
+                .build(), wrongSecret, JWSAlgorithm.HS512);
         assertTrue(localCodec.verifyToken(wrongSigJwt).isEmpty());
 
+        byte[] secretBytes = TEST_SECRET.getBytes(StandardCharsets.UTF_8);
         String wrongAlgJwt = signCustom(new JWTClaimsSet.Builder()
                 .subject(UUID.randomUUID().toString())
                 .issuer("orbit-api")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), (TEST_SECRET + TEST_SECRET).getBytes(StandardCharsets.UTF_8), JWSAlgorithm.HS384);
+                .build(), secretBytes, JWSAlgorithm.HS256);
         assertTrue(localCodec.verifyToken(wrongAlgJwt).isEmpty());
 
-        byte[] secretBytes = TEST_SECRET.getBytes(StandardCharsets.UTF_8);
         String expiredJwt = signCustom(new JWTClaimsSet.Builder()
                 .subject(UUID.randomUUID().toString())
                 .issuer("orbit-api")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().minusSeconds(120)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+                .build(), secretBytes, JWSAlgorithm.HS512);
         assertTrue(localCodec.verifyToken(expiredJwt).isEmpty());
+
+        String futureNbfJwt = signCustom(new JWTClaimsSet.Builder()
+                .subject(UUID.randomUUID().toString())
+                .issuer("orbit-api")
+                .audience("orbit-web")
+                .notBeforeTime(Date.from(Instant.now().plusSeconds(120)))
+                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                .build(), secretBytes, JWSAlgorithm.HS512);
+        assertTrue(localCodec.verifyToken(futureNbfJwt).isEmpty());
 
         String wrongIssuerJwt = signCustom(new JWTClaimsSet.Builder()
                 .subject(UUID.randomUUID().toString())
                 .issuer("other-issuer")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+                .build(), secretBytes, JWSAlgorithm.HS512);
         assertTrue(localCodec.verifyToken(wrongIssuerJwt).isEmpty());
 
         String wrongAudJwt = signCustom(new JWTClaimsSet.Builder()
@@ -330,14 +355,14 @@ class CommonAndSecurityUnitTests {
                 .issuer("orbit-api")
                 .audience("other-aud")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+                .build(), secretBytes, JWSAlgorithm.HS512);
         assertTrue(localCodec.verifyToken(wrongAudJwt).isEmpty());
 
         String noSubjectJwt = signCustom(new JWTClaimsSet.Builder()
                 .issuer("orbit-api")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+                .build(), secretBytes, JWSAlgorithm.HS512);
         assertTrue(localCodec.verifyToken(noSubjectJwt).isEmpty());
 
         String msRoleJwt = signCustom(new JWTClaimsSet.Builder()
@@ -347,99 +372,158 @@ class CommonAndSecurityUnitTests {
                 .issuer("orbit-api")
                 .audience("orbit-web")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
-        Hs256JwtCodec.VerifiedClaims msClaims = localCodec.verifyToken(msRoleJwt).orElseThrow();
+                .build(), secretBytes, JWSAlgorithm.HS512);
+        OrbitJwtCodec.VerifiedClaims msClaims = localCodec.verifyToken(msRoleJwt).orElseThrow();
         assertEquals("entra-oid-1", msClaims.identityId());
         assertEquals("entra@corp.io", msClaims.email());
         assertTrue(msClaims.roles().contains("Admin"));
 
-        OrbitEnvironmentConfig oidcCfg = new OrbitEnvironmentConfig(Map.of(
-                "AUTH_MODE", "Oidc",
-                "AUTH_OIDC_AUTHORITY", "https://idp.example.com",
-                "AUTH_OIDC_AUDIENCE", "orbit-aud"));
-        Hs256JwtCodec oidcCodec = new Hs256JwtCodec(oidcCfg);
-        assertTrue(oidcCodec.verifyToken(wrongAudJwt).isEmpty());
+        // Real asymmetric OIDC Discovery + JWKS verification against local HttpServer
+        ECKey oidcSigningKey = new ECKeyGenerator(Curve.P_256).keyID("orbit-test-ec-1").generate();
+        ECKey rogueKey = new ECKeyGenerator(Curve.P_256).keyID("orbit-test-ec-1").generate();
+        String jwksJson = new JWKSet(oidcSigningKey.toPublicJWK()).toString();
 
-        String oidcFullNameJwt = signCustom(new JWTClaimsSet.Builder()
-                .subject("oidc-sub-1")
-                .claim("email", "jane.doe@corp.io")
-                .claim("name", "Jane Doe")
-                .audience("orbit-aud")
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+        HttpServer oidcServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String authority = "http://127.0.0.1:" + oidcServer.getAddress().getPort();
+        String discoveryJson = "{\"issuer\":\"" + authority + "\",\"jwks_uri\":\"" + authority + "/.well-known/jwks.json\"}";
+        oidcServer.createContext("/.well-known/openid-configuration", exchange -> {
+            byte[] body = discoveryJson.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        oidcServer.createContext("/.well-known/jwks.json", exchange -> {
+            byte[] body = jwksJson.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        oidcServer.start();
+        try {
+            OrbitEnvironmentConfig oidcCfg = new OrbitEnvironmentConfig(Map.of(
+                    "AUTH_MODE", "Oidc",
+                    "AUTH_OIDC_AUTHORITY", authority,
+                    "AUTH_OIDC_AUDIENCE", "orbit-aud",
+                    "AUTH_OIDC_REQUIRE_HTTPS", "false"));
+            OrbitJwtCodec oidcCodec = new OrbitJwtCodec(oidcCfg);
 
-        String oidcSingleNameJwt = signCustom(new JWTClaimsSet.Builder()
-                .subject("oidc-sub-2")
-                .claim("preferred_username", "solo@corp.io")
-                .claim("name", "Madonna")
-                .audience("orbit-aud")
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+            // Forged symmetric HS512/HS256 tokens MUST be rejected in OIDC mode
+            String forgedHs512 = signCustom(new JWTClaimsSet.Builder()
+                    .subject("forged-sub")
+                    .issuer(authority)
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), secretBytes, JWSAlgorithm.HS512);
+            assertTrue(oidcCodec.verifyToken(forgedHs512).isEmpty());
 
-        String oidcNoNameJwt = signCustom(new JWTClaimsSet.Builder()
-                .subject("oidc-sub-3")
-                .audience("orbit-aud")
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+            // Token signed with an untrusted EC key MUST be rejected
+            String rogueEcJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("rogue-sub")
+                    .issuer(authority)
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), rogueKey);
+            assertTrue(oidcCodec.verifyToken(rogueEcJwt).isEmpty());
 
-        String oidcGivenOnlyJwt = signCustom(new JWTClaimsSet.Builder()
-                .subject("oidc-sub-4")
-                .claim("email", "givenonly@corp.io")
-                .claim("given_name", "Aria")
-                .audience("orbit-aud")
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
+            // Wrong audience signed with trusted key MUST be rejected
+            String badAudOidcJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("bad-aud-sub")
+                    .issuer(authority)
+                    .audience("other-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
+            assertTrue(oidcCodec.verifyToken(badAudOidcJwt).isEmpty());
 
-        ICacheService cache = new InMemoryCacheService();
-        List<ExternalIdentityInfo> provisioned = new CopyOnWriteArrayList<>();
-        IPermissionService mockPerms = new IPermissionService() {
-            @Override
-            public Result<PermissionsResponse> getUserPermissions(String identityId) {
-                return Result.failure(DomainError.notFound("Users.Missing", "Not found"));
-            }
+            String oidcFullNameJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("oidc-sub-1")
+                    .issuer(authority)
+                    .claim("email", "jane.doe@corp.io")
+                    .claim("name", "Jane Doe")
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
 
-            @Override
-            public Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo info) {
-                provisioned.add(info);
-                if ("oidc-sub-fail".equals(info.identityId())) {
-                    return Result.failure(DomainError.problem("Users.Fail", "Provision failed"));
+            String oidcSingleNameJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("oidc-sub-2")
+                    .issuer(authority)
+                    .claim("preferred_username", "solo@corp.io")
+                    .claim("name", "Madonna")
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
+
+            String oidcNoNameJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("oidc-sub-3")
+                    .issuer(authority)
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
+
+            String oidcGivenOnlyJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("oidc-sub-4")
+                    .issuer(authority)
+                    .claim("email", "givenonly@corp.io")
+                    .claim("given_name", "Aria")
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
+
+            ICacheService cache = new InMemoryCacheService();
+            List<ExternalIdentityInfo> provisioned = new CopyOnWriteArrayList<>();
+            IPermissionService mockPerms = new IPermissionService() {
+                @Override
+                public Result<PermissionsResponse> getUserPermissions(String identityId) {
+                    return Result.failure(DomainError.notFound("Users.Missing", "Not found"));
                 }
-                return Result.success(new PermissionsResponse(UUID.randomUUID(), Set.of("users:read", "orders:read")));
-            }
-        };
 
-        JwtRequestAuthenticator oidcAuth = new JwtRequestAuthenticator(oidcCfg, oidcCodec, cache, () -> mockPerms);
-        assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate(null).status());
-        assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Basic abc").status());
-        assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer   ").status());
-        assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer invalid").status());
+                @Override
+                public Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo info) {
+                    provisioned.add(info);
+                    if ("oidc-sub-fail".equals(info.identityId())) {
+                        return Result.failure(DomainError.problem("Users.Fail", "Provision failed"));
+                    }
+                    return Result.success(new PermissionsResponse(UUID.randomUUID(), Set.of("users:read", "orders:read")));
+                }
+            };
 
-        IRequestAuthenticator.AuthResult r1 = oidcAuth.authenticate("Bearer " + oidcFullNameJwt);
-        assertEquals(IRequestAuthenticator.Status.AUTHORIZED, r1.status());
-        assertEquals("Jane", provisioned.get(0).firstName());
-        assertEquals("Doe", provisioned.get(0).lastName());
-        // Cache hit on second call
-        assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFullNameJwt).status());
-        assertEquals(1, provisioned.size());
+            JwtRequestAuthenticator oidcAuth = new JwtRequestAuthenticator(oidcCfg, oidcCodec, cache, () -> mockPerms);
+            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate(null).status());
+            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Basic abc").status());
+            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer   ").status());
+            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer invalid").status());
 
-        assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcSingleNameJwt).status());
-        assertEquals("Madonna", provisioned.get(1).firstName());
-        assertEquals("User", provisioned.get(1).lastName());
+            IRequestAuthenticator.AuthResult r1 = oidcAuth.authenticate("Bearer " + oidcFullNameJwt);
+            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, r1.status());
+            assertEquals("Jane", provisioned.get(0).firstName());
+            assertEquals("Doe", provisioned.get(0).lastName());
+            // Cache hit on second call
+            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFullNameJwt).status());
+            assertEquals(1, provisioned.size());
 
-        assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
-        assertEquals("oidc-sub-3", provisioned.get(2).firstName());
+            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcSingleNameJwt).status());
+            assertEquals("Madonna", provisioned.get(1).firstName());
+            assertEquals("User", provisioned.get(1).lastName());
 
-        assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
-        assertEquals("Aria", provisioned.get(3).firstName());
-        assertEquals("User", provisioned.get(3).lastName());
+            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
+            assertEquals("oidc-sub-3", provisioned.get(2).firstName());
 
-        String oidcFailJwt = signCustom(new JWTClaimsSet.Builder()
-                .subject("oidc-sub-fail")
-                .claim("email", "no-at-sign")
-                .audience("orbit-aud")
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .build(), secretBytes, JWSAlgorithm.HS256);
-        assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFailJwt).status());
+            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
+            assertEquals("Aria", provisioned.get(3).firstName());
+            assertEquals("User", provisioned.get(3).lastName());
+
+            String oidcFailJwt = signEc(new JWTClaimsSet.Builder()
+                    .subject("oidc-sub-fail")
+                    .issuer(authority)
+                    .claim("email", "no-at-sign")
+                    .audience("orbit-aud")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                    .build(), oidcSigningKey);
+            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFailJwt).status());
+        } finally {
+            oidcServer.stop(0);
+        }
     }
 
     @Test
@@ -454,13 +538,19 @@ class CommonAndSecurityUnitTests {
         cache.set("expired", "old", Duration.ofNanos(-10));
         assertTrue(cache.get("expired", String.class).isEmpty());
 
-        Pbkdf2PasswordHasher hasher = new Pbkdf2PasswordHasher();
+        Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
         String hashed = hasher.hash("SuperSecret!99");
+        assertTrue(hashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
         assertTrue(hasher.verify("SuperSecret!99", hashed));
+        assertFalse(hasher.needsRehash(hashed));
+        hasher.verifyDummy("SuperSecret!99");
         assertFalse(hasher.verify(null, hashed));
         assertFalse(hasher.verify("SuperSecret!99", null));
         assertFalse(hasher.verify("SuperSecret!99", "no-dash-format-invalid-parts-here"));
         assertFalse(hasher.verify("SuperSecret!99", "ZZZZ-1234"));
+        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=99$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$bad"));
+        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=19$m=1,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
 
         OutboxSerializer serializer = new OutboxSerializer();
         serializer.registerDomainEvent(UserRegisteredDomainEvent.class);
@@ -670,6 +760,13 @@ class CommonAndSecurityUnitTests {
     private static String signCustom(JWTClaimsSet claims, byte[] secret, JWSAlgorithm alg) throws Exception {
         SignedJWT jwt = new SignedJWT(new JWSHeader(alg), claims);
         jwt.sign(new MACSigner(secret));
+        return jwt.serialize();
+    }
+
+    private static String signEc(JWTClaimsSet claims, ECKey key) throws Exception {
+        JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.ES256).keyID(key.getKeyID()).build();
+        SignedJWT jwt = new SignedJWT(header, claims);
+        jwt.sign(new ECDSASigner(key));
         return jwt.serialize();
     }
 }

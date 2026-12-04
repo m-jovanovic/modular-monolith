@@ -74,13 +74,13 @@ public class CommonInfrastructureConfiguration {
     }
 
     @Bean
-    public Pbkdf2PasswordHasher pbkdf2PasswordHasher() {
-        return new Pbkdf2PasswordHasher();
+    public Argon2idPasswordHasher passwordHasher() {
+        return new Argon2idPasswordHasher();
     }
 
     @Bean
-    public Hs256JwtCodec hs256JwtCodec(OrbitEnvironmentConfig config) {
-        return new Hs256JwtCodec(config);
+    public OrbitJwtCodec jwtCodec(OrbitEnvironmentConfig config) {
+        return new OrbitJwtCodec(config);
     }
 
     @Bean
@@ -121,7 +121,7 @@ public class CommonInfrastructureConfiguration {
     @Bean
     public IRequestAuthenticator requestAuthenticator(
             OrbitEnvironmentConfig config,
-            Hs256JwtCodec jwtCodec,
+            OrbitJwtCodec jwtCodec,
             ICacheService cacheService,
             ObjectProvider<IPermissionService> permissionServiceProvider) {
         return new JwtRequestAuthenticator(config, jwtCodec, cacheService, permissionServiceProvider::getObject);

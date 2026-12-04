@@ -146,15 +146,27 @@ public final class UsersApplicationFacade implements IPermissionService {
         String email = cmd.email().trim().toLowerCase(Locale.ROOT);
         Optional<User> found = userRepo.getByEmail(email);
         if (found.isEmpty()) {
+            hasher.verifyDummy(cmd.password());
             return Result.failure(UserErrors.INVALID_CREDENTIALS);
         }
         User user = found.get();
-        if (user.passwordHash() == null || user.passwordHash().isBlank()
-                || !hasher.verify(cmd.password(), user.passwordHash())) {
+        if (user.passwordHash() == null || user.passwordHash().isBlank()) {
+            hasher.verifyDummy(cmd.password());
+            return Result.failure(UserErrors.INVALID_CREDENTIALS);
+        }
+        if (!hasher.verify(cmd.password(), user.passwordHash())) {
             return Result.failure(UserErrors.INVALID_CREDENTIALS);
         }
         if (!user.isActive()) {
             return Result.failure(UserErrors.DEACTIVATED);
+        }
+        if (hasher.needsRehash(user.passwordHash())) {
+            String upgraded = hasher.hash(cmd.password());
+            uow.inTransaction(() -> {
+                user.upgradePasswordHash(upgraded);
+                userRepo.update(user);
+                return null;
+            });
         }
 
         List<String> roles = user.roles().stream().map(Role::name).sorted().toList();

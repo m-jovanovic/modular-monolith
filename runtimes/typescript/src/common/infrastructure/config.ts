@@ -11,6 +11,7 @@ export interface PgConnectionOptions {
 export interface OidcConfig {
   readonly authority: string;
   readonly audience: string;
+  readonly requireHttpsMetadata: boolean;
   readonly autoProvisionUsers: boolean;
   readonly identityClaimType: string;
   readonly emailClaimType: string;
@@ -113,6 +114,16 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   };
 }
 
+export function isKnownInsecureJwtSecret(secret: string): boolean {
+  const normalized = secret.trim().toLowerCase();
+  return (
+    normalized.length === 0 ||
+    normalized.startsWith("orbit-local-development-jwt-signing-key") ||
+    normalized.startsWith("replace-with-") ||
+    normalized.includes("change-in-production")
+  );
+}
+
 export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConfig {
   const rawPort = (env["PORT"] ?? env["ASPNETCORE_HTTP_PORTS"] ?? "8080").split(";")[0];
   const port = parseIntOrDefault(rawPort, 8080);
@@ -136,10 +147,27 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
   const isOidcMode = rawAuthMode.toLowerCase() === "oidc";
   const authMode: "LocalJwt" | "Oidc" = isOidcMode ? "Oidc" : "LocalJwt";
 
+  const envName = (
+    env["ASPNETCORE_ENVIRONMENT"] ??
+    env["ORBIT_ENV"] ??
+    env["NODE_ENV"] ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  const isDevelopment = envName === "development";
+
   const oidc: OidcConfig = {
     authority: (env["Authentication__Oidc__Authority"] ?? env["AUTH_OIDC_AUTHORITY"] ?? "").trim(),
     audience: (env["Authentication__Oidc__Audience"] ?? env["AUTH_OIDC_AUDIENCE"] ?? "").trim(),
-    autoProvisionUsers: parseBool(env["Authentication__Oidc__AutoProvisionUsers"], true),
+    requireHttpsMetadata: parseBool(
+      env["Authentication__Oidc__RequireHttpsMetadata"] ?? env["AUTH_OIDC_REQUIRE_HTTPS"],
+      true,
+    ),
+    autoProvisionUsers: parseBool(
+      env["Authentication__Oidc__AutoProvisionUsers"] ?? env["AUTH_OIDC_AUTO_PROVISION_USERS"],
+      true,
+    ),
     identityClaimType: env["Authentication__Oidc__IdentityClaimType"] ?? "sub",
     emailClaimType: env["Authentication__Oidc__EmailClaimType"] ?? "email",
     firstNameClaimType: env["Authentication__Oidc__FirstNameClaimType"] ?? "given_name",
@@ -147,22 +175,38 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     fullNameClaimType: env["Authentication__Oidc__FullNameClaimType"] ?? "name",
   };
 
+  const configuredSecret = (env["Jwt__SecretKey"] ?? env["JWT_SECRET_KEY"] ?? "").trim();
+  const resolvedSecret =
+    configuredSecret.length > 0
+      ? configuredSecret
+      : isDevelopment
+        ? "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+        : "";
+
   const jwt: JwtConfig = {
     issuer: (env["Jwt__Issuer"] ?? env["JWT_ISSUER"] ?? "orbit-api").trim(),
     audience: (env["Jwt__Audience"] ?? env["JWT_AUDIENCE"] ?? "orbit-web").trim(),
-    secretKey:
-      env["Jwt__SecretKey"] ??
-      env["JWT_SECRET_KEY"] ??
-      "orbit-local-development-jwt-signing-key-change-in-production!",
+    secretKey: resolvedSecret,
     expirationInMinutes: parseIntOrDefault(
       env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
       480,
     ),
   };
 
-  if (!isOidcMode && jwt.secretKey.length < 32) {
+  if (!isOidcMode) {
+    if (Buffer.byteLength(jwt.secretKey, "utf8") < 64) {
+      throw new Error(
+        "Jwt:SecretKey must be configured and at least 64 bytes long for HS512 when Authentication:Mode is 'LocalJwt'.",
+      );
+    }
+    if (!isDevelopment && isKnownInsecureJwtSecret(jwt.secretKey)) {
+      throw new Error(
+        "Jwt:SecretKey cannot use a development or placeholder secret outside the Development environment.",
+      );
+    }
+  } else if (!oidc.authority) {
     throw new Error(
-      "Jwt:SecretKey must be configured and at least 32 characters long when Authentication:Mode is 'LocalJwt'.",
+      "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.",
     );
   }
 

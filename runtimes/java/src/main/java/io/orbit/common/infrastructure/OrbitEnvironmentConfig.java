@@ -14,13 +14,19 @@ public final class OrbitEnvironmentConfig {
     public record DatabaseConnectionSpec(String jdbcUrl, String username, String password) {
     }
 
+    public static final int MIN_JWT_SECRET_BYTES = 64;
+    public static final String DEV_JWT_SECRET_FALLBACK =
+            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!";
+
     private final DatabaseConnectionSpec database;
     private final boolean applyMigrationsOnStartup;
     private final boolean seedDemoData;
+    private final String environment;
     private final String authMode;
     private final String oidcAuthority;
     private final String oidcAudience;
     private final boolean oidcAutoProvisionUsers;
+    private final boolean oidcRequireHttpsMetadata;
     private final String jwtIssuer;
     private final String jwtAudience;
     private final String jwtSecretKey;
@@ -49,31 +55,55 @@ public final class OrbitEnvironmentConfig {
                 firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"),
                 true);
 
+        this.environment = firstNonBlankOrDefault(
+                env, "Development", "ASPNETCORE_ENVIRONMENT", "ORBIT_ENV", "JAVA_ENV");
         this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
         this.oidcAuthority = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY");
         this.oidcAudience = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE");
         this.oidcAutoProvisionUsers = parseBool(
                 firstNonBlank(env, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
                 true);
+        this.oidcRequireHttpsMetadata = parseBool(
+                firstNonBlank(env, "Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
+                true);
 
         this.jwtIssuer = firstNonBlankOrDefault(env, "orbit-api", "Jwt__Issuer", "JWT_ISSUER");
         this.jwtAudience = firstNonBlankOrDefault(env, "orbit-web", "Jwt__Audience", "JWT_AUDIENCE");
-        this.jwtSecretKey = firstNonBlankOrDefault(
-                env,
-                "orbit-local-development-jwt-signing-key-change-in-production!",
-                "Jwt__SecretKey",
-                "JWT_SECRET_KEY");
+        String configuredSecret = firstNonBlank(env, "Jwt__SecretKey", "JWT_SECRET_KEY");
+        if (configuredSecret != null) {
+            this.jwtSecretKey = configuredSecret;
+        } else if (isDevelopment()) {
+            this.jwtSecretKey = DEV_JWT_SECRET_FALLBACK;
+        } else {
+            this.jwtSecretKey = "";
+        }
         this.jwtExpirationMinutes = parseInt(
                 firstNonBlank(env, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
                 480);
 
-        if (!isOidcMode() && jwtSecretKey.length() < 32) {
-            throw new IllegalStateException(
-                    "Jwt:SecretKey must be at least 32 characters long when Authentication:Mode is 'LocalJwt'.");
+        if (!isOidcMode()) {
+            if (jwtSecretKey.isBlank()) {
+                throw new IllegalStateException(
+                        "Jwt:SecretKey must be explicitly configured outside Development when Authentication:Mode is 'LocalJwt'.");
+            }
+            if (jwtSecretKey.getBytes(StandardCharsets.UTF_8).length < MIN_JWT_SECRET_BYTES) {
+                throw new IllegalStateException(
+                        "Jwt:SecretKey must be at least 64 UTF-8 bytes long for HS512 when Authentication:Mode is 'LocalJwt'.");
+            }
+            if (!isDevelopment() && isPlaceholderSecret(jwtSecretKey)) {
+                throw new IllegalStateException(
+                        "Jwt:SecretKey cannot use a development or placeholder secret outside Development.");
+            }
         }
-        if (isOidcMode() && oidcAuthority.isBlank()) {
-            throw new IllegalStateException(
-                    "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");
+        if (isOidcMode()) {
+            if (oidcAuthority.isBlank()) {
+                throw new IllegalStateException(
+                        "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");
+            }
+            if (oidcRequireHttpsMetadata && !oidcAuthority.toLowerCase(Locale.ROOT).startsWith("https://")) {
+                throw new IllegalStateException(
+                        "Authentication:Oidc:Authority must use https:// when RequireHttpsMetadata is enabled.");
+            }
         }
 
         int capacity = parseInt(firstNonBlank(env, "EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"), 1024);
@@ -219,6 +249,21 @@ public final class OrbitEnvironmentConfig {
         } catch (NumberFormatException ex) {
             return fallback;
         }
+    }
+
+    private static boolean isPlaceholderSecret(String value) {
+        String lower = value.toLowerCase(Locale.ROOT);
+        return lower.contains("orbit-local-development-jwt-signing-key")
+                || lower.contains("replace-with-")
+                || lower.contains("change-in-production");
+    }
+
+    public boolean isDevelopment() {
+        return "Development".equalsIgnoreCase(environment);
+    }
+
+    public boolean oidcRequireHttpsMetadata() {
+        return oidcRequireHttpsMetadata;
     }
 
     public DatabaseConnectionSpec database() {

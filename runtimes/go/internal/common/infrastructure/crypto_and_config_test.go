@@ -2,7 +2,12 @@ package infrastructure_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +22,8 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
 )
 
-func TestPBKDF2CrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
-	hasher := infrastructure.NewPBKDF2PasswordHasher()
+func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *testing.T) {
+	hasher := infrastructure.NewArgon2idPasswordHasher()
 
 	salt, err := hex.DecodeString("000102030405060708090A0B0C0D0E0F")
 	if err != nil {
@@ -26,30 +31,51 @@ func TestPBKDF2CrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 	}
 
 	got := hasher.HashWithSalt("Orbit!Admin123", salt)
-	const want = "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
-	if got != want {
-		t.Fatalf("PBKDF2 vector mismatch:\n got: %s\nwant: %s", got, want)
+	const wantArgon2 = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+	if got != wantArgon2 {
+		t.Fatalf("Argon2id PHC vector mismatch:\n got: %s\nwant: %s", got, wantArgon2)
 	}
 
-	if !hasher.Verify("Orbit!Admin123", want) {
-		t.Fatalf("expected Verify to succeed for matching password")
+	if !hasher.Verify("Orbit!Admin123", wantArgon2) {
+		t.Fatalf("expected Verify to succeed for matching Argon2id PHC password")
 	}
-	if hasher.Verify("Orbit!Wrong123", want) {
+	if hasher.Verify("Orbit!Wrong123", wantArgon2) {
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
-	if hasher.Verify("Orbit!Admin123", "malformed-hash") {
-		t.Fatalf("expected Verify to reject malformed hash")
+
+	// Legacy PBKDF2-HMAC-SHA512 vector remains verifiable for transparent login migration
+	const legacyPbkdf2 = "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
+	if !hasher.Verify("Orbit!Admin123", legacyPbkdf2) {
+		t.Fatalf("expected Verify to succeed for legacy PBKDF2 hash")
 	}
-	if hasher.Verify("Orbit!Admin123", "nohyphen") {
-		t.Fatalf("expected Verify to reject missing hyphen")
+	if hasher.Verify("Orbit!Wrong123", legacyPbkdf2) {
+		t.Fatalf("expected Verify to fail for wrong legacy PBKDF2 password")
 	}
-	if hasher.Verify("Orbit!Admin123", "ZZZZ-0001") {
-		t.Fatalf("expected Verify to reject invalid hex")
+
+	malformed := []string{
+		"malformed-hash",
+		"nohyphen",
+		"ZZZZ-0001",
+		"$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$badparam$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$m=19456,t=2,p=99$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=19$m=19456,t=2,p=1$!!!$!!!",
+	}
+	for _, bad := range malformed {
+		if hasher.Verify("Orbit!Admin123", bad) {
+			t.Fatalf("expected Verify to reject malformed hash %q", bad)
+		}
 	}
 
 	randomHash, err := hasher.Hash("Secret!Password1")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
+	}
+	if !strings.HasPrefix(randomHash, "$argon2id$v=19$m=19456,t=2,p=1$") {
+		t.Fatalf("expected Argon2id PHC prefix, got %s", randomHash)
 	}
 	if !hasher.Verify("Secret!Password1", randomHash) {
 		t.Fatal("expected random-salt Hash to verify")
@@ -89,8 +115,9 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("PORT", "8085;8086")
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("ConnectionStrings__Database", "")
+	t.Setenv("ASPNETCORE_ENVIRONMENT", "Production")
 	t.Setenv("Authentication__Mode", "LocalJwt")
-	t.Setenv("Jwt__SecretKey", "0123456789abcdef0123456789abcdef-extra")
+	t.Setenv("Jwt__SecretKey", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-prod")
 	t.Setenv("Database__ApplyMigrationsOnStartup", "notabool")
 	t.Setenv("DATABASE_APPLY_MIGRATIONS", "false")
 	t.Setenv("EventBus__ChannelCapacity", "notanint")
@@ -108,15 +135,33 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatalf("unexpected CORS origins: %+v", cfg.CorsAllowedOrigins)
 	}
 
+	// Placeholder secret outside Development should fail fast
+	t.Setenv("Jwt__SecretKey", "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!")
+	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+		t.Fatal("expected error for placeholder Jwt__SecretKey outside Development")
+	}
+
 	// Short JWT secret in LocalJwt mode should fail
 	t.Setenv("Jwt__SecretKey", "too-short")
 	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for short Jwt__SecretKey in LocalJwt mode")
 	}
 
-	// Default CORS origins when none configured + Oidc mode allows short secret
+	// Development allows unset secret fallback
+	t.Setenv("ASPNETCORE_ENVIRONMENT", "Development")
+	t.Setenv("Jwt__SecretKey", "")
+	if devCfg, err := infrastructure.LoadConfigFromEnv(); err != nil || len(devCfg.JwtSecretKey) < 64 {
+		t.Fatalf("expected Development fallback secret >= 64 bytes, got err=%v len=%d", err, len(devCfg.JwtSecretKey))
+	}
+
+	// Default CORS origins when none configured + Oidc mode requires authority
 	t.Setenv("Cors__AllowedOrigins__0", "")
 	t.Setenv("Authentication__Mode", "Oidc")
+	t.Setenv("Authentication__Oidc__Authority", "")
+	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+		t.Fatal("expected error for missing OidcAuthority in Oidc mode")
+	}
+	t.Setenv("Authentication__Oidc__Authority", "https://idp.orbit.io")
 	cfgOidc, err := infrastructure.LoadConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadConfigFromEnv in Oidc mode failed: %v", err)
@@ -126,8 +171,50 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 }
 
+func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed generating ECDSA key: %v", err)
+	}
+	const kid = "orbit-test-es256-1"
+	xBytes := priv.PublicKey.X.FillBytes(make([]byte, 32))
+	yBytes := priv.PublicKey.Y.FillBytes(make([]byte, 32))
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                srv.URL,
+				"jwks_uri":                              srv.URL + "/jwks",
+				"id_token_signing_alg_values_supported": []string{"ES256"},
+			})
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []map[string]any{
+					{
+						"kty": "EC",
+						"crv": "P-256",
+						"use": "sig",
+						"alg": "ES256",
+						"kid": kid,
+						"x":   base64.RawURLEncoding.EncodeToString(xBytes),
+						"y":   base64.RawURLEncoding.EncodeToString(yBytes),
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, priv, kid
+}
+
 func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
-	secret := "orbit-local-development-jwt-signing-key-change-in-production!"
+	secret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
 	mgr := infrastructure.NewJWTManager(infrastructure.Config{
 		AuthMode:               "LocalJwt",
 		JwtIssuer:              "orbit-api",
@@ -157,8 +244,20 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
+	// HS256 token must be rejected when HS512 is enforced
+	hs256Tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": uid.String(),
+		"iss": "orbit-api",
+		"aud": []string{"orbit-web"},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	hs256Signed, _ := hs256Tok.SignedString([]byte(secret))
+	if _, err := mgr.VerifyToken(hs256Signed); err == nil {
+		t.Fatal("expected HS256 token to be rejected in HS512 LocalJwt mode")
+	}
+
 	// Missing sub claim should fail
-	noSubTok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	noSubTok := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
 		"iss": "orbit-api",
 		"aud": []string{"orbit-web"},
 		"exp": time.Now().Add(time.Hour).Unix(),
@@ -168,23 +267,55 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		t.Fatal("expected error for missing sub claim")
 	}
 
-	// OIDC mode with authority & audience + fallback identity_id = sub + explicit given/family names
-	oidcMgr := infrastructure.NewJWTManager(infrastructure.Config{
-		AuthMode:      "Oidc",
-		JwtSecretKey:  secret,
-		OidcAuthority: "https://idp.orbit.io",
-		OidcAudience:  "orbit-api-oidc",
+	// OIDC mode with real JWKS asymmetric verification (ES256)
+	idp, privKey, kid := startMockOidcProvider(t)
+
+	// RequireHttpsMetadata=true rejects http:// authority
+	strictHttpsMgr := infrastructure.NewJWTManager(infrastructure.Config{
+		AuthMode:                 "Oidc",
+		OidcAuthority:            idp.URL,
+		OidcAudience:             "orbit-api-oidc",
+		OidcRequireHttpsMetadata: true,
 	})
-	oidcTok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	if _, err := strictHttpsMgr.VerifyToken("a.b.c"); err == nil {
+		t.Fatal("expected RequireHttpsMetadata=true to reject http:// authority")
+	}
+
+	oidcMgr := infrastructure.NewJWTManager(infrastructure.Config{
+		AuthMode:                 "Oidc",
+		JwtSecretKey:             secret,
+		OidcAuthority:            idp.URL,
+		OidcAudience:             "orbit-api-oidc",
+		OidcRequireHttpsMetadata: false,
+	})
+
+	// Symmetric HS512 token MUST be rejected in OIDC mode (no symmetric fallback!)
+	forgedHs512 := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
+		"sub": "ext-forged",
+		"iss": idp.URL,
+		"aud": []string{"orbit-api-oidc"},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	forgedSigned, _ := forgedHs512.SignedString([]byte(secret))
+	if _, err := oidcMgr.VerifyToken(forgedSigned); err == nil {
+		t.Fatal("expected symmetric HS512 token to be rejected in OIDC mode")
+	}
+
+	// Properly signed ES256 OIDC token succeeds via JWKS
+	oidcTok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
 		"sub":         "ext-sub-42",
 		"email":       "ext@orbit.io",
 		"given_name":  "Grace",
 		"family_name": "Hopper",
-		"iss":         "https://idp.orbit.io",
+		"iss":         idp.URL,
 		"aud":         []string{"orbit-api-oidc"},
 		"exp":         time.Now().Add(time.Hour).Unix(),
 	})
-	oidcSigned, _ := oidcTok.SignedString([]byte(secret))
+	oidcTok.Header["kid"] = kid
+	oidcSigned, err := oidcTok.SignedString(privKey)
+	if err != nil {
+		t.Fatalf("sign ES256 OIDC token failed: %v", err)
+	}
 	oidcClaims, err := oidcMgr.VerifyToken(oidcSigned)
 	if err != nil {
 		t.Fatalf("OIDC VerifyToken failed: %v", err)

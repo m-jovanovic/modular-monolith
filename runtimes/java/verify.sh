@@ -18,23 +18,23 @@ if command -v mvn >/dev/null 2>&1; then
 fi
 
 if [ "$FAST" = true ]; then
-    echo "==> Orbit Java 21 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)"
+    echo "==> Orbit Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)"
     if [ "$HAS_LOCAL_MVN" = true ]; then
         (cd "$SCRIPT_DIR" && mvn -B test)
     else
-        echo "Local 'mvn' not found; executing inside Docker (maven:3.9-eclipse-temurin-21) with orbit-m2-cache..."
+        echo "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with orbit-m2-cache..."
         docker run --rm \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "orbit-m2-cache:/root/.m2" \
             -w /workspace \
-            maven:3.9-eclipse-temurin-21 \
+            maven:3.10.0-eclipse-temurin-27 \
             mvn -B test
     fi
-    echo "==> Orbit Java 21 fast verification passed with zero warnings!"
+    echo "==> Orbit Java 27 fast verification passed with zero warnings!"
     exit 0
 fi
 
-echo "==> Orbit Java 21 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)"
+echo "==> Orbit Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)"
 
 EXTERNAL_DB=false
 if [ -n "${ORBIT_TEST_DATABASE_URL:-}" ] || [ -n "${SPRING_DATASOURCE_URL:-}" ]; then
@@ -91,7 +91,7 @@ if [ "$HAS_LOCAL_MVN" = true ]; then
     fi
     (cd "$SCRIPT_DIR" && mvn -B verify)
 else
-    echo "Local 'mvn' not found; executing inside Docker (maven:3.9-eclipse-temurin-21) with orbit-m2-cache..."
+    echo "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with orbit-m2-cache..."
     if [ "$EXTERNAL_DB" = false ]; then
         docker network create "$NET_NAME" >/dev/null
         CREATED_NET=true
@@ -118,7 +118,7 @@ else
             -e "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/orbit" \
             -e "SPRING_DATASOURCE_USERNAME=orbit" \
             -e "SPRING_DATASOURCE_PASSWORD=orbit_dev_password" \
-            maven:3.9-eclipse-temurin-21 \
+            maven:3.10.0-eclipse-temurin-27 \
             mvn -B verify
     else
         ENV_ARGS=()
@@ -133,9 +133,9 @@ else
             -v "${SCRIPT_DIR}:/workspace" \
             -v "orbit-m2-cache:/root/.m2" \
             -w /workspace \
-            maven:3.9-eclipse-temurin-21 \
+            maven:3.10.0-eclipse-temurin-27 \
             mvn -B verify
     fi
 fi
 
-echo "==> Orbit Java 21 full verification passed with zero warnings and >= 90% JaCoCo line coverage!"
+echo "==> Orbit Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!"

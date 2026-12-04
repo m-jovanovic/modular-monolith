@@ -217,6 +217,14 @@ public sealed class User : Entity
         _roles.Add(role);
     }
 
+    public void UpgradePasswordHash(string newPasswordHash)
+    {
+        if (!string.IsNullOrWhiteSpace(newPasswordHash))
+        {
+            PasswordHash = newPasswordHash;
+        }
+    }
+
     public void Deactivate() => IsActive = false;
 
     public void Activate() => IsActive = true;
