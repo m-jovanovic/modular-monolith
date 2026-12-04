@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+
+const CLI_VERSION = JSON.parse(
+  fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+).version;
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -27,7 +32,7 @@ export function fetchBuffer(url, maxRedirects = 5) {
       url,
       {
         headers: {
-          "User-Agent": "create-modular-monolith/1.1.0",
+          "User-Agent": `create-modular-monolith/${CLI_VERSION}`,
           Accept: "application/vnd.github+json, application/octet-stream, */*",
         },
       },
