@@ -19,7 +19,7 @@ using Xunit.Abstractions;
 
 namespace Orbit.ConformanceTests;
 
-public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
+public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 {
     private static readonly string[] AllRuntimes = ["dotnet", "rust", "go", "typescript", "python", "java"];
     private static readonly string[] RequiredSchemas = ["users", "catalog", "inventory", "orders", "shipments"];
@@ -162,7 +162,9 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         // Phase 7: Multi-Subscriber Order Cancellation Fan-Out
         await VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db);
 
-        output.WriteLine($"[{runtime}] Passed all 7 Orbit Modular Monolith conformance phases.");
+        await VerifySupplierReceivingAsync(baseUri, anonClient);
+
+        output.WriteLine($"[{runtime}] Passed all 8 Orbit Modular Monolith conformance phases.");
     }
 
     private static async Task VerifySchemaIsolationAsync(string runtime, NpgsqlConnection db)
