@@ -588,4 +588,3 @@ export function installFetchMock(override?: RouteOverride) {
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
-
