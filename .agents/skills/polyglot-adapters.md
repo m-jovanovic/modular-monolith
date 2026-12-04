@@ -8,12 +8,14 @@ Orbit implements the **"Invariant Core + Thin Language Harness"** pattern. When 
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Composition Root** | `src/Api` | `crates/orbit-api` | `cmd/orbit-api` | `src/api` | `orbit/api` | `io.orbit.api` |
 | **Shared Kernel** | `src/Common/Orbit.Common.*` | `crates/common-*` | `internal/common/*` | `src/common/*` | `orbit/common/*` | `io.orbit.common.*` |
-| **Module Domain** | `src/Modules/<M>/*.Domain` | `crates/modules/<m>/domain` | `internal/modules/<m>/domain` | `src/modules/<m>/domain` | `orbit/modules/<m>/domain.py` | `io.orbit.modules.<m>.domain` |
-| **Integration Events** | `src/Modules/<M>/*.IntegrationEvents` | `crates/modules/<m>/integration-events` | `internal/modules/<m>/integrationevents` | `src/modules/<m>/integration-events` | `orbit/modules/<m>/integration_events.py` | `io.orbit.modules.<m>.integrationevents` |
-| **Public API (Sync)** | `src/Modules/<M>/*.PublicApi` | `crates/modules/<m>/public-api` | `internal/modules/<m>/publicapi` | `src/modules/<m>/public-api` | `orbit/modules/<m>/public_api.py` | `io.orbit.modules.<m>.publicapi` |
-| **Application** | `src/Modules/<M>/*.Application` | `crates/modules/<m>/application` | `internal/modules/<m>/application` | `src/modules/<m>/application` | `orbit/modules/<m>/application.py` | `io.orbit.modules.<m>.application` |
-| **Presentation** | `src/Modules/<M>/*.Presentation` | `crates/modules/<m>/presentation` | `internal/modules/<m>/presentation` | `src/modules/<m>/presentation` | `orbit/modules/<m>/presentation.py` | `io.orbit.modules.<m>.presentation` |
-| **Infrastructure** | `src/Modules/<M>/*.Infrastructure` | `crates/modules/<m>/infrastructure` | `internal/modules/<m>/infrastructure` | `src/modules/<m>/infrastructure` | `orbit/modules/<m>/infrastructure.py` | `io.orbit.modules.<m>.infrastructure` |
+| **Module Domain** | `src/Modules/<M>/*.Domain` | `crates/modules/<m>/domain` | `internal/modules/<m>/domain` | `src/modules/<m>/domain` | `orbit/modules/<m>/domain` | `io.orbit.modules.<m>.domain` |
+| **Integration Events** | `src/Modules/<M>/*.IntegrationEvents` | `crates/modules/<m>/integration-events` | `internal/modules/<m>/integrationevents` | `src/modules/<m>/integration-events` | `orbit/modules/<m>/integration_events` | `io.orbit.modules.<m>.integrationevents` |
+| **Public API (Sync)** | `src/Modules/<M>/*.PublicApi` | `crates/modules/<m>/public-api` | `internal/modules/<m>/publicapi` | `src/modules/<m>/public-api` | `orbit/modules/<m>/public_api` | `io.orbit.modules.<m>.publicapi` |
+| **Application** | `src/Modules/<M>/*.Application` | `crates/modules/<m>/application` | `internal/modules/<m>/application` | `src/modules/<m>/application` | `orbit/modules/<m>/application` | `io.orbit.modules.<m>.application` |
+| **Presentation** | `src/Modules/<M>/*.Presentation` | `crates/modules/<m>/presentation` | `internal/modules/<m>/presentation` | `src/modules/<m>/presentation` | `orbit/modules/<m>/presentation` | `io.orbit.modules.<m>.presentation` |
+| **Infrastructure** | `src/Modules/<M>/*.Infrastructure` | `crates/modules/<m>/infrastructure` | `internal/modules/<m>/infrastructure` | `src/modules/<m>/infrastructure` | `orbit/modules/<m>/infrastructure` | `io.orbit.modules.<m>.infrastructure` |
+
+> **Vertical Slice Architecture (VSA) Layout**: Across all 6 runtimes, organize every module's `application` layer into `<feature-group>/<use-case>/` folders with separate cohesive files per type (command/query, validator, handler, response, domain/integration event handlers), mirror `<feature-group>/` with per-use-case endpoint files in `presentation`, and split `domain`, `integration_events`, and `infrastructure` into clean per-concept folders and per-type files (never monolithic `*Features.*` files).
 | **Arch & SQL Tests** | `tests/Orbit.ArchitectureTests` | `crates/architecture-tests` | `tests/architecture` | `tests/architecture.test.ts` | `tests/test_architecture.py` | `io.orbit.architecture.*` |
 
 ## 2. Scaffolding & Verification Commands

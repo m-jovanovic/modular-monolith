@@ -18,6 +18,12 @@ internal sealed class ChannelSubscriptionHostedService(
 {
     private readonly EventBusOptions _options = options.Value;
 
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        registry.EnsureFrozen();
+        return base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         ImmutableArray<SubscriptionMetricsEntry> subscriptions = registry.EnsureFrozen();

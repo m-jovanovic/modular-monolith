@@ -14,12 +14,14 @@ using Orbit.Common.Application.Messaging;
 using Orbit.Common.Domain;
 using Orbit.Common.Infrastructure.Data;
 using Orbit.Common.Presentation.Endpoints;
-using Orbit.Modules.Catalog.Application;
+using Orbit.Modules.Catalog.Application.Categories.CreateCategory;
+using Orbit.Modules.Catalog.Application.Categories.GetCategories;
+using Orbit.Modules.Catalog.Application.Products.CreateProduct;
 using Orbit.Modules.Catalog.Infrastructure;
 using Orbit.Modules.Inventory.Infrastructure;
 using Orbit.Modules.Orders.Infrastructure;
 using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Users.Application.Users;
+using Orbit.Modules.Users.Application.Authentication.RegisterUser;
 using Orbit.Modules.Users.Infrastructure;
 
 namespace Orbit.Api.Extensions;

@@ -1,0 +1,13 @@
+from __future__ import annotations
+
+from typing import Protocol
+from uuid import UUID
+
+from orbit.modules.shipments.domain.shipments.shipment import Shipment
+
+
+class ShipmentRepository(Protocol):
+    async def get_by_id(self, shipment_id: UUID) -> Shipment | None: ...
+    async def get_by_order_id(self, order_id: UUID) -> Shipment | None: ...
+    def insert(self, shipment: Shipment) -> None: ...
+    def update(self, shipment: Shipment) -> None: ...

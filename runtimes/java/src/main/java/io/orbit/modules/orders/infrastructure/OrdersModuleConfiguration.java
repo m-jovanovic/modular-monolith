@@ -2,10 +2,7 @@ package io.orbit.modules.orders.infrastructure;
 
 import io.orbit.common.application.IDateTimeProvider;
 import io.orbit.common.application.IEventBus;
-import io.orbit.common.application.IIntegrationEvent;
-import io.orbit.common.application.IIntegrationEventHandler;
 import io.orbit.common.eventbus.TopicSubscriptionRegistry;
-import io.orbit.common.infrastructure.IdempotentInboxHandler;
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
 import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
@@ -14,17 +11,15 @@ import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
 import io.orbit.common.infrastructure.RegisteredModuleSchema;
 import io.orbit.modules.catalog.publicapi.ICatalogPublicApi;
-import io.orbit.modules.inventory.integrationevents.OrderStockRejectedIntegrationEvent;
-import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
 import io.orbit.modules.orders.application.OrdersApplicationFacade;
-import io.orbit.modules.orders.application.OrdersEventHandlers;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.IOrdersUnitOfWork;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderCancelledDomainEvent;
-import io.orbit.modules.orders.domain.OrdersDomainTypes.OrderPlacedDomainEvent;
-import io.orbit.modules.shipments.integrationevents.ShipmentDeliveredIntegrationEvent;
-import io.orbit.modules.shipments.integrationevents.ShipmentDispatchedIntegrationEvent;
-import io.orbit.modules.users.integrationevents.UserProfileUpdatedIntegrationEvent;
-import io.orbit.modules.users.integrationevents.UserRegisteredIntegrationEvent;
+import io.orbit.modules.orders.domain.orders.OrderCancelledDomainEvent;
+import io.orbit.modules.orders.domain.orders.OrderPlacedDomainEvent;
+import io.orbit.modules.orders.infrastructure.customers.CustomerJdbcRepository;
+import io.orbit.modules.orders.infrastructure.database.OrdersReadQueriesJdbc;
+import io.orbit.modules.orders.infrastructure.database.OrdersSchemaMigration;
+import io.orbit.modules.orders.infrastructure.database.OrdersUnitOfWork;
+import io.orbit.modules.orders.infrastructure.inbox.OrdersInboxRegistrar;
+import io.orbit.modules.orders.infrastructure.orders.OrderJdbcRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -62,34 +57,16 @@ public class OrdersModuleConfiguration {
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
                 jdbcTemplate, outboxSerializer, ordersOutboxSignal, OrdersSchemaMigration.MESSAGING_SQL);
-        OrdersJdbcStore store = new OrdersJdbcStore(jdbcTemplate, outbox);
-        IOrdersUnitOfWork uow = new IOrdersUnitOfWork() {
-            @Override
-            public <T> T inTransaction(java.util.function.Supplier<T> action) {
-                return transactionTemplate.execute(status -> action.get());
-            }
-        };
         OrdersApplicationFacade facade = new OrdersApplicationFacade(
-                store, store, store, catalogPublicApi, dateTimeProvider, uow);
+                new CustomerJdbcRepository(jdbcTemplate, outbox),
+                new OrderJdbcRepository(jdbcTemplate, outbox),
+                new OrdersReadQueriesJdbc(jdbcTemplate),
+                catalogPublicApi,
+                dateTimeProvider,
+                new OrdersUnitOfWork(transactionTemplate));
 
-        registerInbox(subscriptionRegistry, "orders.user-registered",
-                UserRegisteredIntegrationEvent.class, new OrdersEventHandlers.UserRegisteredHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "orders.user-profile-updated",
-                UserProfileUpdatedIntegrationEvent.class, new OrdersEventHandlers.UserProfileUpdatedHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "orders.order-stock-reserved",
-                OrderStockReservedIntegrationEvent.class, new OrdersEventHandlers.OrderStockReservedHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "orders.order-stock-rejected",
-                OrderStockRejectedIntegrationEvent.class, new OrdersEventHandlers.OrderStockRejectedHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "orders.shipment-dispatched",
-                ShipmentDispatchedIntegrationEvent.class, new OrdersEventHandlers.ShipmentDispatchedHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "orders.shipment-delivered",
-                ShipmentDeliveredIntegrationEvent.class, new OrdersEventHandlers.ShipmentDeliveredHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
+        OrdersInboxRegistrar.registerAll(
+                subscriptionRegistry, facade, jdbcTemplate, transactionTemplate, outboxSerializer);
 
         return facade;
     }
@@ -110,19 +87,6 @@ public class OrdersModuleConfiguration {
                 outboxSerializer,
                 activityTracker,
                 OrdersSchemaMigration.MESSAGING_SQL,
-                OrdersEventHandlers.domainHandlers(eventBus));
-    }
-
-    private static <E extends IIntegrationEvent> void registerInbox(
-            TopicSubscriptionRegistry registry,
-            String subscriptionName,
-            Class<E> eventType,
-            IIntegrationEventHandler<E> inner,
-            JdbcTemplate jdbc,
-            TransactionTemplate tx,
-            OutboxSerializer serializer) {
-        IdempotentInboxHandler<E> decorated = new IdempotentInboxHandler<>(
-                inner, jdbc, tx, serializer, OrdersSchemaMigration.MESSAGING_SQL);
-        registry.subscribe(eventType, subscriptionName, inner.getClass().getSimpleName(), decorated);
+                OrdersApplicationFacade.domainEventHandlers(eventBus));
     }
 }

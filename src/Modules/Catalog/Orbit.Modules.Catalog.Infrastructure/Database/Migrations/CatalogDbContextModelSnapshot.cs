@@ -139,7 +139,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("outbox_message_consumers", "catalog");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Catalog.Domain.Products.Category", b =>
+        modelBuilder.Entity("Orbit.Modules.Catalog.Domain.Categories.Category", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
@@ -262,7 +262,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("Orbit.Modules.Catalog.Domain.Products.Product", b =>
             {
-                b.HasOne("Orbit.Modules.Catalog.Domain.Products.Category", null)
+                b.HasOne("Orbit.Modules.Catalog.Domain.Categories.Category", null)
                     .WithMany()
                     .HasForeignKey("CategoryId")
                     .OnDelete(DeleteBehavior.Restrict)

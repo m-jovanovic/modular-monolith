@@ -1,0 +1,117 @@
+using System.Data.Common;
+using Dapper;
+using Orbit.Common.Application.Data;
+using Orbit.Common.Application.Messaging;
+using Orbit.Common.Application.Paging;
+using Orbit.Common.Domain;
+using Orbit.Modules.Orders.Application.Orders.GetOrderById;
+
+namespace Orbit.Modules.Orders.Application.Orders.GetOrders;
+
+internal sealed class GetOrdersQueryHandler(IDbConnectionFactory dbConnectionFactory)
+    : IQueryHandler<GetOrdersQuery, PagedList<OrderResponse>>
+{
+    public async Task<Result<PagedList<OrderResponse>>> Handle(
+        GetOrdersQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        int page = Math.Max(1, query.Page);
+        int pageSize = Math.Clamp(query.PageSize, 1, 100);
+        int offset = (page - 1) * pageSize;
+
+        await using DbConnection connection = await dbConnectionFactory.OpenConnectionAsync(cancellationToken);
+
+        const string sql =
+            """
+            SELECT COUNT(*)::int
+            FROM orders.orders o
+            WHERE (@CustomerId IS NULL OR o.customer_id = @CustomerId)
+              AND (@Status IS NULL OR o.status = @Status);
+
+            SELECT
+                o.id AS Id,
+                o.order_number AS OrderNumber,
+                o.customer_id AS CustomerId,
+                o.customer_name AS CustomerName,
+                o.customer_email AS CustomerEmail,
+                o.shipping_street AS ShippingStreet,
+                o.shipping_city AS ShippingCity,
+                o.shipping_country AS ShippingCountry,
+                o.shipping_postal_code AS ShippingPostalCode,
+                o.currency AS Currency,
+                o.total_amount AS TotalAmount,
+                o.status AS Status,
+                o.carrier AS Carrier,
+                o.tracking_code AS TrackingCode,
+                o.rejection_reason AS RejectionReason,
+                o.cancellation_reason AS CancellationReason,
+                o.created_at_utc AS CreatedAtUtc,
+                o.updated_at_utc AS UpdatedAtUtc
+            FROM orders.orders o
+            WHERE (@CustomerId IS NULL OR o.customer_id = @CustomerId)
+              AND (@Status IS NULL OR o.status = @Status)
+            ORDER BY o.created_at_utc DESC
+            LIMIT @PageSize OFFSET @Offset;
+            """;
+
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+            sql,
+            new
+            {
+                query.CustomerId,
+                Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(),
+                PageSize = pageSize,
+                Offset = offset
+            });
+
+        int totalCount = await multi.ReadSingleAsync<int>();
+        OrderHeadRow[] heads = (await multi.ReadAsync<OrderHeadRow>()).ToArray();
+
+        if (heads.Length == 0)
+        {
+            return new PagedList<OrderResponse>([], page, pageSize, totalCount);
+        }
+
+        Guid[] orderIds = heads.Select(h => h.Id).ToArray();
+        const string itemsSql =
+            """
+            SELECT
+                oi.order_id AS OrderId,
+                oi.id AS Id,
+                oi.product_id AS ProductId,
+                oi.sku AS Sku,
+                oi.product_name AS ProductName,
+                oi.quantity AS Quantity,
+                oi.unit_price AS UnitPrice,
+                oi.line_total AS LineTotal
+            FROM orders.order_items oi
+            WHERE oi.order_id = ANY(@OrderIds)
+            ORDER BY oi.sku ASC
+            """;
+
+        IEnumerable<OrderItemWithParentRow> itemRows =
+            await connection.QueryAsync<OrderItemWithParentRow>(itemsSql, new { OrderIds = orderIds });
+
+        ILookup<Guid, OrderItemResponse> itemsByOrder = itemRows.ToLookup(
+            r => r.OrderId,
+            r => new OrderItemResponse(r.Id, r.ProductId, r.Sku, r.ProductName, r.Quantity, r.UnitPrice, r.LineTotal));
+
+        OrderResponse[] responses = heads
+            .Select(h => h.ToResponse(itemsByOrder[h.Id].ToArray()))
+            .ToArray();
+
+        return new PagedList<OrderResponse>(responses, page, pageSize, totalCount);
+    }
+
+    private sealed class OrderItemWithParentRow
+    {
+        public Guid OrderId { get; init; }
+        public Guid Id { get; init; }
+        public Guid ProductId { get; init; }
+        public string Sku { get; init; } = string.Empty;
+        public string ProductName { get; init; } = string.Empty;
+        public int Quantity { get; init; }
+        public decimal UnitPrice { get; init; }
+        public decimal LineTotal { get; init; }
+    }
+}

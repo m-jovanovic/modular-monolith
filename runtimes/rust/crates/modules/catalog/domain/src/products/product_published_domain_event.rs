@@ -1,0 +1,20 @@
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductPublishedDomainEvent {
+    pub product_id: Uuid,
+    pub sku: String,
+    pub name: String,
+    #[serde(with = "rust_decimal::serde::float")]
+    pub unit_price: Decimal,
+    pub currency: String,
+    pub initial_stock_quantity: i32,
+    pub reorder_threshold: i32,
+}
+
+impl ProductPublishedDomainEvent {
+    pub const EVENT_TYPE: &'static str = "ProductPublishedDomainEvent";
+}

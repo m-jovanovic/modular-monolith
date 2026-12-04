@@ -137,7 +137,7 @@ partial class _20261202105303_InitialCreate
                 b.ToTable("outbox_message_consumers", "orders");
             });
 
-        modelBuilder.Entity("Orbit.Modules.Orders.Domain.Orders.Customer", b =>
+        modelBuilder.Entity("Orbit.Modules.Orders.Domain.Customers.Customer", b =>
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()

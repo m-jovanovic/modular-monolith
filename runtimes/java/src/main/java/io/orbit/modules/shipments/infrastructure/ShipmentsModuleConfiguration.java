@@ -2,10 +2,7 @@ package io.orbit.modules.shipments.infrastructure;
 
 import io.orbit.common.application.IDateTimeProvider;
 import io.orbit.common.application.IEventBus;
-import io.orbit.common.application.IIntegrationEvent;
-import io.orbit.common.application.IIntegrationEventHandler;
 import io.orbit.common.eventbus.TopicSubscriptionRegistry;
-import io.orbit.common.infrastructure.IdempotentInboxHandler;
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
 import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
@@ -13,12 +10,14 @@ import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
 import io.orbit.common.infrastructure.RegisteredModuleSchema;
-import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
-import io.orbit.modules.orders.integrationevents.OrderCancelledIntegrationEvent;
 import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.IShipmentsUnitOfWork;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentDeliveredDomainEvent;
-import io.orbit.modules.shipments.domain.ShipmentsDomainTypes.ShipmentDispatchedDomainEvent;
+import io.orbit.modules.shipments.domain.shipments.ShipmentDeliveredDomainEvent;
+import io.orbit.modules.shipments.domain.shipments.ShipmentDispatchedDomainEvent;
+import io.orbit.modules.shipments.infrastructure.database.ShipmentsReadQueriesJdbc;
+import io.orbit.modules.shipments.infrastructure.database.ShipmentsSchemaMigration;
+import io.orbit.modules.shipments.infrastructure.database.ShipmentsUnitOfWork;
+import io.orbit.modules.shipments.infrastructure.inbox.ShipmentsInboxRegistrar;
+import io.orbit.modules.shipments.infrastructure.shipments.ShipmentJdbcRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -55,21 +54,14 @@ public class ShipmentsModuleConfiguration {
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
                 jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.MESSAGING_SQL);
-        ShipmentsJdbcStore store = new ShipmentsJdbcStore(jdbcTemplate, outbox);
-        IShipmentsUnitOfWork uow = new IShipmentsUnitOfWork() {
-            @Override
-            public <T> T inTransaction(java.util.function.Supplier<T> action) {
-                return transactionTemplate.execute(status -> action.get());
-            }
-        };
-        ShipmentsApplicationFacade facade = new ShipmentsApplicationFacade(store, store, dateTimeProvider, uow);
+        ShipmentsApplicationFacade facade = new ShipmentsApplicationFacade(
+                new ShipmentJdbcRepository(jdbcTemplate, outbox),
+                new ShipmentsReadQueriesJdbc(jdbcTemplate),
+                dateTimeProvider,
+                new ShipmentsUnitOfWork(transactionTemplate));
 
-        registerInbox(subscriptionRegistry, "shipments.order-stock-reserved",
-                OrderStockReservedIntegrationEvent.class, new ShipmentsApplicationFacade.OrderStockReservedHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
-        registerInbox(subscriptionRegistry, "shipments.order-cancelled",
-                OrderCancelledIntegrationEvent.class, new ShipmentsApplicationFacade.OrderCancelledHandler(facade),
-                jdbcTemplate, transactionTemplate, outboxSerializer);
+        ShipmentsInboxRegistrar.registerAll(
+                subscriptionRegistry, facade, jdbcTemplate, transactionTemplate, outboxSerializer);
 
         return facade;
     }
@@ -90,19 +82,6 @@ public class ShipmentsModuleConfiguration {
                 outboxSerializer,
                 activityTracker,
                 ShipmentsSchemaMigration.MESSAGING_SQL,
-                ShipmentsApplicationFacade.domainHandlers(eventBus));
-    }
-
-    private static <E extends IIntegrationEvent> void registerInbox(
-            TopicSubscriptionRegistry registry,
-            String subscriptionName,
-            Class<E> eventType,
-            IIntegrationEventHandler<E> inner,
-            JdbcTemplate jdbc,
-            TransactionTemplate tx,
-            OutboxSerializer serializer) {
-        IdempotentInboxHandler<E> decorated = new IdempotentInboxHandler<>(
-                inner, jdbc, tx, serializer, ShipmentsSchemaMigration.MESSAGING_SQL);
-        registry.subscribe(eventType, subscriptionName, inner.getClass().getSimpleName(), decorated);
+                ShipmentsApplicationFacade.domainEventHandlers(eventBus));
     }
 }

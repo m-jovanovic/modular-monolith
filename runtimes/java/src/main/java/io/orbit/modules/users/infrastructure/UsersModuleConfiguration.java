@@ -4,21 +4,23 @@ import io.orbit.common.application.ICacheService;
 import io.orbit.common.application.IDateTimeProvider;
 import io.orbit.common.application.IEventBus;
 import io.orbit.common.infrastructure.Argon2idPasswordHasher;
-import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.ModuleOutboxSupport;
 import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
+import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
 import io.orbit.common.infrastructure.RegisteredModuleSchema;
 import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IJwtProvider;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IPasswordHasher;
-import io.orbit.modules.users.domain.IUsersDomainPorts.IUsersUnitOfWork;
-import io.orbit.modules.users.domain.UserProfileUpdatedDomainEvent;
-import io.orbit.modules.users.domain.UserRegisteredDomainEvent;
+import io.orbit.modules.users.domain.users.UserProfileUpdatedDomainEvent;
+import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
+import io.orbit.modules.users.infrastructure.authentication.UsersJwtProviderAdapter;
+import io.orbit.modules.users.infrastructure.authentication.UsersPasswordHasherAdapter;
+import io.orbit.modules.users.infrastructure.database.UsersSchemaMigration;
+import io.orbit.modules.users.infrastructure.database.UsersUnitOfWork;
+import io.orbit.modules.users.infrastructure.users.UserJdbcRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,40 +61,17 @@ public class UsersModuleConfiguration {
 
         ModuleOutboxSupport outboxSupport = new ModuleOutboxSupport(
                 jdbcTemplate, outboxSerializer, usersOutboxSignal, UsersSchemaMigration.MESSAGING_SQL);
-        UsersJdbcStore store = new UsersJdbcStore(jdbcTemplate, outboxSupport, config);
-
-        IPasswordHasher hasherPort = new IPasswordHasher() {
-            @Override
-            public String hash(String password) {
-                return argon2Hasher.hash(password);
-            }
-
-            @Override
-            public boolean verify(String password, String passwordHash) {
-                return argon2Hasher.verify(password, passwordHash);
-            }
-
-            @Override
-            public boolean needsRehash(String passwordHash) {
-                return argon2Hasher.needsRehash(passwordHash);
-            }
-
-            @Override
-            public void verifyDummy(String password) {
-                argon2Hasher.verifyDummy(password);
-            }
-        };
-
-        IJwtProvider jwtPort = jwtCodec::createToken;
-        IUsersUnitOfWork uow = new IUsersUnitOfWork() {
-            @Override
-            public <T> T inTransaction(java.util.function.Supplier<T> action) {
-                return transactionTemplate.execute(status -> action.get());
-            }
-        };
+        UserJdbcRepository store = new UserJdbcRepository(jdbcTemplate, outboxSupport, config);
 
         return new UsersApplicationFacade(
-                store, store, hasherPort, jwtPort, cacheService, dateTimeProvider, uow, eventBus);
+                store,
+                store,
+                new UsersPasswordHasherAdapter(argon2Hasher),
+                new UsersJwtProviderAdapter(jwtCodec),
+                cacheService,
+                dateTimeProvider,
+                new UsersUnitOfWork(transactionTemplate),
+                eventBus);
     }
 
     @Bean(destroyMethod = "close")

@@ -1,4 +1,5 @@
 using Orbit.Common.Domain;
+using Orbit.Modules.Orders.Domain.Customers;
 using Orbit.Modules.Orders.Domain.Orders;
 using Orbit.Modules.Shipments.Domain.Shipments;
 using Xunit;

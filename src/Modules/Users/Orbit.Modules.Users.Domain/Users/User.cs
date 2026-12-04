@@ -2,91 +2,6 @@ using Orbit.Common.Domain;
 
 namespace Orbit.Modules.Users.Domain.Users;
 
-public sealed class Role
-{
-    public static readonly Role Admin = new("Admin");
-    public static readonly Role CatalogManager = new("CatalogManager");
-    public static readonly Role WarehouseOperator = new("WarehouseOperator");
-    public static readonly Role Customer = new("Customer");
-
-    private Role()
-    {
-        Name = string.Empty;
-    }
-
-    private Role(string name)
-    {
-        Name = name;
-    }
-
-    public string Name { get; private set; }
-
-    public static Role? FromName(string name) =>
-        name switch
-        {
-            "Admin" => Admin,
-            "CatalogManager" => CatalogManager,
-            "WarehouseOperator" => WarehouseOperator,
-            "Customer" => Customer,
-            _ => null
-        };
-}
-
-public sealed class Permission
-{
-    public static readonly Permission GetUser = new("users:read");
-    public static readonly Permission ModifyUser = new("users:modify");
-
-    public static readonly Permission ReadCatalog = new("catalog:read");
-    public static readonly Permission ModifyCatalog = new("catalog:modify");
-
-    public static readonly Permission ReadInventory = new("inventory:read");
-    public static readonly Permission ModifyInventory = new("inventory:modify");
-
-    public static readonly Permission ReadOrders = new("orders:read");
-    public static readonly Permission CreateOrders = new("orders:create");
-    public static readonly Permission ManageOrders = new("orders:manage");
-
-    public static readonly Permission ReadShipments = new("shipments:read");
-    public static readonly Permission ManageShipments = new("shipments:manage");
-
-    public static readonly Permission ReadSystem = new("system:read");
-
-    private Permission()
-    {
-        Code = string.Empty;
-    }
-
-    public Permission(string code)
-    {
-        Code = code;
-    }
-
-    public string Code { get; private set; }
-}
-
-public sealed record UserRegisteredDomainEvent(Guid UserId) : DomainEvent;
-
-public sealed record UserProfileUpdatedDomainEvent(Guid UserId, string FirstName, string LastName) : DomainEvent;
-
-public static class UserErrors
-{
-    public static Error NotFound(Guid userId) =>
-        Error.NotFound("Users.NotFound", $"The user with identifier '{userId}' was not found.");
-
-    public static readonly Error EmailAlreadyInUse =
-        Error.Conflict("Users.EmailAlreadyInUse", "The specified email address is already registered.");
-
-    public static readonly Error InvalidCredentials =
-        Error.Problem("Users.InvalidCredentials", "Invalid email or password.");
-
-    public static readonly Error Deactivated =
-        Error.Problem("Users.Deactivated", "This user account has been deactivated.");
-
-    public static Error InvalidRole(string roleName) =>
-        Error.Problem("Users.InvalidRole", $"The role '{roleName}' is not recognized.");
-}
-
 public sealed class User : Entity
 {
     private readonly List<Role> _roles = [];
@@ -228,17 +143,4 @@ public sealed class User : Entity
     public void Deactivate() => IsActive = false;
 
     public void Activate() => IsActive = true;
-}
-
-public interface IUserRepository
-{
-    Task<User?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-
-    Task<User?> GetByIdentityIdAsync(string identityId, CancellationToken cancellationToken = default);
-
-    Task<User?> GetByEmailAsync(string email, CancellationToken cancellationToken = default);
-
-    Task<bool> ExistsByEmailAsync(string email, CancellationToken cancellationToken = default);
-
-    void Insert(User user);
 }
