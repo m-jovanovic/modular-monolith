@@ -32,9 +32,15 @@ public final class OrbitEnvironmentConfig {
     private final String otlpReportedEndpoint;
 
     public OrbitEnvironmentConfig(Map<String, String> env) {
-        String dbUrl = firstNonBlank(env, "DATABASE_URL");
+        String dbUrl = firstNonBlank(env, "DATABASE_URL", "ORBIT_TEST_DATABASE_URL", "SPRING_DATASOURCE_URL");
         String adoConn = firstNonBlank(env, "ConnectionStrings__Database", "ConnectionStrings:Database");
-        this.database = parseDatabaseConnection(dbUrl, adoConn);
+        DatabaseConnectionSpec parsedDb = parseDatabaseConnection(dbUrl, adoConn);
+        String fallbackUser = firstNonBlank(env, "SPRING_DATASOURCE_USERNAME");
+        String fallbackPass = firstNonBlank(env, "SPRING_DATASOURCE_PASSWORD");
+        this.database = new DatabaseConnectionSpec(
+                parsedDb.jdbcUrl(),
+                parsedDb.username() != null ? parsedDb.username() : fallbackUser,
+                parsedDb.password() != null ? parsedDb.password() : fallbackPass);
 
         this.applyMigrationsOnStartup = parseBool(
                 firstNonBlank(env, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
