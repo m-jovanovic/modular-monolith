@@ -1844,7 +1844,8 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     assert_eq!(me_jit_json["email"], ext_email);
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
-    app.cache.remove(&format!("auth:permissions:{ext_sub}")).await;
+    let key = orbit_common_infrastructure::external_identity_key(&idp_issuer, &ext_sub);
+    app.cache.remove(&format!("auth:permissions:{key}")).await;
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
@@ -1856,7 +1857,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         StatusCode::OK
     );
 
-    // Link existing email (admin@orbit.io) to a new external identity sub
+    // A new external subject must never inherit an existing account by email.
     let admin_sub = format!("oidc|admin-{}", Uuid::new_v4().simple());
     let admin_claims = orbit_common_infrastructure::JwtClaims {
         sub: admin_sub.clone(),
@@ -1881,10 +1882,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         .send()
         .await
         .unwrap();
-    assert_eq!(linked_me.status(), StatusCode::OK);
-    assert_eq!(linked_me.json::<Value>().await.unwrap()["email"], "admin@orbit.io");
+    assert_eq!(linked_me.status(), StatusCode::UNAUTHORIZED);
 
-    // Force a dead-letter entry and replay it via HTTP endpoint (204 No Content!)
+    // A refused identity cannot replay an administrative dead letter.
     app.event_bus
         .publish_raw(RawIntegrationEvent {
             id: Uuid::new_v4(),
@@ -1895,7 +1895,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
             trace_parent: None,
         })
         .await
-        .expect("publish malformed");
+        .expect_err("malformed event cannot be acknowledged");
     assert!(app.bus_diagnostics.wait_for_idle(Duration::from_secs(5)).await);
     let dl_id = app.bus_diagnostics.get_snapshot().dead_letters[0].id;
     let replay_resp = client
@@ -1904,7 +1904,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         .send()
         .await
         .unwrap();
-    assert_eq!(replay_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
 
     server_handle.abort();
     app.abort_background_tasks();
@@ -2087,6 +2087,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let unprov_order_id = Uuid::new_v4();
     app.inventory_api
         .reserve_order_stock(ReserveOrderStockCommand {
+            customer_id: None,
             order_id: unprov_order_id,
             order_number: "ORB-UNPROV".into(),
             recipient_name: "Test".into(),
@@ -2106,6 +2107,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
 
     let direct_order_id = Uuid::new_v4();
     let reserve_cmd = ReserveOrderStockCommand {
+            customer_id: None,
         order_id: direct_order_id,
         order_number: "ORB-DIRECT".into(),
         recipient_name: "Test".into(),
@@ -2209,6 +2211,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let direct_shp_id = app
         .shipments_api
         .create_shipment_for_order(CreateShipmentForOrderCommand {
+            customer_id: None,
             order_id: tx_order_id,
             order_number: "ORB-TX".into(),
             recipient_name: "Direct".into(),
@@ -2224,6 +2227,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let dup_shp_id = app
         .shipments_api
         .create_shipment_for_order(CreateShipmentForOrderCommand {
+            customer_id: None,
             order_id: tx_order_id,
             order_number: "ORB-TX".into(),
             recipient_name: "Direct".into(),
@@ -2342,6 +2346,8 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         }
     }
 
+    // Only the dispatcher below owns the synthetic event used by this fixture.
+    app.abort_background_tasks();
     let mut tx = app.pool.begin().await.unwrap();
     assert!(!insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[]).await.unwrap());
     let env = DomainEventEnvelope::new("SyntheticLongErrorEvent", Utc::now(), &json!({ "a": 1 }));
@@ -2370,8 +2376,8 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         .fetch_optional(&app.pool)
         .await
         .unwrap();
-        if let Some((Some(_), err_opt)) = row {
-            stored_err = err_opt;
+        if let Some((None, Some(error))) = row {
+            stored_err = Some(error);
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

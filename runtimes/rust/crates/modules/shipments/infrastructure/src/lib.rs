@@ -67,7 +67,7 @@ impl ShipmentsModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Shipments.OrderStockReservedIntegrationEventHandler",
+                "shipments.order-stock-reserved",
                 Arc::new(OrderStockReservedShipmentsConsumer {
                     api: Arc::clone(&self.api),
                 }),
@@ -81,7 +81,7 @@ impl ShipmentsModuleBuilder {
                 self.pool.clone(),
                 MESSAGING_SQL,
                 self.wakeup.clone(),
-                "Shipments.OrderCancelledIntegrationEventHandler",
+                "shipments.order-cancelled",
                 Arc::new(OrderCancelledShipmentsConsumer {
                     api: Arc::clone(&self.api),
                 }),

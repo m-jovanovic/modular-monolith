@@ -89,7 +89,7 @@ describe("templates module", () => {
       authMode: "local-jwt",
       includeUi: true,
     });
-    assert.ok(localRef.includes("DATABASE_SEED_DEMO_DATA=true"));
+    assert.ok(localRef.includes("DATABASE_SEED_DEMO_DATA=false"));
     assert.ok(localRef.includes("AUTH_MODE=LocalJwt"));
     assert.ok(localRef.includes("CATALOG_UPSTREAM=http://api:8080"));
     assert.ok(localRef.includes("WEB_PORT=3000"));

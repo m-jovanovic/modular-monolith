@@ -27,7 +27,7 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - Freeze an `O(1)` topic routing map (`topicName -> [SubscriptionChannel]`) at startup.
    - Each `(topicName, subscriptionName)` gets its **own isolated bounded queue/channel** (`capacity = max(16, EventBus__ChannelCapacity)`, default `1024`) and dedicated background consumer task/goroutine/virtual-thread.
    - Retry transient handler failures up to `EventBus__MaxDeliveryAttempts` (default `3`) with exponential backoff `InitialRetryDelayMs * (1 << (attempt - 1))` (`75ms`, `150ms`), recording `retriedCount` per retry and storing a `DeadLetterItem` (replayable via `POST /api/system/event-bus/dead-letters/{id}/replay`) after exhausting attempts without impacting sibling subscribers.
-   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
+   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). The producer waits for each subscriber to commit. Failures retain a retryable producer row. New messages use the simple domain-event name with a `.v1` suffix. Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
    - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction that checks `<consumer_schema>.inbox_message_consumers (inbox_message_id, name)` first (skipping duplicates idempotently), records `<consumer_schema>.inbox_messages` + `<consumer_schema>.inbox_message_consumers`, and commits alongside domain/projection writes.
 5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
@@ -45,7 +45,7 @@ Every runtime binary/server MUST read these environment variables (matching `doc
   - Check `DATABASE_URL` first; if unset, parse `ConnectionStrings__Database` (supports both `postgres://user:pass@host:port/db` URLs AND ADO.NET/Npgsql key-value strings `Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;...`!).
 - **Startup Flags**:
   - `Database__ApplyMigrationsOnStartup` (or `DATABASE_APPLY_MIGRATIONS`, default `"true"`): Run all 5 module schema migrations + verify 0 tables in `public`.
-  - `Database__SeedDemoData` (or `DATABASE_SEED_DEMO_DATA`, default `"true"`): Seed 4 demo personas (via Users registration command so `UserRegistered` syncs `orders.customers`!) and 3 categories + 6 products (via Catalog creation commands so `ProductPublished` provisions `inventory.stock_items`!).
+  - Demo data is opt-in via `Database__SeedDemoData` or `DATABASE_SEED_DEMO_DATA`. Password personas and their credentials require Development, LocalJwt and explicit seeding.
 - **Auth & JWT**:
   - `Authentication__Mode` (or `AUTH_MODE`, default `"LocalJwt"`, or `"Oidc"` case-insensitive).
   - `Authentication__Oidc__Authority` (`AUTH_OIDC_AUTHORITY`), `Authentication__Oidc__Audience` (`AUTH_OIDC_AUDIENCE`), `Authentication__Oidc__AutoProvisionUsers` (default `"true"`).
@@ -349,7 +349,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
   - `iat`, `exp` (`now + ExpirationInMinutes * 60`)
 - On incoming `Authorization: Bearer <token>`:
   - Missing/invalid/expired token on protected endpoint -> `401 Unauthorized`
-  - Resolve permissions for `identity_id` (`sub` claim) from 5-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
+  - Resolve permissions for `identity_id` (local subject in LocalJwt or a verified issuer-and-subject key in OIDC) from 5-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
   - Missing required permission -> `403 Forbidden`.
   - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role`!
 
@@ -423,7 +423,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    - `openTelemetry`: `{ "otlpExporterEnabled": bool, "otlpEndpoint": endpointOrNull, "signals": ["Traces", "Metrics", "Logs"] }`
    - `modules`: sorted by `moduleName` ASC: `Catalog` (`catalog`), `Inventory` (`inventory`), `Orders` (`orders`), `Shipments` (`shipments`), `Users` (`users`) with `{ moduleName, schemaName, dbContext }`.
    - `eventBus`: `{ totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...], deadLetters: [...] }`
-4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects.
+4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects only for an explicitly seeded LocalJwt development instance, otherwise an empty array.
 5. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:read`) -> `204 No Content` or `404 Not Found`.
 6. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing Orbit routes.
 

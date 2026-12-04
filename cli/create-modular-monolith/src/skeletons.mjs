@@ -99,9 +99,14 @@ function applyDotnetSkeleton(root) {
     .filter((line) => !/MigrateContextAsync<(Catalog|Inventory|Orders|Shipments)DbContext>/.test(line))
     .join("\n");
   sysExt = sysExt.replace(
-    /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app\)[\s\S]*?\n    \}\n\}/,
-    `public static async Task SeedDemoWorkspaceAsync(this WebApplication app)
+    /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app, bool seedPasswordPersonas\)[\s\S]*?\n    \}\n\}/,
+    `public static async Task SeedDemoWorkspaceAsync(this WebApplication app, bool seedPasswordPersonas)
     {
+        if (!seedPasswordPersonas)
+        {
+            return;
+        }
+
         using IServiceScope scope = app.Services.CreateScope();
         IServiceProvider services = scope.ServiceProvider;
         ICommandHandler<RegisterUserCommand, Guid> registerUser =

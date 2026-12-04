@@ -118,6 +118,8 @@ flowchart TB
 
 ### Seeded Demo Personas (Development)
 
+Demo seeding defaults to off. For a disposable local workspace, set `DATABASE_SEED_DEMO_DATA=true`, `ASPNETCORE_ENVIRONMENT=Development` and `AUTH_MODE=LocalJwt` in `.env` before starting Compose. Existing deployments need to review seeded accounts and OIDC bindings. [Upgrade and account migration guide](docs/security-upgrade.md)
+
 The React UI includes a 1-click **Persona Switcher** in the header (backed by real `POST /api/users/login` JWT issuance and RBAC permissions across every runtime):
 
 | Persona | Role | Email | Password |

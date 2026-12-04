@@ -253,22 +253,17 @@ async function request<T>(
 
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   Admin: [
-    'users:read',
-    'users:modify',
-    'catalog:read',
-    'catalog:modify',
-    'inventory:read',
-    'inventory:modify',
-    'orders:read',
-    'orders:create',
-    'orders:cancel',
-    'shipments:read',
-    'shipments:manage',
-    'system:read'
+    'users:read', 'users:modify', 'catalog:read', 'catalog:modify', 'inventory:read', 'inventory:modify', 'orders:read', 'orders:create', 'orders:manage', 'shipments:read', 'shipments:manage', 'system:read'
   ],
-  CatalogManager: ['users:read', 'catalog:read', 'catalog:modify', 'inventory:read'],
-  WarehouseOperator: ['users:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage'],
-  Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'orders:cancel']
+  CatalogManager: [
+    'users:read', 'catalog:read', 'catalog:modify', 'inventory:read', 'orders:read', 'system:read'
+  ],
+  WarehouseOperator: [
+    'users:read', 'catalog:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage', 'system:read'
+  ],
+  Customer: [
+    'users:read', 'catalog:read', 'inventory:read', 'orders:read', 'orders:create', 'shipments:read'
+  ]
 };
 
 export function permissionsForRoles(roles: string[]): string[] {
@@ -296,51 +291,10 @@ export const api = {
 
   getMe: (token: string) => request<UserProfile>('/api/users/me', {}, token),
 
-  loginWithKeycloak: async (
-    authority: string,
-    email: string,
-    password: string,
-    clientId = 'orbit-web'
-  ): Promise<AuthSession> => {
-    const tokenEndpoint = `${authority.replace(/\/+$/, '')}/protocol/openid-connect/token`;
-    const body = new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'password',
-      scope: 'openid profile email',
-      username: email,
-      password
-    });
-
-    const tokenResp = await fetch(tokenEndpoint, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body: body.toString()
-    });
-
-    if (!tokenResp.ok) {
-      let message = `OIDC token request failed (HTTP ${tokenResp.status})`;
-      try {
-        const errBody = (await tokenResp.json()) as { error_description?: string; error?: string };
-        if (errBody.error_description || errBody.error) {
-          message = errBody.error_description || errBody.error || message;
-        }
-      } catch {
-        // Fallback to HTTP status message
-      }
-      throw new Error(message);
-    }
-
-    const tokenJson = (await tokenResp.json()) as { access_token?: string };
-    if (!tokenJson.access_token) {
-      throw new Error('OIDC token response did not include an access_token.');
-    }
-
-    const profile = await api.getMe(tokenJson.access_token);
+  sessionFromAccessToken: async (accessToken: string): Promise<AuthSession> => {
+    const profile = await api.getMe(accessToken);
     return {
-      accessToken: tokenJson.access_token,
+      accessToken,
       userId: profile.id,
       email: profile.email,
       firstName: profile.firstName,

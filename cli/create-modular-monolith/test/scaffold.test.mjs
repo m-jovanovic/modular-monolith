@@ -371,8 +371,13 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
 
       assert.equal(
         requestedUrl,
-        "https://codeload.github.com/acme/modular-monolith/tar.gz/refs/heads/release-1",
+        "https://codeload.github.com/acme/modular-monolith/tar.gz/release-1",
       );
+      await scaffoldProject({
+        targetDir: path.join(TMP_ROOT, "pinned-go-app"), projectName: "pinned",
+        runtime: "go", mode: "reference", includeUi: false, initGit: false,
+      });
+      assert.match(requestedUrl, /\/tar\.gz\/[a-f0-9]{40}$/);
       assert.equal(result.targetDir, path.resolve(targetDir));
       assert.equal(result.oidcProvider, "keycloak");
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);

@@ -34,6 +34,7 @@ impl OrderPlacedDomainEventHandler {
                 order_number: ev.order_number,
                 customer_id: ev.customer_id,
                 customer_name: ev.customer_name,
+                recipient_name: ev.recipient_name,
                 customer_email: ev.customer_email,
                 shipping_street: ev.shipping_street,
                 shipping_city: ev.shipping_city,

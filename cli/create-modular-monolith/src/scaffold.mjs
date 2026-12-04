@@ -19,7 +19,14 @@ import {
 } from "./templates.mjs";
 
 const DEFAULT_REPO = "m-jovanovic/modular-monolith";
-const DEFAULT_REF = "main";
+function templateCommit() {
+  const stamp = new URL("./template-revision.txt", import.meta.url);
+  const revision = fs.existsSync(stamp)
+    ? fs.readFileSync(stamp, "utf8").trim()
+    : execFileSync("git", ["rev-parse", "HEAD"], { cwd: new URL(".", import.meta.url), encoding: "utf8" }).trim();
+  if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid template revision");
+  return revision;
+}
 
 const CORE_SKILLS = [
   "domain-adaptation",
@@ -192,7 +199,7 @@ export async function scaffoldProject({
   initGit = true,
   fromLocal = null,
   repo = DEFAULT_REPO,
-  ref = DEFAULT_REF,
+  ref,
   onStep = () => {},
 }) {
   const runtimeDescriptor = getRuntimeDescriptor(runtime);
@@ -236,8 +243,9 @@ export async function scaffoldProject({
       }
       onStep(`Using local template repository (${sourceRoot})`);
     } else {
-      const archiveUrl = `https://codeload.github.com/${repo}/tar.gz/refs/heads/${ref}`;
-      onStep(`Downloading Orbit Modular Monolith template (${repo}@${ref})...`);
+      const revision = ref ?? templateCommit();
+      const archiveUrl = `https://codeload.github.com/${repo}/tar.gz/${encodeURIComponent(revision)}`;
+      onStep(`Downloading Orbit Modular Monolith template (${repo}@${revision})...`);
       const gzBuf = await fetchBuffer(archiveUrl);
       tempStageDir = fs.mkdtempSync(path.join(os.tmpdir(), "create-modular-monolith-"));
       extractTarGzBuffer(gzBuf, tempStageDir, { stripComponents: 1 });

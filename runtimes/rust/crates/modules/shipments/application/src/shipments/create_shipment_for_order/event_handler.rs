@@ -30,6 +30,7 @@ impl OrderStockReservedIntegrationEventHandler {
             clock,
             CreateShipmentForOrderCommand {
                 order_id: ev.order_id,
+                customer_id: ev.customer_id,
                 order_number: ev.order_number,
                 recipient_name: ev.recipient_name,
                 shipping_street: ev.shipping_street,

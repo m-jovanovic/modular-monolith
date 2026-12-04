@@ -6,6 +6,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RustRoot = (Resolve-Path $PSScriptRoot).Path
+# Sharing Cargo's mtime-based build artifacts across checkouts can reuse stale crate metadata.
+$rootHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($RustRoot)))
+$targetVolume = "orbit-rust-target-" + $rootHash.Substring(0, 16).ToLowerInvariant()
 $CovIgnoreRegex = '(architecture-tests|[/\\]tests[/\\]|[/\\]main\.rs$)'
 $MinLineCoverage = 90
 
@@ -100,7 +103,7 @@ else {
             -v "orbit-rustup:/usr/local/rustup" `
             -v "orbit-cargo-registry:/usr/local/cargo/registry" `
             -v "orbit-cargo-git:/usr/local/cargo/git" `
-            -v "orbit-rust-target:/workspace/target" `
+            -v "${targetVolume}:/workspace/target" `
             -w /workspace `
             rust:1-trixie `
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
@@ -168,7 +171,7 @@ cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|
                 -v "orbit-cargo-registry:/usr/local/cargo/registry" `
                 -v "orbit-cargo-git:/usr/local/cargo/git" `
                 -v "orbit-cargo-tools:/opt/orbit-cargo-tools" `
-                -v "orbit-rust-target:/workspace/target" `
+                -v "${targetVolume}:/workspace/target" `
                 -w /workspace `
                 rust:1-trixie `
                 sh -c $ContainerCmd

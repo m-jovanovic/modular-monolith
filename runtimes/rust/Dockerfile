@@ -8,7 +8,6 @@ COPY runtimes/rust/crates ./crates
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/runtimes/rust/target \
     cargo build --release -p orbit-api && \
     cp /src/runtimes/rust/target/release/orbit-api /usr/local/bin/orbit-api
 

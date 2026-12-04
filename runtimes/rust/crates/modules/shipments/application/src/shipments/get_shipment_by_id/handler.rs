@@ -11,9 +11,10 @@ impl GetShipmentByIdHandler {
     pub async fn handle(
         read_repo: &dyn ShipmentsReadRepository,
         shipment_id: Uuid,
+        owner: Option<uuid::Uuid>,
     ) -> OrbitResult<ShipmentResponse> {
         read_repo
-            .get_shipment_by_id(shipment_id)
+            .get_shipment_by_id(shipment_id, owner)
             .await?
             .ok_or_else(|| ShipmentErrors::not_found(shipment_id))
     }

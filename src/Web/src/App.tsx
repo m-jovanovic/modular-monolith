@@ -1,3 +1,4 @@
+import { beginSignIn, completeSignIn } from './oidc';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -224,24 +225,8 @@ export default function App() {
     [catalogSearch, catalogStatus, pushToast, session?.accessToken]
   );
 
-  const authenticate = useCallback(
-    async (
-      email: string,
-      password: string,
-      archOverride?: ArchitectureSnapshot | null
-    ): Promise<AuthSession> => {
-      const arch = archOverride ?? architecture;
-      const isOidc = arch?.authentication?.mode?.toLowerCase() === 'oidc';
-      const authority = arch?.authentication?.oidcAuthority;
-      if (isOidc && authority) {
-        return api.loginWithKeycloak(authority, email, password);
-      }
-      return api.login(email, password);
-    },
-    [architecture]
-  );
+  const isOidc = architecture?.authentication?.mode?.toLowerCase() === 'oidc';
 
-  // Bootstrap demo personas & auto-login first persona if unauthenticated
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -251,22 +236,37 @@ export default function App() {
           api.getArchitecture().catch(() => null)
         ]);
         if (cancelled) return;
-        setPersonas(demoList);
+        const external = arch?.authentication?.mode?.toLowerCase() === 'oidc';
+        setPersonas(external ? [] : demoList);
         if (arch) {
           setArchitecture(arch);
         }
 
-        if (!session && demoList.length > 0) {
+        const params = new URLSearchParams(window.location.search);
+        if (external && params.has('state') && (params.has('code') || params.has('error'))) {
+          const callback = window.location.href;
+          window.history.replaceState(null, '', window.location.pathname);
+          if (!arch?.authentication?.oidcAuthority) throw new Error('Missing identity provider authority.');
+          const token = await completeSignIn(arch.authentication.oidcAuthority, callback);
+          const signedIn = await api.sessionFromAccessToken(token);
+          if (!cancelled) {
+            saveSession(signedIn);
+            await refreshAll(token);
+          }
+          return;
+        }
+        if (import.meta.env.DEV && import.meta.env.VITE_DEMO_AUTO_LOGIN === 'true' &&
+            !external && !session && demoList.length > 0) {
           const adminPersona = demoList[0];
-          const loggedIn = await authenticate(adminPersona.email, adminPersona.password, arch);
+          const loggedIn = await api.login(adminPersona.email, adminPersona.password);
           if (!cancelled) {
             saveSession(loggedIn);
             await refreshAll(loggedIn.accessToken);
           }
           return;
         }
-      } catch {
-        // Ignore initial bootstrap error if API is still warming up
+      } catch (err) {
+        if (!cancelled) pushToast('error', err instanceof Error ? err.message : 'Sign-in failed.');
       }
       if (!cancelled) {
         await refreshAll();
@@ -302,7 +302,7 @@ export default function App() {
 
   async function switchPersona(persona: DemoPersona) {
     try {
-      const auth = await authenticate(persona.email, persona.password);
+      const auth = await api.login(persona.email, persona.password);
       saveSession(auth);
       pushToast('info', `Signed in as ${persona.label} (${persona.role})`);
       await refreshAll(auth.accessToken);
@@ -314,7 +314,13 @@ export default function App() {
   async function handleManualLogin(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const auth = await authenticate(loginEmail, loginPassword);
+      if (isOidc) {
+        const authority = architecture?.authentication?.oidcAuthority;
+        if (!authority) throw new Error('Missing identity provider authority.');
+        await beginSignIn(authority);
+        return;
+      }
+      const auth = await api.login(loginEmail, loginPassword);
       saveSession(auth);
       setShowLoginModal(false);
       pushToast('success', `Signed in as ${auth.email}`);
@@ -514,12 +520,7 @@ export default function App() {
     setRaceRunning(true);
     setRaceResults(null);
     try {
-      // Ensure we use an Admin session if available to create a 1-unit SKU cleanly
-      let raceToken = session.accessToken;
-      if (!hasPermission('catalog:modify') && personas.length > 0) {
-        const adminAuth = await authenticate(personas[0].email, personas[0].password);
-        raceToken = adminAuth.accessToken;
-      }
+      const raceToken = session.accessToken;
 
       const suffix = Math.random().toString(36).substring(2, 7).toUpperCase();
       const sku = `RACE-${suffix}`;
@@ -1582,8 +1583,8 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-white">
-                {architecture?.authentication?.mode?.toLowerCase() === 'oidc'
-                  ? 'Sign In with Keycloak OIDC'
+                {isOidc
+                  ? 'Sign In with your identity provider'
                   : 'Sign In with JWT'}
               </h3>
               <button
@@ -1594,6 +1595,7 @@ export default function App() {
                 Close
               </button>
             </div>
+            {!isOidc && <>
             <input
               type="email"
               value={loginEmail}
@@ -1610,6 +1612,7 @@ export default function App() {
               className="w-full rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2 text-sm"
               required
             />
+            </>}
             <button
               type="submit"
               className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 py-2 text-sm font-medium text-white cursor-pointer"

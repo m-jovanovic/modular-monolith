@@ -11,6 +11,7 @@ pub struct ReserveOrderStockLine {
 #[derive(Debug, Clone)]
 pub struct ReserveOrderStockCommand {
     pub order_id: Uuid,
+    pub customer_id: Option<Uuid>,
     pub order_number: String,
     pub recipient_name: String,
     pub shipping_street: String,

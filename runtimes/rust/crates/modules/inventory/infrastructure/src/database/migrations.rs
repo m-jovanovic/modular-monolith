@@ -88,6 +88,7 @@ const MIGRATION_STATEMENTS: &[&str] = &[
     )"#,
     r#"CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id
         ON inventory.stock_reservation_lines (stock_reservation_id)"#,
+    "CREATE TABLE IF NOT EXISTS inventory.cancelled_orders (order_id uuid PRIMARY KEY)",
 ];
 
 pub async fn migrate_inventory_schema(pool: &PgPool) -> Result<(), String> {

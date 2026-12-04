@@ -8,6 +8,7 @@
   },
   "files": [
     "bin/",
+    "scripts/stamp-template.mjs",
     "src/",
     "README.md",
     "LICENSE"
@@ -16,6 +17,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
+    "prepack": "node scripts/stamp-template.mjs",
     "test": "node --test test/*.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-exclude=\"test/**\" test/*.test.mjs"
   },

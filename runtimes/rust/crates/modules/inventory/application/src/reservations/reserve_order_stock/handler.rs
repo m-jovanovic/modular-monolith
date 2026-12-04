@@ -89,6 +89,7 @@ impl ReserveOrderStockHandler {
 
         let mut reservation = StockReservation::create_reserved(
             cmd.order_id,
+            cmd.customer_id,
             cmd.order_number,
             cmd.recipient_name,
             cmd.shipping_street,

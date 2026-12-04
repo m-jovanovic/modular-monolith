@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,13 +26,26 @@ use orbit_common_event_bus::TypedIntegrationEventHandler;
 use pbkdf2::pbkdf2_hmac;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use sha2::Sha512;
+use sha2::{Digest, Sha256, Sha512};
+
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+
+pub fn external_identity_key(issuer: &str, subject: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(issuer.as_bytes());
+    hash.update([0]);
+    hash.update(subject.as_bytes());
+    let mut key = String::from("oidc:");
+    for byte in hash.finalize() {
+        write!(key, "{byte:02x}").expect("writing into a String cannot fail");
+    }
+    key
+}
 
 // ---------------------------------------------------------------------------
 // 1. Clock & In-Memory TTL Cache
@@ -516,13 +530,9 @@ impl OidcJwtVerifier {
         validation.validate_exp = true;
         validation.validate_nbf = true;
         validation.set_issuer(&[&issuer]);
-        if let Some(aud) = &self.audience {
-            validation.set_audience(&[aud]);
-            validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        } else {
-            validation.validate_aud = false;
-            validation.set_required_spec_claims(&["exp", "iss", "sub"]);
-        }
+        let aud = self.audience.as_ref().ok_or("Missing OIDC audience")?;
+        validation.set_audience(&[aud]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
 
         decode::<JwtClaims>(token, &decoding_key, &validation)
             .map(|data| data.claims)
@@ -778,12 +788,12 @@ macro_rules! define_module_messaging_sql {
             select_pending_outbox: concat!(
                 "SELECT id, type, content, trace_parent, occurred_on_utc FROM ",
                 $schema,
-                ".outbox_messages WHERE processed_on_utc IS NULL ORDER BY occurred_on_utc ASC LIMIT 25"
+                ".outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($1::uuid[]) ORDER BY (error IS NOT NULL), occurred_on_utc ASC LIMIT 25"
             ),
             check_outbox_consumer: concat!(
                 "SELECT EXISTS (SELECT 1 FROM ",
                 $schema,
-                ".outbox_message_consumers WHERE outbox_message_id = $1 AND name = $2)"
+                ".outbox_message_consumers WHERE outbox_message_id = $1 AND (name = $2 OR right(name, length($2) + 1) = '.' || $2))"
             ),
             insert_outbox_consumer: concat!(
                 "INSERT INTO ",
@@ -798,7 +808,7 @@ macro_rules! define_module_messaging_sql {
             check_inbox_consumer: concat!(
                 "SELECT EXISTS (SELECT 1 FROM ",
                 $schema,
-                ".inbox_message_consumers WHERE inbox_message_id = $1 AND name = $2)"
+                ".inbox_message_consumers WHERE inbox_message_id = $1 AND (name = $2 OR name = $3 OR right(name, length($3) + 1) = '.' || $3))"
             ),
             insert_inbox_message: concat!(
                 "INSERT INTO ",
@@ -808,10 +818,37 @@ macro_rules! define_module_messaging_sql {
             insert_inbox_consumer: concat!(
                 "INSERT INTO ",
                 $schema,
-                ".inbox_message_consumers (inbox_message_id, name) VALUES ($1, $2)"
+                ".inbox_message_consumers (inbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING"
             ),
         }
     };
+}
+
+fn normalize_event_payload(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, mut item) in std::mem::take(object) {
+                let mut name = String::with_capacity(key.len());
+                let mut upper = false;
+                for c in key.chars() {
+                    if c == '_' {
+                        upper = true;
+                    } else if upper {
+                        name.push(c.to_ascii_uppercase());
+                        upper = false;
+                    } else if name.is_empty() {
+                        name.push(c.to_ascii_lowercase());
+                    } else {
+                        name.push(c);
+                    }
+                }
+                normalize_event_payload(&mut item);
+                object.insert(name, item);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(normalize_event_payload),
+        _ => {}
+    }
 }
 
 pub async fn insert_outbox_events_in_tx(
@@ -826,7 +863,7 @@ pub async fn insert_outbox_events_in_tx(
     for ev in events {
         sqlx::query(sql.insert_outbox)
             .bind(ev.id)
-            .bind(&ev.event_type)
+            .bind(format!("{}.v1", ev.event_type))
             .bind(&ev.content)
             .bind(&trace_parent)
             .bind(ev.occurred_on_utc)
@@ -861,6 +898,7 @@ pub fn spawn_module_outbox_processor(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            let mut deferred = Vec::new();
             loop {
                 match process_outbox_batch(
                     &pool,
@@ -868,6 +906,7 @@ pub fn spawn_module_outbox_processor(
                     &tracker,
                     dispatcher.as_ref(),
                     span_sink.as_deref(),
+                    &mut deferred,
                 )
                 .await
                 {
@@ -895,10 +934,12 @@ async fn process_outbox_batch(
     tracker: &OutboxActivityTracker,
     dispatcher: &dyn ModuleOutboxDispatcher,
     span_sink: Option<&dyn SpanSink>,
+    deferred: &mut Vec<Uuid>,
 ) -> Result<usize, String> {
     tracker.enter_batch();
     let result = async {
         let rows = sqlx::query(sql.select_pending_outbox)
+            .bind(&*deferred)
             .fetch_all(pool)
             .await
             .map_err(|e| e.to_string())?;
@@ -907,11 +948,12 @@ async fn process_outbox_batch(
             return Ok(0);
         }
 
-        let count = rows.len();
+        let selected = rows.len();
         for row in rows {
             let id: Uuid = row.get("id");
             let event_type: String = row.get("type");
-            let content: serde_json::Value = row.get("content");
+            let mut content: serde_json::Value = row.get("content");
+            normalize_event_payload(&mut content);
             let trace_parent: Option<String> = row.get("trace_parent");
             let occurred_on_utc: DateTime<Utc> = row.get("occurred_on_utc");
 
@@ -924,7 +966,12 @@ async fn process_outbox_batch(
             let start_ns = unix_time_nanos();
 
             let mut failure: Option<String> = None;
-            let handler_names = dispatcher.handlers_for(&event_type);
+            let unversioned = event_type.strip_suffix(".v1").unwrap_or(&event_type);
+            let name = unversioned.rsplit('.').next().unwrap_or(unversioned);
+            let handler_names = dispatcher.handlers_for(name);
+            if handler_names.is_empty() {
+                failure = Some(format!("Unregistered event type: {event_type}"));
+            }
 
             for handler_name in handler_names {
                 let already_handled: bool = sqlx::query_scalar(sql.check_outbox_consumer)
@@ -979,23 +1026,22 @@ async fn process_outbox_batch(
                 });
             }
 
-            let truncated_err = failure.map(|mut s| {
-                if s.len() > 1950 {
-                    s.truncate(1950);
-                }
-                s
-            });
+            let processed = failure.is_none().then(Utc::now);
+            if failure.is_some() {
+                deferred.push(id);
+            }
+            let truncated_err = failure.map(|message| message.chars().take(1950).collect::<String>());
 
             sqlx::query(sql.mark_outbox_processed)
                 .bind(id)
-                .bind(Utc::now())
+                .bind(processed)
                 .bind(truncated_err)
                 .execute(pool)
                 .await
                 .map_err(|e| e.to_string())?;
         }
 
-        Ok(count)
+        Ok(selected)
     }
     .await;
 
@@ -1063,6 +1109,7 @@ where
         let already_consumed: bool = sqlx::query_scalar(self.sql.check_inbox_consumer)
             .bind(event_id)
             .bind(self.consumer_name)
+            .bind(format!("{}Handler", E::EVENT_TYPE_NAME))
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| format!("Inbox consumer check error: {e}"))?;
@@ -1099,12 +1146,17 @@ where
             .await
             .map_err(|e| format!("Inbox message insert error: {e}"))?;
 
-        sqlx::query(self.sql.insert_inbox_consumer)
+        let claimed = sqlx::query(self.sql.insert_inbox_consumer)
             .bind(event_id)
             .bind(self.consumer_name)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Inbox consumer insert error: {e}"))?;
+
+        if claimed.rows_affected() == 0 {
+            tx.commit().await.map_err(|e| e.to_string())?;
+            return Ok(());
+        }
 
         let shared = Arc::new(SharedModuleTx {
             schema: self.sql.schema,
@@ -1298,6 +1350,13 @@ pub fn unix_time_nanos() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn external_identity_keys_bind_the_verified_issuer_to_the_subject() {
+        let key = super::external_identity_key("https://identity.example", "subject");
+        assert_eq!(key, "oidc:4df92be163a5ed55425716fd4944d9a75cf3a401f9205417738c0fbb9b59e95b");
+        assert_ne!(key, super::external_identity_key("https://other.example", "subject"));
+    }
+
     use super::*;
 
     #[test]

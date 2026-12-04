@@ -13,6 +13,9 @@ for arg in "$@"; do
 done
 
 RUST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Keep Cargo's mtime-based build artifacts local to this checkout.
+TARGET_VOLUME="orbit-rust-target-$(printf '%s' "$RUST_ROOT" | cksum | cut -d' ' -f1)"
+
 COV_IGNORE_REGEX='(architecture-tests|/tests/|/main\.rs$)'
 MIN_LINE_COVERAGE=90
 
@@ -98,7 +101,7 @@ else
             -v "orbit-rustup:/usr/local/rustup" \
             -v "orbit-cargo-registry:/usr/local/cargo/registry" \
             -v "orbit-cargo-git:/usr/local/cargo/git" \
-            -v "orbit-rust-target:/workspace/target" \
+            -v "${TARGET_VOLUME}:/workspace/target" \
             -w /workspace \
             rust:1-trixie \
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
@@ -150,7 +153,7 @@ cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/test
             -v "orbit-cargo-registry:/usr/local/cargo/registry" \
             -v "orbit-cargo-git:/usr/local/cargo/git" \
             -v "orbit-cargo-tools:/opt/orbit-cargo-tools" \
-            -v "orbit-rust-target:/workspace/target" \
+            -v "${TARGET_VOLUME}:/workspace/target" \
             -w /workspace \
             rust:1-trixie \
             sh -c "$CONTAINER_CMD"

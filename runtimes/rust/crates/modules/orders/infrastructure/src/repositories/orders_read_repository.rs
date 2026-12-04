@@ -188,7 +188,7 @@ impl OrdersReadRepository for PgOrdersReadRepository {
         Ok(PagedList::new(responses, page, page_size, total_count))
     }
 
-    async fn get_overview(&self) -> OrbitResult<OrdersOverviewResponse> {
+    async fn get_overview(&self, customer_id: Option<Uuid>) -> OrbitResult<OrdersOverviewResponse> {
         let row = sqlx::query(
             r#"SELECT
                 COUNT(*)::int AS total_orders,
@@ -198,8 +198,9 @@ impl OrdersReadRepository for PgOrdersReadRepository {
                 COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
                 COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
                 COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0::numeric) AS confirmed_revenue
-            FROM orders.orders"#,
+            FROM orders.orders WHERE ($1::uuid IS NULL OR customer_id = $1)"#,
         )
+        .bind(customer_id)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;

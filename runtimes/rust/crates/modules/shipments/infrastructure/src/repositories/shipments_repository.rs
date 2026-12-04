@@ -119,13 +119,13 @@ impl ShipmentsRepository for PgShipmentsRepository {
         Ok(Some(map_shipment(&head, item_rows)))
     }
 
-    async fn insert(&self, shipment: &Shipment) -> OrbitResult<()> {
+    async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> OrbitResult<()> {
         if let Some(shared) = try_active_module_tx("shipments") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
-            write_shipment_insert(tx, shipment).await?;
+            write_shipment_insert(tx, shipment, customer_id).await?;
             return Ok(());
         }
 
@@ -134,7 +134,7 @@ impl ShipmentsRepository for PgShipmentsRepository {
             .begin()
             .await
             .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
-        write_shipment_insert(&mut tx, shipment).await?;
+        write_shipment_insert(&mut tx, shipment, customer_id).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
@@ -213,14 +213,15 @@ fn map_shipment(head: &sqlx::postgres::PgRow, item_rows: Vec<sqlx::postgres::PgR
 async fn write_shipment_insert(
     tx: &mut Transaction<'_, Postgres>,
     shipment: &Shipment,
+    customer_id: Option<Uuid>,
 ) -> OrbitResult<()> {
     let inserted = sqlx::query(
         r#"INSERT INTO shipments.shipments (
             id, shipment_number, order_id, order_number, recipient_name,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
             status, carrier, tracking_code, created_at_utc, updated_at_utc,
-            dispatched_at_utc, delivered_at_utc
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            dispatched_at_utc, delivered_at_utc, customer_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         ON CONFLICT (order_id) DO NOTHING"#,
     )
     .bind(shipment.id)
@@ -239,6 +240,7 @@ async fn write_shipment_insert(
     .bind(shipment.updated_at_utc)
     .bind(shipment.dispatched_at_utc)
     .bind(shipment.delivered_at_utc)
+    .bind(customer_id)
     .execute(&mut **tx)
     .await
     .map_err(|e| AppError::failure("Shipments.InsertFailed", e.to_string()))?;

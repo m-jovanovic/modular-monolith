@@ -8,7 +8,7 @@ pub struct ProductPublishedDomainEvent {
     pub product_id: Uuid,
     pub sku: String,
     pub name: String,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
     pub unit_price: Decimal,
     pub currency: String,
     pub initial_stock_quantity: i32,

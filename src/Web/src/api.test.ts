@@ -413,60 +413,15 @@ describe('api client', () => {
       expect(permissionsForRoles(['Customer'])).toContain('orders:create');
     });
 
-    it('authenticates against Keycloak token endpoint and hydrates profile via /api/users/me', async () => {
-      fetchMock
-        .mockResolvedValueOnce(mockResponse({ access_token: 'kc-access-token' }))
-        .mockResolvedValueOnce(
-          mockResponse({
-            id: 'usr-1',
-            email: 'admin@orbit.io',
-            firstName: 'Elena',
-            lastName: 'Vance',
-            isActive: true,
-            createdAtUtc: '2026-01-01T00:00:00Z',
-            roles: ['Admin']
-          })
-        );
-
-      const session = await api.loginWithKeycloak(
-        'http://localhost:8081/realms/orbit/',
-        'admin@orbit.io',
-        'Orbit!Admin123'
-      );
-
-      expect(fetchMock).toHaveBeenNthCalledWith(
-        1,
-        'http://localhost:8081/realms/orbit/protocol/openid-connect/token',
-        expect.objectContaining({ method: 'POST' })
-      );
-      expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/users/me', {
-        headers: { Accept: 'application/json', Authorization: 'Bearer kc-access-token' }
+    it('hydrates the session from an API-validated access token', async () => {
+      fetchMock.mockResolvedValueOnce(mockResponse({
+        id: 'usr-1', email: 'buyer@example.com', firstName: 'First', lastName: 'Last', roles: ['Customer']
+      }));
+      const session = await api.sessionFromAccessToken('access-token');
+      expect(fetchMock).toHaveBeenCalledWith('/api/users/me', {
+        headers: { Accept: 'application/json', Authorization: 'Bearer access-token' }
       });
-      expect(session.accessToken).toBe('kc-access-token');
-      expect(session.permissions).toContain('catalog:modify');
-    });
-
-    it('surfaces Keycloak token errors and missing access_token responses', async () => {
-      fetchMock.mockResolvedValueOnce(
-        mockResponse({ error: 'invalid_grant', error_description: 'Invalid user credentials' }, { ok: false, status: 401 })
-      );
-      await expect(
-        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
-      ).rejects.toThrow('Invalid user credentials');
-
-      fetchMock.mockResolvedValueOnce({
-        ok: false,
-        status: 502,
-        json: vi.fn().mockRejectedValue(new Error('not json'))
-      } as unknown as Response);
-      await expect(
-        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
-      ).rejects.toThrow('OIDC token request failed (HTTP 502)');
-
-      fetchMock.mockResolvedValueOnce(mockResponse({}));
-      await expect(
-        api.loginWithKeycloak('http://localhost:8081/realms/orbit', 'a@b.io', 'bad')
-      ).rejects.toThrow('OIDC token response did not include an access_token.');
+      expect(session.permissions).toContain('orders:create');
     });
   });
 });

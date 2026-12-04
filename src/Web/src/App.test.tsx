@@ -15,6 +15,7 @@ import type {
   StockMovement
 } from './api';
 import App from './App';
+import * as oidc from './oidc';
 
 const SESSION_KEY = 'orbit_auth_session_v1';
 
@@ -593,11 +594,13 @@ function installFetchMock(override?: RouteOverride) {
 describe('Orbit Operations Console (App)', () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.stubEnv('VITE_DEMO_AUTO_LOGIN', 'true');
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     localStorage.clear();
   });
 
@@ -861,7 +864,7 @@ describe('Orbit Operations Console (App)', () => {
       ).toBeInTheDocument();
     });
 
-    it('authenticates as Admin automatically when non-Admin runs the race and handles errors', async () => {
+    it('runs the race under the signed-in identity and handles API errors', async () => {
       localStorage.setItem(SESSION_KEY, JSON.stringify(CUSTOMER_SESSION));
       let failCreate = false;
       let custRaceIdx = 0;
@@ -889,7 +892,7 @@ describe('Orbit Operations Console (App)', () => {
 
       await waitFor(() => {
         const loginCalls = fetchMock.mock.calls.filter(([u]) => String(u) === '/api/users/login');
-        expect(loginCalls.length).toBeGreaterThanOrEqual(1);
+        expect(loginCalls).toHaveLength(0);
       });
       await screen.findByText(/Race complete on RACE-/i);
 
@@ -1322,52 +1325,53 @@ describe('Orbit Operations Console (App)', () => {
       ).toBeInTheDocument();
     });
 
-    it('authenticates via Keycloak token endpoint when API reports OIDC mode', async () => {
-      const oidcArch: ArchitectureSnapshot = {
-        ...ARCHITECTURE,
-        authentication: {
-          mode: 'Oidc',
-          authorizationModel: 'In-App RBAC',
-          oidcAuthority: 'http://localhost:8081/realms/orbit'
-        }
-      };
-
-      const fetchMock = installFetchMock((url, init) => {
-        if (url === '/api/system/architecture') {
-          return jsonResponse(oidcArch);
-        }
-        if (
-          url === 'http://localhost:8081/realms/orbit/protocol/openid-connect/token' &&
-          init?.method === 'POST'
-        ) {
-          return jsonResponse({ access_token: 'kc-oidc-jwt' });
-        }
-        if (url === '/api/users/me') {
-          return jsonResponse({
-            id: 'usr-admin',
-            email: 'admin@orbit.io',
-            firstName: 'Elena',
-            lastName: 'Vance',
-            isActive: true,
-            createdAtUtc: '2026-01-01T00:00:00Z',
-            roles: ['Admin']
-          });
-        }
-        return undefined;
-      });
-
+    it('uses hosted sign-in for OIDC without collecting or submitting a password', async () => {
+      const fetchMock = installFetchMock(url => url === '/api/system/architecture'
+        ? jsonResponse({ ...ARCHITECTURE, authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.example' } })
+        : undefined);
       const user = userEvent.setup();
       render(<App />);
+      await screen.findByText('Healthy');
+      await user.click(screen.getByRole('button', {name: 'Sign In'}));
+      expect(screen.getByText('Sign In with your identity provider')).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('Password')).not.toBeInTheDocument();
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/login'))).toBe(false);
+      const start = vi.spyOn(oidc, 'beginSignIn').mockResolvedValue();
+      try {
+        const form = screen.getByText('Sign In with your identity provider').closest('form')!;
+        await user.click(within(form).getByRole('button', {name: 'Sign In'}));
+        expect(start).toHaveBeenCalledWith('https://issuer.example');
+      } finally {
+        start.mockRestore();
+      }
 
-      expect(await screen.findByText('admin@orbit.io')).toBeInTheDocument();
-      expect(
-        fetchMock.mock.calls.some(
-          ([u]) => String(u) === 'http://localhost:8081/realms/orbit/protocol/openid-connect/token'
-        )
-      ).toBe(true);
+    });
 
-      await user.click(screen.getByRole('button', { name: 'admin@orbit.io' }));
-      expect(screen.getByText('Sign In with Keycloak OIDC')).toBeInTheDocument();
+    it('completes a hosted callback once, clears the authorization code, and uses the API profile', async () => {
+      const finish = vi.spyOn(oidc, 'completeSignIn').mockResolvedValue('hosted-access');
+      window.history.replaceState(null, '', '/?state=transaction&code=one-use-code');
+      installFetchMock(url => url === '/api/system/architecture'
+        ? jsonResponse({ ...ARCHITECTURE, authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.example' } })
+        : url === '/api/users/me' ? jsonResponse({ ...CUSTOMER_SESSION, id: CUSTOMER_SESSION.userId }) : undefined);
+      try {
+        render(<App />);
+        expect(await screen.findByText(CUSTOMER_SESSION.email)).toBeInTheDocument();
+        expect(window.location.search).toBe('');
+        expect(finish).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(localStorage.getItem(SESSION_KEY)!).accessToken).toBe('hosted-access');
+      } finally {
+        finish.mockRestore();
+        window.history.replaceState(null, '', '/');
+      }
+    });
+
+    it('leaves visitors signed out unless development auto-login is explicitly enabled', async () => {
+      vi.stubEnv('VITE_DEMO_AUTO_LOGIN', '');
+      const fetchMock = installFetchMock();
+      render(<App />);
+      await screen.findByText('Healthy');
+      expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/login'))).toBe(false);
     });
   });
 });

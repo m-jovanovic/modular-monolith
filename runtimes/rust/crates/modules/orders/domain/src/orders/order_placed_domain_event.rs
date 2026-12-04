@@ -10,6 +10,7 @@ pub struct OrderPlacedDomainEvent {
     pub order_number: String,
     pub customer_id: Uuid,
     pub customer_name: String,
+    pub recipient_name: Option<String>,
     pub customer_email: String,
     pub shipping_street: String,
     pub shipping_city: String,

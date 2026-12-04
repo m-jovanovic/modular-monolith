@@ -9,7 +9,7 @@ use orbit_common_presentation::{
 use orbit_orders_application::OrdersModuleApi;
 use serde::Deserialize;
 
-use crate::permissions::PERM_CREATE_ORDERS;
+use crate::permissions::{PERM_CREATE_ORDERS, PERM_MANAGE_ORDERS};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,9 +23,11 @@ pub(crate) async fn cancel_order(
     axum::extract::Path(raw_id): RawIdPath,
     OptionalJson(req_opt): OptionalJson<CancelOrderRequest>,
 ) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS) {
-        return resp;
-    }
+    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let owner = (!principal.has_permission(PERM_MANAGE_ORDERS)).then_some(principal.user_id);
     let id = match parse_uuid_param(&raw_id, "id") {
         Ok(id) => id,
         Err(resp) => return resp,
@@ -34,7 +36,7 @@ pub(crate) async fn cancel_order(
         .and_then(|r| r.reason)
         .unwrap_or_else(|| "Cancelled via API".to_string());
 
-    match api.cancel_order(id, &reason).await {
+    match api.cancel_order(id, &reason, owner).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => api_problem(err),
     }

@@ -7,7 +7,7 @@ use uuid::Uuid;
 pub trait ShipmentsRepository: Send + Sync {
     async fn get_by_id(&self, id: Uuid) -> OrbitResult<Option<Shipment>>;
     async fn get_by_order_id(&self, order_id: Uuid) -> OrbitResult<Option<Shipment>>;
-    async fn insert(&self, shipment: &Shipment) -> OrbitResult<()>;
+    async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> OrbitResult<()>;
     async fn update(
         &self,
         shipment: &Shipment,
