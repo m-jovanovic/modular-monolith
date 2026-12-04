@@ -76,7 +76,7 @@ services:
       - "8080"
 
   gateway:
-    image: traefik:v3.3
+    image: traefik:v3.8
     container_name: orbit-gateway
     restart: unless-stopped
     depends_on:

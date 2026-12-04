@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 
 COPY runtimes/go/go.mod runtimes/go/go.sum* ./runtimes/go/
@@ -8,7 +8,7 @@ RUN go mod download
 COPY runtimes/go/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/orbit-api ./cmd/orbit-api
 
-FROM alpine:3.21 AS final
+FROM alpine:3.24 AS final
 RUN apk --no-cache add ca-certificates tzdata \
     && adduser -D -u 10001 orbit
 WORKDIR /app
