@@ -706,7 +706,7 @@ import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.UsersContracts.RegisterUserCommand;
+import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;

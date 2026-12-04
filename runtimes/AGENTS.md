@@ -2,9 +2,10 @@
 
 Every runtime under `runtimes/<language>/` implements the **exact same Orbit Modular Monolith** ("Invariant Core + Thin Language Harness"):
 
-1. **Identical 5 Bounded Contexts & Clean Architecture Layers**:
+1. **Identical 5 Bounded Contexts, Clean Architecture Layers & Vertical Slice Folders**:
    - Modules: `users`, `catalog`, `inventory`, `orders`, `shipments` (+ `common` shared kernel + `api` composition root).
    - Layers inside every module: `domain`, `integration_events` (+ `public_api` on `catalog`), `application`, `presentation`, `infrastructure`.
+   - Inside `application`, organize every use case in `<feature-group>/<use-case>/` with separate files per type (command/query, validator, handler, response, domain/integration event handlers). Mirror `<feature-group>/` with per-use-case endpoint files in `presentation`, and keep `domain`, `integration_events`, and `infrastructure` split into clean per-concept folders and per-type files.
    - **Never** import another module's `domain`, `application`, `presentation`, or `infrastructure`. Only `api` may import module `infrastructure`.
 2. **Identical PostgreSQL 18 Schema-per-Module Isolation**:
    - Schemas: `users`, `catalog`, `inventory`, `orders`, `shipments` — **zero tables in `public`** (verified statically and at startup).

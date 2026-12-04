@@ -11,11 +11,13 @@ Every module inside `src/Modules/<ModuleName>/` enforces identical Clean Archite
   - Pure contract assemblies containing immutable `sealed record *IntegrationEvent : IntegrationEvent` or minimal synchronous `I*PublicApi` interfaces + primitive/record DTOs. Zero dependencies on internal module layers.
 - **`*.Application`**:
   - Depends ONLY on its own `*.Domain`, `*.IntegrationEvents`, `Orbit.Common.Application`, and approved peer `*.IntegrationEvents` / `*.PublicApi` assemblies.
+  - Organize strictly by **Vertical Slice Architecture (VSA)**: `<FeatureGroup>/<UseCase>/` with separate files per type (`*Command.cs`, `*CommandValidator.cs`, `*CommandHandler.cs`, `*Query.cs`, `*QueryHandler.cs`, `*Response.cs`, `*DomainEventHandler.cs`, `*IntegrationEventHandler.cs`). Never combine multiple use cases into a single file.
   - Commands (`public sealed record *Command`) and Queries (`public sealed record *Query`) are handled by `internal sealed *CommandHandler` and `internal sealed *QueryHandler`.
   - Validators (`internal sealed *Validator : AbstractValidator<TCommand>`) run automatically via `ValidationCommandHandlerDecorator`.
   - Every Dapper query MUST qualify every table with the module's own schema (`SELECT ... FROM <module_schema>.<table>`). Cross-schema SQL or unqualified table names fail `SchemaPerModuleTests`.
 - **`*.Presentation`**:
   - Depends ONLY on `*.Application` and `Orbit.Common.Presentation`.
+  - Mirror the Application `<FeatureGroup>/` folders with one `*Endpoint.cs` file per use case.
   - Endpoints implement `IEndpoint`, are `internal sealed *Endpoint`, apply `.RequirePermission(...)` or `.AllowAnonymous()`, and convert failures with `result.Match(..., ApiResults.Problem)`.
 - **`*.Infrastructure`**:
   - Referenced ONLY by `Orbit.Api`.
