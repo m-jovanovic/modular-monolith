@@ -118,10 +118,10 @@ public class SystemHttpRouter {
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("service", "Orbit Modular Monolith");
-        root.put("runtime", "Java 21 (Spring Boot + Virtual Threads)");
+        root.put("runtime", "Java 27 (Spring Boot + Virtual Threads)");
         root.put("databaseEngine", "PostgreSQL 18 (Schema-per-Module)");
         root.put("messagingTransport",
-                "Java 21 Virtual Threads + Bounded LinkedBlockingQueue Topic Pub/Sub + Transactional Outbox/Inbox");
+                "Java 27 Virtual Threads + Bounded LinkedBlockingQueue Topic Pub/Sub + Transactional Outbox/Inbox");
         root.put("authentication", authMap);
         root.put("openTelemetry", otelMap);
         root.put("modules", sortedModules);
@@ -150,7 +150,7 @@ public class SystemHttpRouter {
         return Map.of(
                 "openapi", "3.0.3",
                 "info", Map.of(
-                        "title", "Orbit Modular Monolith API (Java 21)",
+                        "title", "Orbit Modular Monolith API (Java 27)",
                         "version", "1.0.0"),
                 "paths", paths);
     }

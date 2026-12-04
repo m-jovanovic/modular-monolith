@@ -10,6 +10,7 @@ import {
 } from "../common/application/index.js";
 import { ChannelEventBus, TopicSubscriptionRegistry } from "../common/event-bus/index.js";
 import {
+  Argon2idPasswordHasher,
   HmacJwtProvider,
   InMemoryCacheService,
   type ModuleOutboxProcessor,
@@ -20,7 +21,6 @@ import {
   OutboxActivityTracker,
   type PgPool,
   PgQueryExecutor,
-  Pbkdf2PasswordHasher,
   SystemClock,
   createPgPool,
   extractExternalIdentity,
@@ -71,7 +71,7 @@ export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRunti
   const dbQuery = new PgQueryExecutor(pool);
   const cacheService = new InMemoryCacheService();
   const clock = new SystemClock();
-  const passwordHasher = new Pbkdf2PasswordHasher();
+  const passwordHasher = new Argon2idPasswordHasher();
   const jwtProvider = new HmacJwtProvider(config.jwt);
   const oidcVerifier = config.isOidcMode ? new OidcJwtVerifier(config.oidc) : null;
 
@@ -226,7 +226,7 @@ export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRunti
     const token = match[1].trim();
     const verifiedClaims = config.isOidcMode
       ? await oidcVerifier?.verifyToken(token)
-      : jwtProvider.verifyToken(token);
+      : await jwtProvider.verifyToken(token);
 
     if (!verifiedClaims) {
       c.set("authError", "invalid");

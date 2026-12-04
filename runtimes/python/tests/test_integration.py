@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
 import json
 import os
 import time
@@ -24,6 +22,8 @@ def _make_settings(
     seed_demo_data: bool = True,
     apply_migrations: bool = True,
     auth_mode: str = "LocalJwt",
+    oidc_authority: str | None = None,
+    oidc_require_https_metadata: bool = True,
     oidc_auto_provision: bool = True,
 ) -> Any:
     from orbit.common.infrastructure import OrbitSettings
@@ -34,12 +34,16 @@ def _make_settings(
         apply_migrations_on_startup=apply_migrations,
         seed_demo_data=seed_demo_data,
         auth_mode=auth_mode,
-        oidc_authority="https://idp.orbit.test" if auth_mode.lower() == "oidc" else None,
+        oidc_authority=(
+            oidc_authority
+            if oidc_authority is not None
+            else ("https://idp.orbit.test" if auth_mode.lower() == "oidc" else None)
+        ),
         oidc_audience="orbit-web" if auth_mode.lower() == "oidc" else None,
         oidc_auto_provision_users=oidc_auto_provision,
         jwt_issuer="orbit-api",
         jwt_audience="orbit-web",
-        jwt_secret_key="orbit-integration-test-jwt-signing-secret-key-2026!",
+        jwt_secret_key="orbit-integration-test-hs512-jwt-signing-secret-key-at-least-64b-2026!",
         jwt_expiration_minutes=120,
         event_bus_channel_capacity=256,
         event_bus_max_delivery_attempts=3,
@@ -48,16 +52,14 @@ def _make_settings(
         otel_service_name="Orbit.Api.Test",
         otlp_endpoint=None,
         otlp_http_endpoint=None,
+        oidc_require_https_metadata=oidc_require_https_metadata,
     )
 
 
 def _sign_custom_jwt(secret: str, payload: dict[str, Any]) -> str:
-    header = {"alg": "HS256", "typ": "JWT"}
-    h_b64 = base64.urlsafe_b64encode(json.dumps(header, separators=(",", ":")).encode()).rstrip(b"=").decode()
-    p_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=").decode()
-    sig = hmac.new(secret.encode(), f"{h_b64}.{p_b64}".encode(), hashlib.sha256).digest()
-    s_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
-    return f"{h_b64}.{p_b64}.{s_b64}"
+    import jwt as pyjwt
+
+    return pyjwt.encode(payload, secret, algorithm="HS512")
 
 
 def _poll_until(predicate: Callable[[], Any], timeout: float = 10.0, interval: float = 0.05) -> Any:
@@ -1130,82 +1132,141 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(2, stock["availableQuantity"])
 
     def test_09_oidc_mode_jit_provisioning_and_local_auth_disabled(self) -> None:
+        import http.server
+        import threading
+
+        import jwt as pyjwt
+        from cryptography.hazmat.primitives.asymmetric import ec
         from fastapi.testclient import TestClient
 
         from orbit.api.main import create_app
 
-        oidc_settings = _make_settings(
-            seed_demo_data=False,
-            apply_migrations=False,
-            auth_mode="Oidc",
-            oidc_auto_provision=True,
-        )
-        oidc_app = create_app(oidc_settings)
-        with TestClient(oidc_app) as client:
-            r_arch = client.get("/api/system/architecture")
-            self.assertEqual("Oidc", r_arch.json()["authentication"]["mode"])
-            self.assertEqual("https://idp.orbit.test", r_arch.json()["authentication"]["oidcAuthority"])
-
-            # Local register & login disabled in OIDC mode
-            r_reg = client.post(
-                "/api/users/register",
-                json={"email": "x@orbit.io", "password": "Orbit!User123", "firstName": "A", "lastName": "B"},
-            )
-            self.assertEqual(400, r_reg.status_code)
-            self.assertEqual("Users.LocalAuthDisabled", r_reg.json()["title"])
-
-            r_login = client.post("/api/users/login", json={"email": "x@orbit.io", "password": "Orbit!User123"})
-            self.assertEqual(400, r_login.status_code)
-            self.assertEqual("Users.LocalAuthDisabled", r_login.json()["title"])
-
-            exp = int(time.time()) + 600
-            # Case 1: given_name + family_name + email -> JIT provision + cache hit on 2nd call
-            sub1 = f"oidc-sub-{uuid4().hex[:8]}"
-            tok1 = _sign_custom_jwt(
-                oidc_settings.jwt_secret_key,
+        priv_key = ec.generate_private_key(ec.SECP256R1())
+        pub_numbers = priv_key.public_key().public_numbers()
+        kid = "orbit-int-es256-1"
+        jwk_doc = {
+            "keys": [
                 {
-                    "sub": sub1,
-                    "email": f"{sub1}@corp.io",
-                    "given_name": "Alan",
-                    "family_name": "Turing",
-                    "iss": "orbit-api",
-                    "aud": "orbit-web",
-                    "exp": exp,
-                },
-            )
-            r1 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
-            self.assertEqual(200, r1.status_code)
-            self.assertEqual("Alan", r1.json()["firstName"])
-            r1_cached = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
-            self.assertEqual(200, r1_cached.status_code)
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "use": "sig",
+                    "alg": "ES256",
+                    "kid": kid,
+                    "x": base64.urlsafe_b64encode(pub_numbers.x.to_bytes(32, "big")).rstrip(b"=").decode(),
+                    "y": base64.urlsafe_b64encode(pub_numbers.y.to_bytes(32, "big")).rstrip(b"=").decode(),
+                }
+            ]
+        }
 
-            # Case 2: full name split ("Grace Hopper")
-            sub2 = f"oidc-sub-{uuid4().hex[:8]}"
-            tok2 = _sign_custom_jwt(
-                oidc_settings.jwt_secret_key,
-                {
-                    "sub": sub2,
-                    "preferred_username": f"{sub2}@corp.io",
-                    "name": "Grace Hopper",
-                    "iss": "orbit-api",
-                    "aud": "orbit-web",
-                    "exp": exp,
-                },
-            )
-            r2 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok2}"})
-            self.assertEqual(200, r2.status_code)
-            self.assertEqual("Grace", r2.json()["firstName"])
-            self.assertEqual("Hopper", r2.json()["lastName"])
+        class _MockOidcHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/.well-known/openid-configuration":
+                    body = json.dumps({"issuer": base_url, "jwks_uri": f"{base_url}/jwks"}).encode()
+                elif self.path == "/jwks":
+                    body = json.dumps(jwk_doc).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
 
-            # Case 3: no email, no name -> derived from identity_id
-            sub3 = f"oidc-sub-{uuid4().hex[:8]}"
-            tok3 = _sign_custom_jwt(
-                oidc_settings.jwt_secret_key,
-                {"oid": sub3, "iss": "orbit-api", "aud": "orbit-web", "exp": exp},
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _MockOidcHandler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            authority = f"http://127.0.0.1:{srv.server_address[1]}"
+            oidc_settings = _make_settings(
+                seed_demo_data=False,
+                apply_migrations=False,
+                auth_mode="Oidc",
+                oidc_authority=authority,
+                oidc_require_https_metadata=False,
+                oidc_auto_provision=True,
             )
-            r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
-            self.assertEqual(200, r3.status_code)
-            self.assertEqual(f"{sub3}@external.idp.local", r3.json()["email"])
+            oidc_app = create_app(oidc_settings)
+            with TestClient(oidc_app) as client:
+                r_arch = client.get("/api/system/architecture")
+                self.assertEqual("Oidc", r_arch.json()["authentication"]["mode"])
+                self.assertEqual(authority, r_arch.json()["authentication"]["oidcAuthority"])
+
+                # Local register & login disabled in OIDC mode
+                r_reg = client.post(
+                    "/api/users/register",
+                    json={"email": "x@orbit.io", "password": "Orbit!User123", "firstName": "A", "lastName": "B"},
+                )
+                self.assertEqual(400, r_reg.status_code)
+                self.assertEqual("Users.LocalAuthDisabled", r_reg.json()["title"])
+
+                r_login = client.post("/api/users/login", json={"email": "x@orbit.io", "password": "Orbit!User123"})
+                self.assertEqual(400, r_login.status_code)
+                self.assertEqual("Users.LocalAuthDisabled", r_login.json()["title"])
+
+                exp = int(time.time()) + 600
+                # Forged symmetric HS512 token MUST be rejected in OIDC mode
+                forged = _sign_custom_jwt(
+                    oidc_settings.jwt_secret_key,
+                    {"sub": "forged", "iss": authority, "aud": "orbit-web", "exp": exp},
+                )
+                self.assertEqual(
+                    401,
+                    client.get("/api/users/me", headers={"Authorization": f"Bearer {forged}"}).status_code,
+                )
+
+                def _sign_oidc(claims: dict[str, Any]) -> str:
+                    return pyjwt.encode(claims, priv_key, algorithm="ES256", headers={"kid": kid})
+
+                # Case 1: given_name + family_name + email -> JIT provision + cache hit on 2nd call
+                sub1 = f"oidc-sub-{uuid4().hex[:8]}"
+                tok1 = _sign_oidc(
+                    {
+                        "sub": sub1,
+                        "email": f"{sub1}@corp.io",
+                        "given_name": "Alan",
+                        "family_name": "Turing",
+                        "iss": authority,
+                        "aud": "orbit-web",
+                        "exp": exp,
+                    }
+                )
+                r1 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+                self.assertEqual(200, r1.status_code)
+                self.assertEqual("Alan", r1.json()["firstName"])
+                r1_cached = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+                self.assertEqual(200, r1_cached.status_code)
+
+                # Case 2: full name split ("Grace Hopper")
+                sub2 = f"oidc-sub-{uuid4().hex[:8]}"
+                tok2 = _sign_oidc(
+                    {
+                        "sub": sub2,
+                        "preferred_username": f"{sub2}@corp.io",
+                        "name": "Grace Hopper",
+                        "iss": authority,
+                        "aud": "orbit-web",
+                        "exp": exp,
+                    }
+                )
+                r2 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok2}"})
+                self.assertEqual(200, r2.status_code)
+                self.assertEqual("Grace", r2.json()["firstName"])
+                self.assertEqual("Hopper", r2.json()["lastName"])
+
+                # Case 3: no email, no name -> derived from identity_id
+                sub3 = f"oidc-sub-{uuid4().hex[:8]}"
+                tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
+                r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
+                self.assertEqual(200, r3.status_code)
+                self.assertEqual(f"{sub3}@external.idp.local", r3.json()["email"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
@@ -1216,7 +1277,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
         from orbit.common.domain import DomainEvent, utc_now
         from orbit.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
         from orbit.common.infrastructure import (
-            Hs256JwtProvider,
+            Hs512JwtProvider,
             InMemoryCacheService,
             PostgresQueryExecutor,
             check_schemas_readiness,
@@ -1326,7 +1387,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
 
             clock = SystemClock()
             cache = InMemoryCacheService()
-            jwt = Hs256JwtProvider(cfg.jwt_issuer, cfg.jwt_audience, cfg.jwt_secret_key, 60)
+            jwt = Hs512JwtProvider(cfg.jwt_issuer, cfg.jwt_audience, cfg.jwt_secret_key, 60)
             registry = TopicSubscriptionRegistry()
             bus = ChannelEventBus(registry, channel_capacity=64, max_delivery_attempts=2, initial_retry_delay_ms=5)
 

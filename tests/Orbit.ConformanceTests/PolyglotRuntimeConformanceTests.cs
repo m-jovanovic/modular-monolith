@@ -1,14 +1,18 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Dapper;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
 using Npgsql;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Parameters;
 using Testcontainers.PostgreSql;
 using Xunit;
 using Xunit.Abstractions;
@@ -68,7 +72,7 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         const string dbName = "orbit_conformance";
         const string dbUser = "orbit_test";
         const string dbPass = "orbit_conformance_pw_2026";
-        const string jwtSecret = "conformance-suite-shared-hs256-jwt-signing-secret-2026!";
+        const string jwtSecret = "conformance-suite-shared-hs512-jwt-signing-secret-at-least-64-bytes-2026!";
 
         await using INetwork network = new NetworkBuilder()
             .WithName($"orbit-conf-{runtime}-{Guid.NewGuid().ToString("N")[..8]}")
@@ -269,13 +273,13 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         HttpClient anonClient,
         NpgsqlConnection db)
     {
-        // Verify stored PBKDF2-HMAC-SHA512 hash is cross-runtime compatible with .NET Rfc2898DeriveBytes
+        // Verify stored Argon2id PHC hash is cross-runtime compatible across all 6 runtimes
         string? adminHash = await db.ExecuteScalarAsync<string>(
             "SELECT password_hash FROM users.users WHERE email = 'admin@orbit.io';");
         Assert.False(string.IsNullOrWhiteSpace(adminHash));
         Assert.True(
-            VerifyDotNetPbkdf2("Orbit!Admin123", adminHash),
-            $"[{runtime}] Stored password_hash format in users.users is not PBKDF2-HMAC-SHA512 compatible with .NET 11.");
+            VerifyArgon2idPhc("Orbit!Admin123", adminHash),
+            $"[{runtime}] Stored password_hash format in users.users is not Argon2id PHC compatible.");
 
         // Unauthenticated -> 401
         HttpResponseMessage unauthResp = await anonClient.GetAsync("/api/users/me");
@@ -692,18 +696,66 @@ public sealed class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
         return client;
     }
 
-    private static bool VerifyDotNetPbkdf2(string password, string storedHash)
+    private static bool VerifyArgon2idPhc(string password, string storedHash)
     {
-        string[] parts = storedHash.Split('-');
-        if (parts.Length != 2)
+        string[] parts = storedHash.Split('$');
+        if (parts.Length != 6 ||
+            !string.Equals(parts[1], "argon2id", StringComparison.Ordinal) ||
+            !string.Equals(parts[2], "v=19", StringComparison.Ordinal))
         {
             return false;
         }
 
-        byte[] expectedHash = Convert.FromHexString(parts[0]);
-        byte[] salt = Convert.FromHexString(parts[1]);
-        byte[] computed = Rfc2898DeriveBytes.Pbkdf2(password, salt, 100_000, HashAlgorithmName.SHA512, 32);
+        int memoryKiB = 0;
+        int iterations = 0;
+        int parallelism = 0;
+        foreach (string token in parts[3].Split(','))
+        {
+            string[] kv = token.Split('=');
+            if (kv.Length != 2 || !int.TryParse(kv[1], NumberStyles.None, CultureInfo.InvariantCulture, out int val))
+            {
+                return false;
+            }
+
+            switch (kv[0])
+            {
+                case "m":
+                    memoryKiB = val;
+                    break;
+                case "t":
+                    iterations = val;
+                    break;
+                case "p":
+                    parallelism = val;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        byte[] salt = DecodeUnpaddedBase64(parts[4]);
+        byte[] expectedHash = DecodeUnpaddedBase64(parts[5]);
+
+        Argon2Parameters parameters = new Argon2Parameters.Builder(Argon2Parameters.Argon2id)
+            .WithVersion(Argon2Parameters.Version13)
+            .WithMemoryAsKB(memoryKiB)
+            .WithIterations(iterations)
+            .WithParallelism(parallelism)
+            .WithSalt(salt)
+            .Build();
+
+        Argon2BytesGenerator generator = new();
+        generator.Init(parameters);
+        byte[] computed = new byte[expectedHash.Length];
+        generator.GenerateBytes(Encoding.UTF8.GetBytes(password), computed);
         return CryptographicOperations.FixedTimeEquals(expectedHash, computed);
+    }
+
+    private static byte[] DecodeUnpaddedBase64(string value)
+    {
+        int remainder = value.Length % 4;
+        string padded = remainder == 0 ? value : value.PadRight(value.Length + (4 - remainder), '=');
+        return Convert.FromBase64String(padded);
     }
 
     private async Task EnsureRuntimeImageBuiltAsync(string repoRoot, string dockerfileRelative, string imageTag)

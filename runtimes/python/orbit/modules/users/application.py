@@ -200,6 +200,11 @@ class ProvisionExternalUserCommandHandler:
         return Result.success(created.value.id)
 
 
+_DUMMY_ARGON2ID_HASH = (
+    "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+)
+
+
 class LoginUserCommandHandler:
     def __init__(
         self,
@@ -207,11 +212,13 @@ class LoginUserCommandHandler:
         password_hasher: PasswordHasher,
         jwt_provider: JwtProvider,
         permissions_query: GetUserPermissionsQueryHandler,
+        uow: UsersUnitOfWork | None = None,
     ) -> None:
         self._repo = repo
         self._hasher = password_hasher
         self._jwt = jwt_provider
         self._permissions_query = permissions_query
+        self._uow = uow
 
     async def handle(self, command: LoginUserCommand) -> Result[AuthTokenResponse]:
         err = (
@@ -226,15 +233,20 @@ class LoginUserCommandHandler:
 
         normalized_email = command.email.strip().lower()
         user = await self._repo.get_by_email(normalized_email)
-        if (
-            user is None
-            or not user.password_hash
-            or not self._hasher.verify_password(command.password, user.password_hash)
-        ):
+        if user is None or not user.password_hash:
+            self._hasher.verify_password(command.password, _DUMMY_ARGON2ID_HASH)
+            return Result.failure(UserErrors.INVALID_CREDENTIALS)
+
+        if not self._hasher.verify_password(command.password, user.password_hash):
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
 
         if not user.is_active:
             return Result.failure(UserErrors.DEACTIVATED)
+
+        if not user.password_hash.startswith("$argon2id$") and self._uow is not None:
+            user.password_hash = self._hasher.hash_password(command.password)
+            self._repo.update(user)
+            await self._uow.save_changes()
 
         roles = sorted(r.name for r in user.roles)
         token = self._jwt.create_token(user.id, user.identity_id, user.email, roles)

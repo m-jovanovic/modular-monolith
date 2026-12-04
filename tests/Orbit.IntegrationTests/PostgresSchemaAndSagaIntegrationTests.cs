@@ -45,7 +45,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseSetting("Database:SeedDemoData", "true");
         builder.UseSetting("Authentication:Mode", "LocalJwt");
         builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", string.Empty);
-        builder.UseSetting("Jwt:SecretKey", "integration-tests-super-secret-jwt-signing-key-2026!");
+        builder.UseSetting("Jwt:SecretKey", "integration-tests-super-secret-hs512-jwt-signing-key-at-least-64-bytes-2026!");
         builder.UseSetting("Jwt:Issuer", "orbit-api");
         builder.UseSetting("Jwt:Audience", "orbit-web");
     }

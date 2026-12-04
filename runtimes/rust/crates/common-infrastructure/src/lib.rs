@@ -5,9 +5,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use argon2::password_hash::SaltString;
+use argon2::{
+    Algorithm as Argon2Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier,
+    Version,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{
+    decode, decode_header, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation,
+};
 use orbit_common_application::{
     with_trace_parent, CacheService, DateTimeProvider, IntegrationEvent, RecordedSpan, SpanKind,
     SpanSink, W3cTraceContext,
@@ -235,30 +243,76 @@ pub struct RegisteredModuleSchema {
 }
 
 // ---------------------------------------------------------------------------
-// 4.PBKDF2-HMAC-SHA512 Password Hasher & HS256 JWT Provider/Validator
+// 4. Argon2id PHC Password Hasher (w/ Legacy PBKDF2 Fallback) & HS512 / OIDC JWKS JWT
 // ---------------------------------------------------------------------------
 
-const PBKDF2_SALT_SIZE: usize = 16;
-const PBKDF2_HASH_SIZE: usize = 32;
-const PBKDF2_ITERATIONS: u32 = 100_000;
+const ARGON2_SALT_SIZE: usize = 16;
+const ARGON2_HASH_SIZE: usize = 32;
+const ARGON2_MEMORY_KIB: u32 = 19_456;
+const ARGON2_ITERATIONS: u32 = 2;
+const ARGON2_PARALLELISM: u32 = 1;
 
-pub fn hash_password_pbkdf2(password: &str) -> String {
-    let mut salt = [0u8; PBKDF2_SALT_SIZE];
+const LEGACY_PBKDF2_HASH_SIZE: usize = 32;
+const LEGACY_PBKDF2_ITERATIONS: u32 = 100_000;
+
+pub fn hash_password(password: &str) -> String {
+    let mut salt = [0u8; ARGON2_SALT_SIZE];
     rand::rng().fill_bytes(&mut salt);
     hash_password_with_salt(password, &salt)
 }
 
 pub fn hash_password_with_salt(password: &str, salt: &[u8]) -> String {
-    let mut derived = [0u8; PBKDF2_HASH_SIZE];
-    pbkdf2_hmac::<Sha512>(password.as_bytes(), salt, PBKDF2_ITERATIONS, &mut derived);
-    format!(
-        "{}-{}",
-        hex::encode_upper(derived),
-        hex::encode_upper(salt)
+    let salt_string =
+        SaltString::encode_b64(salt).expect("salt encoding into PHC base64 must succeed");
+    let params = Params::new(
+        ARGON2_MEMORY_KIB,
+        ARGON2_ITERATIONS,
+        ARGON2_PARALLELISM,
+        Some(ARGON2_HASH_SIZE),
     )
+    .expect("valid Argon2id parameters");
+    let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Version::V0x13, params);
+    argon2
+        .hash_password(password.as_bytes(), &salt_string)
+        .expect("Argon2id password hashing must succeed")
+        .to_string()
 }
 
-pub fn verify_password_pbkdf2(password: &str, encoded_hash: &str) -> bool {
+pub fn verify_password(password: &str, encoded_hash: &str) -> bool {
+    if encoded_hash.starts_with("$argon2id$") {
+        return verify_password_argon2id(password, encoded_hash);
+    }
+    verify_password_legacy_pbkdf2(password, encoded_hash)
+}
+
+fn verify_password_argon2id(password: &str, encoded_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(encoded_hash) else {
+        return false;
+    };
+    if parsed.algorithm != Argon2Algorithm::Argon2id.ident() {
+        return false;
+    }
+    if parsed.version != Some(Version::V0x13 as u32) {
+        return false;
+    }
+    let Some(m) = parsed.params.get("m").and_then(|v| v.decimal().ok()) else {
+        return false;
+    };
+    let Some(t) = parsed.params.get("t").and_then(|v| v.decimal().ok()) else {
+        return false;
+    };
+    let Some(p) = parsed.params.get("p").and_then(|v| v.decimal().ok()) else {
+        return false;
+    };
+    if !(8..=524_288).contains(&m) || !(1..=32).contains(&t) || !(1..=16).contains(&p) {
+        return false;
+    }
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+fn verify_password_legacy_pbkdf2(password: &str, encoded_hash: &str) -> bool {
     let Some((hash_hex, salt_hex)) = encoded_hash.split_once('-') else {
         return false;
     };
@@ -271,12 +325,25 @@ pub fn verify_password_pbkdf2(password: &str, encoded_hash: &str) -> bool {
     let Ok(salt) = hex::decode(salt_hex) else {
         return false;
     };
-    if expected_hash.len() != PBKDF2_HASH_SIZE {
+    if expected_hash.len() != LEGACY_PBKDF2_HASH_SIZE || salt.is_empty() {
         return false;
     }
-    let mut computed = [0u8; PBKDF2_HASH_SIZE];
-    pbkdf2_hmac::<Sha512>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut computed);
+    let mut computed = [0u8; LEGACY_PBKDF2_HASH_SIZE];
+    pbkdf2_hmac::<Sha512>(
+        password.as_bytes(),
+        &salt,
+        LEGACY_PBKDF2_ITERATIONS,
+        &mut computed,
+    );
     bool::from(expected_hash.as_slice().ct_eq(&computed))
+}
+
+pub fn is_known_insecure_jwt_secret(secret: &str) -> bool {
+    let lower = secret.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("orbit-local-development-jwt-signing-key")
+        || lower.starts_with("replace-with-")
+        || lower.contains("change-in-production")
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +351,7 @@ pub struct AuthConfig {
     pub mode: String,
     pub oidc_authority: Option<String>,
     pub oidc_audience: Option<String>,
+    pub oidc_require_https_metadata: bool,
     pub oidc_auto_provision_users: bool,
     pub jwt_issuer: String,
     pub jwt_audience: String,
@@ -315,14 +383,16 @@ pub struct JwtClaims {
     #[serde(default)]
     pub jti: String,
     pub iss: String,
+    #[serde(default)]
     pub aud: serde_json::Value,
+    #[serde(default)]
     pub iat: usize,
     pub exp: usize,
     #[serde(default)]
     pub roles: Vec<String>,
 }
 
-pub fn issue_hs256_jwt(
+pub fn issue_hs512_jwt(
     config: &AuthConfig,
     user_id: Uuid,
     identity_id: &str,
@@ -347,16 +417,19 @@ pub fn issue_hs256_jwt(
         roles: roles.to_vec(),
     };
     encode(
-        &Header::new(Algorithm::HS256),
+        &Header::new(Algorithm::HS512),
         &claims,
         &EncodingKey::from_secret(config.jwt_secret_key.as_bytes()),
     )
     .map_err(|e| AppError::failure("Auth.TokenIssueFailed", e.to_string()))
 }
 
-pub fn verify_hs256_jwt(config: &AuthConfig, token: &str) -> Result<JwtClaims, String> {
-    let mut validation = Validation::new(Algorithm::HS256);
+pub fn verify_hs512_jwt(config: &AuthConfig, token: &str) -> Result<JwtClaims, String> {
+    let mut validation = Validation::new(Algorithm::HS512);
     validation.leeway = 30;
+    validation.validate_exp = true;
+    validation.validate_nbf = true;
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     validation.set_issuer(&[&config.jwt_issuer]);
     validation.set_audience(&[&config.jwt_audience]);
 
@@ -367,6 +440,174 @@ pub fn verify_hs256_jwt(config: &AuthConfig, token: &str) -> Result<JwtClaims, S
     )
     .map(|data| data.claims)
     .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct OidcDiscoveryDocument {
+    issuer: String,
+    jwks_uri: String,
+}
+
+struct CachedOidcJwks {
+    issuer: String,
+    jwks: JwkSet,
+    expires_at: Instant,
+}
+
+pub struct OidcJwtVerifier {
+    authority: String,
+    audience: Option<String>,
+    require_https_metadata: bool,
+    http: reqwest::Client,
+    cache: tokio::sync::RwLock<Option<CachedOidcJwks>>,
+}
+
+impl OidcJwtVerifier {
+    pub fn new(authority: String, audience: Option<String>, require_https_metadata: bool) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            authority: authority.trim().trim_end_matches('/').to_string(),
+            audience: audience.filter(|a| !a.trim().is_empty()),
+            require_https_metadata,
+            http,
+            cache: tokio::sync::RwLock::new(None),
+        }
+    }
+
+    pub async fn verify_token(&self, token: &str) -> Result<JwtClaims, String> {
+        let header = decode_header(token).map_err(|e| format!("Invalid JWT header: {e}"))?;
+        let allowed_algs = [
+            Algorithm::RS256,
+            Algorithm::RS384,
+            Algorithm::RS512,
+            Algorithm::PS256,
+            Algorithm::PS384,
+            Algorithm::PS512,
+            Algorithm::ES256,
+            Algorithm::ES384,
+            Algorithm::EdDSA,
+        ];
+        if !allowed_algs.contains(&header.alg) {
+            return Err(format!(
+                "Disallowed OIDC signing algorithm '{:?}' (asymmetric JWKS required).",
+                header.alg
+            ));
+        }
+
+        let (issuer, jwk) = self.resolve_jwk(header.kid.as_deref()).await?;
+        let decoding_key =
+            DecodingKey::from_jwk(&jwk).map_err(|e| format!("Invalid JWK key: {e}"))?;
+
+        let mut validation = Validation::new(header.alg);
+        validation.leeway = 30;
+        validation.validate_exp = true;
+        validation.validate_nbf = true;
+        validation.set_issuer(&[&issuer]);
+        if let Some(aud) = &self.audience {
+            validation.set_audience(&[aud]);
+            validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        } else {
+            validation.validate_aud = false;
+            validation.set_required_spec_claims(&["exp", "iss", "sub"]);
+        }
+
+        decode::<JwtClaims>(token, &decoding_key, &validation)
+            .map(|data| data.claims)
+            .map_err(|e| format!("OIDC JWT verification failed: {e}"))
+    }
+
+    async fn resolve_jwk(
+        &self,
+        kid: Option<&str>,
+    ) -> Result<(String, jsonwebtoken::jwk::Jwk), String> {
+        if let Some((issuer, jwk)) = self.find_in_cache(kid).await {
+            return Ok((issuer, jwk));
+        }
+        let refreshed = self.fetch_discovery_and_jwks().await?;
+        let issuer = refreshed.issuer.clone();
+        let found = select_jwk(&refreshed.jwks, kid);
+        *self.cache.write().await = Some(refreshed);
+        found
+            .map(|k| (issuer, k))
+            .ok_or_else(|| "Matching JWK not found in OIDC JWKS document.".to_string())
+    }
+
+    async fn find_in_cache(&self, kid: Option<&str>) -> Option<(String, jsonwebtoken::jwk::Jwk)> {
+        let guard = self.cache.read().await;
+        let cached = guard.as_ref()?;
+        if cached.expires_at <= Instant::now() {
+            return None;
+        }
+        select_jwk(&cached.jwks, kid).map(|k| (cached.issuer.clone(), k))
+    }
+
+    async fn fetch_discovery_and_jwks(&self) -> Result<CachedOidcJwks, String> {
+        if self.authority.is_empty() {
+            return Err("OIDC authority is not configured.".to_string());
+        }
+        if self.require_https_metadata
+            && !self.authority.to_ascii_lowercase().starts_with("https://")
+        {
+            return Err(
+                "OIDC authority must use HTTPS when RequireHttpsMetadata is enabled.".to_string(),
+            );
+        }
+
+        let discovery_url = format!("{}/.well-known/openid-configuration", self.authority);
+        let discovery: OidcDiscoveryDocument = self
+            .http
+            .get(&discovery_url)
+            .send()
+            .await
+            .map_err(|e| format!("OIDC discovery request failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("OIDC discovery returned error status: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid OIDC discovery JSON: {e}"))?;
+
+        if self.require_https_metadata
+            && !discovery
+                .jwks_uri
+                .to_ascii_lowercase()
+                .starts_with("https://")
+        {
+            return Err(
+                "OIDC jwks_uri must use HTTPS when RequireHttpsMetadata is enabled.".to_string(),
+            );
+        }
+
+        let jwks: JwkSet = self
+            .http
+            .get(&discovery.jwks_uri)
+            .send()
+            .await
+            .map_err(|e| format!("OIDC JWKS request failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("OIDC JWKS returned error status: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid OIDC JWKS JSON: {e}"))?;
+
+        Ok(CachedOidcJwks {
+            issuer: discovery.issuer,
+            jwks,
+            expires_at: Instant::now() + Duration::from_secs(300),
+        })
+    }
+}
+
+fn select_jwk(jwks: &JwkSet, kid: Option<&str>) -> Option<jsonwebtoken::jwk::Jwk> {
+    if let Some(target_kid) = kid {
+        return jwks.find(target_kid).cloned();
+    }
+    if jwks.keys.len() == 1 {
+        return jwks.keys.first().cloned();
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,15 +1279,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pbkdf2_hmac_sha512_matches_canonical_dotnet_test_vector() {
+    fn argon2id_phc_and_legacy_pbkdf2_match_canonical_cross_runtime_vectors() {
         let salt = hex::decode("000102030405060708090A0B0C0D0E0F").expect("valid salt hex");
         let encoded = hash_password_with_salt("Orbit!Admin123", &salt);
         assert_eq!(
             encoded,
-            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
         );
-        assert!(verify_password_pbkdf2("Orbit!Admin123", &encoded));
-        assert!(!verify_password_pbkdf2("WrongPassword!", &encoded));
+        assert!(verify_password("Orbit!Admin123", &encoded));
+        assert!(!verify_password("WrongPassword!", &encoded));
+
+        let legacy_pbkdf2 =
+            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
+        assert!(verify_password("Orbit!Admin123", legacy_pbkdf2));
+        assert!(!verify_password("WrongPassword!", legacy_pbkdf2));
+
+        assert!(!verify_password("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        assert!(!verify_password("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        assert!(!verify_password("Orbit!Admin123", "$argon2id$invalid"));
     }
 
     #[test]
@@ -1070,19 +1320,21 @@ mod tests {
     }
 
     #[test]
-    fn hs256_jwt_roundtrip_succeeds() {
+    fn hs512_jwt_roundtrip_and_secret_validation_succeed() {
         let cfg = AuthConfig {
             mode: "LocalJwt".into(),
             oidc_authority: None,
             oidc_audience: None,
+            oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),
             jwt_audience: "orbit-web".into(),
-            jwt_secret_key: "orbit-local-development-jwt-signing-key-change-in-production!".into(),
+            jwt_secret_key:
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test".into(),
             jwt_expiration_minutes: 60,
         };
         let uid = Uuid::new_v4();
-        let token = issue_hs256_jwt(
+        let token = issue_hs512_jwt(
             &cfg,
             uid,
             &uid.to_string(),
@@ -1090,11 +1342,17 @@ mod tests {
             &["Admin".to_string()],
         )
         .expect("token issued");
-        let claims = verify_hs256_jwt(&cfg, &token).expect("token verified");
+        let claims = verify_hs512_jwt(&cfg, &token).expect("token verified");
         assert_eq!(claims.sub, uid.to_string());
         assert_eq!(claims.email.as_deref(), Some("admin@orbit.io"));
         assert!(!cfg.is_oidc_mode());
-        assert!(verify_hs256_jwt(&cfg, "not.a.valid.jwt").is_err());
+        assert!(verify_hs512_jwt(&cfg, "not.a.valid.jwt").is_err());
+
+        assert!(is_known_insecure_jwt_secret(
+            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+        ));
+        assert!(is_known_insecure_jwt_secret("replace-with-random-key"));
+        assert!(!is_known_insecure_jwt_secret(&cfg.jwt_secret_key));
 
         let oidc_cfg = AuthConfig {
             mode: "Oidc".into(),
@@ -1125,13 +1383,14 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(cache.get_json("exp").await.is_none());
 
-        let random_hash = hash_password_pbkdf2("MySecret!123");
-        assert!(verify_password_pbkdf2("MySecret!123", &random_hash));
-        assert!(!verify_password_pbkdf2("MySecret!123", "no-dash"));
-        assert!(!verify_password_pbkdf2("MySecret!123", "a-b-c"));
-        assert!(!verify_password_pbkdf2("MySecret!123", "zzzz-0001"));
-        assert!(!verify_password_pbkdf2("MySecret!123", "0001-zzzz"));
-        assert!(!verify_password_pbkdf2("MySecret!123", "0001-0001"));
+        let random_hash = hash_password("MySecret!123");
+        assert!(random_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+        assert!(verify_password("MySecret!123", &random_hash));
+        assert!(!verify_password("MySecret!123", "no-dash"));
+        assert!(!verify_password("MySecret!123", "a-b-c"));
+        assert!(!verify_password("MySecret!123", "zzzz-0001"));
+        assert!(!verify_password("MySecret!123", "0001-zzzz"));
+        assert!(!verify_password("MySecret!123", "0001-0001"));
 
         let wakeup = OutboxWakeupSignal::default();
         wakeup.pulse();

@@ -125,7 +125,7 @@ describe("create-modular-monolith CLI", () => {
       );
 
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
-      assert.ok(compose.includes("traefik:v3.3"));
+      assert.ok(compose.includes("traefik:v3.8"));
       assert.ok(compose.includes("grafana/otel-lgtm:latest"));
       assert.equal(compose.includes("ORBIT_RUNTIME"), false);
       assert.ok(compose.includes("web:"));

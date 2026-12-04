@@ -37,7 +37,7 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 | `-r, --runtime <lang>` | `dotnet`, `rust`, `go`, `typescript`, `python`, `java` | Promotes ONLY the chosen runtime to the project root. |
 | `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 commerce modules; `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
 | `--skeleton` | — | Shorthand for `--mode skeleton`. |
-| `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `PBKDF2` + `HS256` JWT or external OIDC IdP. |
+| `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `Argon2id` + `HS512` JWT or external OIDC IdP. |
 | `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
 | `-y, --yes` | — | Skip interactive prompts and accept defaults. |
 

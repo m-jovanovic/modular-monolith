@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <!-- ASP.NET Core & Auth -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
     <PackageVersion Include="Scalar.AspNetCore" Version="3.4.2" />

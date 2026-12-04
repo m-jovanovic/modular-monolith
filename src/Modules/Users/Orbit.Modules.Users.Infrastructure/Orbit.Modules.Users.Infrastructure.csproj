@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\..\Common\Orbit.Common.Infrastructure\Orbit.Common.Infrastructure.csproj" />
     <ProjectReference Include="..\Orbit.Modules.Users.Application\Orbit.Modules.Users.Application.csproj" />
     <ProjectReference Include="..\Orbit.Modules.Users.Presentation\Orbit.Modules.Users.Presentation.csproj" />

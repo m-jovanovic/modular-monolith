@@ -1,63 +1,138 @@
-import { pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { argon2Sync, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PasswordHasher } from "../application/index.js";
 
 const SALT_SIZE_BYTES = 16;
 const HASH_SIZE_BYTES = 32;
-const PBKDF2_ITERATIONS = 100_000;
-const DIGEST_ALGORITHM = "sha512";
-const HEX_REGEX = /^[0-9a-fA-F]+$/;
+const ARGON2_MEMORY_KIB = 19_456;
+const ARGON2_PASSES = 2;
+const ARGON2_PARALLELISM = 1;
 
-export class Pbkdf2PasswordHasher implements PasswordHasher {
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
+const LEGACY_DIGEST_ALGORITHM = "sha512";
+const HEX_REGEX = /^[0-9a-fA-F]+$/;
+const BASE64_UNPADDED_REGEX = /^[A-Za-z0-9+/]+$/;
+
+export class Argon2idPasswordHasher implements PasswordHasher {
   public hash(password: string): string {
     const salt = randomBytes(SALT_SIZE_BYTES);
     return this.hashWithSalt(password, salt);
   }
 
   public hashWithSalt(password: string, salt: Buffer): string {
-    if (salt.length !== SALT_SIZE_BYTES) {
-      throw new Error(`PBKDF2 salt must be ${SALT_SIZE_BYTES} bytes.`);
+    if (salt.length < 8) {
+      throw new Error("Argon2id salt must be at least 8 bytes.");
     }
-    const derived = pbkdf2Sync(
-      Buffer.from(password, "utf8"),
-      salt,
-      PBKDF2_ITERATIONS,
-      HASH_SIZE_BYTES,
-      DIGEST_ALGORITHM,
-    );
-    return `${derived.toString("hex").toUpperCase()}-${salt.toString("hex").toUpperCase()}`;
+    const derived = argon2Sync("argon2id", {
+      message: Buffer.from(password, "utf8"),
+      nonce: salt,
+      memory: ARGON2_MEMORY_KIB,
+      passes: ARGON2_PASSES,
+      parallelism: ARGON2_PARALLELISM,
+      tagLength: HASH_SIZE_BYTES,
+    });
+    const saltB64 = salt.toString("base64").replace(/=+$/, "");
+    const hashB64 = derived.toString("base64").replace(/=+$/, "");
+    return `$argon2id$v=19$m=${ARGON2_MEMORY_KIB},t=${ARGON2_PASSES},p=${ARGON2_PARALLELISM}$${saltB64}$${hashB64}`;
   }
 
   public verify(password: string, passwordHash: string): boolean {
-    const parts = passwordHash.split("-");
-    if (parts.length !== 2) {
+    if (!passwordHash) {
       return false;
     }
-    const [hashHex, saltHex] = parts;
-    if (
-      !hashHex ||
-      !saltHex ||
-      hashHex.length !== HASH_SIZE_BYTES * 2 ||
-      saltHex.length !== SALT_SIZE_BYTES * 2 ||
-      !HEX_REGEX.test(hashHex) ||
-      !HEX_REGEX.test(saltHex)
-    ) {
-      return false;
+    if (passwordHash.startsWith("$argon2id$")) {
+      return verifyArgon2idPhc(password, passwordHash);
     }
-
-    const expectedHash = Buffer.from(hashHex, "hex");
-    const salt = Buffer.from(saltHex, "hex");
-    const actualHash = pbkdf2Sync(
-      Buffer.from(password, "utf8"),
-      salt,
-      PBKDF2_ITERATIONS,
-      HASH_SIZE_BYTES,
-      DIGEST_ALGORITHM,
-    );
-
-    if (expectedHash.length !== actualHash.length) {
-      return false;
-    }
-
-    return timingSafeEqual(expectedHash, actualHash);
+    return verifyLegacyPbkdf2(password, passwordHash);
   }
+}
+
+function verifyArgon2idPhc(password: string, phcHash: string): boolean {
+  const parts = phcHash.split("$");
+  if (parts.length !== 6 || parts[1] !== "argon2id" || parts[2] !== "v=19") {
+    return false;
+  }
+
+  let memory = 0;
+  let passes = 0;
+  let parallelism = 0;
+  for (const token of (parts[3] ?? "").split(",")) {
+    const [k, v] = token.split("=");
+    if (!k || !v || !/^\d+$/.test(v)) {
+      return false;
+    }
+    const parsed = Number.parseInt(v, 10);
+    if (k === "m") {
+      memory = parsed;
+    } else if (k === "t") {
+      passes = parsed;
+    } else if (k === "p") {
+      parallelism = parsed;
+    } else {
+      return false;
+    }
+  }
+
+  if (
+    memory < 8 ||
+    memory > 524_288 ||
+    passes < 1 ||
+    passes > 32 ||
+    parallelism < 1 ||
+    parallelism > 16
+  ) {
+    return false;
+  }
+
+  const saltB64 = parts[4] ?? "";
+  const hashB64 = parts[5] ?? "";
+  if (!BASE64_UNPADDED_REGEX.test(saltB64) || !BASE64_UNPADDED_REGEX.test(hashB64)) {
+    return false;
+  }
+
+  const salt = Buffer.from(saltB64, "base64");
+  const expectedHash = Buffer.from(hashB64, "base64");
+  if (salt.length < 8 || expectedHash.length < 16) {
+    return false;
+  }
+
+  const actualHash = argon2Sync("argon2id", {
+    message: Buffer.from(password, "utf8"),
+    nonce: salt,
+    memory,
+    passes,
+    parallelism,
+    tagLength: expectedHash.length,
+  });
+
+  return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
+}
+
+function verifyLegacyPbkdf2(password: string, passwordHash: string): boolean {
+  const parts = passwordHash.split("-");
+  if (parts.length !== 2) {
+    return false;
+  }
+  const [hashHex, saltHex] = parts;
+  if (
+    !hashHex ||
+    !saltHex ||
+    hashHex.length !== HASH_SIZE_BYTES * 2 ||
+    saltHex.length !== SALT_SIZE_BYTES * 2 ||
+    !HEX_REGEX.test(hashHex) ||
+    !HEX_REGEX.test(saltHex)
+  ) {
+    return false;
+  }
+
+  const expectedHash = Buffer.from(hashHex, "hex");
+  const salt = Buffer.from(saltHex, "hex");
+  const actualHash = pbkdf2Sync(
+    Buffer.from(password, "utf8"),
+    salt,
+    LEGACY_PBKDF2_ITERATIONS,
+    HASH_SIZE_BYTES,
+    LEGACY_DIGEST_ALGORITHM,
+  );
+
+  return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
 }

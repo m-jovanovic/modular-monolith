@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import hmac
 import json
@@ -16,6 +15,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
+
+import jwt
+from argon2 import PasswordHasher as Argon2LibraryHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from argon2.low_level import Type as Argon2Type
+from argon2.low_level import hash_secret as argon2_hash_secret
 
 from orbit.common.application import (
     IntegrationEvent,
@@ -97,6 +102,16 @@ def parse_database_dsn(database_url: str | None, ado_connection_string: str | No
     return "postgresql://orbit:orbit_dev_password@localhost:5432/orbit"
 
 
+def is_known_insecure_jwt_secret(secret: str) -> bool:
+    normalized = secret.strip().lower()
+    return (
+        not normalized
+        or normalized.startswith("orbit-local-development-jwt-signing-key")
+        or normalized.startswith("replace-with-")
+        or "change-in-production" in normalized
+    )
+
+
 @dataclass(frozen=True)
 class OrbitSettings:
     port: int
@@ -118,6 +133,7 @@ class OrbitSettings:
     otel_service_name: str
     otlp_endpoint: str | None
     otlp_http_endpoint: str | None
+    oidc_require_https_metadata: bool = True
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -145,19 +161,36 @@ class OrbitSettings:
         auth_mode = (_env("Authentication__Mode", "AUTH_MODE") or "LocalJwt").strip()
         oidc_authority = (_env("Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY") or "").strip() or None
         oidc_audience = (_env("Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE") or "").strip() or None
+        oidc_require_https = _parse_bool(
+            _env("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
+            True,
+        )
         oidc_auto_provision = _parse_bool(
             _env("Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
             True,
         )
 
+        env_name = (_env("ASPNETCORE_ENVIRONMENT", "ORBIT_ENV", "PYTHON_ENV") or "").strip().lower()
+        is_dev = env_name == "development"
+
         jwt_issuer = (_env("Jwt__Issuer", "JWT_ISSUER") or "orbit-api").strip()
         jwt_audience = (_env("Jwt__Audience", "JWT_AUDIENCE") or "orbit-web").strip()
-        jwt_secret = (
-            _env("Jwt__SecretKey", "JWT_SECRET_KEY")
-            or "orbit-local-development-jwt-signing-key-change-in-production!"
-        )
-        if auth_mode.lower() != "oidc" and len(jwt_secret) < 32:
-            raise ValueError("Jwt__SecretKey must be at least 32 characters in LocalJwt mode.")
+        configured_secret = (_env("Jwt__SecretKey", "JWT_SECRET_KEY") or "").strip()
+        if configured_secret:
+            jwt_secret = configured_secret
+        elif is_dev:
+            jwt_secret = "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+        else:
+            jwt_secret = ""
+
+        if auth_mode.lower() != "oidc":
+            if len(jwt_secret.encode("utf-8")) < 64:
+                raise ValueError("Jwt__SecretKey must be at least 64 bytes for HS512 in LocalJwt mode.")
+            if not is_dev and is_known_insecure_jwt_secret(jwt_secret):
+                raise ValueError("Jwt__SecretKey cannot use a development or placeholder secret outside Development.")
+        elif not oidc_authority:
+            raise ValueError("Authentication__Oidc__Authority must be configured in Oidc mode.")
+
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
             480,
@@ -208,27 +241,73 @@ class OrbitSettings:
             otel_service_name=otel_service,
             otlp_endpoint=raw_otlp_http or raw_otlp,
             otlp_http_endpoint=resolved_http,
+            oidc_require_https_metadata=oidc_require_https,
         )
 
 
-# PBKDF2-HMAC-SHA512 (Cross-Runtime Compatible with .NET 11 Rfc2898DeriveBytes)
-class Pbkdf2PasswordHasher:
+# Argon2id PHC Password Hasher with legacy PBKDF2-HMAC-SHA512 fallback
+class Argon2idPasswordHasher:
     SALT_SIZE = 16
     HASH_SIZE = 32
-    ITERATIONS = 100_000
+    MEMORY_KIB = 19_456
+    TIME_COST = 2
+    PARALLELISM = 1
+    LEGACY_PBKDF2_ITERATIONS = 100_000
+
+    def __init__(self) -> None:
+        self._argon2 = Argon2LibraryHasher(
+            time_cost=self.TIME_COST,
+            memory_cost=self.MEMORY_KIB,
+            parallelism=self.PARALLELISM,
+            hash_len=self.HASH_SIZE,
+            salt_len=self.SALT_SIZE,
+            type=Argon2Type.ID,
+        )
 
     def hash_password(self, password: str, salt: bytes | None = None) -> str:
         salt_bytes = secrets.token_bytes(self.SALT_SIZE) if salt is None else salt
-        derived = hashlib.pbkdf2_hmac(
-            "sha512",
-            password.encode("utf-8"),
-            salt_bytes,
-            self.ITERATIONS,
-            dklen=self.HASH_SIZE,
+        encoded = argon2_hash_secret(
+            secret=password.encode("utf-8"),
+            salt=salt_bytes,
+            time_cost=self.TIME_COST,
+            memory_cost=self.MEMORY_KIB,
+            parallelism=self.PARALLELISM,
+            hash_len=self.HASH_SIZE,
+            type=Argon2Type.ID,
+            version=19,
         )
-        return f"{derived.hex().upper()}-{salt_bytes.hex().upper()}"
+        return encoded.decode("ascii")
 
     def verify_password(self, password: str, password_hash: str) -> bool:
+        if not password_hash:
+            return False
+        if password_hash.startswith("$argon2id$"):
+            return self._verify_argon2id_phc(password, password_hash)
+        return self._verify_legacy_pbkdf2(password, password_hash)
+
+    def _verify_argon2id_phc(self, password: str, phc_hash: str) -> bool:
+        parts = phc_hash.split("$")
+        if len(parts) != 6 or parts[1] != "argon2id" or parts[2] != "v=19":
+            return False
+        params: dict[str, int] = {}
+        for token in parts[3].split(","):
+            if "=" not in token:
+                return False
+            k, v = token.split("=", 1)
+            if not v.isdigit():
+                return False
+            params[k] = int(v)
+        m = params.get("m", 0)
+        t = params.get("t", 0)
+        p = params.get("p", 0)
+        if not (8 <= m <= 524_288 and 1 <= t <= 32 and 1 <= p <= 16):
+            return False
+        try:
+            return bool(self._argon2.verify(phc_hash, password))
+        except (VerifyMismatchError, VerificationError, InvalidHashError, ValueError):
+            return False
+
+    def _verify_legacy_pbkdf2(self, password: str, password_hash: str) -> bool:
         parts = password_hash.split("-")
         if len(parts) != 2:
             return False
@@ -237,26 +316,33 @@ class Pbkdf2PasswordHasher:
             salt_bytes = bytes.fromhex(parts[1])
         except ValueError:
             return False
+        if len(expected_hash) != self.HASH_SIZE or not salt_bytes:
+            return False
         computed_hash = hashlib.pbkdf2_hmac(
             "sha512",
             password.encode("utf-8"),
             salt_bytes,
-            self.ITERATIONS,
+            self.LEGACY_PBKDF2_ITERATIONS,
             dklen=self.HASH_SIZE,
         )
         return hmac.compare_digest(expected_hash, computed_hash)
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+_ALLOWED_OIDC_ALGORITHMS: tuple[str, ...] = (
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "EdDSA",
+)
 
 
-def _b64url_decode(segment: str) -> bytes:
-    padding = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode(segment + padding)
-
-
-class Hs256JwtProvider:
+class Hs512JwtProvider:
     def __init__(
         self,
         issuer: str,
@@ -277,7 +363,6 @@ class Hs256JwtProvider:
         roles: Sequence[str],
     ) -> str:
         now_ts = int(time.time())
-        header = {"alg": "HS256", "typ": "JWT"}
         payload: dict[str, Any] = {
             "sub": str(user_id),
             "identity_id": identity_id,
@@ -287,56 +372,101 @@ class Hs256JwtProvider:
             "iss": self._issuer,
             "aud": self._audience,
             "iat": now_ts,
+            "nbf": now_ts,
             "exp": now_ts + self._expiration_minutes * 60,
         }
-        h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-        p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
-        sig = hmac.new(self._secret_bytes, signing_input, hashlib.sha256).digest()
-        return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+        return jwt.encode(payload, self._secret_bytes, algorithm="HS512")
 
     def verify_token(self, token: str) -> dict[str, Any] | None:
-        parts = token.split(".")
-        if len(parts) != 3:
-            return None
-        h_b64, p_b64, s_b64 = parts
         try:
-            header = json.loads(_b64url_decode(h_b64).decode("utf-8"))
-            if not isinstance(header, dict) or header.get("alg") != "HS256":
-                return None
-            expected_sig = hmac.new(
+            decoded = jwt.decode(
+                token,
                 self._secret_bytes,
-                f"{h_b64}.{p_b64}".encode("ascii"),
-                hashlib.sha256,
-            ).digest()
-            actual_sig = _b64url_decode(s_b64)
-            if not hmac.compare_digest(expected_sig, actual_sig):
-                return None
-            payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
-            if not isinstance(payload, dict):
-                return None
+                algorithms=["HS512"],
+                issuer=self._issuer or None,
+                audience=self._audience or None,
+                leeway=30,
+                options={
+                    "require": ["exp", "iss", "aud", "sub"],
+                    "verify_exp": True,
+                    "verify_nbf": True,
+                    "verify_iss": bool(self._issuer),
+                    "verify_aud": bool(self._audience),
+                },
+            )
+            return decoded if isinstance(decoded, dict) else None
         except Exception:
             return None
 
-        if self._issuer and payload.get("iss") != self._issuer:
-            return None
 
-        if self._audience:
-            aud = payload.get("aud")
-            if isinstance(aud, str):
-                if aud != self._audience:
-                    return None
-            elif isinstance(aud, list):
-                if self._audience not in aud:
-                    return None
-            else:
+class OidcJwtVerifier:
+    def __init__(
+        self,
+        authority: str,
+        audience: str | None = None,
+        require_https_metadata: bool = True,
+    ) -> None:
+        self._authority = authority.strip().rstrip("/")
+        self._audience = audience.strip() if audience and audience.strip() else None
+        self._require_https = require_https_metadata
+        self._issuer: str | None = None
+        self._jwks_client: jwt.PyJWKClient | None = None
+        self._discovery_expires_at: float = 0.0
+
+    def verify_token(self, token: str) -> dict[str, Any] | None:
+        try:
+            header = jwt.get_unverified_header(token)
+            alg = header.get("alg")
+            if not isinstance(alg, str) or alg not in _ALLOWED_OIDC_ALGORITHMS:
                 return None
 
-        exp = payload.get("exp")
-        if not isinstance(exp, (int, float)) or time.time() >= float(exp) + 5.0:
+            issuer, jwks_client = self._ensure_discovery()
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+
+            decoded = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=[alg],
+                issuer=issuer,
+                audience=self._audience,
+                leeway=30,
+                options={
+                    "require": ["exp", "iss"],
+                    "verify_exp": True,
+                    "verify_nbf": True,
+                    "verify_iss": True,
+                    "verify_aud": self._audience is not None,
+                },
+            )
+            return decoded if isinstance(decoded, dict) else None
+        except Exception:
             return None
 
-        return payload
+    def _ensure_discovery(self) -> tuple[str, jwt.PyJWKClient]:
+        now = time.monotonic()
+        if self._issuer is not None and self._jwks_client is not None and now < self._discovery_expires_at:
+            return self._issuer, self._jwks_client
+
+        if not self._authority:
+            raise ValueError("OIDC authority is not configured.")
+        if self._require_https and not self._authority.lower().startswith("https://"):
+            raise ValueError("OIDC authority must use HTTPS when RequireHttpsMetadata is enabled.")
+
+        discovery_url = f"{self._authority}/.well-known/openid-configuration"
+        with urllib.request.urlopen(discovery_url, timeout=10.0) as resp:
+            doc = json.loads(resp.read().decode("utf-8"))
+
+        issuer = str(doc.get("issuer") or "").strip()
+        jwks_uri = str(doc.get("jwks_uri") or "").strip()
+        if not issuer or not jwks_uri:
+            raise ValueError("OIDC discovery document missing issuer or jwks_uri.")
+        if self._require_https and not jwks_uri.lower().startswith("https://"):
+            raise ValueError("OIDC jwks_uri must use HTTPS when RequireHttpsMetadata is enabled.")
+
+        self._issuer = issuer
+        self._jwks_client = jwt.PyJWKClient(jwks_uri, cache_jwk_set=True, lifespan=300, timeout=10)
+        self._discovery_expires_at = now + 300.0
+        return self._issuer, self._jwks_client
 
 
 class InMemoryCacheService:

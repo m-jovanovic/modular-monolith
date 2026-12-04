@@ -14,7 +14,7 @@ use orbit_common_application::{RawIntegrationEvent, RecordedSpan, SpanSink, W3cT
 use orbit_common_domain::{AppError, DomainEventEnvelope};
 use orbit_common_event_bus::TypedIntegrationEventHandler;
 use orbit_common_infrastructure::{
-    check_schema_health, define_module_messaging_sql, insert_outbox_events_in_tx, issue_hs256_jwt,
+    check_schema_health, define_module_messaging_sql, insert_outbox_events_in_tx, issue_hs512_jwt,
     run_in_module_tx, spawn_module_outbox_processor, verify_zero_public_schema_tables, AuthConfig,
     IdempotentInboxHandler, ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker,
     OutboxWakeupSignal,
@@ -49,10 +49,12 @@ fn default_test_config(database_url: String) -> AppConfig {
             mode: "LocalJwt".into(),
             oidc_authority: None,
             oidc_audience: None,
+            oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),
             jwt_audience: "orbit-web".into(),
-            jwt_secret_key: "orbit-local-development-jwt-signing-key-change-in-production!".into(),
+            jwt_secret_key:
+                "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!".into(),
             jwt_expiration_minutes: 60,
         },
         channel_capacity: 256,
@@ -62,6 +64,7 @@ fn default_test_config(database_url: String) -> AppConfig {
         otlp_endpoint: None,
         expose_demo_personas: true,
         allowed_origins: vec!["http://localhost:3000".into()],
+        is_development: true,
     }
 }
 
@@ -1656,6 +1659,52 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     app.abort_background_tasks();
 }
 
+async fn spawn_mock_oidc_idp() -> (String, jsonwebtoken::EncodingKey, String, tokio::task::JoinHandle<()>) {
+    const TEST_ED25519_PRIVATE_PEM: &[u8] = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIDq111XU+aH0NZISLwHrIihFkhdU+CzK40+OZ6QL+1Gf\n-----END PRIVATE KEY-----\n";
+    const TEST_ED25519_PUBLIC_X: &str = "FDwq2BnohGOnWQThvyMHIuWySJE6O6mqMNMU58Hjm9I";
+    const KID: &str = "orbit-test-ed25519-1";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let issuer = format!("http://{addr}");
+    let issuer_for_disc = issuer.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let iss = issuer_for_disc.clone();
+                async move {
+                    axum::Json(json!({
+                        "issuer": iss,
+                        "jwks_uri": format!("{iss}/jwks"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/jwks",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "keys": [{
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "use": "sig",
+                        "alg": "EdDSA",
+                        "kid": KID,
+                        "x": TEST_ED25519_PUBLIC_X,
+                    }]
+                }))
+            }),
+        );
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let encoding_key = jsonwebtoken::EncodingKey::from_ed_pem(TEST_ED25519_PRIVATE_PEM).unwrap();
+    (issuer, encoding_key, KID.to_string(), handle)
+}
+
 #[tokio::test]
 async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay() {
     let Some(db_url) = test_db_url() else {
@@ -1663,11 +1712,14 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     };
     let _guard = DB_TEST_LOCK.lock().await;
 
+    let (idp_issuer, idp_key, idp_kid, idp_handle) = spawn_mock_oidc_idp().await;
+
     // Boot OIDC app against existing migrated/seeded DB (also exercises idempotent re-seed early return!)
     let mut cfg = default_test_config(db_url);
     cfg.auth_config.mode = "Oidc".into();
-    cfg.auth_config.oidc_authority = Some("https://idp.orbit.io".into());
+    cfg.auth_config.oidc_authority = Some(idp_issuer.clone());
     cfg.auth_config.oidc_audience = Some("orbit-api".into());
+    cfg.auth_config.oidc_require_https_metadata = false;
     cfg.auth_config.oidc_auto_provision_users = true;
     cfg.expose_demo_personas = false;
 
@@ -1695,7 +1747,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         .await
         .unwrap();
     assert_eq!(arch["authentication"]["mode"], "Oidc");
-    assert_eq!(arch["authentication"]["oidcAuthority"], "https://idp.orbit.io");
+    assert_eq!(arch["authentication"]["oidcAuthority"], idp_issuer);
 
     // Local auth endpoints disabled in OIDC mode
     assert_eq!(
@@ -1724,7 +1776,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         StatusCode::BAD_REQUEST
     );
 
-    // Invalid token in OIDC mode -> 401
+    // Invalid token and symmetric HS512 token in OIDC mode -> 401
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
@@ -1735,19 +1787,34 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    let forged_hs512 = issue_hs512_jwt(
+        &app.auth_config,
+        Uuid::new_v4(),
+        "forged-sub",
+        "forged@orbit.io",
+        &["Admin".to_string()],
+    )
+    .expect("issue hs512 token");
+    assert_eq!(
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&forged_hs512)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let sign_oidc = |claims: &orbit_common_infrastructure::JwtClaims| {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+        header.kid = Some(idp_kid.clone());
+        jsonwebtoken::encode(&header, claims, &idp_key).expect("encode EdDSA oidc jwt")
+    };
 
     // JIT auto-provisioning for brand new external identity
     let ext_sub = format!("oidc|{}", Uuid::new_v4());
     let ext_email = format!("jit-{}@orbit.io", Uuid::new_v4().simple());
-    let ext_token = issue_hs256_jwt(
-        &app.auth_config,
-        Uuid::new_v4(),
-        &ext_sub,
-        &ext_email,
-        &["Customer".to_string()],
-    )
-    .expect("issue token");
-    // Re-encode with sub = ext_sub so OIDC middleware uses sub directly
     let oidc_claims = orbit_common_infrastructure::JwtClaims {
         sub: ext_sub.clone(),
         orbit_uid: None,
@@ -1757,19 +1824,13 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         family_name: Some("Buyer".into()),
         name: None,
         jti: Uuid::new_v4().to_string(),
-        iss: app.auth_config.jwt_issuer.clone(),
-        aud: Value::String(app.auth_config.jwt_audience.clone()),
+        iss: idp_issuer.clone(),
+        aud: Value::String("orbit-api".into()),
         iat: Utc::now().timestamp() as usize,
         exp: (Utc::now().timestamp() + 3600) as usize,
         roles: vec![],
     };
-    let _ = ext_token;
-    let oidc_jwt = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &oidc_claims,
-        &jsonwebtoken::EncodingKey::from_secret(app.auth_config.jwt_secret_key.as_bytes()),
-    )
-    .expect("encode oidc jwt");
+    let oidc_jwt = sign_oidc(&oidc_claims);
 
     let me_jit = client
         .get(format!("{base}/api/users/me"))
@@ -1805,18 +1866,13 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         family_name: None,
         name: None,
         jti: Uuid::new_v4().to_string(),
-        iss: app.auth_config.jwt_issuer.clone(),
-        aud: Value::String(app.auth_config.jwt_audience.clone()),
+        iss: idp_issuer.clone(),
+        aud: Value::String("orbit-api".into()),
         iat: Utc::now().timestamp() as usize,
         exp: (Utc::now().timestamp() + 3600) as usize,
         roles: vec![],
     };
-    let admin_oidc_jwt = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &admin_claims,
-        &jsonwebtoken::EncodingKey::from_secret(app.auth_config.jwt_secret_key.as_bytes()),
-    )
-    .expect("encode admin oidc jwt");
+    let admin_oidc_jwt = sign_oidc(&admin_claims);
 
     let linked_me = client
         .get(format!("{base}/api/users/me"))
@@ -1857,7 +1913,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     no_jit_cfg.apply_migrations = false;
     no_jit_cfg.seed_demo_data = false;
     no_jit_cfg.auth_config.mode = "Oidc".into();
-    no_jit_cfg.auth_config.oidc_authority = Some("https://idp.orbit.io".into());
+    no_jit_cfg.auth_config.oidc_authority = Some(idp_issuer.clone());
+    no_jit_cfg.auth_config.oidc_audience = Some("orbit-api".into());
+    no_jit_cfg.auth_config.oidc_require_https_metadata = false;
     no_jit_cfg.auth_config.oidc_auto_provision_users = false;
     let no_jit_app = build_app(no_jit_cfg).await.expect("build no-jit app");
     let (no_jit_base, no_jit_handle) = spawn_http_server(no_jit_app.router.clone()).await;
@@ -1871,18 +1929,13 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         family_name: None,
         name: None,
         jti: Uuid::new_v4().to_string(),
-        iss: no_jit_app.auth_config.jwt_issuer.clone(),
-        aud: Value::String(no_jit_app.auth_config.jwt_audience.clone()),
+        iss: idp_issuer.clone(),
+        aud: Value::String("orbit-api".into()),
         iat: Utc::now().timestamp() as usize,
         exp: (Utc::now().timestamp() + 3600) as usize,
         roles: vec![],
     };
-    let unknown_jwt = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &unknown_claims,
-        &jsonwebtoken::EncodingKey::from_secret(no_jit_app.auth_config.jwt_secret_key.as_bytes()),
-    )
-    .unwrap();
+    let unknown_jwt = sign_oidc(&unknown_claims);
     assert_eq!(
         client
             .get(format!("{no_jit_base}/api/users/me"))
@@ -1896,6 +1949,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     no_jit_handle.abort();
     no_jit_app.abort_background_tasks();
+    idp_handle.abort();
 }
 
 #[tokio::test]

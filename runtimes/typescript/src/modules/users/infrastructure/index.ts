@@ -345,6 +345,7 @@ export function registerUsersModule(deps: {
 
   const loginUserHandler = createLoginUserCommandHandler({
     userRepository: readUserRepo,
+    unitOfWork,
     passwordHasher: deps.passwordHasher,
     jwtProvider: deps.jwtProvider,
     getUserPermissionsHandler,

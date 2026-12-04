@@ -80,7 +80,7 @@ type App struct {
 	Config    infrastructure.Config
 	Clock     infrastructure.SystemClock
 	Cache     *infrastructure.InMemoryCache
-	Hasher    *infrastructure.PBKDF2PasswordHasher
+	Hasher    *infrastructure.Argon2idPasswordHasher
 	JWTMgr    *infrastructure.JWTManager
 	Tracer    *infrastructure.OTLPTracer
 	Registry  *eventbus.TopicSubscriptionRegistry
@@ -96,7 +96,7 @@ type App struct {
 func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) (*App, error) {
 	clock := infrastructure.NewSystemClock()
 	cache := infrastructure.NewInMemoryCache()
-	hasher := infrastructure.NewPBKDF2PasswordHasher()
+	hasher := infrastructure.NewArgon2idPasswordHasher()
 	jwtMgr := infrastructure.NewJWTManager(cfg)
 	tracer := infrastructure.NewOTLPTracer(cfg)
 	tracer.Start(ctx)
@@ -555,7 +555,7 @@ func buildOpenAPISpec() map[string]any {
 			"/api/system/event-bus/dead-letters/{id}/replay": map[string]any{"post": op("Replay dead-lettered integration event", "System")},
 
 			"/api/users/register":   map[string]any{"post": op("Register customer account", "Users")},
-			"/api/users/login":      map[string]any{"post": op("Authenticate and issue HS256 JWT", "Users")},
+			"/api/users/login":      map[string]any{"post": op("Authenticate and issue HS512 JWT", "Users")},
 			"/api/users/me":         map[string]any{"get": op("Get current user profile", "Users")},
 			"/api/users":            map[string]any{"get": op("List all users", "Users")},
 			"/api/users/me/profile": map[string]any{"put": op("Update current user profile", "Users")},

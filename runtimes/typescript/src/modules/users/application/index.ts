@@ -204,8 +204,12 @@ function validateLoginUser(cmd: LoginUserCommand): readonly DomainError[] {
   return errors;
 }
 
+const DUMMY_ARGON2ID_HASH =
+  "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+
 export function createLoginUserCommandHandler(deps: {
   userRepository: UserRepository;
+  unitOfWork?: UsersUnitOfWork;
   passwordHasher: PasswordHasher;
   jwtProvider: JwtProvider;
   getUserPermissionsHandler: QueryHandler<GetUserPermissionsQuery, PermissionsResponse>;
@@ -215,11 +219,12 @@ export function createLoginUserCommandHandler(deps: {
       const normalizedEmail = command.email.trim().toLowerCase();
       const user = await deps.userRepository.getByEmail(normalizedEmail);
 
-      if (
-        !user ||
-        !user.passwordHash ||
-        !deps.passwordHasher.verify(command.password, user.passwordHash)
-      ) {
+      if (!user || !user.passwordHash) {
+        deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);
+        return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
+      }
+
+      if (!deps.passwordHasher.verify(command.password, user.passwordHash)) {
         return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
       }
 
@@ -227,8 +232,21 @@ export function createLoginUserCommandHandler(deps: {
         return Result.fail<AuthTokenResponse>(UserErrors.deactivated);
       }
 
+      if (!user.passwordHash.startsWith("$argon2id$") && deps.unitOfWork) {
+        const upgraded = deps.passwordHasher.hash(command.password);
+        await deps.unitOfWork.runInTransaction(async (repo) => {
+          user.upgradePasswordHash(upgraded);
+          await repo.update(user);
+        });
+      }
+
       const roles = user.roles.map((r) => r.name).sort();
-      const accessToken = deps.jwtProvider.createToken(user.id, user.identityId, user.email, roles);
+      const accessToken = await deps.jwtProvider.createToken(
+        user.id,
+        user.identityId,
+        user.email,
+        roles,
+      );
 
       const permRes = await deps.getUserPermissionsHandler.handle({ identityId: user.identityId });
       const permissions = permRes.isSuccess ? Array.from(permRes.value.permissions).sort() : [];

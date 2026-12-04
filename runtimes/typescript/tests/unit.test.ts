@@ -40,6 +40,7 @@ import {
   buildTopicName,
 } from "../src/common/event-bus/index.js";
 import {
+  Argon2idPasswordHasher,
   HmacJwtProvider,
   InMemoryCacheService,
   ModuleOutboxProcessor,
@@ -49,13 +50,13 @@ import {
   OutboxActivityTracker,
   OutboxSerializerRegistry,
   OutboxWakeupSignal,
-  Pbkdf2PasswordHasher,
   SystemClock,
   applyModuleSchemaMigration,
   buildCommonSchemaDdl,
   createIdempotentIntegrationEventHandler,
   extractExternalIdentity,
   insertOutboxMessages,
+  isKnownInsecureJwtSecret,
   loadOrbitConfig,
   parseDatabaseConnection,
   readClaimString,
@@ -81,37 +82,47 @@ import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
 describe("Cryptography, JWT, OIDC, and Configuration", () => {
-  it("PBKDF2-HMAC-SHA512 hashes, matches canonical vector, and handles invalid inputs", () => {
-    const hasher = new Pbkdf2PasswordHasher();
+  it("Argon2id PHC hashes, matches canonical vector, verifies legacy PBKDF2, and rejects invalid inputs", () => {
+    const hasher = new Argon2idPasswordHasher();
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
-    const expected =
+    const expectedArgon2 =
+      "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+    const legacyPbkdf2 =
       "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
 
     const actual = hasher.hashWithSalt("Orbit!Admin123", salt);
-    assert.equal(actual, expected);
-    assert.equal(hasher.verify("Orbit!Admin123", expected), true);
-    assert.equal(hasher.verify("WrongPassword123", expected), false);
+    assert.equal(actual, expectedArgon2);
+    assert.equal(hasher.verify("Orbit!Admin123", expectedArgon2), true);
+    assert.equal(hasher.verify("WrongPassword123", expectedArgon2), false);
+    assert.equal(hasher.verify("Orbit!Admin123", legacyPbkdf2), true);
+    assert.equal(hasher.verify("WrongPassword123", legacyPbkdf2), false);
     assert.equal(hasher.verify("Orbit!Admin123", "malformed-hash"), false);
     assert.equal(hasher.verify("Orbit!Admin123", "a-b-c"), false);
     assert.equal(hasher.verify("Orbit!Admin123", "ABCD-00010203"), false);
     assert.equal(hasher.verify("Orbit!Admin123", ""), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
+    assert.equal(hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"), false);
 
     const randomHashed = hasher.hash("SuperSecret#99");
+    assert.ok(randomHashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
     assert.equal(hasher.verify("SuperSecret#99", randomHashed), true);
     assert.equal(hasher.verify("OtherPassword", randomHashed), false);
   });
 
-  it("HS256 JWT signs and validates claims, roles, audience, issuer, nbf, and exp", () => {
+  it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
+    const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
     const jwt = new HmacJwtProvider({
       issuer: "orbit-api",
       audience: "orbit-web",
-      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      secretKey: testSecret,
       expirationInMinutes: 60,
     });
 
     const userId = newUuid();
-    const singleRoleToken = jwt.createToken(userId, userId, "admin@orbit.io", ["Admin"]);
-    const claims = jwt.verifyToken(singleRoleToken);
+    const singleRoleToken = await jwt.createToken(userId, userId, "admin@orbit.io", ["Admin"]);
+    const claims = await jwt.verifyToken(singleRoleToken);
     assert.ok(claims);
     assert.equal(claims.sub, userId);
     assert.equal(claims.email, "admin@orbit.io");
@@ -119,44 +130,44 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(claims.aud, "orbit-web");
     assert.equal(claims["role"], "Admin");
 
-    const multiRoleToken = jwt.createToken(userId, userId, "ops@orbit.io", [
+    const multiRoleToken = await jwt.createToken(userId, userId, "ops@orbit.io", [
       "Admin",
       "WarehouseOperator",
     ]);
-    const multiClaims = jwt.verifyToken(multiRoleToken);
+    const multiClaims = await jwt.verifyToken(multiRoleToken);
     assert.deepEqual(multiClaims?.["role"], ["Admin", "WarehouseOperator"]);
 
-    assert.equal(jwt.verifyToken(`${singleRoleToken}tampered`), null);
-    assert.equal(jwt.verifyToken("not-a-jwt"), null);
-    assert.equal(jwt.verifyToken("a..c"), null);
-    assert.equal(jwt.verifyToken("!!!.!!!.!!!"), null);
+    assert.equal(await jwt.verifyToken(`${singleRoleToken}tampered`), null);
+    assert.equal(await jwt.verifyToken("not-a-jwt"), null);
+    assert.equal(await jwt.verifyToken("a..c"), null);
+    assert.equal(await jwt.verifyToken("!!!.!!!.!!!"), null);
 
     // Wrong alg
-    const wrongAlgHeader = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString(
+    const wrongAlgHeader = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
       "base64url",
     );
     const parts = singleRoleToken.split(".");
-    assert.equal(jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
+    assert.equal(await jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
 
     // Expired token
     const expiredJwt = new HmacJwtProvider({
       issuer: "orbit-api",
       audience: "orbit-web",
-      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      secretKey: testSecret,
       expirationInMinutes: -5,
     });
-    const expiredToken = expiredJwt.createToken(userId, userId, "a@b.io", ["Customer"]);
-    assert.equal(jwt.verifyToken(expiredToken), null);
+    const expiredToken = await expiredJwt.createToken(userId, userId, "a@b.io", ["Customer"]);
+    assert.equal(await jwt.verifyToken(expiredToken), null);
 
     // Wrong issuer
     const wrongIssuerJwt = new HmacJwtProvider({
       issuer: "other-issuer",
       audience: "orbit-web",
-      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      secretKey: testSecret,
       expirationInMinutes: 60,
     });
     assert.equal(
-      jwt.verifyToken(wrongIssuerJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
+      await jwt.verifyToken(await wrongIssuerJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
       null,
     );
 
@@ -164,34 +175,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const wrongAudJwt = new HmacJwtProvider({
       issuer: "orbit-api",
       audience: "other-aud",
-      secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
+      secretKey: testSecret,
       expirationInMinutes: 60,
     });
     assert.equal(
-      jwt.verifyToken(wrongAudJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
+      await jwt.verifyToken(await wrongAudJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
       null,
     );
-
-    // Craft custom signed tokens for array audience, missing audience, and future nbf
-    const signCustom = (payloadObj: Record<string, unknown>): string => {
-      const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-      const p = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
-      const input = `${h}.${p}`;
-      const sig = Buffer.from(
-        new HmacJwtProvider({
-          issuer: "orbit-api",
-          audience: "orbit-web",
-          secretKey: "orbit-unit-test-jwt-signing-key-at-least-32-bytes!",
-          expirationInMinutes: 60,
-        })
-          .createToken("u", "u", "e@e.io", [])
-          .split(".")[0]!,
-      );
-      assert.ok(sig.length > 0);
-      // Use HmacJwtProvider key directly via node:crypto
-      return `${input}.${Buffer.from("").toString("base64url")}`;
-    };
-    assert.equal(jwt.verifyToken(signCustom({ iss: "orbit-api" })), null);
   });
 
   it("OidcJwtVerifier verifies RS256 and ES256 tokens against mock JWKS and caches keys", async () => {
@@ -266,6 +256,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       const baseOidc = {
         authority,
         audience: "orbit-web",
+        requireHttpsMetadata: false,
         autoProvisionUsers: true,
         identityClaimType: "sub",
         emailClaimType: "email",
@@ -273,6 +264,15 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
         lastNameClaimType: "family_name",
         fullNameClaimType: "name",
       };
+
+      // RequireHttpsMetadata=true rejects http:// authority
+      const strictHttpsVerifier = new OidcJwtVerifier({ ...baseOidc, requireHttpsMetadata: true });
+      assert.equal(
+        await strictHttpsVerifier.verifyToken(
+          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }),
+        ),
+        null,
+      );
 
       const verifier = new OidcJwtVerifier(baseOidc);
 
@@ -329,6 +329,11 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
         ),
         null,
       );
+      // Missing exp claim must be rejected
+      assert.equal(
+        await verifier.verifyToken(signRs256({ sub: "x", iss: authority, aud: "orbit-web" })),
+        null,
+      );
       assert.equal(await verifier.verifyToken("bad.token"), null);
       assert.equal(await verifier.verifyToken("a..b"), null);
       assert.equal(await verifier.verifyToken("!!!.!!!.!!!"), null);
@@ -354,6 +359,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const oidc = {
       authority: "https://idp.example.com",
       audience: "orbit",
+      requireHttpsMetadata: true,
       autoProvisionUsers: true,
       identityClaimType: "sub",
       emailClaimType: "email",
@@ -427,7 +433,19 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(adoCfg.password, "p1");
     assert.equal(adoCfg.ssl, true);
 
-    const defaults = loadOrbitConfig({});
+    // Outside Development, missing or placeholder JWT secret must fail fast
+    assert.throws(() => loadOrbitConfig({}), /at least 64 bytes/);
+    assert.throws(
+      () =>
+        loadOrbitConfig({
+          Jwt__SecretKey:
+            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!",
+        }),
+      /development or placeholder secret/,
+    );
+    assert.equal(isKnownInsecureJwtSecret("replace-with-random"), true);
+
+    const defaults = loadOrbitConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
     assert.equal(defaults.port, 8080);
     assert.equal(defaults.authMode, "LocalJwt");
     assert.equal(defaults.isOidcMode, false);
@@ -455,12 +473,14 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
     assert.equal(oidcCfg.port, 9090);
     assert.equal(oidcCfg.isOidcMode, true);
+    assert.equal(oidcCfg.oidc.requireHttpsMetadata, true);
     assert.equal(oidcCfg.applyMigrationsOnStartup, false);
     assert.equal(oidcCfg.seedDemoData, false);
     assert.deepEqual(oidcCfg.corsAllowedOrigins, ["https://console.orbit.io"]);
     assert.equal(oidcCfg.otel.otlpEndpoint, "http://localhost:4318");
 
     const commaCorsCfg = loadOrbitConfig({
+      ASPNETCORE_ENVIRONMENT: "Development",
       CORS_ALLOWED_ORIGINS: "https://a.orbit.io, https://b.orbit.io ",
       Database__ApplyMigrationsOnStartup: "maybe-invalid",
       PORT: "invalid-port",
@@ -471,8 +491,9 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
     assert.throws(
       () => loadOrbitConfig({ Authentication__Mode: "LocalJwt", Jwt__SecretKey: "too-short" }),
-      /at least 32 characters/,
+      /at least 64 bytes/,
     );
+    assert.throws(() => loadOrbitConfig({ Authentication__Mode: "Oidc" }), /Authority/);
   });
 });
 

@@ -81,7 +81,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       "/api/users/login": {
         post: {
           tags: ["Users"],
-          summary: "Authenticate with local credentials and issue HS256 JWT",
+          summary: "Authenticate with local credentials and issue HS512 JWT",
           responses: { "200": ok200, "400": problem400 },
         },
       },

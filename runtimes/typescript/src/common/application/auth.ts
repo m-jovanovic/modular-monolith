@@ -23,7 +23,12 @@ export interface PasswordHasher {
 }
 
 export interface JwtProvider {
-  createToken(userId: string, identityId: string, email: string, roles: readonly string[]): string;
+  createToken(
+    userId: string,
+    identityId: string,
+    email: string,
+    roles: readonly string[],
+  ): Promise<string>;
 }
 
 export interface AuthenticatedPrincipal {

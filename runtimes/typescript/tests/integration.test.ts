@@ -118,7 +118,8 @@ describe(
         Authentication__Mode: "LocalJwt",
         Jwt__Issuer: "orbit-api",
         Jwt__Audience: "orbit-web",
-        Jwt__SecretKey: "orbit-integration-test-jwt-signing-key-at-least-32-bytes!",
+        Jwt__SecretKey:
+          "orbit-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
         Jwt__ExpirationInMinutes: "60",
         EventBus__ChannelCapacity: "128",
         EventBus__MaxDeliveryAttempts: "2",
@@ -229,10 +230,10 @@ describe(
         (await reqJson(runtime, "GET", "/api/users/me", { token: "invalid.jwt.token" })).status,
         401,
       );
-      const orphanJwt = new HmacJwtProvider({
+      const orphanJwt = await new HmacJwtProvider({
         issuer: "orbit-api",
         audience: "orbit-web",
-        secretKey: "orbit-integration-test-jwt-signing-key-at-least-32-bytes!",
+        secretKey: "orbit-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
         expirationInMinutes: 60,
       }).createToken(newUuid(), newUuid(), "ghost@orbit.io", ["Admin"]);
       assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: orphanJwt })).status, 401);
@@ -1570,6 +1571,7 @@ describe(
         Authentication__Mode: "Oidc",
         Authentication__Oidc__Authority: authority,
         Authentication__Oidc__Audience: "orbit-web",
+        Authentication__Oidc__RequireHttpsMetadata: "false",
         Authentication__Oidc__AutoProvisionUsers: "true",
         OTEL_EXPORTER_OTLP_ENDPOINT: authority,
       });

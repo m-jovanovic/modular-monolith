@@ -22,9 +22,10 @@ from orbit.common.application import (
 from orbit.common.domain import Error
 from orbit.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
 from orbit.common.infrastructure import (
-    Hs256JwtProvider,
+    Hs512JwtProvider,
     InMemoryCacheService,
     ModuleDatabase,
+    OidcJwtVerifier,
     OrbitSettings,
     OtlpHttpSpanExporter,
     PostgresQueryExecutor,
@@ -278,7 +279,8 @@ async def _wait_for_seed_drain(
 
 def _build_auth_resolver(
     settings: OrbitSettings,
-    jwt_provider: Hs256JwtProvider,
+    jwt_provider: Hs512JwtProvider,
+    oidc_verifier: OidcJwtVerifier | None,
     permission_service: UsersPermissionService,
 ) -> Callable[[Request], Awaitable[AuthContext | None]]:
     async def _resolve(request: Request) -> AuthContext | None:
@@ -289,7 +291,12 @@ def _build_auth_resolver(
         if not token:
             return None
 
-        payload = jwt_provider.verify_token(token)
+        if settings.is_oidc_mode:
+            if oidc_verifier is None:
+                return None
+            payload = await asyncio.to_thread(oidc_verifier.verify_token, token)
+        else:
+            payload = jwt_provider.verify_token(token)
         if payload is None:
             return None
 
@@ -343,11 +350,20 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
     query_executor = PostgresQueryExecutor(pool)
     clock = SystemClock()
     cache = InMemoryCacheService()
-    jwt_provider = Hs256JwtProvider(
+    jwt_provider = Hs512JwtProvider(
         issuer=cfg.jwt_issuer,
         audience=cfg.jwt_audience,
         secret_key=cfg.jwt_secret_key,
         expiration_minutes=cfg.jwt_expiration_minutes,
+    )
+    oidc_verifier = (
+        OidcJwtVerifier(
+            authority=cfg.oidc_authority or "",
+            audience=cfg.oidc_audience,
+            require_https_metadata=cfg.oidc_require_https_metadata,
+        )
+        if cfg.is_oidc_mode
+        else None
     )
     otlp_exporter = OtlpHttpSpanExporter(cfg.otel_service_name, cfg.otlp_http_endpoint)
 
@@ -413,7 +429,7 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
         openapi_url="/openapi/v1.json",
         lifespan=_lifespan,
     )
-    app.state.auth_resolver = _build_auth_resolver(cfg, jwt_provider, permission_service)
+    app.state.auth_resolver = _build_auth_resolver(cfg, jwt_provider, oidc_verifier, permission_service)
 
     register_exception_handlers(app)
 
@@ -477,7 +493,7 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
         )
         return {
             "service": "Orbit Modular Monolith",
-            "runtime": "Python 3.13 (FastAPI + psycopg3)",
+            "runtime": "Python 3.15 (FastAPI + psycopg3)",
             "databaseEngine": "PostgreSQL 18 (Schema-per-Module)",
             "messagingTransport": "asyncio.Queue Bounded Topic Pub/Sub + Transactional Outbox/Inbox",
             "authentication": {

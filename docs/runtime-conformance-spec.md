@@ -325,17 +325,21 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 
 ## 4. Cryptography, Auth, Seed Data & Wire Test Vectors
 
-### 4.1 Cross-Runtime PBKDF2-HMAC-SHA512 Vector (MUST Verify in Unit Tests!)
-- Algorithm: `PBKDF2-HMAC-SHA512`, `iterations = 100_000`, `salt = 16 random bytes`, `dkLen = 32 bytes`.
-- Encoded String: `"<UPPERCASE_HEX_HASH>-<UPPERCASE_HEX_SALT>"` (64 chars + `'-'` + 32 chars).
-- **Mandatory Unit Test Vector**:
+### 4.1 Cross-Runtime Argon2id PHC Vector (MUST Verify in Unit Tests!)
+- Algorithm: `Argon2id` (`v=19`, `m=19456` KiB / 19 MiB, `t=2`, `p=1`, `salt = 16 random bytes`, `tagLength = 32 bytes`).
+- Encoded String (standard PHC format): `"$argon2id$v=19$m=19456,t=2,p=1$<UNPADDED_STD_BASE64_SALT>$<UNPADDED_STD_BASE64_HASH>"`.
+- **Mandatory Unit Test Vector (Argon2id)**:
   - Password: `"Orbit!Admin123"`
-  - Salt Hex: `"000102030405060708090A0B0C0D0E0F"`
-  - Expected Hash String: `"AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"`
-- Constant-time comparison on `Verify`.
+  - Salt Hex: `"000102030405060708090A0B0C0D0E0F"` (Base64 unpadded: `"AAECAwQFBgcICQoLDA0ODw"`)
+  - Expected PHC String: `"$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"`
+- **Legacy PBKDF2-HMAC-SHA512 Fallback (`Verify` only)**:
+  - Format `"<UPPERCASE_HEX_HASH>-<UPPERCASE_HEX_SALT>"` (`100_000` iterations, 32-byte key) MUST continue to verify (and transparently re-hash to Argon2id on login).
+  - Legacy Vector: `"AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"`
+- Constant-time comparison on `Verify`, and dummy Argon2id verification on unknown email during login.
 
-### 4.2 JWT HS256 Format & RBAC Claims Enrichment
-- `HS256` signed with UTF-8 bytes of `Jwt__SecretKey`.
+### 4.2 JWT HS512 (LocalJwt) & Asymmetric JWKS (Oidc) Format + RBAC Claims Enrichment
+- `LocalJwt` mode: `HS512` signed with UTF-8 bytes of `Jwt__SecretKey` (**minimum 64 bytes** per RFC 7518; fail-fast outside Development if unset or using a dev/placeholder value).
+- `Oidc` mode: MUST verify JWT signatures against the external IdP's OIDC Discovery (`/.well-known/openid-configuration`) + JWKS public keys using a vetted JOSE/OIDC library with asymmetric algorithm allowlisting (`RS256/384/512`, `PS256/384/512`, `ES256/384/512`, `EdDSA`), enforcing `exp`, `nbf`, `iss`, `aud`, and `RequireHttpsMetadata` (`true` by default). Never accept unsigned tokens or fall back to symmetric `HS*` keys in OIDC mode.
 - Claims in issued token:
   - `sub`: `user.id` (UUID lowercase string)
   - `email`: `user.email`
