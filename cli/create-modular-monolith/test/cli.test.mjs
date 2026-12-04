@@ -166,7 +166,17 @@ describe("create-modular-monolith CLI", () => {
 
   it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", () => {
     const skelPy = path.join(TMP_ROOT, "skel-python");
-    const pyCmd = process.platform === "win32" ? "python" : "python3";
+    const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
+    let pyCmd = candidates[0];
+    for (const candidate of candidates) {
+      try {
+        execFileSync(candidate, ["--version"], { cwd: skelPy, stdio: "ignore" });
+        pyCmd = candidate;
+        break;
+      } catch {
+        // try next interpreter
+      }
+    }
     let hasPsycopg = false;
     try {
       execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
