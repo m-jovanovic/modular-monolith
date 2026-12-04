@@ -9,66 +9,6 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
-type ShipmentStatus string
-
-const (
-	ShipmentStatusPending    ShipmentStatus = "Pending"
-	ShipmentStatusPicking    ShipmentStatus = "Picking"
-	ShipmentStatusPacked     ShipmentStatus = "Packed"
-	ShipmentStatusDispatched ShipmentStatus = "Dispatched"
-	ShipmentStatusDelivered  ShipmentStatus = "Delivered"
-	ShipmentStatusCancelled  ShipmentStatus = "Cancelled"
-)
-
-const (
-	EventTypeShipmentDispatched = "ShipmentDispatchedDomainEvent"
-	EventTypeShipmentDelivered  = "ShipmentDeliveredDomainEvent"
-)
-
-type ShipmentItemInput struct {
-	ProductID   uuid.UUID
-	SKU         string
-	ProductName string
-	Quantity    int
-}
-
-type ShipmentDispatchedDomainEvent struct {
-	domain.BaseDomainEvent
-	ShipmentID     uuid.UUID `json:"shipmentId"`
-	ShipmentNumber string    `json:"shipmentNumber"`
-	OrderID        uuid.UUID `json:"orderId"`
-	Carrier        string    `json:"carrier"`
-	TrackingCode   string    `json:"trackingCode"`
-}
-
-type ShipmentDeliveredDomainEvent struct {
-	domain.BaseDomainEvent
-	ShipmentID     uuid.UUID `json:"shipmentId"`
-	ShipmentNumber string    `json:"shipmentNumber"`
-	OrderID        uuid.UUID `json:"orderId"`
-	DeliveredAtUTC time.Time `json:"deliveredAtUtc"`
-}
-
-func ErrShipmentNotFound(id uuid.UUID) domain.Error {
-	return domain.NewNotFound("Shipments.NotFound", fmt.Sprintf("Shipment '%s' was not found.", id))
-}
-
-func ErrInvalidShipmentTransition(current ShipmentStatus, action string) domain.Error {
-	return domain.NewConflict(
-		"Shipments.InvalidTransition",
-		fmt.Sprintf("Cannot perform '%s' when shipment is in status '%s'.", action, current),
-	)
-}
-
-type ShipmentItem struct {
-	ID          uuid.UUID
-	ShipmentID  uuid.UUID
-	ProductID   uuid.UUID
-	SKU         string
-	ProductName string
-	Quantity    int
-}
-
 type Shipment struct {
 	domain.Aggregate
 	ID                 uuid.UUID
