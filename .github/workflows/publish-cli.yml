@@ -5,6 +5,16 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Optional version bump before publishing (none | patch | minor | major)"
+        required: false
+        default: "none"
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
       dry_run:
         description: "Run npm publish --dry-run only"
         required: false
@@ -12,7 +22,7 @@ on:
         type: boolean
 
 permissions:
-  contents: read
+  contents: write # Allows committing bumped package.json when bump != none
   id-token: write # Mints short-lived OIDC token for npm Trusted Publishing + SLSA provenance
 
 jobs:
@@ -34,6 +44,18 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Optional Version Bump
+        id: version
+        working-directory: cli/create-modular-monolith
+        run: |
+          BUMP="${{ inputs.bump || 'none' }}"
+          if [[ "$BUMP" != "none" ]]; then
+            npm version "$BUMP" --no-git-tag-version
+          fi
+          NEW_VERSION=$(node -p "require('./package.json').version")
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "bumped=$([[ "$BUMP" != "none" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - name: Verify CLI Test Suite
         working-directory: cli/create-modular-monolith
         run: npm test
@@ -50,4 +72,15 @@ jobs:
             npm publish --access public --dry-run
           else
             npm publish --provenance --access public
+          fi
+
+      - name: Commit Bumped Version to Branch
+        if: steps.version.outputs.bumped == 'true' && inputs.dry_run != true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cli/create-modular-monolith/package.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cli): bump create-modular-monolith to v${{ steps.version.outputs.version }}"
+            git push
           fi
