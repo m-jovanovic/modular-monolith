@@ -1424,7 +1424,9 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                     "VALUES (%s, %s, %s::jsonb, NULL, %s)",
                     (unknown_outbox_id, "Orbit.Unknown.DomainEvent", "{}", utc_now()),
                 )
-            processed = await users_db._process_outbox_batch()
+            with self.assertLogs("orbit.infrastructure", level="ERROR") as outbox_logs:
+                processed = await users_db._process_outbox_batch()
+            self.assertTrue(any("Unknown outbox event type" in line for line in outbox_logs.output))
             self.assertGreaterEqual(processed, 1)
             row = await qe.fetch_one(
                 "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = %s",

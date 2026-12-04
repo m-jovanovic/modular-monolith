@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
@@ -692,8 +694,15 @@ class CommonAndSecurityUnitTests {
         assertEquals(HttpStatus.NOT_FOUND,
                 handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "/missing", "/missing")).getStatusCode());
         MockHttpServletRequest req500 = new MockHttpServletRequest("GET", "/boom");
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
-                handler.handleUnexpected(new RuntimeException("kaboom"), req500).getStatusCode());
+        Logger exceptionLogger = (Logger) org.slf4j.LoggerFactory.getLogger(GlobalRestExceptionHandler.class);
+        Level prevExceptionLogLevel = exceptionLogger.getLevel();
+        exceptionLogger.setLevel(Level.OFF);
+        try {
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
+                    handler.handleUnexpected(new RuntimeException("kaboom"), req500).getStatusCode());
+        } finally {
+            exceptionLogger.setLevel(prevExceptionLogLevel);
+        }
 
         // AuthAndTraceInterceptor
         IRequestAuthenticator mockAuth = mock(IRequestAuthenticator.class);

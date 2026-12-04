@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import io.orbit.common.application.DeadLetterItem;
@@ -256,6 +258,9 @@ class DomainAndEventBusTests {
                     }
                 });
 
+        Logger eventBusLogger = (Logger) org.slf4j.LoggerFactory.getLogger(ChannelEventBus.class);
+        Level prevEventBusLogLevel = eventBusLogger.getLevel();
+        eventBusLogger.setLevel(Level.OFF);
         try (ChannelEventBus bus = new ChannelEventBus(registry, new EventBusOptions(64, 2, 10))) {
             bus.start();
 
@@ -285,6 +290,8 @@ class DomainAndEventBusTests {
             assertEquals(List.of("order-42"), alphaRecovered);
             assertEquals(1, alphaOne.size());
             assertTrue(bus.getSnapshot().deadLetters().isEmpty());
+        } finally {
+            eventBusLogger.setLevel(prevEventBusLogLevel);
         }
     }
 }

@@ -72,23 +72,70 @@ PYTHON_BIN="$(find_python)"
 RUFF_BIN="$(find_ruff)"
 
 if [ "$FAST" -eq 1 ]; then
-    if [ -z "$PYTHON_BIN" ]; then
-        echo "Python interpreter not found in PATH or .venv." >&2
-        exit 1
+    HAS_LOCAL_FAST_DEPS=0
+    if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -c "import argon2, fastapi, jwt, psycopg, httpx" >/dev/null 2>&1; then
+        HAS_LOCAL_FAST_DEPS=1
     fi
 
-    echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
-    "$PYTHON_BIN" -m compileall -q orbit tests
+    if [ "$HAS_LOCAL_FAST_DEPS" -eq 1 ]; then
+        echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+        "$PYTHON_BIN" -m compileall -q orbit tests
 
-    if [ -n "$RUFF_BIN" ]; then
-        echo "==> [2/3] Running ruff linter (zero-warning gate)..."
-        "$RUFF_BIN" check orbit tests
+        if [ -n "$RUFF_BIN" ]; then
+            echo "==> [2/3] Running ruff linter (zero-warning gate)..."
+            "$RUFF_BIN" check orbit tests
+        else
+            echo "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
+        fi
+
+        echo "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+        "$PYTHON_BIN" -B -m unittest discover -s tests -v
     else
-        echo "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
-    fi
+        if ! command -v docker >/dev/null 2>&1; then
+            echo "Local Python lacks runtime/test dependencies and Docker is not available." >&2
+            exit 1
+        fi
 
-    echo "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
-    "$PYTHON_BIN" -B -m unittest discover -s tests -v
+        echo "==> Local Python lacks full dependencies; running fast verification inside python:3.15-slim container..."
+        read -r -d '' FAST_CONTAINER_SCRIPT <<'EOF' || true
+set -euo pipefail
+VENV="/opt/orbit-venv"
+STAMP="$VENV/.pyproject.sha256"
+HASH="$(python -V 2>&1)-$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
+
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
+    echo "==> Provisioning cached Python 3.15 test environment in volume orbit-python-venv..."
+    if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+        find "$VENV" -mindepth 1 -delete
+        python -m venv "$VENV"
+    fi
+    DEPS="$(python -c "import pathlib, tomllib; d = tomllib.loads(pathlib.Path('/workspace/pyproject.toml').read_text()); pkgs = list(d['project'].get('dependencies', [])) + list(d['project'].get('optional-dependencies', {}).get('dev', [])); print('\n'.join(pkgs))")"
+    mapfile -t PKG_ARRAY <<< "$DEPS"
+    "$VENV/bin/pip" install --quiet "${PKG_ARRAY[@]}"
+    echo "$HASH" > "$STAMP"
+fi
+
+echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+"$VENV/bin/python" -m compileall -q orbit tests
+
+echo "==> [2/3] Running ruff linter (zero-warning gate)..."
+"$VENV/bin/ruff" check orbit tests
+
+echo "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
+EOF
+
+        docker run --rm \
+            -v "${SCRIPT_DIR}:/workspace" \
+            -v "orbit-python-venv:/opt/orbit-venv" \
+            -v "orbit-python-pip-cache:/root/.cache/pip" \
+            -w /workspace \
+            -e "PYTHONDONTWRITEBYTECODE=1" \
+            -e "PYTHONUNBUFFERED=1" \
+            -e "PIP_DISABLE_PIP_VERSION_CHECK=1" \
+            python:3.15-slim \
+            bash -c "$FAST_CONTAINER_SCRIPT"
+    fi
 
     echo "Orbit Python runtime fast verification PASSED."
     exit 0
