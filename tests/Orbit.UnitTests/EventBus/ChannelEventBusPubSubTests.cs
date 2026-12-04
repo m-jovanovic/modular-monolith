@@ -188,10 +188,121 @@ public sealed class ChannelEventBusPubSubTests
 
             Assert.Equal(["wire-payload-99"], state.FlakyRecoveredMessages.ToArray());
             Assert.Empty(diagnostics.GetSnapshot().DeadLetters);
+            Assert.False(string.IsNullOrWhiteSpace(diagnostics.TransportDisplayDescription));
+            Assert.False(await diagnostics.ReplayDeadLetterAsync(Guid.NewGuid()));
         }
         finally
         {
             await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CustomWireBrokerTransport_And_RegistryGuards_WorkAsExpected()
+    {
+        // TopicSubscriptionRegistry edge cases: null configurators, duplicate subscription, BuildTopicName
+        TopicSubscriptionRegistry emptyRegistry = new();
+        emptyRegistry.Subscribe<AlphaTopicIntegrationEvent, AlphaConsumerOne>("sub.a");
+        emptyRegistry.Subscribe<AlphaTopicIntegrationEvent, AlphaConsumerOne>("sub.a"); // duplicate ignored
+        Assert.Equal("alpha-topic", TopicSubscriptionRegistry.BuildTopicName(typeof(AlphaTopicIntegrationEvent)));
+        Assert.Equal("string", TopicSubscriptionRegistry.BuildTopicName(typeof(string)));
+
+        // Custom WireBrokerEventBusTransportBase registered via AddOrbitEventBus<TTransport>
+        SubscriberProbeState state = new() { FlakyThrowRemaining = 1 };
+        ConfigurationBuilder configBuilder = new();
+        configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["EventBus:MaxDeliveryAttempts"] = "1",
+            ["EventBus:InitialRetryDelayMs"] = "10"
+        });
+        IConfiguration configuration = configBuilder.Build();
+
+        HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(state);
+        builder.Services.AddScoped<FlakyAlphaConsumer>();
+        builder.Services.AddSingleton<IEventBusSubscriptionConfigurator>(
+            new InlineConfigurator(r => r.Subscribe<AlphaTopicIntegrationEvent, FlakyAlphaConsumer>("custom.flaky")));
+        builder.Services.AddOrbitEventBus<TestWireBrokerTransport>(configuration);
+
+        using IHost host = builder.Build();
+        await host.StartAsync();
+
+        try
+        {
+            TopicSubscriptionRegistry registry = host.Services.GetRequiredService<TopicSubscriptionRegistry>();
+            Assert.Throws<InvalidOperationException>(() =>
+                registry.Subscribe<BetaTopicIntegrationEvent, BetaConsumer>("late.sub"));
+
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            IEventBusDiagnostics diagnostics = host.Services.GetRequiredService<IEventBusDiagnostics>();
+            Assert.Equal("test.wire-broker", diagnostics.TransportName);
+            Assert.Equal("Custom Test Wire Broker", diagnostics.TransportDisplayDescription);
+
+            // Publish inside an active Activity so W3C traceparent formatting is exercised on wire envelope
+            using System.Diagnostics.ActivitySource source = new("Orbit.UnitTests.EventBus");
+            using System.Diagnostics.ActivityListener listener = new()
+            {
+                ShouldListenTo = s => s.Name == "Orbit.UnitTests.EventBus",
+                Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                    System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded
+            };
+            System.Diagnostics.ActivitySource.AddActivityListener(listener);
+
+            using (System.Diagnostics.Activity? act = source.StartActivity("test-publish"))
+            {
+                await bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "custom-wire-1"));
+            }
+
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
+
+            DeadLetterItem dl = Assert.Single(diagnostics.GetSnapshot().DeadLetters);
+            Assert.True(await diagnostics.ReplayDeadLetterAsync(dl.Id));
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(["custom-wire-1"], state.FlakyRecoveredMessages.ToArray());
+
+            // Base WireBrokerEventBusTransportBase.ReplayAsync rejects missing WireEnvelope
+            TestWireBrokerTransport transport = (TestWireBrokerTransport)host.Services.GetRequiredService<IEventBusTransport>();
+            Assert.Equal(0, transport.GetPendingCount("unknown"));
+            TopicSubscriptionDescriptor desc = new(typeof(AlphaTopicIntegrationEvent), "alpha-topic", "custom.flaky", typeof(FlakyAlphaConsumer));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                transport.ReplayAsync(desc, new EventBusDeliveryPacket(Guid.NewGuid(), null, null, null, DateTime.UtcNow)).AsTask());
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    private sealed class TestWireBrokerTransport : WireBrokerEventBusTransportBase
+    {
+        private readonly System.Threading.Channels.Channel<(string Sub, EventBusWireEnvelope Env)> _queue =
+            System.Threading.Channels.Channel.CreateUnbounded<(string, EventBusWireEnvelope)>();
+
+        public override string Name => "test.wire-broker";
+
+        public override string DisplayDescription => "Custom Test Wire Broker";
+
+        protected override async ValueTask PublishWireAsync(
+            EventBusWireEnvelope envelope,
+            IReadOnlyList<TopicSubscriptionDescriptor> matchingSubscriptions,
+            CancellationToken cancellationToken)
+        {
+            foreach (TopicSubscriptionDescriptor sub in matchingSubscriptions)
+            {
+                await _queue.Writer.WriteAsync((sub.SubscriptionName, envelope), cancellationToken);
+            }
+        }
+
+        protected override async Task ConsumeWireAsync(
+            IReadOnlyList<TopicSubscriptionDescriptor> subscriptions,
+            Func<string, EventBusWireEnvelope, CancellationToken, Task> onWireMessageReceived,
+            CancellationToken stoppingToken)
+        {
+            await foreach ((string sub, EventBusWireEnvelope env) in _queue.Reader.ReadAllAsync(stoppingToken))
+            {
+                await onWireMessageReceived(sub, env, stoppingToken);
+            }
         }
     }
 

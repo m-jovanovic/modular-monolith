@@ -4,6 +4,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="coverlet.collector">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio">
@@ -14,6 +18,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Common\Orbit.Common.EventBus\Orbit.Common.EventBus.csproj" />
+    <ProjectReference Include="..\..\src\Common\Orbit.Common.Infrastructure\Orbit.Common.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Common\Orbit.Common.Presentation\Orbit.Common.Presentation.csproj" />
     <ProjectReference Include="..\..\src\Modules\Catalog\Orbit.Modules.Catalog.Domain\Orbit.Modules.Catalog.Domain.csproj" />
     <ProjectReference Include="..\..\src\Modules\Inventory\Orbit.Modules.Inventory.Domain\Orbit.Modules.Inventory.Domain.csproj" />
     <ProjectReference Include="..\..\src\Modules\Orders\Orbit.Modules.Orders.Domain\Orbit.Modules.Orders.Domain.csproj" />
