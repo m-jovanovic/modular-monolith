@@ -154,7 +154,7 @@ class CommonAndSecurityUnitTests {
         assertFalse(page3.hasNextPage());
         assertTrue(page3.hasPreviousPage());
 
-        String recipient = "ð ®·".repeat(200);
+        String recipient = Character.toString(0x20BB7).repeat(200);
         assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient, 200).build().isEmpty());
         assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient + "a", 200).build().isPresent());
 
