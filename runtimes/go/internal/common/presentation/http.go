@@ -172,14 +172,14 @@ func PrincipalFromContext(ctx context.Context) (AuthPrincipal, bool) {
 type Guard struct {
 	verifier          application.TokenVerifier
 	permissionService application.PermissionService
-	cache             application.Cache
+	cache             *application.Cache
 	autoProvisionOIDC bool
 }
 
 func NewGuard(
 	verifier application.TokenVerifier,
 	permissionService application.PermissionService,
-	cache application.Cache,
+	cache *application.Cache,
 	autoProvisionOIDC bool,
 ) *Guard {
 	return &Guard{

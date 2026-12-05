@@ -25,13 +25,13 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	catapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/application"
-	invapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/application"
-	invie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/integrationevents"
-	ordapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/application"
-	ordie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/integrationevents"
-	shpapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/application"
-	usersapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/application"
+	catfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
+	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
+	invfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/features"
+	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
+	ordfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/features"
+	shpfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/features"
+	usersfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/features"
 )
 
 func resetAllSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
@@ -103,7 +103,7 @@ func doJSON(t *testing.T, handler http.Handler, method, path, token string, body
 	return rec
 }
 
-func loginAs(t *testing.T, handler http.Handler, email, password string) usersapp.AuthTokenResponse {
+func loginAs(t *testing.T, handler http.Handler, email, password string) usersfeatures.AuthTokenResponse {
 	t.Helper()
 	rec := doJSON(t, handler, http.MethodPost, "/api/users/login", "", map[string]string{
 		"email":    email,
@@ -112,7 +112,7 @@ func loginAs(t *testing.T, handler http.Handler, email, password string) usersap
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login(%s) expected 200, got %d: %s", email, rec.Code, rec.Body.String())
 	}
-	var resp usersapp.AuthTokenResponse
+	var resp usersfeatures.AuthTokenResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode login response failed: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if srchRec.Code != http.StatusOK {
 			t.Fatalf("search products failed: %d", srchRec.Code)
 		}
-		var pagedProds application.PagedList[catapp.ProductResponse]
+		var pagedProds application.PagedList[catfeatures.ProductResponse]
 		_ = json.Unmarshal(srchRec.Body.Bytes(), &pagedProds)
 		if pagedProds.TotalCount != 1 {
 			t.Fatalf("expected 1 draft PDU product, got %d", pagedProds.TotalCount)
@@ -545,7 +545,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if stockRec.Code != http.StatusOK {
 			t.Fatalf("expected provisioned stock item 200, got %d: %s", stockRec.Code, stockRec.Body.String())
 		}
-		var stockItem invapp.StockItemResponse
+		var stockItem invfeatures.StockItemResponse
 		_ = json.Unmarshal(stockRec.Body.Bytes(), &stockItem)
 		if stockItem.QuantityOnHand != 10 {
 			t.Fatalf("expected 10 onHand, got %d", stockItem.QuantityOnHand)
@@ -609,7 +609,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if movRec.Code != http.StatusOK {
 			t.Fatalf("GET movements failed: %d", movRec.Code)
 		}
-		var movs []invapp.StockMovementResponse
+		var movs []invfeatures.StockMovementResponse
 		_ = json.Unmarshal(movRec.Body.Bytes(), &movs)
 		if len(movs) < 3 {
 			t.Fatalf("expected >= 3 movements, got %d", len(movs))
@@ -662,10 +662,10 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			return err == nil && delivered
 		}, "consumer commits before outbox completion")
 		confirmed := application.WithConfirmedDelivery(ctx)
-		if err = app.Bus.Publish(confirmed, ordie.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(confirmed, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
-		if err = app.Bus.Publish(confirmed, invie.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(confirmed, invcontracts.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
 		var count int
@@ -727,7 +727,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		flushAllOutboxesAndBus(t, ctx, app)
 
 		// Wait until Order is Confirmed
-		var orderDetail ordapp.OrderResponse
+		var orderDetail ordfeatures.OrderResponse
 		waitUntil(t, 5*time.Second, func() bool {
 			r := doJSON(t, app.Handler, http.MethodGet, "/api/orders/"+happyOrderID, buyerAuth.AccessToken, nil)
 			if r.Code != http.StatusOK {
@@ -745,7 +745,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if shpListRec.Code != http.StatusOK {
 			t.Fatalf("GET shipments failed: %d", shpListRec.Code)
 		}
-		var shps []shpapp.ShipmentResponse
+		var shps []shpfeatures.ShipmentResponse
 		_ = json.Unmarshal(shpListRec.Body.Bytes(), &shps)
 		var happyShipmentID string
 		for _, s := range shps {
@@ -915,7 +915,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		// Verify shipment for cancelOrderID transitioned to Cancelled
 		waitUntil(t, 5*time.Second, func() bool {
 			r := doJSON(t, app.Handler, http.MethodGet, "/api/shipments?status=Cancelled", warehouseAuth.AccessToken, nil)
-			var cancelled []shpapp.ShipmentResponse
+			var cancelled []shpfeatures.ShipmentResponse
 			_ = json.Unmarshal(r.Body.Bytes(), &cancelled)
 			for _, s := range cancelled {
 				if s.OrderID == cancelOrderID {
@@ -1007,7 +1007,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			confirmed, rejected = 0, 0
 			for _, oid := range orderIDs {
 				r := doJSON(t, app.Handler, http.MethodGet, "/api/orders/"+oid, buyerAuth.AccessToken, nil)
-				var det ordapp.OrderResponse
+				var det ordfeatures.OrderResponse
 				_ = json.Unmarshal(r.Body.Bytes(), &det)
 				switch det.Status {
 				case "Confirmed":
@@ -1024,7 +1024,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		stockRec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock/"+scarceID, "", nil)
-		var si invapp.StockItemResponse
+		var si invfeatures.StockItemResponse
 		_ = json.Unmarshal(stockRec.Body.Bytes(), &si)
 		if si.AvailableQuantity != 0 || si.QuantityReserved != 2 {
 			t.Fatalf("expected available=0 reserved=2, got %+v", si)
