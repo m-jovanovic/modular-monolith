@@ -1,0 +1,94 @@
+package io.orbit.modules.shipments.features;
+
+import io.orbit.common.application.ICommand;
+import io.orbit.common.application.IDateTimeProvider;
+import io.orbit.common.application.IIntegrationEventHandler;
+import io.orbit.common.application.OrbitException;
+import io.orbit.common.domain.Result;
+import io.orbit.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
+import io.orbit.modules.shipments.database.ShipmentRepository;
+import io.orbit.modules.shipments.database.ShipmentsDb;
+import io.orbit.modules.shipments.domain.shipments.Shipment;
+import io.orbit.modules.shipments.domain.shipments.ShipmentItemInput;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
+
+/** The CreateShipmentForOrder use case: its request types, handler, endpoint and event handlers. */
+public final class CreateShipmentForOrder {
+    private CreateShipmentForOrder() {
+    }
+
+    public static record CreateShipmentForOrderCommand(
+            UUID orderId,
+            UUID customerId,
+            String orderNumber,
+            String recipientName,
+            String shippingStreet,
+            String shippingCity,
+            String shippingCountry,
+            String shippingPostalCode,
+            List<ShipmentItemInput> items) implements ICommand<UUID> {
+    }
+
+    public static final class CreateShipmentForOrderCommandHandler {
+        private final ShipmentRepository shipmentRepo;
+        private final IDateTimeProvider clock;
+        private final ShipmentsDb uow;
+
+        public CreateShipmentForOrderCommandHandler(
+                ShipmentRepository shipmentRepo,
+                IDateTimeProvider clock,
+                ShipmentsDb uow) {
+            this.shipmentRepo = shipmentRepo;
+            this.clock = clock;
+            this.uow = uow;
+        }
+        public Result<UUID> handle(CreateShipmentForOrderCommand cmd) {
+            return uow.inTransaction(() -> {
+                shipmentRepo.lockOrder(cmd.orderId());
+                if (shipmentRepo.isCancelled(cmd.orderId())) {
+                    return Result.success(null);
+                }
+                Optional<Shipment> existing = shipmentRepo.getByOrderId(cmd.orderId());
+                if (existing.isPresent()) {
+                    return Result.success(existing.get().id());
+                }
+                Shipment s = Shipment.create(
+                        cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),
+                        cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
+                        cmd.items(), clock.utcNow());
+                shipmentRepo.insert(s, cmd.customerId());
+                return Result.success(s.id());
+            });
+        }
+    }
+
+    public static final class OrderStockReservedIntegrationEventHandler
+            implements IIntegrationEventHandler<OrderStockReservedIntegrationEvent> {
+        private final Function<CreateShipmentForOrderCommand, Result<UUID>> handler;
+
+        public OrderStockReservedIntegrationEventHandler(Function<CreateShipmentForOrderCommand, Result<UUID>> handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public Class<OrderStockReservedIntegrationEvent> eventType() {
+            return OrderStockReservedIntegrationEvent.class;
+        }
+
+        @Override
+        public void handle(OrderStockReservedIntegrationEvent ev) {
+            List<ShipmentItemInput> items = ev.reservedItems().stream()
+                    .map(i -> new ShipmentItemInput(i.productId(), i.sku(), i.productName(), i.quantity()))
+                    .toList();
+            Result<UUID> r = handler.apply(new CreateShipmentForOrderCommand(
+                    ev.orderId(), ev.customerId(), ev.orderNumber(), ev.recipientName(),
+                    ev.shippingStreet(), ev.shippingCity(), ev.shippingCountry(), ev.shippingPostalCode(), items));
+            if (r.isFailure()) {
+                throw new OrbitException("CreateShipmentForOrderCommand", r.error());
+            }
+        }
+    }
+}

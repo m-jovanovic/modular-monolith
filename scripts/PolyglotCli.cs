@@ -268,15 +268,26 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         {
             string pkgSlug = schemaName.Replace("_", "");
             string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "orbit", "modules", pkgSlug);
-            foreach (string layer in new[] { "domain", "integrationevents", "application", "presentation", "infrastructure" })
+            var folders = new (string Name, string Purpose)[]
             {
-                string layerDir = Path.Combine(modDir, layer);
-                Directory.CreateDirectory(layerDir);
+                ("contracts", "Integration events and read-only APIs other modules may depend on."),
+                ("domain", "Aggregates, value objects, domain events and errors. No Spring, SQL or HTTP."),
+                ("features", "One class per use case holding its command, handler, endpoint and event handlers."),
+                ("database", "Concrete repositories, the module database (transactions) and schema migrations."),
+            };
+            foreach (var (name, purpose) in folders)
+            {
+                string folderDir = Path.Combine(modDir, name);
+                Directory.CreateDirectory(folderDir);
                 File.WriteAllText(
-                    Path.Combine(layerDir, $"{moduleName}{ char.ToUpperInvariant(layer[0]) + layer[1..] }Marker.java"),
-                    $"package io.orbit.modules.{pkgSlug}.{layer};\n\npublic final class {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker {{\n    public static final String SCHEMA = \"{schemaName}\";\n    private {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker() {{}}\n}}\n",
+                    Path.Combine(folderDir, "package-info.java"),
+                    $"/** {moduleName} {name}: {purpose} */\npackage io.orbit.modules.{pkgSlug}.{name};\n",
                     utf8);
             }
+            File.WriteAllText(
+                Path.Combine(modDir, $"{moduleName}Module.java"),
+                $"package io.orbit.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
+                utf8);
             Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }

@@ -592,8 +592,7 @@ import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
-import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
+import io.orbit.modules.users.UsersModule;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -616,7 +615,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private final ChannelEventBus eventBus;
     private final List<ModuleOutboxWorker> outboxWorkers;
     private final OutboxActivityTracker outboxTracker;
-    private final UsersApplicationFacade usersFacade;
+    private final UsersModule usersFacade;
 
     public WorkspaceBootstrap(
             OrbitEnvironmentConfig config,
@@ -625,7 +624,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             ChannelEventBus eventBus,
             List<ModuleOutboxWorker> outboxWorkers,
             OutboxActivityTracker outboxTracker,
-            UsersApplicationFacade usersFacade) {
+            UsersModule usersFacade) {
         this.config = config;
         this.jdbcTemplate = jdbcTemplate;
         this.migrations = migrations;
@@ -657,8 +656,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
 
         if (config.seedDemoData()) {
             for (DemoPersonasCatalog.DemoPersona p : DemoPersonasCatalog.ALL) {
-                usersFacade.register(new RegisterUserCommand(
-                        p.email(), p.password(), p.firstName(), p.lastName(), p.role()));
+                usersFacade.registerDemoUser(p.email(), p.password(), p.firstName(), p.lastName(), p.role());
             }
             awaitInitialOutboxDrain();
         }
@@ -717,8 +715,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     .replaceAll(
       '@ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})',
       '@ValueSource(strings = {"users"})',
-    )
-    .replaceAll("io.orbit.modules.catalog.publicapi..", "io.orbit.modules..publicapi..");
+    );
   fs.writeFileSync(archJavaPath, archJava, "utf8");
 
   const unitJavaPath = path.join(

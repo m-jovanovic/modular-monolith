@@ -1,39 +1,39 @@
 package io.orbit.integration;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import tools.jackson.databind.JsonNode;
 import io.orbit.api.OrbitApplication;
 import io.orbit.api.WorkspaceBootstrap;
+import io.orbit.common.application.IDomainEventHandler;
+import io.orbit.common.application.IIntegrationEventHandler;
 import io.orbit.common.application.IPermissionService.ExternalIdentityInfo;
 import io.orbit.common.application.IPermissionService.PermissionsResponse;
 import io.orbit.common.domain.Result;
 import io.orbit.common.eventbus.ChannelEventBus;
 import io.orbit.common.infrastructure.IdempotentInboxHandler;
-import io.orbit.common.application.IDomainEventHandler;
 import io.orbit.common.infrastructure.ModuleMessagingSql;
 import io.orbit.common.infrastructure.ModuleOutboxWorker;
-import io.orbit.common.infrastructure.OutboxWakeupSignal;
-import io.orbit.modules.inventory.application.InventoryApplicationFacade;
-import io.orbit.modules.inventory.application.reservations.releaseorderstock.ReleaseOrderStockCommand;
-import io.orbit.modules.inventory.application.reservations.reserveorderstock.ReserveOrderStockCommand;
-import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
-import io.orbit.modules.shipments.application.shipments.createshipmentfororder.CreateShipmentForOrderCommand;
-import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
-import io.orbit.modules.users.infrastructure.database.UsersSchemaMigration;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
-import io.orbit.modules.catalog.publicapi.ICatalogPublicApi;
-import io.orbit.modules.catalog.publicapi.ProductSnapshot;
-import io.orbit.modules.orders.application.OrdersApplicationFacade;
-import io.orbit.modules.orders.application.orders.placeorder.PlaceOrderCommand;
-import io.orbit.modules.orders.application.orders.placeorder.PlaceOrderLineRequest;
-import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.integrationevents.UserProfileUpdatedIntegrationEvent;
+import io.orbit.common.infrastructure.OutboxWakeupSignal;
+import io.orbit.modules.catalog.contracts.ICatalogPublicApi;
+import io.orbit.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
+import io.orbit.modules.catalog.contracts.ProductPublishedIntegrationEvent;
+import io.orbit.modules.catalog.contracts.ProductSnapshot;
+import io.orbit.modules.inventory.InventoryModule;
+import io.orbit.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
+import io.orbit.modules.inventory.features.ReleaseOrderStock.ReleaseOrderStockCommand;
+import io.orbit.modules.inventory.features.ReserveOrderStock.ReserveOrderStockCommand;
+import io.orbit.modules.orders.OrdersModule;
+import io.orbit.modules.orders.database.OrdersSchemaMigration;
+import io.orbit.modules.orders.features.PlaceOrder.PlaceOrderCommand;
+import io.orbit.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
+import io.orbit.modules.shipments.ShipmentsModule;
+import io.orbit.modules.shipments.domain.shipments.Shipment;
+import io.orbit.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
+import io.orbit.modules.users.UsersModule;
+import io.orbit.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
+import io.orbit.modules.users.database.UsersSchemaMigration;
+import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -67,6 +67,11 @@ import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.ExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ExtendWith(DatabaseConfiguredCondition.class)
 @SpringBootTest(classes = OrbitApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -102,16 +107,16 @@ class OrbitFullStackIntegrationTests {
     private ICatalogPublicApi catalogPublicApi;
 
     @Autowired
-    private UsersApplicationFacade usersFacade;
+    private UsersModule usersFacade;
 
     @Autowired
-    private OrdersApplicationFacade ordersFacade;
+    private OrdersModule ordersFacade;
 
     @Autowired
-    private InventoryApplicationFacade inventoryFacade;
+    private InventoryModule inventoryFacade;
 
     @Autowired
-    private ShipmentsApplicationFacade shipmentsFacade;
+    private ShipmentsModule shipmentsFacade;
 
     @Test
     @Order(1)
@@ -530,7 +535,7 @@ class OrbitFullStackIntegrationTests {
                                 Map.of("productId", eurProdId, "quantity", 1)))),
                 JsonNode.class).getStatusCode());
 
-        // Fallback customer auto-creation via OrdersApplicationFacade when customer not yet projected
+        // Fallback customer auto-creation via OrdersModule when customer not yet projected
         UUID ghostCustId = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
@@ -767,7 +772,7 @@ class OrbitFullStackIntegrationTests {
 
         // Verify IdempotentInboxHandler skips duplicate event IDs & records error on throw
         AtomicInteger calls = new AtomicInteger();
-        ModuleMessagingSql ordersSql = io.orbit.modules.orders.infrastructure.database.OrdersSchemaMigration.MESSAGING_SQL;
+        ModuleMessagingSql ordersSql = io.orbit.modules.orders.database.OrdersSchemaMigration.MESSAGING_SQL;
         class ProfileUpdateHandler implements io.orbit.common.application.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> {
                     @Override
                     public Class<UserProfileUpdatedIntegrationEvent> eventType() {

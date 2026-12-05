@@ -35,7 +35,7 @@ flowchart TB
 ```
 
 ### What Never Changes (The 80% Invariant Core)
-- **Bounded Contexts**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each with a public `Contracts` surface (integration events + `Catalog`'s read-only public API) and private `Domain`, `Features`, and `Database` parts. (.NET, Go, Rust, TypeScript and Python have moved to this shape; Java still uses the older `Domain`/`IntegrationEvents`/`Application`/`Presentation`/`Infrastructure` layering until it is ported.)
+- **Bounded Contexts**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each with a public `Contracts` surface (integration events + `Catalog`'s read-only public API) and private `Domain`, `Features`, and `Database` parts. All six runtimes use this shape.
 - **PostgreSQL 18 Schema-per-Module**: Every module owns an exclusive schema (`users`, `catalog`, `inventory`, `orders`, `shipments`) with its own `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers`, and migration history. **`public` contains zero base tables.**
 - **Cross-Runtime Cryptography & Auth**: `PBKDF2-HMAC-SHA512` (`100,000` iterations, 16-byte salt, 32-byte key, `<HEX_HASH>-<HEX_SALT>`) and `HS256` JWTs / external OIDC JIT provisioning work identically across all 6 runtimes—you can register a user or place an order in `.NET 11` and hot-swap `ORBIT_RUNTIME=rust` against the same PostgreSQL volume without re-seeding.
 - **Deterministic `FOR UPDATE` Stock Locking**: Contended multi-line reservations sort `product_id` ascending and lock `inventory.stock_items` with `FOR UPDATE` inside an all-or-nothing transaction, guaranteeing zero deadlocks and zero overselling under concurrent checkout bursts.

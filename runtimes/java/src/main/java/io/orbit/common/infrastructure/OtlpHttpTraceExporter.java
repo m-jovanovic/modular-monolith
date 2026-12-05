@@ -1,6 +1,5 @@
 package io.orbit.common.infrastructure;
 
-import tools.jackson.databind.ObjectMapper;
 import io.orbit.common.application.TraceContext;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.ObjectMapper;
 
 public final class OtlpHttpTraceExporter implements TraceContext.Exporter, AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(OtlpHttpTraceExporter.class);

@@ -1,15 +1,7 @@
 package io.orbit.unit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import io.orbit.common.application.DeadLetterItem;
 import io.orbit.common.application.EventBusDiagnosticsSnapshot;
 import io.orbit.common.application.IIntegrationEvent;
@@ -29,11 +21,11 @@ import io.orbit.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
 import io.orbit.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
 import io.orbit.modules.catalog.domain.products.ProductPublishedDomainEvent;
 import io.orbit.modules.catalog.domain.products.ProductStatus;
-import io.orbit.modules.inventory.application.stock.getstockitems.StockItemResponse;
+import io.orbit.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
 import io.orbit.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
 import io.orbit.modules.inventory.domain.stock.StockItem;
 import io.orbit.modules.inventory.domain.stock.StockMovement;
-import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
+import io.orbit.modules.inventory.features.GetStockItems.StockItemResponse;
 import io.orbit.modules.orders.domain.orders.Order;
 import io.orbit.modules.orders.domain.orders.OrderLineSnapshot;
 import io.orbit.modules.orders.domain.orders.OrderStatus;
@@ -50,6 +42,13 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DomainAndEventBusTests {
     private static final Instant NOW = Instant.parse("2026-12-03T12:00:00Z");
