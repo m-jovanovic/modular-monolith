@@ -324,7 +324,7 @@ async function seedDemoWorkspace(params: {
       await params.catalogModule.createProductHandler.handle({
         categoryId: computeCat.value,
         sku: "SRV-BLADE-X2",
-        name: "Orbit Blade Server X2 (64-Core)",
+        name: "Rackmount Blade Server X2 (64-Core)",
         description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
         unitPrice: 4250.0,
         currency: "USD",

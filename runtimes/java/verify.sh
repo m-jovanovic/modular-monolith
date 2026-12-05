@@ -18,7 +18,7 @@ if command -v mvn >/dev/null 2>&1; then
 fi
 
 if [ "$FAST" = true ]; then
-    echo "==> Orbit Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)"
+    echo "==> Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)"
     if [ "$HAS_LOCAL_MVN" = true ]; then
         (cd "$SCRIPT_DIR" && mvn -B test)
     else
@@ -30,11 +30,11 @@ if [ "$FAST" = true ]; then
             maven:3.10.0-eclipse-temurin-27 \
             mvn -B test
     fi
-    echo "==> Orbit Java 27 fast verification passed with zero warnings!"
+    echo "==> Java 27 fast verification passed with zero warnings!"
     exit 0
 fi
 
-echo "==> Orbit Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)"
+echo "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)"
 
 EXTERNAL_DB=false
 if [ -n "${ORBIT_TEST_DATABASE_URL:-}" ] || [ -n "${SPRING_DATASOURCE_URL:-}" ]; then
@@ -147,4 +147,4 @@ else
     fi
 fi
 
-echo "==> Orbit Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!"
+echo "==> Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!"

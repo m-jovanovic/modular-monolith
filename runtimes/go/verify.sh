@@ -33,7 +33,7 @@ if [[ "${FAST}" == "true" ]]; then
             golang:1.27-alpine \
             sh -c "go vet ./... && go test -v ./..."
     fi
-    echo "==> Orbit Go 1.27 fast verification gates passed!"
+    echo "==> Go 1.27 fast verification gates passed!"
     exit 0
 fi
 
@@ -145,4 +145,4 @@ awk -v t="$TOTAL" -v min="90.0" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
 '
 fi
 
-echo "==> Orbit Go 1.27 verification gates passed!"
+echo "==> Go 1.27 verification gates passed!"

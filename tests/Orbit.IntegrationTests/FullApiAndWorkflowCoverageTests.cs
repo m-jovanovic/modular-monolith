@@ -41,7 +41,7 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         HttpResponseMessage archResp = await anonClient.GetAsync("/api/system/architecture");
         Assert.Equal(HttpStatusCode.OK, archResp.StatusCode);
         string archJson = await archResp.Content.ReadAsStringAsync();
-        Assert.Contains("Orbit Modular Monolith", archJson, StringComparison.Ordinal);
+        Assert.Contains("Modular Monolith", archJson, StringComparison.Ordinal);
         Assert.Contains("LocalJwt", archJson, StringComparison.Ordinal);
 
         HttpResponseMessage personasResp = await anonClient.GetAsync("/api/system/demo-personas");

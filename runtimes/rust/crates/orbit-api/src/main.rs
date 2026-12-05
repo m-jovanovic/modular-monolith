@@ -14,7 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = orbit_api::build_app(config).await?;
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-    tracing::info!("Orbit Rust Modular Monolith listening on http://{bind_addr}");
+    tracing::info!("Rust Modular Monolith listening on http://{bind_addr}");
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     axum::serve(listener, app.router.clone()).await?;
     Ok(())

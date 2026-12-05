@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/assets/banner.svg" alt="Orbit — Agentic Modular Monolith Software Factory" width="100%" />
+  <img src="./docs/assets/banner.svg" alt="Modular Monolith — Polyglot Reference App and Agentic Software Factory" width="100%" />
 </p>
 
 <p align="center">
@@ -17,9 +17,9 @@
   </a>
 </p>
 
-# Orbit — Polyglot Modular Monolith Architecture & Agentic Software Factory
+# Modular Monolith — Polyglot Reference App & Agentic Software Factory
 
-**Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
+The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
 - **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `orbit-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
@@ -64,7 +64,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 ```mermaid
 flowchart TB
     Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
-    GW --> Api["Orbit API Host (:8080)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
+    GW --> Api["API Host (:8080)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
 
     subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
         Api --> Users["Users Module (users)"]
@@ -185,7 +185,7 @@ On Linux/macOS:
 
 ## Universal AI Agent Support (`AGENTS.md` + `CLAUDE.md` + `.mcp.json` + `.agents/skills/`)
 
-Orbit works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
+The reference app works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
 
 - **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) define non-negotiable architectural invariants.
 - **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.

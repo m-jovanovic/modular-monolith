@@ -134,7 +134,7 @@ try {
         }
     }
 
-    Write-Host "`nAll Orbit quality gates passed." -ForegroundColor Green
+    Write-Host "`nAll quality gates passed." -ForegroundColor Green
 }
 finally {
     if ($CleanupDotNetCoverageDir -and (Test-Path $DotNetCoverageDir)) {

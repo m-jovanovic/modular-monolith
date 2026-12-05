@@ -142,7 +142,7 @@ export function createSystemRouter(deps: {
   router.get("/api/system/architecture", (c) => {
     return c.json(
       {
-        service: "Orbit Modular Monolith",
+        service: "Modular Monolith",
         runtime: "TypeScript (Node 24 + Hono)",
         databaseEngine: "PostgreSQL 18 (Schema-per-Module)",
         messagingTransport: "BoundedAsyncChannel Topic Pub/Sub + Transactional Outbox/Inbox",

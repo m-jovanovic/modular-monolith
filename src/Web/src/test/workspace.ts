@@ -257,7 +257,7 @@ const ORDERS: Order[] = [
     id: 'ord-2',
     orderNumber: 'ORD-1002',
     customerId: 'usr-customer',
-    customerName: 'Orbit Labs',
+    customerName: 'Acme Labs',
     customerEmail: 'customer@orbit.io',
     shippingStreet: '200 Congress Ave',
     shippingCity: 'Seattle',
@@ -395,7 +395,7 @@ const SHIPMENTS: Shipment[] = [
     shipmentNumber: 'SHP-5002',
     orderId: 'ord-2',
     orderNumber: 'ORD-1002',
-    recipientName: 'Orbit Labs',
+    recipientName: 'Acme Labs',
     shippingStreet: '200 Congress Ave',
     shippingCity: 'Seattle',
     shippingCountry: 'USA',
@@ -453,8 +453,8 @@ const SHIPMENTS: Shipment[] = [
 ];
 
 const ARCHITECTURE: ArchitectureSnapshot = {
-  authentication: { mode: 'LocalJwt', authorizationModel: 'Orbit RBAC' },
-  service: 'Orbit.Api',
+  authentication: { mode: 'LocalJwt', authorizationModel: 'In-App RBAC' },
+  service: 'Modular Monolith',
   runtime: 'Rust 1.90',
   databaseEngine: 'PostgreSQL 18',
   messagingTransport: 'Bounded Channels',

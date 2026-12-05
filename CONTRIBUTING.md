@@ -1,4 +1,4 @@
-# Contributing to Orbit
+# Contributing to the Modular Monolith reference app
 
 ## Prerequisites
 

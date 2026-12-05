@@ -1,6 +1,6 @@
-# Orbit Polyglot Modular Monolith — Canonical Implementation Specification
+# Polyglot Modular Monolith — Canonical Implementation Specification
 
-Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUST implement **100% behavioral, architectural, database-schema, security, telemetry, and HTTP wire parity** with the `.NET 11` Orbit baseline.
+Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUST implement **100% behavioral, architectural, database-schema, security, telemetry, and HTTP wire parity** with the `.NET 11` baseline.
 
 ---
 
@@ -382,7 +382,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    *(Ensure `orders.customers` is populated via Outbox -> EventBus -> Inbox `UserRegisteredIntegrationEvent`!)*
 2. **3 Categories & 6 Products** (seed only if `SELECT COUNT(*) FROM catalog.categories` == 0):
    - `compute-nodes` ("Compute & Rack Nodes", "High-density rack servers and AI inference blade units."):
-     - `SRV-BLADE-X2` | "Orbit Blade Server X2 (64-Core)" | "Dual-socket 2U rackmount compute node with redundant NVMe bays." | `4250.00` | `"USD"` | `14800`g | stock `18` | reorder `5` | `publishImmediately: true` (`Active`)
+     - `SRV-BLADE-X2` | "Rackmount Blade Server X2 (64-Core)" | "Dual-socket 2U rackmount compute node with redundant NVMe bays." | `4250.00` | `"USD"` | `14800`g | stock `18` | reorder `5` | `publishImmediately: true` (`Active`)
      - `GPU-MOD-H200` | "Tensor Accelerator Module 141GB" | "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation." | `8900.00` | `"USD"` | `3200`g | stock `2` | reorder `3` | `publishImmediately: true` (`Active`, starts low-stock!)
    - `optical-networking` ("Optical Networking", "Top-of-rack switches, transceivers, and low-latency interconnects."):
      - `SW-TOR-400G` | "32-Port 400GbE Top-of-Rack Switch" | "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs." | `6100.00` | `"USD"` | `9400`g | stock `12` | reorder `4` | `publishImmediately: true` (`Active`)
@@ -435,7 +435,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    }
    ```
 3. `GET /api/system/architecture` (Anon) -> `200 OK`:
-   - `service`: `"Orbit Modular Monolith"`
+   - `service`: `"Modular Monolith"`
    - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.24 (net/http + pgx)"` / `"TypeScript (Node 24 + Hono)"` / `"Python 3.13 (FastAPI + psycopg3)"` / `"Java 21 (Spring Boot + Virtual Threads)"`
    - `databaseEngine`: `"PostgreSQL 18 (Schema-per-Module)"`
    - `messagingTransport`: language-accurate bounded-channel description (e.g. `"Tokio Bounded MPSC Topic Pub/Sub + Transactional Outbox/Inbox"`)
@@ -445,7 +445,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    - `eventBus`: `{ totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...], deadLetters: [...] }`
 4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects only for an explicitly seeded LocalJwt development instance, otherwise an empty array.
 5. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:read`) -> `204 No Content` or `404 Not Found`.
-6. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing Orbit routes.
+6. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
 
 ### 5.3 Users (6 Endpoints)
 1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Assigns `"Customer"` role, raises `UserRegisteredDomainEvent`.

@@ -14,7 +14,7 @@ impl CatalogModule {
             }
         }
 
-        tracing::info!("Seeding initial Orbit B2B catalog and warehouse stock...");
+        tracing::info!("Seeding initial B2B catalog and warehouse stock...");
 
         let compute_cat = CreateCategoryHandler::handle(
             &self.db,
@@ -58,7 +58,7 @@ impl CatalogModule {
                 CreateProductCommand {
                     category_id: cat_id,
                     sku: "SRV-BLADE-X2".into(),
-                    name: "Orbit Blade Server X2 (64-Core)".into(),
+                    name: "Rackmount Blade Server X2 (64-Core)".into(),
                     description: "Dual-socket 2U rackmount compute node with redundant NVMe bays."
                         .into(),
                     unit_price: Decimal::new(425000, 2),

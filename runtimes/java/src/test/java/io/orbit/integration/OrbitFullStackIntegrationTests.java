@@ -136,7 +136,7 @@ class OrbitFullStackIntegrationTests {
 
         ResponseEntity<JsonNode> arch = getForEntity("/api/system/architecture", JsonNode.class);
         assertEquals(HttpStatus.OK, arch.getStatusCode());
-        assertEquals("Orbit Modular Monolith", arch.getBody().get("service").asString());
+        assertEquals("Modular Monolith", arch.getBody().get("service").asString());
         assertEquals(5, arch.getBody().get("modules").size());
 
         ResponseEntity<JsonNode> personas = getForEntity("/api/system/demo-personas", JsonNode.class);

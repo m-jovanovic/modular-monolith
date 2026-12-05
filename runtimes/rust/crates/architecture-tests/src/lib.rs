@@ -1,4 +1,4 @@
-//! Architecture guardrails for the Orbit Rust runtime: one `orbit-modules` crate where each module is a
+//! Architecture guardrails for the Rust runtime: one `orbit-modules` crate where each module is a
 //! folder (`contracts`, `domain`, `features`, `database` + `mod.rs` root), module boundaries checked by path,
 //! an acyclic crate graph, and schema-per-module SQL checks.
 

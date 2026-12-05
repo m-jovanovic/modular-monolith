@@ -1,5 +1,5 @@
 # ==============================================================================
-# Orbit Edge Gateway — Traefik v3 Static Configuration
+# Edge Gateway — Traefik v3 Static Configuration
 # Strangler-Fig per-module reverse proxy with native W3C OpenTelemetry tracing.
 # ==============================================================================
 

@@ -56,12 +56,12 @@ public final class ChannelEventBus implements IEventBus, IEventBusDiagnostics, A
         }
         List<SubscriptionChannel> channels = registry.ensureFrozen(options.channelCapacity());
         if (channels.isEmpty()) {
-            LOG.info("Orbit Channel EventBus started with 0 registered topic subscriptions.");
+            LOG.info("Channel EventBus started with 0 registered topic subscriptions.");
             return;
         }
 
         long distinctTopics = channels.stream().map(SubscriptionChannel::topicName).distinct().count();
-        LOG.info("Orbit Channel EventBus started with {} dedicated subscription channels across {} topics.",
+        LOG.info("Channel EventBus started with {} dedicated subscription channels across {} topics.",
                 channels.size(), distinctTopics);
 
         for (SubscriptionChannel channel : channels) {

@@ -4,7 +4,7 @@ export function buildKeycloakRealmJson() {
   return `${JSON.stringify(
     {
       realm: "orbit",
-      displayName: "Orbit Modular Monolith",
+      displayName: "Modular Monolith",
       enabled: true,
       sslRequired: "none",
       registrationAllowed: true,
@@ -16,7 +16,7 @@ export function buildKeycloakRealmJson() {
       clients: [
         {
           clientId: "orbit-web",
-          name: "Orbit Operations Console & Local CLI",
+          name: "Operations Console & Local CLI",
           enabled: true,
           protocol: "openid-connect",
           publicClient: true,

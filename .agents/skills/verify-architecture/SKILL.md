@@ -1,7 +1,7 @@
 ---
 name: verify-architecture
 description: >-
-  Executes the Orbit Software Factory verification gates (zero-warning Roslyn + SonarAnalyzer
+  Executes the Software Factory verification gates (zero-warning Roslyn + SonarAnalyzer
   build, 49+ Architecture & Schema-per-Module guardrails, Unit tests, Testcontainers PostgreSQL
   integration tests, and Web UI build) and diagnoses boundary or schema violations. Use this
   skill before completing any code change or when troubleshooting test/build failures.

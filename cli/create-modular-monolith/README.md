@@ -1,11 +1,13 @@
 # `create-modular-monolith`
 
 ```text
-     ▄▄█▄▄
-  ▄▀▀█████▀▀▄    ▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀
-  ███▄▄●▄▄███    █  █ █▄▄▀ █▀▀▄  █    █
-  ▀████ ████▀    ▀▄▄▀ █  █ █▄▄▀ ▄█▄   █
-     ▀▀ ▀▀       MODULAR MONOLITH · SOFTWARE FACTORY
+     ▄▄█▄▄       █▄ ▄█ ▄▀▀▄ █▀▀▄ █  █ █    ▄▀▀▄ █▀▀▄
+  ▄▀▀█████▀▀▄    █ ▀ █ █  █ █  █ █  █ █    █▄▄█ █▄▄▀
+  ███▄▄●▄▄███    █   █ ▀▄▄▀ █▄▄▀ ▀▄▄▀ █▄▄▄ █  █ █  █
+  ▀████ ████▀    █▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █
+     ▀▀ ▀▀       █ ▀ █ █  █ █ ▀█ █  █ █     █    █   █▄▄█
+                 █   █ ▀▄▄▀ █  █ ▀▄▄▀ █▄▄▄ ▄█▄   █   █  █
+                 SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA
 ```
 
 Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`**—promoted cleanly to your project root with **zero unused runtimes**:

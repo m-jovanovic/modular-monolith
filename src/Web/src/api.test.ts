@@ -118,7 +118,7 @@ describe('api client', () => {
 
   describe('system & auth endpoints', () => {
     it('calls system endpoints', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ service: 'Orbit' }));
+      fetchMock.mockResolvedValue(mockResponse({ service: 'Modular Monolith' }));
       await api.getArchitecture();
       expect(fetchMock).toHaveBeenLastCalledWith('/api/system/architecture', {
         headers: { Accept: 'application/json' }
@@ -407,7 +407,7 @@ describe('api client', () => {
   });
 
   describe('OIDC / Keycloak authentication helpers', () => {
-    it('maps Orbit roles to RBAC permissions and ignores unknown roles', () => {
+    it('maps application roles to RBAC permissions and ignores unknown roles', () => {
       expect(permissionsForRoles(['Admin'])).toContain('catalog:modify');
       expect(permissionsForRoles(['WarehouseOperator', 'UnknownRole'])).toContain('shipments:manage');
       expect(permissionsForRoles(['Customer'])).toContain('orders:create');

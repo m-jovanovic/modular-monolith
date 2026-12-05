@@ -3,7 +3,7 @@ name: configure-auth-idp
 description: >-
   Configures plug-and-play external OIDC Identity Providers (Clerk, Auth0, Microsoft Entra ID,
   AWS Cognito, WorkOS, Supabase Auth, Zitadel, or Keycloak) for Authentication while keeping
-  RBAC Authorization inside Orbit's Users module. Use this skill when connecting an external IdP
+  RBAC Authorization inside the Users module. Use this skill when connecting an external IdP
   or customizing authentication claim mappings.
 ---
 
@@ -11,7 +11,7 @@ description: >-
 
 ## Design Principle
 
-Orbit cleanly separates **Authentication** from **Authorization**:
+The app cleanly separates **Authentication** from **Authorization**:
 1. **Authentication (`Who are you?`)**: Handled via standard OpenID Connect (OIDC) Discovery (`/.well-known/openid-configuration` + JWKS) when `Authentication:Mode = "Oidc"`, or zero-dependency symmetric JWT (`LocalJwt`) in local dev and automated tests. **Zero vendor SDKs or proprietary Admin REST clients are needed on the backend.**
 2. **Just-In-Time (JIT) Provisioning**: On a user's first authenticated API call, `CustomClaimsTransformation` extracts `(iss, sub, email, given_name, family_name)` from the validated OIDC token and atomically provisions a local `User` (`PasswordHash = null`, `IdentityId = issuer-scoped subject key`, default `Customer` role) in `users.users`, raising `UserRegisteredDomainEvent` so downstream modules (`Orders`) sync their local projections automatically.
 3. **Authorization (`What can you do?`)**: Managed 100% inside the monolith via `IPermissionService` (`users.roles` + `users.role_permissions`, cached in memory for 5 minutes) and enforced on endpoints via `.RequirePermission("orders:create")`.

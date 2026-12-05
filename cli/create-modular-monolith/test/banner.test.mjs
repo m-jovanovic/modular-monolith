@@ -132,6 +132,6 @@ describe("banner module", () => {
     const rendered = renderBanner({ color: false });
     assert.equal(rendered, `\n${PLAIN_ASCII_LINES.join("\n")}\n`);
     const defaultRendered = renderBanner();
-    assert.ok(defaultRendered.includes("MODULAR MONOLITH · SOFTWARE FACTORY"));
+    assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
   });
 });

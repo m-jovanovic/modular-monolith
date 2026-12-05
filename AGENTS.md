@@ -1,6 +1,6 @@
-# Orbit — Agentic Modular Monolith Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
+# Modular Monolith — Agentic Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
+This repository is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
 ## Parallel Development & Git Worktrees (Mandatory)
 

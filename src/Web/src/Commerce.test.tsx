@@ -172,7 +172,7 @@ describe('Sales orders', () => {
 
   it('searches and filters orders, shows fulfillment exceptions and confirms a cancellation', async () => {
     const requests = await openWorkspace('orders');
-    fill('Search sales orders', 'Orbit Labs');
+    fill('Search sales orders', 'Acme Labs');
     clickButton('ORD-1002');
     expect(screen.getByRole('dialog')).toHaveTextContent('FX-88291');
     expect(screen.queryByText('Cancel order')).not.toBeInTheDocument();

@@ -14,7 +14,7 @@ async function main(): Promise<void> {
     },
     (info) => {
       console.log(
-        `Orbit TypeScript (Node 24 + Hono) runtime listening on http://0.0.0.0:${info.port}`,
+        `TypeScript (Node 24 + Hono) runtime listening on http://0.0.0.0:${info.port}`,
       );
     },
   );
@@ -25,7 +25,7 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
-    console.log(`Received ${signal}, shutting down Orbit TypeScript runtime...`);
+    console.log(`Received ${signal}, shutting down TypeScript runtime...`);
     server.close();
     await runtime.shutdown();
     process.exit(0);
@@ -36,6 +36,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Fatal error starting Orbit TypeScript runtime:", err);
+  console.error("Fatal error starting TypeScript runtime:", err);
   process.exit(1);
 });
