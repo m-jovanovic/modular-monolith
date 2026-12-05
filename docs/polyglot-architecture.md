@@ -1,6 +1,6 @@
 # Polyglot Modular Monolith Architecture — Invariant Core + Thin Language Harness
 
-Orbit applies the **exact same Modular Monolith architecture, PostgreSQL 18 schema isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, HTTP API surface, and automated architectural guardrails** across six backend languages:
+The reference app applies the **exact same Modular Monolith architecture, PostgreSQL 18 schema isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, HTTP API surface, and automated architectural guardrails** across six backend languages:
 
 1. **`.NET 11` (C# 14)** — `src/` & `tests/` *(Flagship Reference Baseline)*
 2. **`Rust`** — `runtimes/rust/` *(Cargo Workspace: common crates + one `orbit-modules` crate · Axum · SQLx · Tokio Bounded MPSC)*

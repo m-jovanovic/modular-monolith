@@ -100,7 +100,7 @@ async function login(
 }
 
 describe(
-  "Orbit TypeScript Full-Stack PostgreSQL Integration Tests",
+  "TypeScript Full-Stack PostgreSQL Integration Tests",
   { skip: TEST_DATABASE_URL.length === 0 },
   () => {
     let runtime: OrbitRuntimeInstance;

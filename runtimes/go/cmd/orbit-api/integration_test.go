@@ -200,7 +200,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		rec = doJSON(t, app.Handler, http.MethodGet, "/api/system/architecture", "", nil)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Orbit Modular Monolith") {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Modular Monolith") {
 			t.Fatalf("/api/system/architecture failed: %d %s", rec.Code, rec.Body.String())
 		}
 

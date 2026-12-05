@@ -117,7 +117,7 @@ public class SystemHttpRouter {
         otelMap.put("signals", OTEL_SIGNALS);
 
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("service", "Orbit Modular Monolith");
+        root.put("service", "Modular Monolith");
         root.put("runtime", "Java 27 (Spring Boot + Virtual Threads)");
         root.put("databaseEngine", "PostgreSQL 18 (Schema-per-Module)");
         root.put("messagingTransport",
@@ -151,7 +151,7 @@ public class SystemHttpRouter {
         return Map.of(
                 "openapi", "3.0.3",
                 "info", Map.of(
-                        "title", "Orbit Modular Monolith API (Java 27)",
+                        "title", "Modular Monolith API (Java 27)",
                         "version", "1.0.0"),
                 "paths", paths);
     }

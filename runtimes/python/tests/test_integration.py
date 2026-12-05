@@ -806,7 +806,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
             headers=self.buyer_headers,
             json={
                 "recipientName": "Receiving Dock A",
-                "shippingStreet": "100 Orbit Way",
+                "shippingStreet": "100 Main Street",
                 "shippingCity": "Austin",
                 "shippingCountry": "USA",
                 "shippingPostalCode": "78701",

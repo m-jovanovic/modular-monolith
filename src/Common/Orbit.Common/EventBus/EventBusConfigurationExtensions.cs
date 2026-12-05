@@ -8,7 +8,7 @@ namespace Orbit.Common.EventBus;
 public static class EventBusConfigurationExtensions
 {
     /// <summary>
-    /// Registers Orbit's pluggable EventBus using <c>EventBus:Transport</c> (<c>Channels</c> default or <c>WireBroker</c>),
+    /// Registers the pluggable EventBus using <c>EventBus:Transport</c> (<c>Channels</c> default or <c>WireBroker</c>),
     /// or respects an <see cref="IEventBusTransport"/> already registered via <see cref="AddOrbitEventBus{TTransport}"/>.
     /// </summary>
     public static IServiceCollection AddOrbitEventBus(
@@ -30,7 +30,7 @@ public static class EventBusConfigurationExtensions
     }
 
     /// <summary>
-    /// Registers Orbit's EventBus backed by a custom external message broker transport
+    /// Registers the EventBus backed by a custom external message broker transport
     /// (e.g., RabbitMQ, Apache Kafka, Azure Service Bus, AWS SNS/SQS, or NATS JetStream).
     /// </summary>
     public static IServiceCollection AddOrbitEventBus<TTransport>(

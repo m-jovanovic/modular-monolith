@@ -1,4 +1,4 @@
-//! Orbit business modules. Each module is a folder with contracts, domain, features and database
+//! Business modules. Each module is a folder with contracts, domain, features and database
 //! parts; other modules may only use its contracts (checked by the architecture tests).
 
 pub mod catalog;

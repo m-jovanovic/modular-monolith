@@ -79,7 +79,7 @@ internal sealed class CustomClaimsTransformation(
             return principal;
         }
 
-        // External tokens authenticate a subject. Orbit alone supplies permissions and its user ID.
+        // External tokens authenticate a subject. The Users module alone supplies permissions and its user ID.
         foreach (ClaimsIdentity identity in principal.Identities)
         {
             foreach (Claim claim in identity.Claims.Where(c =>

@@ -12,27 +12,27 @@ $SetTempDbUrl = $false
 
 try {
     if (-not (Test-Path "node_modules")) {
-        Write-Host "==> [Orbit TypeScript] Installing npm dependencies (npm ci)..." -ForegroundColor Cyan
+        Write-Host "==> [TypeScript] Installing npm dependencies (npm ci)..." -ForegroundColor Cyan
         npm ci
         if ($LASTEXITCODE -ne 0) {
             throw "npm ci failed with exit code $LASTEXITCODE"
         }
     }
 
-    Write-Host "==> [Orbit TypeScript] Running strict TypeScript compiler gate (zero errors/warnings)..." -ForegroundColor Cyan
+    Write-Host "==> [TypeScript] Running strict TypeScript compiler gate (zero errors/warnings)..." -ForegroundColor Cyan
     npm run lint
     if ($LASTEXITCODE -ne 0) {
         throw "TypeScript strict typecheck (npm run lint) failed with exit code $LASTEXITCODE"
     }
 
-    Write-Host "==> [Orbit TypeScript] Building production dist output..." -ForegroundColor Cyan
+    Write-Host "==> [TypeScript] Building production dist output..." -ForegroundColor Cyan
     npm run build
     if ($LASTEXITCODE -ne 0) {
         throw "TypeScript build (npm run build) failed with exit code $LASTEXITCODE"
     }
 
     if ($Fast) {
-        Write-Host "==> [Orbit TypeScript] Running fast verification (Architecture, Schema-per-Module, and Unit tests)..." -ForegroundColor Cyan
+        Write-Host "==> [TypeScript] Running fast verification (Architecture, Schema-per-Module, and Unit tests)..." -ForegroundColor Cyan
         npm test
         if ($LASTEXITCODE -ne 0) {
             throw "Test suite (npm test) failed with exit code $LASTEXITCODE"
@@ -40,7 +40,7 @@ try {
     }
     else {
         if (-not $env:ORBIT_TEST_DATABASE_URL) {
-            Write-Host "==> [Orbit TypeScript] Starting ephemeral postgres:18-alpine container for integration & coverage tests..." -ForegroundColor Cyan
+            Write-Host "==> [TypeScript] Starting ephemeral postgres:18-alpine container for integration & coverage tests..." -ForegroundColor Cyan
             $ContainerId = (docker run -d `
                 -p 127.0.0.1::5432 `
                 -e POSTGRES_DB=orbit_test `
@@ -74,24 +74,24 @@ try {
 
             $env:ORBIT_TEST_DATABASE_URL = "postgres://orbit:orbit@127.0.0.1:$hostPort/orbit_test"
             $SetTempDbUrl = $true
-            Write-Host "==> [Orbit TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
+            Write-Host "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
         }
 
-        Write-Host "==> [Orbit TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 90% line coverage gate..." -ForegroundColor Cyan
+        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 90% line coverage gate..." -ForegroundColor Cyan
         npm run test:coverage
         if ($LASTEXITCODE -ne 0) {
             throw "Coverage test suite (npm run test:coverage) failed with exit code $LASTEXITCODE"
         }
     }
 
-    Write-Host "==> [Orbit TypeScript] ALL VERIFICATION GATES PASSED." -ForegroundColor Green
+    Write-Host "==> [TypeScript] ALL VERIFICATION GATES PASSED." -ForegroundColor Green
 }
 finally {
     if ($SetTempDbUrl) {
         Remove-Item Env:ORBIT_TEST_DATABASE_URL -ErrorAction SilentlyContinue
     }
     if ($ContainerId) {
-        Write-Host "==> [Orbit TypeScript] Cleaning up ephemeral PostgreSQL container..." -ForegroundColor DarkGray
+        Write-Host "==> [TypeScript] Cleaning up ephemeral PostgreSQL container..." -ForegroundColor DarkGray
         docker rm -f $ContainerId 2>$null | Out-Null
     }
     Pop-Location

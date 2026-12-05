@@ -13,10 +13,10 @@ export function buildOpenApiDocument(): Record<string, unknown> {
   return {
     openapi: "3.1.0",
     info: {
-      title: "Orbit Modular Monolith API",
+      title: "Modular Monolith API",
       version: "1.0.0",
       description:
-        "Orbit B2B Commerce & Fulfillment Modular Monolith — TypeScript (Node 24 + Hono + PostgreSQL 18 Schema-per-Module)",
+        "B2B Commerce & Fulfillment Modular Monolith — TypeScript (Node 24 + Hono + PostgreSQL 18 Schema-per-Module)",
     },
     tags: [
       { name: "System" },

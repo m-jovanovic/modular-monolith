@@ -78,7 +78,7 @@ public static class CatalogModule
             return;
         }
 
-        logger.LogInformation("Seeding initial Orbit B2B catalog and warehouse stock...");
+        logger.LogInformation("Seeding initial B2B catalog and warehouse stock...");
 
         CreateCategoryCommandHandler createCategory =
             services.GetRequiredService<CreateCategoryCommandHandler>();
@@ -105,7 +105,7 @@ public static class CatalogModule
             await createProduct.Handle(new CreateProductCommand(
                 computeCategoryId,
                 "SRV-BLADE-X2",
-                "Orbit Blade Server X2 (64-Core)",
+                "Rackmount Blade Server X2 (64-Core)",
                 "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
                 4250.00m,
                 "USD",

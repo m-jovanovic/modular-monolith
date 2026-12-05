@@ -9,7 +9,7 @@ $MountPath = $ScriptDir -replace '\\', '/'
 $HasLocalMvn = $null -ne (Get-Command mvn -ErrorAction SilentlyContinue)
 
 if ($Fast) {
-    Write-Host "==> Orbit Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)" -ForegroundColor Cyan
+    Write-Host "==> Java 27 Runtime Verification [FAST] (javac -Xlint:all -Werror + ArchUnit + Unit Tests)" -ForegroundColor Cyan
 
     if ($HasLocalMvn) {
         Push-Location $ScriptDir
@@ -36,11 +36,11 @@ if ($Fast) {
         }
     }
 
-    Write-Host "==> Orbit Java 27 fast verification passed with zero warnings!" -ForegroundColor Green
+    Write-Host "==> Java 27 fast verification passed with zero warnings!" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "==> Orbit Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)" -ForegroundColor Cyan
+Write-Host "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)" -ForegroundColor Cyan
 
 $ExternalDbConfigured = (-not [string]::IsNullOrWhiteSpace($env:ORBIT_TEST_DATABASE_URL)) -or (-not [string]::IsNullOrWhiteSpace($env:SPRING_DATASOURCE_URL))
 $Suffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -183,4 +183,4 @@ if ($RunExitCode -ne 0) {
     exit $RunExitCode
 }
 
-Write-Host "==> Orbit Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!" -ForegroundColor Green
+Write-Host "==> Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!" -ForegroundColor Green

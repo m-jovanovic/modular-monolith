@@ -239,7 +239,7 @@ jobs:
             -reports:"coverage/**/coverage.cobertura.xml" \
             -targetdir:"coverage/report" \
             -reporttypes:"JsonSummary;MarkdownSummaryGithub;Cobertura" \
-            -title:"Orbit (.NET 11)"
+            -title:"Modular Monolith (.NET 11)"
 
           cat coverage/report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
 

@@ -157,7 +157,7 @@ public final class CatalogModule {
             return;
         }
 
-        LOG.info("Seeding initial Orbit B2B catalog and warehouse stock...");
+        LOG.info("Seeding initial B2B catalog and warehouse stock...");
         Result<UUID> computeCat = createCategory(new CreateCategoryCommand(
                 "compute-nodes",
                 "Compute & Rack Nodes",
@@ -173,7 +173,7 @@ public final class CatalogModule {
 
         if (computeCat.isSuccess()) {
             createProduct(new CreateProductCommand(
-                    computeCat.value(), "SRV-BLADE-X2", "Orbit Blade Server X2 (64-Core)",
+                    computeCat.value(), "SRV-BLADE-X2", "Rackmount Blade Server X2 (64-Core)",
                     "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
                     new BigDecimal("4250.00"), "USD", 14800, 18, 5, true));
             createProduct(new CreateProductCommand(

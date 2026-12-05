@@ -10,7 +10,7 @@ description: >-
 
 # Observe Live OpenTelemetry Traces, Logs & Metrics (`grafana/otel-lgtm`)
 
-Orbit streams standard OpenTelemetry (`OTLP gRPC :4317` and `OTLP HTTP :4318`) from **Traefik v3 (`Orbit.Gateway`)** and **all 6 monolith runtimes (`Orbit.Api`)**—including W3C `trace_parent` propagation across `<schema>.outbox_messages`, bounded-channel topic routing, and `<schema>.inbox_message_consumers`—directly into **`grafana/otel-lgtm`** on `http://localhost:3001`.
+The app streams standard OpenTelemetry (`OTLP gRPC :4317` and `OTLP HTTP :4318`) from **Traefik v3 (`Orbit.Gateway`)** and **all 6 monolith runtimes (`Orbit.Api`)**—including W3C `trace_parent` propagation across `<schema>.outbox_messages`, bounded-channel topic routing, and `<schema>.inbox_message_consumers`—directly into **`grafana/otel-lgtm`** on `http://localhost:3001`.
 
 Any AI coding agent can inspect live telemetry in two ways:
 

@@ -1,6 +1,6 @@
 # Agentic Software Factory Guide
 
-Orbit is designed so AI coding agents (Google Antigravity, Claude Code, Cursor, Codex, GitHub Copilot) can build features, add modules, or re-target the entire repository to a new domain with deterministic guardrails.
+This repository is designed so AI coding agents (Google Antigravity, Claude Code, Cursor, Codex, GitHub Copilot) can build features, add modules, or re-target the entire repository to a new domain with deterministic guardrails.
 
 ## 1. Context Architecture (Progressive Disclosure)
 

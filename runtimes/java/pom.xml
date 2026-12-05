@@ -14,8 +14,8 @@
     <groupId>io.orbit</groupId>
     <artifactId>orbit-modular-monolith</artifactId>
     <version>1.0.0</version>
-    <name>Orbit Modular Monolith (Java 27)</name>
-    <description>Orbit Modular Monolith — Java 27 + Spring Boot 4.2 + Virtual Threads</description>
+    <name>Modular Monolith (Java 27)</name>
+    <description>Modular Monolith — Java 27 + Spring Boot 4.2 + Virtual Threads</description>
 
     <properties>
         <java.version>25</java.version>

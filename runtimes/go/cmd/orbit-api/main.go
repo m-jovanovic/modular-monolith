@@ -202,7 +202,7 @@ func main() {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	log.Printf("Orbit Go 1.24 Modular Monolith listening on http://0.0.0.0:%s", cfg.Port)
+	log.Printf("Go 1.24 Modular Monolith listening on http://0.0.0.0:%s", cfg.Port)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("http server error: %v", err)
 	}
@@ -365,7 +365,7 @@ func mapSystemEndpoints(
 		}
 
 		payload := map[string]any{
-			"service":            "Orbit Modular Monolith",
+			"service":            "Modular Monolith",
 			"runtime":            "Go 1.24 (net/http + pgx)",
 			"databaseEngine":     "PostgreSQL 18 (Schema-per-Module)",
 			"messagingTransport": "Go Bounded Channels (chan) Topic Pub/Sub + Transactional Outbox/Inbox",
@@ -427,7 +427,7 @@ func buildOpenAPISpec() map[string]any {
 	return map[string]any{
 		"openapi": "3.0.3",
 		"info": map[string]any{
-			"title":       "Orbit Modular Monolith API (Go 1.24 Runtime)",
+			"title":       "Modular Monolith API (Go 1.24 Runtime)",
 			"version":     "1.0.0",
 			"description": "Polyglot Modular Monolith HTTP contract with Schema-per-Module PostgreSQL isolation and Go Bounded Channel Pub/Sub.",
 		},

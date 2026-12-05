@@ -65,7 +65,7 @@ try {
         }
 
         if ($HasLocalFastDeps) {
-            Write-Host "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+            Write-Host "==> [1/3] Compiling Python modules & tests (fast mode)..."
             & $PythonBin -m compileall -q orbit tests
             if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
 
@@ -104,7 +104,7 @@ if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$
     echo "$HASH" > "$STAMP"
 fi
 
-echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+echo "==> [1/3] Compiling Python modules & tests (fast mode)..."
 "$VENV/bin/python" -m compileall -q orbit tests
 
 echo "==> [2/3] Running ruff linter (zero-warning gate)..."
@@ -132,7 +132,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
             if ($LASTEXITCODE -ne 0) { throw "Containerized Python fast verification failed." }
         }
 
-        Write-Host "Orbit Python runtime fast verification PASSED."
+        Write-Host "Python runtime fast verification PASSED."
         return
     }
 
@@ -171,7 +171,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
             $OwnedDbUrl = $true
         }
 
-        Write-Host "==> [1/4] Compiling Orbit Python modules & tests..."
+        Write-Host "==> [1/4] Compiling Python modules & tests..."
         & $PythonBin -m compileall -q orbit tests
         if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
 
@@ -240,7 +240,7 @@ if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$
     echo "$HASH" > "$STAMP"
 fi
 
-echo "==> [1/4] Compiling Orbit Python modules & tests..."
+echo "==> [1/4] Compiling Python modules & tests..."
 "$VENV/bin/python" -m compileall -q orbit tests
 
 echo "==> [2/4] Running ruff linter (zero-warning gate)..."
@@ -273,7 +273,7 @@ echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
         if ($LASTEXITCODE -ne 0) { throw "Containerized Python verification failed." }
     }
 
-    Write-Host "Orbit Python runtime verification PASSED (>= 90% coverage)."
+    Write-Host "Python runtime verification PASSED (>= 90% coverage)."
 }
 finally {
     if ($OwnedDbUrl) {

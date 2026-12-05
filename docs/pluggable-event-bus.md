@@ -1,6 +1,6 @@
 # Pluggable Event Bus — From In-Memory Bounded Channels to External Message Brokers
 
-Orbit's modules **never** depend on a transport technology. Every bounded context publishes integration events exclusively through `Orbit.Common.EventBus.IEventBus` (persisted atomically via `<schema>.outbox_messages`) and consumes events idempotently via `<schema>.inbox_message_consumers`.
+The app's modules **never** depend on a transport technology. Every bounded context publishes integration events exclusively through `Orbit.Common.EventBus.IEventBus` (persisted atomically via `<schema>.outbox_messages`) and consumes events idempotently via `<schema>.inbox_message_consumers`.
 
 Underneath `IEventBus`, **`Orbit.Common.EventBus` exposes a pluggable `IEventBusTransport` seam**:
 
@@ -19,7 +19,7 @@ Domain Aggregate (IDomainEvent)
 
 ## 1. Bounded Channels Across All 6 Polyglot Runtimes
 
-Every Orbit runtime implements the exact same **O(1) frozen topic routing table + per-subscription bounded channel** architecture so slow or failing subscribers never cause head-of-line blocking for sibling modules:
+Every runtime implements the exact same **O(1) frozen topic routing table + per-subscription bounded channel** architecture so slow or failing subscribers never cause head-of-line blocking for sibling modules:
 
 | Runtime | Bounded Channel Primitive | Execution Model | Pluggable Seam |
 | :--- | :--- | :--- | :--- |
@@ -34,7 +34,7 @@ Every Orbit runtime implements the exact same **O(1) frozen topic routing table 
 
 ## 2. Switching Transports via Configuration (Zero Code Changes)
 
-Out of the box, Orbit supports two built-in transports via `EventBus:Transport` (or `EventBus__Transport` in `.env` / `docker-compose.yml`):
+Out of the box, the app supports two built-in transports via `EventBus:Transport` (or `EventBus__Transport` in `.env` / `docker-compose.yml`):
 
 - **`Channels` (Default)**: Zero-serialization `InMemoryChannelEventBusTransport` using `System.Threading.Channels` inside a single modular monolith process.
 - **`WireBroker`**: `InMemoryWireBrokerTransport`—forces every integration event through full `System.Text.Json` UTF-8 byte serialization and remote W3C `00-<traceId>-<spanId>-<flags>` `traceparent` header reconstruction. Enable this in staging/CI before extracting a module to verify 100% wire serializability without needing a broker container.
@@ -164,7 +164,7 @@ builder.Services.AddOrbitEventBus<RabbitMqEventBusTransport>(builder.Configurati
 
 ### Broker Mapping Cheat Sheet
 
-| Concept in Orbit | RabbitMQ | Apache Kafka | Azure Service Bus | AWS SNS + SQS | NATS JetStream |
+| Concept in this app | RabbitMQ | Apache Kafka | Azure Service Bus | AWS SNS + SQS | NATS JetStream |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`TopicName`** (`order-placed`) | Routing key on `orbit.events` Topic Exchange | Topic `orbit.order-placed` | Topic `order-placed` | SNS Topic `orbit-order-placed` | Subject `orbit.events.order-placed` |
 | **`SubscriptionName`** (`inventory.order-placed`) | Durable Queue bound to `order-placed` | Consumer Group `inventory.order-placed` | Topic Subscription `inventory` | Dedicated SQS Queue `inventory-order-placed` | Durable Consumer `inventory_order_placed` |

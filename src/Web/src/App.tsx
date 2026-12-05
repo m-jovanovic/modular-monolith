@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BookOpen,
+  Box,
   Boxes,
   CalendarDays,
   ChevronRight,
@@ -10,7 +11,6 @@ import {
   ClipboardList,
   LayoutDashboard,
   Menu,
-  Orbit,
   PackageOpen,
   RefreshCw,
   ShoppingBag,
@@ -139,9 +139,9 @@ function Workspace({
       <aside className={'rail ' + (mobileNav ? 'expanded' : '')}>
         <div className="brand">
           <span className="brand-icon">
-            <Orbit strokeWidth={2.2} size={26} />
+            <Box strokeWidth={2.2} size={24} />
           </span>
-          <span>Orbit</span>
+          <span className="brand-name">Modular Monolith</span>
           <button
             className="mobile-only icon-button"
             aria-label="Close navigation"
@@ -290,7 +290,7 @@ export default function App() {
     <>
       {booting ? (
         <div className="loading">
-          <Orbit size={21} />
+          <Box size={21} />
           Opening workspace…
         </div>
       ) : (

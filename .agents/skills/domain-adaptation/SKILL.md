@@ -1,7 +1,7 @@
 ---
 name: domain-adaptation
 description: >-
-  Adapts or re-targets the Orbit Modular Monolith baseline to a brand-new business domain
+  Adapts or re-targets the Modular Monolith baseline to a brand-new business domain
   (greenfield) or guides modularizing an existing codebase (brownfield) using Bounded Contexts,
   PostgreSQL schema-per-module isolation, and Channels topic pub/sub messaging. Use this skill
   when asked to turn this repository into another product, replace the sample commerce modules,

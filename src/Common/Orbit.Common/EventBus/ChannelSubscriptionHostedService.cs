@@ -29,12 +29,12 @@ internal sealed class ChannelSubscriptionHostedService(
 
         if (subscriptions.IsEmpty)
         {
-            logger.LogInformation("Orbit EventBus ({Transport}) started with 0 registered topic subscriptions.", transport.Name);
+            logger.LogInformation("EventBus ({Transport}) started with 0 registered topic subscriptions.", transport.Name);
             return;
         }
 
         logger.LogInformation(
-            "Orbit EventBus ({Transport}) started with {SubscriptionCount} dedicated subscriptions across {TopicCount} topics.",
+            "EventBus ({Transport}) started with {SubscriptionCount} dedicated subscriptions across {TopicCount} topics.",
             transport.Name,
             subscriptions.Length,
             subscriptions.Select(s => s.Descriptor.TopicName).Distinct(StringComparer.Ordinal).Count());

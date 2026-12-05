@@ -34,7 +34,7 @@ if ($Fast) {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    Write-Host "==> Orbit Go 1.27 fast verification gates passed!"
+    Write-Host "==> Go 1.27 fast verification gates passed!"
     exit 0
 }
 
@@ -174,4 +174,4 @@ awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
     }
 }
 
-Write-Host "==> Orbit Go 1.27 verification gates passed!"
+Write-Host "==> Go 1.27 verification gates passed!"

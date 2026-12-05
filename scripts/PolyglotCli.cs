@@ -34,7 +34,7 @@ static int ListRuntimes(string root)
         ("java", "Java 21 LTS (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
     ];
 
-    Console.WriteLine("Orbit Polyglot Modular Monolith Runtimes");
+    Console.WriteLine("Polyglot Modular Monolith Runtimes");
     Console.WriteLine(new string('=', 116));
     Console.WriteLine($"{"Runtime",-12} {"Language / Platform",-28} {"Bounded Channel",-28} {"Status",-10} {"Dockerfile"}");
     Console.WriteLine(new string('-', 116));

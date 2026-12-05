@@ -170,7 +170,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db, cancelledPurchase);
         }
 
-        output.WriteLine($"[{runtime}] Passed all 8 Orbit Modular Monolith conformance phases.");
+        output.WriteLine($"[{runtime}] Passed all 8 Modular Monolith conformance phases.");
     }
 
     private static async Task VerifyPendingDeliverySurvivesRuntimeSwitchAsync(

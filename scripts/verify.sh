@@ -210,4 +210,4 @@ if [ "$INCLUDE_CLI" = true ] || { [ "$RUNTIME" = "all" ] && [ "$SKIP_WEB" = fals
   )
 fi
 
-echo "All Orbit quality gates passed."
+echo "All quality gates passed."

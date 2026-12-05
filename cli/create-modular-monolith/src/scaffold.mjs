@@ -203,7 +203,7 @@ export async function scaffoldProject({
     } else {
       const revision = ref ?? templateCommit();
       const archiveUrl = `https://codeload.github.com/${repo}/tar.gz/${encodeURIComponent(revision)}`;
-      onStep(`Downloading Orbit Modular Monolith template (${repo}@${revision})...`);
+      onStep(`Downloading Modular Monolith template (${repo}@${revision})...`);
       const gzBuf = await fetchBuffer(archiveUrl);
       tempStageDir = fs.mkdtempSync(path.join(os.tmpdir(), "create-modular-monolith-"));
       extractTarGzBuffer(gzBuf, tempStageDir, { stripComponents: 1 });

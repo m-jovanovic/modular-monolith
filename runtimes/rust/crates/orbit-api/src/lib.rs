@@ -629,7 +629,7 @@ async fn architecture_endpoint(State(state): State<SystemState>) -> Response {
         .unwrap_or(false);
 
     let payload = serde_json::json!({
-        "service": "Orbit Modular Monolith",
+        "service": "Modular Monolith",
         "runtime": "Rust (Axum + SQLx)",
         "databaseEngine": "PostgreSQL 18 (Schema-per-Module)",
         "messagingTransport": "Tokio Bounded MPSC Topic Pub/Sub + Transactional Outbox/Inbox",
@@ -677,7 +677,7 @@ async fn openapi_endpoint() -> Response {
     let spec = serde_json::json!({
         "openapi": "3.1.0",
         "info": {
-            "title": "Orbit Modular Monolith API (Rust Runtime)",
+            "title": "Modular Monolith API (Rust Runtime)",
             "version": "v1",
             "description": "Schema-per-module modular monolith powered by Rust, Axum 0.8, SQLx, and Tokio bounded MPSC pub/sub."
         },

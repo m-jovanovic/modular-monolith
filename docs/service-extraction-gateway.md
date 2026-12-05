@@ -2,7 +2,7 @@
 
 A Modular Monolith earns its keep when **95% of your domain runs with single-process velocity**, while the **5% with extreme contention or independent scaling** (for example, `Inventory` during flash-sale stock reservations) can be extracted into an independent service **without rewriting domain logic or breaking clients**.
 
-Orbit places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy (`infra/gateway/traefik.yml` + `infra/gateway/dynamic/routes.yml`)** in front of the monolith from Day 1, complete with W3C OpenTelemetry trace propagation into `grafana/otel-lgtm`.
+The reference app places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy (`infra/gateway/traefik.yml` + `infra/gateway/dynamic/routes.yml`)** in front of the monolith from Day 1, complete with W3C OpenTelemetry trace propagation into `grafana/otel-lgtm`.
 
 ---
 
@@ -25,7 +25,7 @@ Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and ex
 
 ## 2. Four-Step Module Extraction Playbook (Even Across Languages!)
 
-Because Orbit already enforces:
+Because the app already enforces:
 1. **Zero cross-module internal project/package references**,
 2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
 3. **Pluggable Event Bus Transport + Transactional Outbox/Inbox**, and

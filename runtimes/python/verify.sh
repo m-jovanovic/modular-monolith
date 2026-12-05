@@ -78,7 +78,7 @@ if [ "$FAST" -eq 1 ]; then
     fi
 
     if [ "$HAS_LOCAL_FAST_DEPS" -eq 1 ]; then
-        echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+        echo "==> [1/3] Compiling Python modules & tests (fast mode)..."
         "$PYTHON_BIN" -m compileall -q orbit tests
 
         if [ -n "$RUFF_BIN" ]; then
@@ -115,7 +115,7 @@ if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$
     echo "$HASH" > "$STAMP"
 fi
 
-echo "==> [1/3] Compiling Orbit Python modules & tests (fast mode)..."
+echo "==> [1/3] Compiling Python modules & tests (fast mode)..."
 "$VENV/bin/python" -m compileall -q orbit tests
 
 echo "==> [2/3] Running ruff linter (zero-warning gate)..."
@@ -137,7 +137,7 @@ EOF
             bash -c "$FAST_CONTAINER_SCRIPT"
     fi
 
-    echo "Orbit Python runtime fast verification PASSED."
+    echo "Python runtime fast verification PASSED."
     exit 0
 fi
 
@@ -169,7 +169,7 @@ if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
         PG_START_PID=$!
     fi
 
-    echo "==> [1/4] Compiling Orbit Python modules & tests..."
+    echo "==> [1/4] Compiling Python modules & tests..."
     "$PYTHON_BIN" -m compileall -q orbit tests
 
     echo "==> [2/4] Running ruff linter (zero-warning gate)..."
@@ -237,7 +237,7 @@ if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$
     echo "$HASH" > "$STAMP"
 fi
 
-echo "==> [1/4] Compiling Orbit Python modules & tests..."
+echo "==> [1/4] Compiling Python modules & tests..."
 "$VENV/bin/python" -m compileall -q orbit tests
 
 echo "==> [2/4] Running ruff linter (zero-warning gate)..."
@@ -264,4 +264,4 @@ EOF
         bash -c "$CONTAINER_SCRIPT"
 fi
 
-echo "Orbit Python runtime verification PASSED (>= 90% coverage)."
+echo "Python runtime verification PASSED (>= 90% coverage)."

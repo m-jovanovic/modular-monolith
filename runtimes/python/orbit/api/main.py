@@ -162,7 +162,7 @@ async def _seed_demo_workspace(
             CreateProductCommand(
                 category_id=compute_cat.value,
                 sku="SRV-BLADE-X2",
-                name="Orbit Blade Server X2 (64-Core)",
+                name="Rackmount Blade Server X2 (64-Core)",
                 description="Dual-socket 2U rackmount compute node with redundant NVMe bays.",
                 unit_price=Decimal("4250.00"),
                 currency="USD",
@@ -425,7 +425,7 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
             await pool.close()
 
     app = FastAPI(
-        title="Orbit Modular Monolith",
+        title="Modular Monolith",
         version="1.0.0",
         openapi_url="/openapi/v1.json",
         lifespan=_lifespan,
@@ -493,7 +493,7 @@ def create_app(settings: OrbitSettings | None = None) -> FastAPI:
             key=lambda x: x["moduleName"],
         )
         return {
-            "service": "Orbit Modular Monolith",
+            "service": "Modular Monolith",
             "runtime": "Python 3.15 (FastAPI + psycopg3)",
             "databaseEngine": "PostgreSQL 18 (Schema-per-Module)",
             "messagingTransport": "asyncio.Queue Bounded Topic Pub/Sub + Transactional Outbox/Inbox",

@@ -155,7 +155,7 @@ internal static class SystemEndpoints
 
             return Results.Ok(new
             {
-                Service = "Orbit Modular Monolith",
+                Service = "Modular Monolith",
                 Runtime = ".NET 11 (ASP.NET Core + EF Core / Dapper)",
                 DatabaseEngine = "PostgreSQL 18 (Schema-per-Module)",
                 MessagingTransport = eventBusDiagnostics.TransportDisplayDescription,

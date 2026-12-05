@@ -196,8 +196,8 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_validator_covers_all_validation_rules(self) -> None:
         clean = (
             Validator()
-            .not_empty("Name", "Orbit")
-            .max_length("Name", "Orbit", 10)
+            .not_empty("Name", "Widget")
+            .max_length("Name", "Widget", 10)
             .min_length("Password", "12345678", 8)
             .exact_length("Currency", "USD", 3)
             .email("Email", "ops@orbit.io")
