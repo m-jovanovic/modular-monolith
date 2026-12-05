@@ -11,7 +11,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use orbit_api::{build_app, AppConfig, OrbitApp};
-use orbit_catalog_application::{CreateCategoryCommand, CreateProductCommand, UpdateProductDetailsCommand};
 use orbit_common_application::{RawIntegrationEvent, RecordedSpan, SpanSink, W3cTraceContext};
 use orbit_common_domain::{AppError, DomainEventEnvelope};
 use orbit_common_event_bus::TypedIntegrationEventHandler;
@@ -21,11 +20,41 @@ use orbit_common_infrastructure::{
     IdempotentInboxHandler, ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker,
     OutboxWakeupSignal,
 };
-use orbit_inventory_application::{ReserveOrderStockCommand, ReserveOrderStockLine};
-use orbit_orders_application::{PlaceOrderCommand, PlaceOrderLineRequest};
-use orbit_shipments_application::CreateShipmentForOrderCommand;
-use orbit_users_application::{RegisterUserCommand, UpdateUserProfileCommand};
-use orbit_users_integration_events::UserRegisteredIntegrationEvent;
+use orbit_modules::catalog::features::create_category::CreateCategoryCommand;
+use orbit_modules::catalog::features::create_category::CreateCategoryHandler;
+use orbit_modules::catalog::features::create_product::CreateProductCommand;
+use orbit_modules::catalog::features::create_product::CreateProductHandler;
+use orbit_modules::catalog::features::update_product_details::UpdateProductDetailsCommand;
+use orbit_modules::catalog::features::update_product_details::UpdateProductDetailsHandler;
+use orbit_modules::inventory::features::commit_dispatched_stock::CommitDispatchedStockHandler;
+use orbit_modules::inventory::features::mark_stock_discontinued::MarkStockDiscontinuedHandler;
+use orbit_modules::inventory::features::provision_stock_item::ProvisionStockItemHandler;
+use orbit_modules::inventory::features::release_order_stock::ReleaseOrderStockHandler;
+use orbit_modules::inventory::features::reserve_order_stock::ReserveOrderStockCommand;
+use orbit_modules::inventory::features::reserve_order_stock::ReserveOrderStockHandler;
+use orbit_modules::inventory::features::reserve_order_stock::ReserveOrderStockLine;
+use orbit_modules::orders::features::confirm_order_stock::ConfirmOrderStockHandler;
+use orbit_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
+use orbit_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
+use orbit_modules::orders::features::place_order::PlaceOrderCommand;
+use orbit_modules::orders::features::place_order::PlaceOrderHandler;
+use orbit_modules::orders::features::place_order::PlaceOrderLineRequest;
+use orbit_modules::orders::features::reject_order_stock::RejectOrderStockHandler;
+use orbit_modules::orders::features::upsert_customer::UpsertCustomerHandler;
+use orbit_modules::shipments::features::cancel_shipment_by_order::CancelShipmentByOrderHandler;
+use orbit_modules::shipments::features::create_shipment_for_order::{
+    CreateShipmentForOrderCommand, CreateShipmentForOrderHandler,
+};
+use orbit_modules::shipments::features::dispatch_shipment::{
+    DispatchShipmentCommand, DispatchShipmentHandler,
+};
+use orbit_modules::shipments::features::start_shipment_picking::StartShipmentPickingHandler;
+use orbit_modules::users::contracts::UserRegisteredIntegrationEvent;
+use orbit_modules::users::features::get_user::GetUserHandler;
+use orbit_modules::users::features::register_user::RegisterUserCommand;
+use orbit_modules::users::features::register_user::RegisterUserHandler;
+use orbit_modules::users::features::update_user_profile::UpdateUserProfileCommand;
+use orbit_modules::users::features::update_user_profile::UpdateUserProfileHandler;
 use reqwest::Client;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -56,8 +85,8 @@ fn default_test_config(database_url: String) -> AppConfig {
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),
             jwt_audience: "orbit-web".into(),
-            jwt_secret_key:
-                "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!".into(),
+            jwt_secret_key: "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+                .into(),
             jwt_expiration_minutes: 60,
         },
         channel_capacity: 256,
@@ -74,10 +103,7 @@ fn default_test_config(database_url: String) -> AppConfig {
 async fn reset_all_schemas(pool: &sqlx::PgPool) {
     for schema in ["shipments", "orders", "inventory", "catalog", "users"] {
         let stmt = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-        sqlx::query(&stmt)
-            .execute(pool)
-            .await
-            .expect("drop schema");
+        sqlx::query(&stmt).execute(pool).await.expect("drop schema");
     }
 }
 
@@ -97,7 +123,10 @@ async fn wait_for_async_drain(app: &OrbitApp) {
     tokio::time::sleep(Duration::from_millis(60)).await;
     while start.elapsed() < Duration::from_secs(8) {
         if !app.outbox_tracker.is_busy()
-            && app.bus_diagnostics.wait_for_idle(Duration::from_millis(150)).await
+            && app
+                .bus_diagnostics
+                .wait_for_idle(Duration::from_millis(150))
+                .await
         {
             // Check no pending outbox messages remain across all 5 schemas
             let mut pending_total: i64 = 0;
@@ -113,7 +142,10 @@ async fn wait_for_async_drain(app: &OrbitApp) {
             }
             if pending_total == 0
                 && !app.outbox_tracker.is_busy()
-                && app.bus_diagnostics.wait_for_idle(Duration::from_millis(80)).await
+                && app
+                    .bus_diagnostics
+                    .wait_for_idle(Duration::from_millis(80))
+                    .await
             {
                 return;
             }
@@ -131,7 +163,10 @@ async fn login(client: &Client, base: &str, email: &str, password: &str) -> (Str
         .expect("login request");
     assert_eq!(resp.status(), StatusCode::OK, "login failed for {email}");
     let body: Value = resp.json().await.expect("login json");
-    let token = body["accessToken"].as_str().expect("accessToken").to_string();
+    let token = body["accessToken"]
+        .as_str()
+        .expect("accessToken")
+        .to_string();
     let user_id = Uuid::parse_str(body["userId"].as_str().expect("userId")).expect("uuid");
     (token, user_id)
 }
@@ -214,7 +249,11 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .expect("traceparent header");
     assert!(resp_tp.contains(&incoming_tp.trace_id));
 
-    let ready_resp = client.get(format!("{base}/ready")).send().await.expect("ready");
+    let ready_resp = client
+        .get(format!("{base}/ready"))
+        .send()
+        .await
+        .expect("ready");
     assert_eq!(ready_resp.status(), StatusCode::OK);
     let ready_json: Value = ready_resp.json().await.expect("ready json");
     assert_eq!(ready_json["status"], "Healthy");
@@ -245,7 +284,16 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .expect("personas");
     assert_eq!(personas_resp.status(), StatusCode::OK);
-    assert_eq!(personas_resp.json::<Value>().await.unwrap().as_array().unwrap().len(), 4);
+    assert_eq!(
+        personas_resp
+            .json::<Value>()
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
 
     // -----------------------------------------------------------------------
     // 2. Users Module: Auth, RBAC, Registration, Profile Update, Role Change
@@ -259,7 +307,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     // Dead-letter replay RBAC & error paths
     assert_eq!(
         client
-            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .post(format!(
+                "{base}/api/system/event-bus/dead-letters/{}/replay",
+                Uuid::new_v4()
+            ))
             .send()
             .await
             .unwrap()
@@ -268,7 +319,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .post(format!(
+                "{base}/api/system/event-bus/dead-letters/{}/replay",
+                Uuid::new_v4()
+            ))
             .bearer_auth(&buyer_token)
             .send()
             .await
@@ -278,7 +332,9 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .post(format!("{base}/api/system/event-bus/dead-letters/not-a-uuid/replay"))
+            .post(format!(
+                "{base}/api/system/event-bus/dead-letters/not-a-uuid/replay"
+            ))
             .bearer_auth(&admin_token)
             .send()
             .await
@@ -288,7 +344,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .post(format!("{base}/api/system/event-bus/dead-letters/{}/replay", Uuid::new_v4()))
+            .post(format!(
+                "{base}/api/system/event-bus/dead-letters/{}/replay",
+                Uuid::new_v4()
+            ))
             .bearer_auth(&admin_token)
             .send()
             .await
@@ -331,7 +390,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // Auth middleware header variants (no auth, Basic, invalid Bearer, lowercase bearer)
     assert_eq!(
-        client.get(format!("{base}/api/users/me")).send().await.unwrap().status(),
+        client
+            .get(format!("{base}/api/users/me"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
@@ -437,7 +501,16 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(users_list.status(), StatusCode::OK);
-    assert!(users_list.json::<Value>().await.unwrap().as_array().unwrap().len() >= 5);
+    assert!(
+        users_list
+            .json::<Value>()
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+            >= 5
+    );
 
     // Update profile -> triggers UserProfileUpdatedIntegrationEvent -> Orders customer projection
     assert_eq!(
@@ -628,17 +701,16 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         StatusCode::BAD_REQUEST
     );
     let search_res: Value = client
-        .get(format!("{base}/api/catalog/products?search=BLADE&status=Active&page=1&pageSize=10"))
+        .get(format!(
+            "{base}/api/catalog/products?search=BLADE&status=Active&page=1&pageSize=10"
+        ))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    let blade_product_id = Uuid::parse_str(
-        search_res["items"][0]["id"].as_str().unwrap(),
-    )
-    .unwrap();
+    let blade_product_id = Uuid::parse_str(search_res["items"][0]["id"].as_str().unwrap()).unwrap();
 
     let gpu_search: Value = client
         .get(format!("{base}/api/catalog/products?search=GPU-MOD-H200"))
@@ -648,10 +720,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    let gpu_product_id = Uuid::parse_str(
-        gpu_search["items"][0]["id"].as_str().unwrap(),
-    )
-    .unwrap();
+    let gpu_product_id = Uuid::parse_str(gpu_search["items"][0]["id"].as_str().unwrap()).unwrap();
 
     // Get product by ID + error paths
     assert_eq!(
@@ -1057,7 +1126,9 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         StatusCode::BAD_REQUEST
     );
     let movs: Value = client
-        .get(format!("{base}/api/inventory/movements?productId={nvme_id}&limit=10"))
+        .get(format!(
+            "{base}/api/inventory/movements?productId={nvme_id}&limit=10"
+        ))
         .bearer_auth(&warehouse_token)
         .send()
         .await
@@ -1104,7 +1175,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
 
     // CatalogPublicApi empty slice & active filter check
-    assert!(app.catalog_public_api.get_active_products_by_ids(&[]).await.unwrap().is_empty());
+    assert!(app
+        .catalog_public_api
+        .get_active_products_by_ids(&[])
+        .await
+        .unwrap()
+        .is_empty());
     let snap_map = app
         .catalog_public_api
         .get_active_products_by_ids(&[blade_product_id, nvme_id])
@@ -1218,7 +1294,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // Orders list, filters, overview, error paths
     assert_eq!(
-        client.get(format!("{base}/api/orders")).send().await.unwrap().status(),
+        client
+            .get(format!("{base}/api/orders"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
@@ -1293,7 +1374,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // Shipment read + RBAC + error paths
     assert_eq!(
-        client.get(format!("{base}/api/shipments")).send().await.unwrap().status(),
+        client
+            .get(format!("{base}/api/shipments"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
@@ -1328,7 +1414,9 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .post(format!("{base}/api/shipments/{shipment_a_id}/start-picking"))
+            .post(format!(
+                "{base}/api/shipments/{shipment_a_id}/start-picking"
+            ))
             .bearer_auth(&buyer_token)
             .send()
             .await
@@ -1350,7 +1438,9 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     assert_eq!(
         client
-            .post(format!("{base}/api/shipments/{shipment_a_id}/start-picking"))
+            .post(format!(
+                "{base}/api/shipments/{shipment_a_id}/start-picking"
+            ))
             .bearer_auth(&warehouse_token)
             .send()
             .await
@@ -1458,7 +1548,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     .unwrap();
     let rejected_order =
         poll_order_status(&client, &base, &buyer_token, order_b_id, "StockRejected").await;
-    assert!(rejected_order["rejectionReason"].as_str().unwrap().contains("GPU-MOD-H200"));
+    assert!(rejected_order["rejectionReason"]
+        .as_str()
+        .unwrap()
+        .contains("GPU-MOD-H200"));
 
     // Saga C: Order Cancellation with empty body (OptionalJson) -> Releases stock & cancels shipment
     let order_c_id = Uuid::parse_str(
@@ -1611,7 +1704,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 .await
                 .expect("concurrent order");
             assert_eq!(r.status(), StatusCode::CREATED);
-            Uuid::parse_str(r.json::<Value>().await.unwrap()["orderId"].as_str().unwrap()).unwrap()
+            Uuid::parse_str(
+                r.json::<Value>().await.unwrap()["orderId"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
         }));
     }
     let mut concurrent_ids = Vec::new();
@@ -1664,7 +1762,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     app.abort_background_tasks();
 }
 
-async fn spawn_mock_oidc_idp() -> (String, jsonwebtoken::EncodingKey, String, tokio::task::JoinHandle<()>) {
+async fn spawn_mock_oidc_idp() -> (
+    String,
+    jsonwebtoken::EncodingKey,
+    String,
+    tokio::task::JoinHandle<()>,
+) {
     const TEST_ED25519_PRIVATE_PEM: &[u8] = b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIDq111XU+aH0NZISLwHrIihFkhdU+CzK40+OZ6QL+1Gf\n-----END PRIVATE KEY-----\n";
     const TEST_ED25519_PUBLIC_X: &str = "FDwq2BnohGOnWQThvyMHIuWySJE6O6mqMNMU58Hjm9I";
     const KID: &str = "orbit-test-ed25519-1";
@@ -1900,10 +2003,16 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         })
         .await
         .expect_err("malformed event cannot be acknowledged");
-    assert!(app.bus_diagnostics.wait_for_idle(Duration::from_secs(5)).await);
+    assert!(
+        app.bus_diagnostics
+            .wait_for_idle(Duration::from_secs(5))
+            .await
+    );
     let dl_id = app.bus_diagnostics.get_snapshot().dead_letters[0].id;
     let replay_resp = client
-        .post(format!("{base}/api/system/event-bus/dead-letters/{dl_id}/replay"))
+        .post(format!(
+            "{base}/api/system/event-bus/dead-letters/{dl_id}/replay"
+        ))
         .bearer_auth(&admin_oidc_jwt)
         .send()
         .await
@@ -1969,7 +2078,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let app = build_app(cfg).await.expect("build app");
 
     // 1. Schema health & public schema isolation verification (both Ok and Err paths)
-    assert!(check_schema_health(&app.pool, "nonexistent_schema_xyz").await.is_err());
+    assert!(check_schema_health(&app.pool, "nonexistent_schema_xyz")
+        .await
+        .is_err());
     verify_zero_public_schema_tables(&app.pool)
         .await
         .expect("0 public tables");
@@ -1993,56 +2104,67 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
 
     // Users inside active tx (insert in tx, then nested tx update)
     let tx_user_id = run_in_module_tx(&app.pool, "users", &wakeup, async {
-        app.users_api
-            .register_user(RegisterUserCommand {
+        RegisterUserHandler::handle(
+            &app.users.db,
+            app.users.clock.as_ref(),
+            RegisterUserCommand {
                 email: format!("tx-{}@orbit.io", Uuid::new_v4().simple()),
                 password: "Password!123".into(),
                 first_name: "Tx".into(),
                 last_name: "User".into(),
                 role_name: Some("Customer".into()),
-            })
-            .await
+            },
+        )
+        .await
     })
     .await
     .expect("users insert tx");
 
     run_in_module_tx(&app.pool, "users", &wakeup, async {
         run_in_module_tx(&app.pool, "users", &wakeup, async {
-            app.users_api
-                .update_profile(UpdateUserProfileCommand {
+            UpdateUserProfileHandler::handle(
+                &app.users.db,
+                app.users.clock.as_ref(),
+                UpdateUserProfileCommand {
                     user_id: tx_user_id,
                     first_name: "TxUpdated".into(),
                     last_name: "User".into(),
-                })
-                .await
+                },
+            )
+            .await
         })
         .await
     })
     .await
     .expect("users update tx");
-    assert!(app.users_api.get_user(tx_user_id).await.is_ok());
+    assert!(GetUserHandler::handle(&app.users.pool, tx_user_id)
+        .await
+        .is_ok());
 
     // Rollback branch of run_in_module_tx
-    let rollback_res: Result<(), AppError> =
-        run_in_module_tx(&app.pool, "users", &wakeup, async {
-            Err(AppError::problem("Test.Rollback", "force rollback"))
-        })
-        .await;
+    let rollback_res: Result<(), AppError> = run_in_module_tx(&app.pool, "users", &wakeup, async {
+        Err(AppError::problem("Test.Rollback", "force rollback"))
+    })
+    .await;
     assert!(rollback_res.is_err());
 
     // Catalog inside active tx (insert in tx, then update in tx)
-    let tx_cat_id = app
-        .catalog_api
-        .create_category(CreateCategoryCommand {
+    let tx_cat_id = CreateCategoryHandler::handle(
+        &app.catalog.db,
+        app.catalog.clock.as_ref(),
+        CreateCategoryCommand {
             slug: format!("tx-cat-{}", Uuid::new_v4().simple()),
             name: "Tx Cat".into(),
             description: "Desc".into(),
-        })
-        .await
-        .expect("tx cat");
+        },
+    )
+    .await
+    .expect("tx cat");
     let tx_prod_id = run_in_module_tx(&app.pool, "catalog", &wakeup, async {
-        app.catalog_api
-            .create_product(CreateProductCommand {
+        CreateProductHandler::handle(
+            &app.catalog.db,
+            app.catalog.clock.as_ref(),
+            CreateProductCommand {
                 category_id: tx_cat_id,
                 sku: format!("TX-SKU-{}", &Uuid::new_v4().simple().to_string()[..8]),
                 name: "Tx Prod".into(),
@@ -2053,21 +2175,25 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                 initial_stock_quantity: 5,
                 reorder_threshold: 2,
                 publish_immediately: true,
-            })
-            .await
+            },
+        )
+        .await
     })
     .await
     .expect("catalog insert tx");
 
     run_in_module_tx(&app.pool, "catalog", &wakeup, async {
-        app.catalog_api
-            .update_product_details(UpdateProductDetailsCommand {
+        UpdateProductDetailsHandler::handle(
+            &app.catalog.db,
+            app.catalog.clock.as_ref(),
+            UpdateProductDetailsCommand {
                 product_id: tx_prod_id,
                 name: "Tx Prod Renamed".into(),
                 description: "Desc2".into(),
                 weight_grams: 600,
-            })
-            .await
+            },
+        )
+        .await
     })
     .await
     .expect("catalog update tx");
@@ -2075,22 +2201,41 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     // Inventory direct (non-tx) & edge cases: provision, duplicate provision, reserve unprovisioned,
     // reserve valid, duplicate reserve, release, commit, discontinue missing
     let direct_prod_id = Uuid::new_v4();
-    app.inventory_api
-        .provision_stock_item(direct_prod_id, "DIRECT-SKU", "Direct Item", 4, 1)
-        .await
-        .expect("provision");
-    app.inventory_api
-        .provision_stock_item(direct_prod_id, "DIRECT-SKU", "Direct Item", 4, 1)
-        .await
-        .expect("idempotent provision");
-    app.inventory_api
-        .mark_stock_discontinued(Uuid::new_v4())
-        .await
-        .expect("missing discontinue noop");
+    ProvisionStockItemHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        direct_prod_id,
+        "DIRECT-SKU",
+        "Direct Item",
+        4,
+        1,
+    )
+    .await
+    .expect("provision");
+    ProvisionStockItemHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        direct_prod_id,
+        "DIRECT-SKU",
+        "Direct Item",
+        4,
+        1,
+    )
+    .await
+    .expect("idempotent provision");
+    MarkStockDiscontinuedHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("missing discontinue noop");
 
     let unprov_order_id = Uuid::new_v4();
-    app.inventory_api
-        .reserve_order_stock(ReserveOrderStockCommand {
+    ReserveOrderStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        ReserveOrderStockCommand {
             customer_id: None,
             order_id: unprov_order_id,
             order_number: "ORB-UNPROV".into(),
@@ -2105,13 +2250,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                 product_name: "Missing".into(),
                 quantity: 1,
             }],
-        })
-        .await
-        .expect("reject unprovisioned");
+        },
+    )
+    .await
+    .expect("reject unprovisioned");
 
     let direct_order_id = Uuid::new_v4();
     let reserve_cmd = ReserveOrderStockCommand {
-            customer_id: None,
+        customer_id: None,
         order_id: direct_order_id,
         order_number: "ORB-DIRECT".into(),
         recipient_name: "Test".into(),
@@ -2126,49 +2272,85 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             quantity: 2,
         }],
     };
-    app.inventory_api
-        .reserve_order_stock(reserve_cmd.clone())
-        .await
-        .expect("reserve outside tx");
+    ReserveOrderStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        reserve_cmd.clone(),
+    )
+    .await
+    .expect("reserve outside tx");
     // Idempotent second reserve
-    app.inventory_api
-        .reserve_order_stock(reserve_cmd)
+    ReserveOrderStockHandler::handle(&app.inventory.db, app.inventory.clock.as_ref(), reserve_cmd)
         .await
         .expect("idempotent reserve");
-    app.inventory_api
-        .release_order_stock(Uuid::new_v4(), "ORB-NONE")
-        .await
-        .expect("release missing noop");
-    app.inventory_api
-        .release_order_stock(direct_order_id, "ORB-DIRECT")
-        .await
-        .expect("release outside tx");
-    app.inventory_api
-        .release_order_stock(direct_order_id, "ORB-DIRECT")
-        .await
-        .expect("release already released noop");
-    app.inventory_api
-        .commit_dispatched_stock(Uuid::new_v4(), "SHP-NONE")
-        .await
-        .expect("commit missing noop");
-    app.inventory_api
-        .commit_dispatched_stock(direct_order_id, "SHP-NONE")
-        .await
-        .expect("commit non-reserved noop");
+    ReleaseOrderStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        Uuid::new_v4(),
+        "ORB-NONE",
+    )
+    .await
+    .expect("release missing noop");
+    ReleaseOrderStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        direct_order_id,
+        "ORB-DIRECT",
+    )
+    .await
+    .expect("release outside tx");
+    ReleaseOrderStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        direct_order_id,
+        "ORB-DIRECT",
+    )
+    .await
+    .expect("release already released noop");
+    CommitDispatchedStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        Uuid::new_v4(),
+        "SHP-NONE",
+    )
+    .await
+    .expect("commit missing noop");
+    CommitDispatchedStockHandler::handle(
+        &app.inventory.db,
+        app.inventory.clock.as_ref(),
+        direct_order_id,
+        "SHP-NONE",
+    )
+    .await
+    .expect("commit non-reserved noop");
 
     // Orders direct & inside tx edge cases
     let direct_cust_id = Uuid::new_v4();
-    app.orders_api
-        .upsert_customer(direct_cust_id, "direct@orbit.io", "Direct", "Buyer")
-        .await
-        .expect("insert customer outside tx");
-    app.orders_api
-        .upsert_customer(direct_cust_id, "direct@orbit.io", "Direct2", "Buyer2")
-        .await
-        .expect("update customer outside tx");
-    assert!(app
-        .orders_api
-        .place_order(PlaceOrderCommand {
+    UpsertCustomerHandler::handle(
+        &app.orders.db,
+        app.orders.clock.as_ref(),
+        direct_cust_id,
+        "direct@orbit.io",
+        "Direct",
+        "Buyer",
+    )
+    .await
+    .expect("insert customer outside tx");
+    UpsertCustomerHandler::handle(
+        &app.orders.db,
+        app.orders.clock.as_ref(),
+        direct_cust_id,
+        "direct@orbit.io",
+        "Direct2",
+        "Buyer2",
+    )
+    .await
+    .expect("update customer outside tx");
+    assert!(PlaceOrderHandler::handle(
+        &app.orders.db,
+        app.orders.catalog_public_api.as_ref(),
+        app.orders.clock.as_ref(),
+        PlaceOrderCommand {
             customer_id: Uuid::new_v4(),
             fallback_email: None,
             recipient_name: None,
@@ -2180,14 +2362,17 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                 product_id: tx_prod_id,
                 quantity: 1,
             }],
-        })
-        .await
-        .is_err());
+        }
+    )
+    .await
+    .is_err());
 
     let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
-        let oid = app
-            .orders_api
-            .place_order(PlaceOrderCommand {
+        let oid = PlaceOrderHandler::handle(
+            &app.orders.db,
+            app.orders.catalog_public_api.as_ref(),
+            app.orders.clock.as_ref(),
+            PlaceOrderCommand {
                 customer_id: direct_cust_id,
                 fallback_email: None,
                 recipient_name: None,
@@ -2199,22 +2384,44 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                     product_id: tx_prod_id,
                     quantity: 1,
                 }],
-            })
-            .await?;
-        app.orders_api.confirm_order_stock(oid).await?;
+            },
+        )
+        .await?;
+        ConfirmOrderStockHandler::handle(&app.orders.db, app.orders.clock.as_ref(), oid).await?;
         Ok(oid)
     })
     .await
     .expect("orders inside tx");
-    app.orders_api.confirm_order_stock(Uuid::new_v4()).await.expect("noop");
-    app.orders_api.reject_order_stock(Uuid::new_v4(), "x").await.expect("noop");
-    app.orders_api.mark_order_shipped(Uuid::new_v4(), "UPS", "T").await.expect("noop");
-    app.orders_api.mark_order_delivered(Uuid::new_v4()).await.expect("noop");
+    ConfirmOrderStockHandler::handle(&app.orders.db, app.orders.clock.as_ref(), Uuid::new_v4())
+        .await
+        .expect("noop");
+    RejectOrderStockHandler::handle(
+        &app.orders.db,
+        app.orders.clock.as_ref(),
+        Uuid::new_v4(),
+        "x",
+    )
+    .await
+    .expect("noop");
+    MarkOrderShippedHandler::handle(
+        &app.orders.db,
+        app.orders.clock.as_ref(),
+        Uuid::new_v4(),
+        "UPS",
+        "T",
+    )
+    .await
+    .expect("noop");
+    MarkOrderDeliveredHandler::handle(&app.orders.db, app.orders.clock.as_ref(), Uuid::new_v4())
+        .await
+        .expect("noop");
 
     // Shipments direct (outside tx) & inside tx edge cases
-    let direct_shp_id = app
-        .shipments_api
-        .create_shipment_for_order(CreateShipmentForOrderCommand {
+    let shp = &app.shipments;
+    let direct_shp_id = CreateShipmentForOrderHandler::handle(
+        &shp.db,
+        shp.clock.as_ref(),
+        CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
             order_number: "ORB-TX".into(),
@@ -2224,13 +2431,15 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             shipping_country: "US".into(),
             shipping_postal_code: "10001".into(),
             items: vec![],
-        })
-        .await
-        .expect("create shipment outside tx");
+        },
+    )
+    .await
+    .expect("create shipment outside tx");
     // Idempotent create returns same ID
-    let dup_shp_id = app
-        .shipments_api
-        .create_shipment_for_order(CreateShipmentForOrderCommand {
+    let dup_shp_id = CreateShipmentForOrderHandler::handle(
+        &shp.db,
+        shp.clock.as_ref(),
+        CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
             order_number: "ORB-TX".into(),
@@ -2240,25 +2449,28 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             shipping_country: "US".into(),
             shipping_postal_code: "10001".into(),
             items: vec![],
-        })
-        .await
-        .expect("idempotent create shipment");
+        },
+    )
+    .await
+    .expect("idempotent create shipment");
     assert_eq!(direct_shp_id, dup_shp_id);
-    app.shipments_api
-        .cancel_shipment_by_order(Uuid::new_v4())
+    CancelShipmentByOrderHandler::handle(&shp.db, shp.clock.as_ref(), Uuid::new_v4())
         .await
         .expect("cancel missing shipment noop");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
-        app.shipments_api.start_picking(direct_shp_id).await?;
-        app.shipments_api
-            .dispatch_shipment(orbit_shipments_application::DispatchShipmentCommand {
+        StartShipmentPickingHandler::handle(&shp.db, shp.clock.as_ref(), direct_shp_id).await?;
+        DispatchShipmentHandler::handle(
+            &shp.db,
+            shp.clock.as_ref(),
+            DispatchShipmentCommand {
                 shipment_id: direct_shp_id,
                 carrier: "DHL".into(),
                 tracking_code: None,
-            })
-            .await?;
+            },
+        )
+        .await?;
         // Cancelling already-dispatched shipment returns Ok(()) preserving warehouse integrity
-        app.shipments_api.cancel_shipment_by_order(tx_order_id).await
+        CancelShipmentByOrderHandler::handle(&shp.db, shp.clock.as_ref(), tx_order_id).await
     })
     .await
     .expect("shipments inside tx");
@@ -2303,7 +2515,10 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         first_name: "In".into(),
         last_name: "Box".into(),
     };
-    ok_inbox.handle(sample_ev.clone()).await.expect("first consume");
+    ok_inbox
+        .handle(sample_ev.clone())
+        .await
+        .expect("first consume");
     // Second delivery hits duplicate skip branch + records duplicate_skipped span
     ok_inbox.handle(sample_ev).await.expect("duplicate skipped");
 
@@ -2353,10 +2568,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     // Only the dispatcher below owns the synthetic event used by this fixture.
     app.abort_background_tasks();
     let mut tx = app.pool.begin().await.unwrap();
-    assert!(!insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[]).await.unwrap());
+    assert!(!insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[])
+        .await
+        .unwrap());
     let env = DomainEventEnvelope::new("SyntheticLongErrorEvent", Utc::now(), &json!({ "a": 1 }));
     let env_id = env.id;
-    assert!(insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[env]).await.unwrap());
+    assert!(insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[env])
+        .await
+        .unwrap());
     tx.commit().await.unwrap();
 
     let err_wakeup = OutboxWakeupSignal::new();

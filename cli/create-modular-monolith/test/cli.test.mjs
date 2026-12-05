@@ -154,7 +154,8 @@ describe("create-modular-monolith CLI", () => {
 
       if (runtime === "rust") {
         const app = fs.readFileSync(path.join(targetDir, "crates/orbit-api/src/lib.rs"), "utf8");
-        assert.match(app, /role_name: Some\(persona\.role/);
+        assert.match(app, /users\.seed_demo_users\(/);
+        assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
         const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
         assert.match(manifest, /^sqlx = /m);
       } else if (runtime === "java") {

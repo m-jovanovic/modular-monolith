@@ -1346,33 +1346,12 @@ dependencies = [
  "axum",
  "chrono",
  "jsonwebtoken",
- "orbit-catalog-application",
- "orbit-catalog-infrastructure",
- "orbit-catalog-integration-events",
- "orbit-catalog-presentation",
- "orbit-catalog-public-api",
  "orbit-common-application",
  "orbit-common-domain",
  "orbit-common-event-bus",
  "orbit-common-infrastructure",
  "orbit-common-presentation",
- "orbit-inventory-application",
- "orbit-inventory-infrastructure",
- "orbit-inventory-integration-events",
- "orbit-inventory-presentation",
- "orbit-orders-application",
- "orbit-orders-infrastructure",
- "orbit-orders-integration-events",
- "orbit-orders-presentation",
- "orbit-shipments-application",
- "orbit-shipments-infrastructure",
- "orbit-shipments-integration-events",
- "orbit-shipments-presentation",
- "orbit-users-application",
- "orbit-users-domain",
- "orbit-users-infrastructure",
- "orbit-users-integration-events",
- "orbit-users-presentation",
+ "orbit-modules",
  "reqwest",
  "rust_decimal",
  "serde",
@@ -1391,88 +1370,6 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "toml",
-]
-
-[[package]]
-name = "orbit-catalog-application"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-catalog-domain",
- "orbit-catalog-integration-events",
- "orbit-common-application",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-catalog-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-catalog-infrastructure"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-catalog-application",
- "orbit-catalog-domain",
- "orbit-catalog-public-api",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-infrastructure",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-catalog-integration-events"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-catalog-presentation"
-version = "0.1.0"
-dependencies = [
- "axum",
- "orbit-catalog-application",
- "orbit-common-domain",
- "orbit-common-presentation",
- "rust_decimal",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-catalog-public-api"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "uuid",
 ]
 
 [[package]]
@@ -1553,285 +1450,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "orbit-inventory-application"
+name = "orbit-modules"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
- "orbit-catalog-integration-events",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-inventory-domain",
- "orbit-inventory-integration-events",
- "orbit-orders-integration-events",
- "orbit-shipments-integration-events",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-inventory-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-domain",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-inventory-infrastructure"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-catalog-integration-events",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-event-bus",
- "orbit-common-infrastructure",
- "orbit-inventory-application",
- "orbit-inventory-domain",
- "orbit-orders-integration-events",
- "orbit-shipments-integration-events",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-inventory-integration-events"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-inventory-presentation"
-version = "0.1.0"
-dependencies = [
  "axum",
- "orbit-common-domain",
- "orbit-common-presentation",
- "orbit-inventory-application",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-orders-application"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-catalog-public-api",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-inventory-integration-events",
- "orbit-orders-domain",
- "orbit-orders-integration-events",
- "orbit-shipments-integration-events",
- "orbit-users-integration-events",
- "rust_decimal",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-orders-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-orders-infrastructure"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-catalog-public-api",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-event-bus",
- "orbit-common-infrastructure",
- "orbit-inventory-integration-events",
- "orbit-orders-application",
- "orbit-orders-domain",
- "orbit-shipments-integration-events",
- "orbit-users-integration-events",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-orders-integration-events"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "rust_decimal",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-orders-presentation"
-version = "0.1.0"
-dependencies = [
- "axum",
- "orbit-common-presentation",
- "orbit-orders-application",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-shipments-application"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-inventory-integration-events",
- "orbit-orders-integration-events",
- "orbit-shipments-domain",
- "orbit-shipments-integration-events",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-shipments-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-domain",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-shipments-infrastructure"
-version = "0.1.0"
-dependencies = [
- "async-trait",
  "chrono",
  "orbit-common-application",
  "orbit-common-domain",
  "orbit-common-event-bus",
  "orbit-common-infrastructure",
- "orbit-inventory-integration-events",
- "orbit-orders-integration-events",
- "orbit-shipments-application",
- "orbit-shipments-domain",
+ "orbit-common-presentation",
+ "rust_decimal",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
  "uuid",
-]
-
-[[package]]
-name = "orbit-shipments-integration-events"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-shipments-presentation"
-version = "0.1.0"
-dependencies = [
- "axum",
- "orbit-common-presentation",
- "orbit-shipments-application",
- "serde",
-]
-
-[[package]]
-name = "orbit-users-application"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-users-domain",
- "orbit-users-integration-events",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-users-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-domain",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-users-infrastructure"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-infrastructure",
- "orbit-users-application",
- "orbit-users-domain",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-users-integration-events"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "orbit-users-presentation"
-version = "0.1.0"
-dependencies = [
- "axum",
- "orbit-common-presentation",
- "orbit-users-application",
- "orbit-users-domain",
- "serde",
- "serde_json",
 ]
 
 [[package]]
