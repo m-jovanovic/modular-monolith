@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Orders.Contracts;
 using Orbit.Modules.Orders.Database;
 using Orbit.Modules.Orders.Domain.Orders;
@@ -55,24 +55,6 @@ internal sealed class CancelOrderCommandValidator : AbstractValidator<CancelOrde
     }
 }
 
-internal sealed class OrderCancelledDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<OrderCancelledDomainEvent>
-{
-    public override async Task Handle(
-        OrderCancelledDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new OrderCancelledIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.OrderId,
-                domainEvent.OrderNumber,
-                domainEvent.Reason),
-            cancellationToken);
-    }
-}
-
 internal static class CancelOrderEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -100,4 +82,22 @@ internal static class CancelOrderEndpoint
     }
 
     internal sealed record Request(string? Reason);
+}
+
+internal sealed class OrderCancelledDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<OrderCancelledDomainEvent>
+{
+    public override async Task Handle(
+        OrderCancelledDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new OrderCancelledIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.OrderId,
+                domainEvent.OrderNumber,
+                domainEvent.Reason),
+            cancellationToken);
+    }
 }

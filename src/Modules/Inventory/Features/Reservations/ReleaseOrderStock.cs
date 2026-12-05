@@ -1,33 +1,13 @@
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common;
 using Orbit.Modules.Inventory.Database;
 using Orbit.Modules.Inventory.Domain.Reservations;
 using Orbit.Modules.Inventory.Domain.Stock;
 using Orbit.Modules.Orders.Contracts;
 
 namespace Orbit.Modules.Inventory.Features.Reservations;
-
-internal sealed class OrderCancelledIntegrationEventHandler(
-    ReleaseOrderStockCommandHandler handler)
-    : IntegrationEventHandler<OrderCancelledIntegrationEvent>
-{
-    public override async Task Handle(
-        OrderCancelledIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
-            new ReleaseOrderStockCommand(integrationEvent.OrderId, integrationEvent.OrderNumber),
-            cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new OrbitException(nameof(ReleaseOrderStockCommand), result.Error);
-        }
-    }
-}
 
 public sealed record ReleaseOrderStockCommand(Guid OrderId, string OrderNumber);
 
@@ -71,5 +51,24 @@ internal sealed class ReleaseOrderStockCommandHandler(
 
         await dbContext.SaveChangesAsync(cancellationToken);
         return Result.Success();
+    }
+}
+
+internal sealed class OrderCancelledIntegrationEventHandler(
+    ReleaseOrderStockCommandHandler handler)
+    : IntegrationEventHandler<OrderCancelledIntegrationEvent>
+{
+    public override async Task Handle(
+        OrderCancelledIntegrationEvent integrationEvent,
+        CancellationToken cancellationToken = default)
+    {
+        Result result = await handler.Handle(
+            new ReleaseOrderStockCommand(integrationEvent.OrderId, integrationEvent.OrderNumber),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new OrbitException(nameof(ReleaseOrderStockCommand), result.Error);
+        }
     }
 }

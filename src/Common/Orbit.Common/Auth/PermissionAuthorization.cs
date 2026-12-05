@@ -1,10 +1,9 @@
-using Microsoft.Extensions.Caching.Memory;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Orbit.Common.Auth;
 using Orbit.Common.Domain;
 
 namespace Orbit.Common.Auth;

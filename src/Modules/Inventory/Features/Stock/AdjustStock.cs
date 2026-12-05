@@ -3,11 +3,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Inventory.Contracts;
 using Orbit.Modules.Inventory.Database;
 using Orbit.Modules.Inventory.Domain.Stock;
@@ -64,26 +64,6 @@ internal sealed class AdjustStockCommandValidator : AbstractValidator<AdjustStoc
     }
 }
 
-internal sealed class LowStockDetectedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<LowStockDetectedDomainEvent>
-{
-    public override async Task Handle(
-        LowStockDetectedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new LowStockDetectedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.ProductId,
-                domainEvent.Sku,
-                domainEvent.ProductName,
-                domainEvent.AvailableQuantity,
-                domainEvent.ReorderThreshold),
-            cancellationToken);
-    }
-}
-
 internal static class AdjustStockEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -105,4 +85,24 @@ internal static class AdjustStockEndpoint
     }
 
     internal sealed record Request(int QuantityDelta, int? ReorderThreshold, string Reason);
+}
+
+internal sealed class LowStockDetectedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<LowStockDetectedDomainEvent>
+{
+    public override async Task Handle(
+        LowStockDetectedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new LowStockDetectedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ProductId,
+                domainEvent.Sku,
+                domainEvent.ProductName,
+                domainEvent.AvailableQuantity,
+                domainEvent.ReorderThreshold),
+            cancellationToken);
+    }
 }

@@ -1,16 +1,27 @@
-using Npgsql;
 using System.Data.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 
 namespace Orbit.Modules.Inventory.Features.PurchaseOrders;
 
 public sealed record GetPurchaseOrdersQuery;
+
+public sealed record PurchaseOrderResponse(
+    Guid Id,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    string Supplier,
+    int OrderedQuantity,
+    int ReceivedQuantity,
+    string Status,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc);
 
 internal sealed class GetPurchaseOrdersQueryHandler(NpgsqlDataSource db)
 {
@@ -32,18 +43,6 @@ internal sealed class GetPurchaseOrdersQueryHandler(NpgsqlDataSource db)
         return Result.Success<IReadOnlyCollection<PurchaseOrderResponse>>(rows.AsList());
     }
 }
-
-public sealed record PurchaseOrderResponse(
-    Guid Id,
-    Guid ProductId,
-    string Sku,
-    string ProductName,
-    string Supplier,
-    int OrderedQuantity,
-    int ReceivedQuantity,
-    string Status,
-    DateTime CreatedAtUtc,
-    DateTime UpdatedAtUtc);
 
 internal static class GetPurchaseOrdersEndpoint
 {

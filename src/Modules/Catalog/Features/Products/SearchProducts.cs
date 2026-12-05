@@ -4,10 +4,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
 using Orbit.Common;
+using Orbit.Common.Domain;
+using Orbit.Common.Web;
 
 namespace Orbit.Modules.Catalog.Features.Products;
 

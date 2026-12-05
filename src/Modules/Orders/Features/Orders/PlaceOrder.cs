@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Catalog.Contracts;
 using Orbit.Modules.Orders.Contracts;
 using Orbit.Modules.Orders.Database;
@@ -16,36 +16,6 @@ using Orbit.Modules.Orders.Domain.Customers;
 using Orbit.Modules.Orders.Domain.Orders;
 
 namespace Orbit.Modules.Orders.Features.Orders;
-
-internal sealed class OrderPlacedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<OrderPlacedDomainEvent>
-{
-    public override async Task Handle(
-        OrderPlacedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        OrderLineItemContract[] items = domainEvent.Items
-            .Select(i => new OrderLineItemContract(i.ProductId, i.Sku, i.ProductName, i.Quantity, i.UnitPrice))
-            .ToArray();
-
-        await eventBus.PublishAsync(
-            new OrderPlacedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.OrderId,
-                domainEvent.OrderNumber,
-                domainEvent.CustomerId,
-                domainEvent.CustomerName,
-                domainEvent.CustomerEmail,
-                domainEvent.ShippingStreet,
-                domainEvent.ShippingCity,
-                domainEvent.ShippingCountry,
-                domainEvent.ShippingPostalCode,
-                items,
-                domainEvent.RecipientName),
-            cancellationToken);
-    }
-}
 
 public sealed record PlaceOrderCommand(
     Guid CustomerId,
@@ -56,6 +26,8 @@ public sealed record PlaceOrderCommand(
     string ShippingCountry,
     string ShippingPostalCode,
     IReadOnlyCollection<PlaceOrderLineRequest> Items);
+
+public sealed record PlaceOrderLineRequest(Guid ProductId, int Quantity);
 
 internal sealed class PlaceOrderCommandHandler(
     ICatalogPublicApi catalogPublicApi,
@@ -173,8 +145,6 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
     }
 }
 
-public sealed record PlaceOrderLineRequest(Guid ProductId, int Quantity);
-
 internal static class PlaceOrderEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -228,4 +198,34 @@ internal static class PlaceOrderEndpoint
         string ShippingCountry,
         string ShippingPostalCode,
         IReadOnlyCollection<OrderLineItemInput> Items);
+}
+
+internal sealed class OrderPlacedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<OrderPlacedDomainEvent>
+{
+    public override async Task Handle(
+        OrderPlacedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        OrderLineItemContract[] items = domainEvent.Items
+            .Select(i => new OrderLineItemContract(i.ProductId, i.Sku, i.ProductName, i.Quantity, i.UnitPrice))
+            .ToArray();
+
+        await eventBus.PublishAsync(
+            new OrderPlacedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.OrderId,
+                domainEvent.OrderNumber,
+                domainEvent.CustomerId,
+                domainEvent.CustomerName,
+                domainEvent.CustomerEmail,
+                domainEvent.ShippingStreet,
+                domainEvent.ShippingCity,
+                domainEvent.ShippingCountry,
+                domainEvent.ShippingPostalCode,
+                items,
+                domainEvent.RecipientName),
+            cancellationToken);
+    }
 }

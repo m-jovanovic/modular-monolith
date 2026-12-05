@@ -1,16 +1,10 @@
 using Orbit.Api.Extensions;
 using Orbit.Common;
-using Orbit.Common.Web;
 using Orbit.Modules.Catalog;
-using Orbit.Modules.Catalog.Database;
 using Orbit.Modules.Inventory;
-using Orbit.Modules.Inventory.Database;
 using Orbit.Modules.Orders;
-using Orbit.Modules.Orders.Database;
 using Orbit.Modules.Shipments;
-using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Users;
-using Orbit.Modules.Users.Database;
 using Scalar.AspNetCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);

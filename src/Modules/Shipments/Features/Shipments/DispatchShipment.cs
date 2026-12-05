@@ -3,11 +3,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Shipments.Contracts;
 using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Shipments.Domain.Shipments;
@@ -60,26 +60,6 @@ internal sealed class DispatchShipmentCommandValidator : AbstractValidator<Dispa
     }
 }
 
-internal sealed class ShipmentDispatchedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<ShipmentDispatchedDomainEvent>
-{
-    public override async Task Handle(
-        ShipmentDispatchedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new ShipmentDispatchedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.ShipmentId,
-                domainEvent.ShipmentNumber,
-                domainEvent.OrderId,
-                domainEvent.Carrier,
-                domainEvent.TrackingCode),
-            cancellationToken);
-    }
-}
-
 internal static class DispatchShipmentEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -101,4 +81,24 @@ internal static class DispatchShipmentEndpoint
     }
 
     internal sealed record Request(string Carrier, string? TrackingCode);
+}
+
+internal sealed class ShipmentDispatchedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<ShipmentDispatchedDomainEvent>
+{
+    public override async Task Handle(
+        ShipmentDispatchedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new ShipmentDispatchedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ShipmentId,
+                domainEvent.ShipmentNumber,
+                domainEvent.OrderId,
+                domainEvent.Carrier,
+                domainEvent.TrackingCode),
+            cancellationToken);
+    }
 }

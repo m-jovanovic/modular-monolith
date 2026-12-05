@@ -1,8 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common;
 using Orbit.Modules.Orders.Database;
 using Orbit.Modules.Orders.Domain.Orders;
 using Orbit.Modules.Shipments.Contracts;

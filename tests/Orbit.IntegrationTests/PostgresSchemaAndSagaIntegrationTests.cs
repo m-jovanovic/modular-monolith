@@ -2,14 +2,11 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using Dapper;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Orbit.Common;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Modules.Catalog.Features.Categories;
@@ -17,7 +14,6 @@ using Orbit.Modules.Inventory.Features.Stock;
 using Orbit.Modules.Orders.Features.Orders;
 using Orbit.Modules.Shipments.Features.Shipments;
 using Orbit.Modules.Users.Features.Authentication;
-using Orbit.Modules.Users.Features.Users;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -240,7 +236,10 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         string otherEmail = $"owner-{Guid.NewGuid():N}@example.test";
         using HttpResponseMessage registered = await anonymous.PostAsJsonAsync("/api/users/register", new
         {
-            email = otherEmail, password = "OwnerCheck123!", firstName = "Other", lastName = "Buyer"
+            email = otherEmail,
+            password = "OwnerCheck123!",
+            firstName = "Other",
+            lastName = "Buyer"
         });
         registered.EnsureSuccessStatusCode();
         using HttpClient otherBuyer = await factory.CreateAuthenticatedClientAsync(otherEmail, "OwnerCheck123!");

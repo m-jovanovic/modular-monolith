@@ -3,11 +3,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Catalog.Contracts;
 using Orbit.Modules.Catalog.Database;
 using Orbit.Modules.Catalog.Domain.Products;
@@ -50,23 +50,6 @@ internal sealed class DiscontinueProductCommandValidator : AbstractValidator<Dis
     public DiscontinueProductCommandValidator() => RuleFor(c => c.ProductId).NotEmpty();
 }
 
-internal sealed class ProductDiscontinuedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<ProductDiscontinuedDomainEvent>
-{
-    public override async Task Handle(
-        ProductDiscontinuedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new ProductDiscontinuedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.ProductId,
-                domainEvent.Sku),
-            cancellationToken);
-    }
-}
-
 internal static class DiscontinueProductEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -81,5 +64,22 @@ internal static class DiscontinueProductEndpoint
         })
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
+    }
+}
+
+internal sealed class ProductDiscontinuedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<ProductDiscontinuedDomainEvent>
+{
+    public override async Task Handle(
+        ProductDiscontinuedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new ProductDiscontinuedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ProductId,
+                domainEvent.Sku),
+            cancellationToken);
     }
 }

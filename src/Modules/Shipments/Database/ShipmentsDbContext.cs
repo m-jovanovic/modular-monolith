@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Orbit.Common.Inbox;
 using Orbit.Common.Outbox;
-using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Shipments.Domain.Shipments;
 
 namespace Orbit.Modules.Shipments.Database;

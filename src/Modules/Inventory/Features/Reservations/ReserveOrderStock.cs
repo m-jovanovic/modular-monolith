@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
-using Orbit.Common;
 using Orbit.Modules.Inventory.Contracts;
 using Orbit.Modules.Inventory.Database;
 using Orbit.Modules.Inventory.Domain.Reservations;
@@ -10,84 +10,6 @@ using Orbit.Modules.Inventory.Domain.Stock;
 using Orbit.Modules.Orders.Contracts;
 
 namespace Orbit.Modules.Inventory.Features.Reservations;
-
-internal sealed class OrderPlacedIntegrationEventHandler(
-    ReserveOrderStockCommandHandler handler)
-    : IntegrationEventHandler<OrderPlacedIntegrationEvent>
-{
-    public override async Task Handle(
-        OrderPlacedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        ReserveOrderStockLine[] lines = integrationEvent.Items
-            .Select(i => new ReserveOrderStockLine(i.ProductId, i.Sku, i.ProductName, i.Quantity))
-            .ToArray();
-
-        Result result = await handler.Handle(
-            new ReserveOrderStockCommand(
-                integrationEvent.OrderId,
-                integrationEvent.OrderNumber,
-                integrationEvent.RecipientName ?? integrationEvent.CustomerName,
-                integrationEvent.ShippingStreet,
-                integrationEvent.ShippingCity,
-                integrationEvent.ShippingCountry,
-                integrationEvent.ShippingPostalCode,
-                lines,
-                integrationEvent.CustomerId),
-            cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new OrbitException(nameof(ReserveOrderStockCommand), result.Error);
-        }
-    }
-}
-
-internal sealed class OrderStockRejectedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<OrderStockRejectedDomainEvent>
-{
-    public override async Task Handle(
-        OrderStockRejectedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new OrderStockRejectedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.OrderId,
-                domainEvent.OrderNumber,
-                domainEvent.Reason),
-            cancellationToken);
-    }
-}
-
-internal sealed class OrderStockReservedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<OrderStockReservedDomainEvent>
-{
-    public override async Task Handle(
-        OrderStockReservedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        ReservedOrderLineContract[] lines = domainEvent.ReservedItems
-            .Select(i => new ReservedOrderLineContract(i.ProductId, i.Sku, i.ProductName, i.Quantity))
-            .ToArray();
-
-        await eventBus.PublishAsync(
-            new OrderStockReservedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.OrderId,
-                domainEvent.OrderNumber,
-                domainEvent.RecipientName,
-                domainEvent.ShippingStreet,
-                domainEvent.ShippingCity,
-                domainEvent.ShippingCountry,
-                domainEvent.ShippingPostalCode,
-                lines,
-                domainEvent.CustomerId),
-            cancellationToken);
-    }
-}
 
 public sealed record ReserveOrderStockCommand(
     Guid OrderId,
@@ -99,6 +21,8 @@ public sealed record ReserveOrderStockCommand(
     string ShippingPostalCode,
     IReadOnlyCollection<ReserveOrderStockLine> Lines,
     Guid? CustomerId = null);
+
+public sealed record ReserveOrderStockLine(Guid ProductId, string Sku, string ProductName, int Quantity);
 
 internal sealed class ReserveOrderStockCommandHandler(
     TimeProvider timeProvider,
@@ -198,4 +122,80 @@ internal sealed class ReserveOrderStockCommandHandler(
     }
 }
 
-public sealed record ReserveOrderStockLine(Guid ProductId, string Sku, string ProductName, int Quantity);
+internal sealed class OrderStockRejectedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<OrderStockRejectedDomainEvent>
+{
+    public override async Task Handle(
+        OrderStockRejectedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new OrderStockRejectedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.OrderId,
+                domainEvent.OrderNumber,
+                domainEvent.Reason),
+            cancellationToken);
+    }
+}
+
+internal sealed class OrderStockReservedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<OrderStockReservedDomainEvent>
+{
+    public override async Task Handle(
+        OrderStockReservedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        ReservedOrderLineContract[] lines = domainEvent.ReservedItems
+            .Select(i => new ReservedOrderLineContract(i.ProductId, i.Sku, i.ProductName, i.Quantity))
+            .ToArray();
+
+        await eventBus.PublishAsync(
+            new OrderStockReservedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.OrderId,
+                domainEvent.OrderNumber,
+                domainEvent.RecipientName,
+                domainEvent.ShippingStreet,
+                domainEvent.ShippingCity,
+                domainEvent.ShippingCountry,
+                domainEvent.ShippingPostalCode,
+                lines,
+                domainEvent.CustomerId),
+            cancellationToken);
+    }
+}
+
+internal sealed class OrderPlacedIntegrationEventHandler(
+    ReserveOrderStockCommandHandler handler)
+    : IntegrationEventHandler<OrderPlacedIntegrationEvent>
+{
+    public override async Task Handle(
+        OrderPlacedIntegrationEvent integrationEvent,
+        CancellationToken cancellationToken = default)
+    {
+        ReserveOrderStockLine[] lines = integrationEvent.Items
+            .Select(i => new ReserveOrderStockLine(i.ProductId, i.Sku, i.ProductName, i.Quantity))
+            .ToArray();
+
+        Result result = await handler.Handle(
+            new ReserveOrderStockCommand(
+                integrationEvent.OrderId,
+                integrationEvent.OrderNumber,
+                integrationEvent.RecipientName ?? integrationEvent.CustomerName,
+                integrationEvent.ShippingStreet,
+                integrationEvent.ShippingCity,
+                integrationEvent.ShippingCountry,
+                integrationEvent.ShippingPostalCode,
+                lines,
+                integrationEvent.CustomerId),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new OrbitException(nameof(ReserveOrderStockCommand), result.Error);
+        }
+    }
+}

@@ -5,13 +5,28 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 using Orbit.Modules.Catalog.Domain.Products;
 
 namespace Orbit.Modules.Catalog.Features.Products;
 
 public sealed record GetProductByIdQuery(Guid ProductId);
+
+public sealed record ProductResponse(
+    Guid Id,
+    Guid CategoryId,
+    string CategoryName,
+    string Sku,
+    string Name,
+    string Description,
+    decimal UnitPrice,
+    string Currency,
+    int WeightGrams,
+    int InitialStockQuantity,
+    int ReorderThreshold,
+    string Status,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc);
 
 internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -49,22 +64,6 @@ internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
             : product;
     }
 }
-
-public sealed record ProductResponse(
-    Guid Id,
-    Guid CategoryId,
-    string CategoryName,
-    string Sku,
-    string Name,
-    string Description,
-    decimal UnitPrice,
-    string Currency,
-    int WeightGrams,
-    int InitialStockQuantity,
-    int ReorderThreshold,
-    string Status,
-    DateTime CreatedAtUtc,
-    DateTime UpdatedAtUtc);
 
 internal static class GetProductByIdEndpoint
 {

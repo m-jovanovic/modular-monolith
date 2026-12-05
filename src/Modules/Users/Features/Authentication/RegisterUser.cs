@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Users.Contracts;
 using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
@@ -82,35 +82,6 @@ internal sealed class RegisterUserCommandValidator : AbstractValidator<RegisterU
     }
 }
 
-internal sealed class UserRegisteredDomainEventHandler(
-    GetUserQueryHandler getUserHandler,
-    IEventBus eventBus) : DomainEventHandler<UserRegisteredDomainEvent>
-{
-    public override async Task Handle(
-        UserRegisteredDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result<UserResponse> result = await getUserHandler.Handle(
-            new GetUserQuery(domainEvent.UserId),
-            cancellationToken);
-
-        if (result is not UserResponse userResponse)
-        {
-            throw new OrbitException(nameof(GetUserQuery), result.Error);
-        }
-
-        await eventBus.PublishAsync(
-            new UserRegisteredIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                userResponse.Id,
-                userResponse.Email,
-                userResponse.FirstName,
-                userResponse.LastName),
-            cancellationToken);
-    }
-}
-
 internal static class RegisterUserEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -145,4 +116,33 @@ internal static class RegisterUserEndpoint
     }
 
     internal sealed record Request(string Email, string Password, string FirstName, string LastName);
+}
+
+internal sealed class UserRegisteredDomainEventHandler(
+    GetUserQueryHandler getUserHandler,
+    IEventBus eventBus) : DomainEventHandler<UserRegisteredDomainEvent>
+{
+    public override async Task Handle(
+        UserRegisteredDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        Result<UserResponse> result = await getUserHandler.Handle(
+            new GetUserQuery(domainEvent.UserId),
+            cancellationToken);
+
+        if (result is not UserResponse userResponse)
+        {
+            throw new OrbitException(nameof(GetUserQuery), result.Error);
+        }
+
+        await eventBus.PublishAsync(
+            new UserRegisteredIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                userResponse.Id,
+                userResponse.Email,
+                userResponse.FirstName,
+                userResponse.LastName),
+            cancellationToken);
+    }
 }

@@ -1,32 +1,19 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging;
 using Npgsql;
 using Orbit.Common;
-using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 using Orbit.Modules.Catalog;
 using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Catalog.Features.Categories;
-using Orbit.Modules.Catalog.Features.Products;
-using Orbit.Modules.Inventory;
 using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Orders;
 using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Shipments;
 using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Users;
 using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Features.Authentication;
 
 namespace Orbit.Api.Extensions;
 

@@ -4,10 +4,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
-using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
 using Orbit.Common;
+using Orbit.Common.Domain;
+using Orbit.Common.Web;
 using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
 

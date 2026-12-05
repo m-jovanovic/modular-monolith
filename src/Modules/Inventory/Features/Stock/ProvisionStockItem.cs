@@ -1,38 +1,13 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common;
 using Orbit.Modules.Catalog.Contracts;
 using Orbit.Modules.Inventory.Database;
 using Orbit.Modules.Inventory.Domain.Stock;
 
 namespace Orbit.Modules.Inventory.Features.Stock;
-
-internal sealed class ProductPublishedIntegrationEventHandler(
-    ProvisionStockItemCommandHandler handler)
-    : IntegrationEventHandler<ProductPublishedIntegrationEvent>
-{
-    public override async Task Handle(
-        ProductPublishedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
-            new ProvisionStockItemCommand(
-                integrationEvent.ProductId,
-                integrationEvent.Sku,
-                integrationEvent.Name,
-                integrationEvent.InitialStockQuantity,
-                integrationEvent.ReorderThreshold),
-            cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new OrbitException(nameof(ProvisionStockItemCommand), result.Error);
-        }
-    }
-}
 
 public sealed record ProvisionStockItemCommand(
     Guid ProductId,
@@ -89,5 +64,29 @@ internal sealed class ProvisionStockItemCommandValidator : AbstractValidator<Pro
         RuleFor(c => c.ProductName).NotEmpty();
         RuleFor(c => c.InitialQuantity).GreaterThanOrEqualTo(0);
         RuleFor(c => c.ReorderThreshold).GreaterThanOrEqualTo(0);
+    }
+}
+
+internal sealed class ProductPublishedIntegrationEventHandler(
+    ProvisionStockItemCommandHandler handler)
+    : IntegrationEventHandler<ProductPublishedIntegrationEvent>
+{
+    public override async Task Handle(
+        ProductPublishedIntegrationEvent integrationEvent,
+        CancellationToken cancellationToken = default)
+    {
+        Result result = await handler.Handle(
+            new ProvisionStockItemCommand(
+                integrationEvent.ProductId,
+                integrationEvent.Sku,
+                integrationEvent.Name,
+                integrationEvent.InitialStockQuantity,
+                integrationEvent.ReorderThreshold),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new OrbitException(nameof(ProvisionStockItemCommand), result.Error);
+        }
     }
 }
