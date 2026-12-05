@@ -251,11 +251,16 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         {
             string modDir = Path.Combine(root, "runtimes", "python", "orbit", "modules", schemaName);
             Directory.CreateDirectory(modDir);
-            File.WriteAllText(Path.Combine(modDir, "__init__.py"), "", utf8);
-            foreach (string layer in new[] { "domain", "integration_events", "application", "presentation", "infrastructure" })
+            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                File.WriteAllText(Path.Combine(modDir, $"{layer}.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+                Directory.CreateDirectory(Path.Combine(modDir, folder));
+                File.WriteAllText(Path.Combine(modDir, folder, "__init__.py"), "", utf8);
             }
+            File.WriteAllText(Path.Combine(modDir, "database", "schema.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+            File.WriteAllText(
+                Path.Combine(modDir, "__init__.py"),
+                $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom orbit.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
+                utf8);
             Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }
