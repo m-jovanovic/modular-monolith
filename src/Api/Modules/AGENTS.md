@@ -1,10 +1,9 @@
-# Module Implementation Rules (`src/Modules/`)
+# Module Implementation Rules (`src/Api/Modules/`)
 
-All modules compile into one project, `Orbit.Modules.csproj`. Each module is a folder with its own root namespace, and the boundaries between modules are namespaces, verified by `Orbit.ArchitectureTests`.
+All modules compile into the `Orbit.Api` project, next to the host code (`Program.cs`, `Extensions/`). Each module is a folder with its own root namespace (`Orbit.Modules.<Module>`), and the boundaries between modules, and between the host and the modules, are namespaces verified by `Orbit.ArchitectureTests`. The host may only use a module's root (`<Module>Module`, `Permissions`, `Tags`) and `Contracts`.
 
 ```
-src/Modules/
-  Orbit.Modules.csproj
+src/Api/Modules/
   Orders/
     OrdersModule.cs        AddOrdersModule() + MapOrdersEndpoints() + DI registrations, all explicit
     Permissions.cs, Tags.cs

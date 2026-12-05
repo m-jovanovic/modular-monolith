@@ -59,7 +59,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     };
 
     // Dynamically include any scaffolded module directories too
-    string dotnetModulesDir = Path.Combine(root, "src", "Modules");
+    string dotnetModulesDir = Path.Combine(root, "src", "Api", "Modules");
     if (Directory.Exists(dotnetModulesDir))
     {
         foreach (string dir in Directory.GetDirectories(dotnetModulesDir))
@@ -82,7 +82,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
         }
     }
 
-    AddTarget("dotnet", "src/Modules", "*.cs");
+    AddTarget("dotnet", "src/Api/Modules", "*.cs");
     AddTarget("rust", "runtimes/rust/crates/modules", "*.rs");
     AddTarget("go", "runtimes/go/internal/modules", "*.go");
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");

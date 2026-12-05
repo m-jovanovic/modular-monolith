@@ -105,7 +105,7 @@ public sealed partial class SchemaPerModuleTests
             ModuleDescriptorCatalog.All.Single(m => m.Name == moduleName);
 
         string root = ModuleDescriptorCatalog.FindRepositoryRoot();
-        string moduleFolder = Path.Combine(root, "src", "Modules", moduleName);
+        string moduleFolder = Path.Combine(root, "src", "Api", "Modules", moduleName);
         Assert.True(Directory.Exists(moduleFolder));
 
         HashSet<string> allKnownSchemas = ModuleDescriptorCatalog.All

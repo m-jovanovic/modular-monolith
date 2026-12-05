@@ -5,12 +5,10 @@ COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 
 COPY src/Api/Orbit.Api.csproj src/Api/
 COPY src/Common/Orbit.Common/Orbit.Common.csproj src/Common/Orbit.Common/
-COPY src/Modules/Orbit.Modules.csproj src/Modules/
 
 RUN dotnet restore src/Api/Orbit.Api.csproj
 
 COPY src/Common/ src/Common/
-COPY src/Modules/ src/Modules/
 COPY src/Api/ src/Api/
 ARG RUN_ANALYZERS=true
 RUN dotnet publish src/Api/Orbit.Api.csproj -c Release --no-restore -p:RunAnalyzers=${RUN_ANALYZERS} -o /app/publish

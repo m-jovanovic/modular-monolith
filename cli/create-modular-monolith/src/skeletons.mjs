@@ -57,7 +57,7 @@ export function applySkeletonMode(targetDir, runtime) {
 
 function applyDotnetSkeleton(root) {
   for (const mod of COMMERCE_PASCAL) {
-    rmDirIfExists(path.join(root, "src", "Modules", mod));
+    rmDirIfExists(path.join(root, "src", "Api", "Modules", mod));
   }
   rmDirIfExists(path.join(root, "tests", "Orbit.IntegrationTests"));
   for (const testFile of [
@@ -74,7 +74,6 @@ function applyDotnetSkeleton(root) {
   <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
     <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
-    <Project Path="src/Modules/Orbit.Modules.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
@@ -104,7 +103,6 @@ function applyDotnetSkeleton(root) {
   sysExt = sysExt
     .split(/\r?\n/)
     .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
-    .filter((line) => !/MigrateContextAsync<(Catalog|Inventory|Orders|Shipments)DbContext>/.test(line))
     .join("\n");
   sysExt = sysExt.replace(
     /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app, bool seedPasswordPersonas\)[\s\S]*?\n    \}\n\}/,
@@ -377,17 +375,9 @@ func TestUsersAggregateInvariants(t *testing.T) {
   const mainGoPath = path.join(root, "cmd", "orbit-api", "main.go");
   let mainGo = fs.readFileSync(mainGoPath, "utf8");
   mainGo = mainGo.replace(
-    /if cfg\.SeedDemoData \{[\s\S]*?\n\t\}/,
-    `if cfg.SeedDemoData {
-\t\tif err := seedDemoWorkspace(ctx, usersMod); err != nil {
-\t\t\tlog.Fatalf("demo workspace seed failure: %v", err)
-\t\t}
-\t}`,
-  );
-  mainGo = mainGo.replace(
     /func applyMigrations\(ctx context\.Context, pool \*pgxpool\.Pool\) error \{[\s\S]*?\n\}/,
     `func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-\tif err := usersinfra.Migrate(ctx, pool); err != nil {
+\tif err := users.Migrate(ctx, pool); err != nil {
 \t\treturn err
 \t}
 \treturn infrastructure.VerifyZeroPublicSchemaTables(ctx, pool)
@@ -397,29 +387,29 @@ func TestUsersAggregateInvariants(t *testing.T) {
     /func seedDemoWorkspace\([\s\S]*?\ntype readinessCheck struct/,
     `func seedDemoWorkspace(
 \tctx context.Context,
-\tusersMod *usersinfra.Module,
+\tusersMod *users.Module,
+\tbus *eventbus.ChannelEventBus,
 ) error {
+\tdemoUsers := make([]users.DemoUser, 0, len(demoPersonas))
 \tfor _, p := range demoPersonas {
-\t\t_, err := usersMod.Service.RegisterUser(ctx, usersapp.RegisterUserCommand{
-\t\t\tEmail:     p.Email,
-\t\t\tPassword:  p.Password,
-\t\t\tFirstName: p.FirstName,
-\t\t\tLastName:  p.LastName,
-\t\t\tRoleName:  p.Role,
-\t\t})
-\t\tif err != nil {
-\t\t\treturn err
-\t\t}
+\t\tdemoUsers = append(demoUsers, users.DemoUser{Email: p.Email, Password: p.Password, FirstName: p.FirstName, LastName: p.LastName, Role: p.Role})
 \t}
+\tif err := usersMod.SeedDemoUsers(ctx, demoUsers); err != nil {
+\t\treturn err
+\t}
+\t_ = usersMod.Outbox.ProcessPending(ctx)
+\tbus.WaitForIdle(ctx, 5*time.Second)
 \treturn nil
 }
 
 type readinessCheck struct`,
   );
+  mainGo = mainGo.replace("seedDemoWorkspace(ctx, usersMod, catMod, bus)", "seedDemoWorkspace(ctx, usersMod, bus)");
   mainGo = mainGo
     .split(/\r?\n/)
-    .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
+    .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)(\/|")/.test(line))
     .filter((line) => !/\b(catMod|invMod|ordMod|shpMod|catinfra|invinfra|ordinfra|shpinfra)\b/.test(line))
+    .filter((line) => !/^\t(Catalog|Inventory|Orders|Shipments)\s+\*(catalog|inventory|orders|shipments)\.Module$/.test(line))
     .filter((line) => !/ModuleName: "(Catalog|Inventory|Orders|Shipments)"/.test(line))
     .join("\n");
 

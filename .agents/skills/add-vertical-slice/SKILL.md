@@ -11,16 +11,16 @@ description: >-
 
 Read [slice-templates.md](./references/slice-templates.md) for C# templates that satisfy `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests`, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
 
-All modules live in `src/Modules/Orbit.Modules.csproj`; a module is the folder `src/Modules/<Module>/` with `Contracts/`, `Domain/`, `Features/`, `Database/`, and `<Module>Module.cs`.
+All modules live in the `Orbit.Api` project under `src/Api/Modules/`; a module is the folder `src/Api/Modules/<Module>/` with `Contracts/`, `Domain/`, `Features/`, `Database/`, and `<Module>Module.cs`.
 
 ## Steps
 
-1. **Domain (`src/Modules/<Module>/Domain/<Aggregate>/`)**:
+1. **Domain (`src/Api/Modules/<Module>/Domain/<Aggregate>/`)**:
    - Keep entities `public sealed class <Aggregate> : Entity` with a `private` parameterless constructor.
    - Add behavior methods returning `Result` or `Result<T>` with typed static errors on `<Aggregate>Errors` (`Error.Problem`, `Error.NotFound`, `Error.Conflict`).
    - Record facts for downstream workflows via `Raise(new <Fact>DomainEvent(...))` (`public sealed record *DomainEvent : DomainEvent`).
 
-2. **Use case file (`src/Modules/<Module>/Features/<Area>/<UseCase>.cs`)**: one file per use case, in this order:
+2. **Use case file (`src/Api/Modules/<Module>/Features/<Area>/<UseCase>.cs`)**: one file per use case, in this order:
    - `public sealed record <UseCase>Command(...)` or `Get<Resource>Query(...)` plus any response records. Plain records, no marker interfaces.
    - `internal sealed class <UseCase>CommandHandler(...)` / `Get<Resource>QueryHandler(...)` with `public async Task<Result>` / `Task<Result<T>> Handle(...)`. Commands take the module `DbContext` directly and call `dbContext.SaveChangesAsync`. Queries take `NpgsqlDataSource` and run Dapper SQL prefixed with `<module_schema>.<table>`; **never** omit the schema prefix, reference `public.`, or another module's schema. Use `TimeProvider` for the current time.
    - `internal sealed class <UseCase>CommandValidator : AbstractValidator<<UseCase>Command>` when input needs validation. Inject `IValidator<<UseCase>Command>` into the handler and call `ValidateToErrorAsync` first (see template).
@@ -33,7 +33,7 @@ All modules live in `src/Modules/Orbit.Modules.csproj`; a module is the folder `
    - `services.AddScoped<IDomainEventHandler<<Fact>DomainEvent>, <Fact>DomainEventHandler>();`
    - `<UseCase>Endpoint.MapEndpoint(app);` inside `Map<Module>Endpoints`.
 
-4. **Database (`src/Modules/<Module>/Database/`)**: if entities or properties changed, update `IEntityTypeConfiguration<T>` (`snake_case` is automatic; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, and `builder.Property<uint>("xmin").IsRowVersion()` on contended aggregates), add a `DbSet` on the `DbContext` if needed, and run `../database-migrations/SKILL.md`. Put reusable lock SQL (`FOR UPDATE`, advisory locks) on the `DbContext` as `internal` methods.
+4. **Database (`src/Api/Modules/<Module>/Database/`)**: if entities or properties changed, update `IEntityTypeConfiguration<T>` (`snake_case` is automatic; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, and `builder.Property<uint>("xmin").IsRowVersion()` on contended aggregates), add a `DbSet` on the `DbContext` if needed, and run `../database-migrations/SKILL.md`. Put reusable lock SQL (`FOR UPDATE`, advisory locks) on the `DbContext` as `internal` methods.
 
 ## Validation
 

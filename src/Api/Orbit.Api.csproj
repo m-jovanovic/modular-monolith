@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <InternalsVisibleTo Include="Orbit.UnitTests" />
+    <InternalsVisibleTo Include="Orbit.IntegrationTests" />
+    <InternalsVisibleTo Include="Orbit.ArchitectureTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <PrivateAssets>all</PrivateAssets>
@@ -10,6 +17,5 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Common\Orbit.Common\Orbit.Common.csproj" />
-    <ProjectReference Include="..\Modules\Orbit.Modules.csproj" />
   </ItemGroup>
 </Project>

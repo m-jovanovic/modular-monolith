@@ -5,19 +5,19 @@
 ```text
 Orbit.slnx
 ├── src/
-│   ├── Api/Orbit.Api.csproj              # Composition root, OpenAPI/Scalar, Health/Readiness, demo seed, Dockerfile
+│   ├── Api/Orbit.Api.csproj              # Composition root + all modules (Program.cs, Extensions/, Modules/, Dockerfile)
+│   │   └── Modules/                      #   One folder + root namespace (Orbit.Modules.<M>) per module:
+│   │       ├── Users/                    #     Contracts/, Domain/, Features/, Database/, UsersModule.cs
+│   │       ├── Catalog/                  #     Contracts/ also holds ICatalogPublicApi + ProductSnapshot
+│   │       ├── Inventory/
+│   │       ├── Orders/
+│   │       └── Shipments/
 │   ├── Common/Orbit.Common/              # One project:
 │   │   ├── Domain/                       #   Entity, IDomainEvent, Result<T>, Error, ValidationError
 │   │   ├── EventBus/                     #   System.Threading.Channels topic pub/sub broker + IEventBus
 │   │   ├── Outbox/ Inbox/                #   EF outbox/inbox, IDomainEventHandler<T>, idempotent consumers
 │   │   ├── Auth/                         #   JWT (LocalJwt/OIDC), permission authorization
 │   │   └── Web/                          #   ApiResults (RFC 9457 ProblemDetails), endpoint helpers
-│   ├── Modules/Orbit.Modules.csproj      # One project for all modules; one folder + root namespace per module:
-│   │   ├── Users/                        #   Contracts/, Domain/, Features/, Database/, UsersModule.cs
-│   │   ├── Catalog/                      #   Contracts/ also holds ICatalogPublicApi + ProductSnapshot
-│   │   ├── Inventory/
-│   │   ├── Orders/
-│   │   └── Shipments/
 │   └── Web/                              # React 19 + TypeScript + Vite + TailwindCSS v4 Console
 └── tests/
     ├── Orbit.ArchitectureTests           # Namespace boundaries, DDD conventions, DbContext & SQL schema checks
@@ -29,7 +29,7 @@ Orbit.slnx
 
 ```mermaid
 flowchart LR
-    Api["Orbit.Api"] --> Module["&lt;Module&gt;Module.cs"]
+    Api["Program.cs + Extensions/ (host)"] --> Module["&lt;Module&gt;Module.cs"]
     Module --> Features["Features/"]
     Module --> Database["Database/"]
     Features --> Database
@@ -47,5 +47,5 @@ flowchart LR
 
 1. **EF Core Configuration**: Every `<Module>DbContext` calls `modelBuilder.HasDefaultSchema(Schemas.<Module>)` and places its `__EFMigrationsHistory`, `outbox_messages`, and `inbox_messages` tables inside `<module_schema>`.
 2. **Offline Model Inspection (`SchemaPerModuleTests`)**: Instantiates every `DbContext` in `Orbit.ArchitectureTests` and verifies every entity and column uses lowercase `snake_case` inside the module's exclusive schema (never `public`).
-3. **Static SQL Literal Scanner (`SchemaPerModuleTests`)**: Parses every SQL string literal inside `src/Modules/<Module>` and fails the build if any `FROM`, `JOIN`, or `INTO` clause omits the schema prefix or references a foreign schema.
+3. **Static SQL Literal Scanner (`SchemaPerModuleTests`)**: Parses every SQL string literal inside `src/Api/Modules/<Module>` and fails the build if any `FROM`, `JOIN`, or `INTO` clause omits the schema prefix or references a foreign schema.
 4. **Runtime PostgreSQL Verification (`VerifyZeroPublicSchemaTablesAsync` + `Orbit.IntegrationTests`)**: Queries `information_schema.tables` on startup and in Testcontainers tests to assert `public` contains zero base tables.

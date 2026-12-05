@@ -2,7 +2,6 @@
   <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
     <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
-    <Project Path="src/Modules/Orbit.Modules.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />

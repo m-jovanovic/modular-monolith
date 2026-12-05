@@ -27,7 +27,7 @@ Use this runbook to transform this repository into a production modular monolith
      3. Update `.slnx` filename lookup in `ModuleDescriptorCatalog.FindRepositoryRoot()` inside `tests/Orbit.ArchitectureTests`.
 
 3. **Remove Sample Commerce Modules**:
-   - Delete `src/Modules/Catalog`, `src/Modules/Inventory`, `src/Modules/Orders`, and `src/Modules/Shipments` (keep `src/Modules/Users` if using built-in auth/RBAC).
+   - Delete `src/Api/Modules/Catalog`, `src/Api/Modules/Inventory`, `src/Api/Modules/Orders`, and `src/Api/Modules/Shipments` (keep `src/Api/Modules/Users` if using built-in auth/RBAC).
    - Remove their `Add*Module` / `Map*Endpoints` calls from `src/Api/Program.cs`, their `MigrateContextAsync` calls and demo seeding from `SystemAndMigrationExtensions.cs`, and their entries in `ModuleDescriptorCatalog.All` and `SchemaPerModuleTests`.
 
 4. **Scaffold & Implement Target Modules**:
@@ -47,7 +47,7 @@ Use this runbook to transform this repository into a production modular monolith
 ## Workflow B: Applying to an Existing (Brownfield) Codebase
 
 1. **Transplant `Common` Building Blocks**:
-   - Copy `src/Common/Orbit.Common` into `src/Common/` and create an empty `src/Modules/<Product>.Modules.csproj`.
+   - Copy `src/Common/Orbit.Common` into `src/Common/` and create the host project `src/Api/` with an empty `src/Api/Modules/` folder (modules are folders in the Api project, not separate projects).
 2. **Introduce `ArchitectureTests` First**:
    - Add `ArchitectureTests` with `SchemaPerModuleTests` and `ModuleIsolationTests` covering newly extracted modules from day one so legacy coupling cannot creep in.
 3. **Strangle One Bounded Context at a Time**:

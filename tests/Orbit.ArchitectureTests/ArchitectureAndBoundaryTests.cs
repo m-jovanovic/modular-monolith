@@ -9,9 +9,11 @@ using Xunit;
 namespace Orbit.ArchitectureTests;
 
 /// <summary>
-/// All modules compile into the single <c>Orbit.Modules</c> assembly. Module boundaries are namespaces:
+/// All modules compile into the <c>Orbit.Api</c> assembly (folders under <c>src/Api/Modules/</c>), next to the host code
+/// (<c>Program</c> and <c>Orbit.Api.*</c>). Module boundaries are namespaces:
 /// <c>Orbit.Modules.&lt;Module&gt;.{Contracts,Domain,Features,Database}</c> plus the module root
-/// (<c>&lt;Module&gt;Module</c>, <c>Permissions</c>, <c>Tags</c>). Only <c>Contracts</c> may be used by other modules.
+/// (<c>&lt;Module&gt;Module</c>, <c>Permissions</c>, <c>Tags</c>). Only <c>Contracts</c> may be used by other modules,
+/// and the host may use only a module's root and <c>Contracts</c>.
 /// </summary>
 internal static class ModuleDescriptorCatalog
 {
@@ -36,13 +38,13 @@ internal static class ModuleDescriptorCatalog
             DomainNamespace,
             FeaturesNamespace,
             DatabaseNamespace,
-            .. ModulesAssembly.GetTypes()
+            .. ApiAssembly.GetTypes()
                 .Where(t => t.Namespace == RootNamespace && !t.IsNested)
                 .Select(t => t.FullName!)
         ];
     }
 
-    public static readonly Assembly ModulesAssembly = typeof(UsersModule).Assembly;
+    public static readonly Assembly ApiAssembly = typeof(UsersModule).Assembly;
 
     public static readonly ModuleDescriptor[] All =
     [
@@ -71,8 +73,12 @@ internal static class ModuleDescriptorCatalog
         throw new InvalidOperationException("Could not locate repository root containing Orbit.slnx.");
     }
 
+    public const string HostNamespace = "Orbit.Api";
+
+    public const string ModulesNamespace = "Orbit.Modules";
+
     public static PredicateList TypesIn(string @namespace) =>
-        Types.InAssembly(ModulesAssembly).That().ResideInNamespace(@namespace);
+        Types.InAssembly(ApiAssembly).That().ResideInNamespace(@namespace);
 
     public static string Describe(TestResult result) => string.Join(", ", result.FailingTypeNames ?? []);
 }
@@ -91,11 +97,11 @@ public sealed class ModuleIsolationTests
     }
 
     [Fact]
-    public void EveryTypeInTheModulesAssembly_ShouldBelongToAKnownModule()
+    public void EveryTypeInTheApiAssembly_ShouldBelongToAKnownModule_OrTheHost()
     {
-        string[] knownRoots = ModuleDescriptorCatalog.All.Select(m => m.RootNamespace).ToArray();
+        string[] knownRoots = [.. ModuleDescriptorCatalog.All.Select(m => m.RootNamespace), ModuleDescriptorCatalog.HostNamespace];
 
-        Type[] strays = ModuleDescriptorCatalog.ModulesAssembly
+        Type[] strays = ModuleDescriptorCatalog.ApiAssembly
             .GetTypes()
             .Where(t => t.Namespace is not null &&
                         t.Namespace.StartsWith("Orbit.", StringComparison.Ordinal) &&
@@ -104,7 +110,26 @@ public sealed class ModuleIsolationTests
 
         Assert.True(
             strays.Length == 0,
-            $"Types outside of a module namespace: {string.Join(", ", strays.Select(t => t.FullName))}");
+            $"Types outside of a module or host namespace: {string.Join(", ", strays.Select(t => t.FullName))}");
+    }
+
+    [Fact]
+    public void Host_ShouldOnlyUseModules_ThroughTheirRootAndContracts()
+    {
+        string[] forbidden = ModuleDescriptorCatalog.All
+            .SelectMany(m => new[] { m.DomainNamespace, m.FeaturesNamespace, m.DatabaseNamespace })
+            .ToArray();
+
+        TestResult result = Types.InAssembly(ModuleDescriptorCatalog.ApiAssembly)
+            .That()
+            .DoNotResideInNamespace(ModuleDescriptorCatalog.ModulesNamespace)
+            .Should()
+            .NotHaveDependencyOnAny(forbidden)
+            .GetResult();
+
+        Assert.True(
+            result.IsSuccessful,
+            $"Host code (Program, Orbit.Api.*) may only use a module's root (<Module>Module, Permissions, Tags) and Contracts: {ModuleDescriptorCatalog.Describe(result)}");
     }
 
     [Theory]
@@ -175,18 +200,15 @@ public sealed class ModuleIsolationTests
 
             edges[fullPath] = refs;
 
+            // Orbit.Api is the composition root and holds the modules: no production project may reference it.
             string projectName = Path.GetFileNameWithoutExtension(fullPath);
-            if (!string.Equals(projectName, "Orbit.Api", StringComparison.Ordinal))
-            {
-                string[] moduleRefs = refs
-                    .Select(Path.GetFileNameWithoutExtension)
-                    .Where(n => n is not null && n.StartsWith("Orbit.Modules", StringComparison.Ordinal))
-                    .ToArray()!;
+            string[] apiRefs = refs
+                .Where(r => string.Equals(Path.GetFileNameWithoutExtension(r), "Orbit.Api", StringComparison.Ordinal))
+                .ToArray();
 
-                Assert.True(
-                    moduleRefs.Length == 0,
-                    $"Only Orbit.Api may reference the modules project, but '{projectName}' references: {string.Join(", ", moduleRefs)}");
-            }
+            Assert.True(
+                apiRefs.Length == 0,
+                $"Only tests may reference Orbit.Api (the composition root and module host), but '{projectName}' does.");
         }
 
         // Cycle check via DFS coloring (0 = unvisited, 1 = visiting, 2 = visited)
