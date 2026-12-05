@@ -233,12 +233,17 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         case "typescript":
         {
             string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
-            foreach (string layer in new[] { "domain", "integration-events", "application", "presentation", "infrastructure" })
+            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                string layerDir = Path.Combine(modDir, layer);
-                Directory.CreateDirectory(layerDir);
-                File.WriteAllText(Path.Combine(layerDir, "index.ts"), $"export const SCHEMA_NAME = '{schemaName}' as const;\n", utf8);
+                Directory.CreateDirectory(Path.Combine(modDir, folder));
             }
+            File.WriteAllText(Path.Combine(modDir, "contracts", "index.ts"), "// Integration events and read-only APIs other modules may import.\nexport {};\n", utf8);
+            File.WriteAllText(Path.Combine(modDir, "domain", "index.ts"), "// Aggregates, value objects, domain events and errors. No SQL, HTTP or framework imports.\nexport {};\n", utf8);
+            File.WriteAllText(Path.Combine(modDir, "database", "schema.ts"), $"export const SCHEMA_NAME = \"{schemaName}\" as const;\n", utf8);
+            File.WriteAllText(
+                Path.Combine(modDir, "index.ts"),
+                $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
+                utf8);
             Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }

@@ -1,57 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import {
-  type IPermissionService,
-  type PermissionsResponse,
-  getSpanExporter,
-  runWithSpan,
-  setSpanExporter,
-} from "../common/application/index.js";
+import { getSpanExporter, type IPermissionService, type PermissionsResponse, runWithSpan, setSpanExporter } from "../common/application/index.js";
 import { ChannelEventBus, TopicSubscriptionRegistry } from "../common/event-bus/index.js";
-import {
-  Argon2idPasswordHasher,
-  HmacJwtProvider,
-  InMemoryCacheService,
-  type ModuleOutboxProcessor,
-  ModuleSchemaRegistry,
-  OidcJwtVerifier,
-  type OrbitConfig,
-  OtlpHttpSpanExporter,
-  OutboxActivityTracker,
-  type PgPool,
-  PgQueryExecutor,
-  SystemClock,
-  createPgPool,
-  extractExternalIdentity,
-  readClaimString,
-  verifyZeroPublicSchemaTables,
-} from "../common/infrastructure/index.js";
+import { Argon2idPasswordHasher, createPgPool, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, type ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, type OrbitConfig, OtlpHttpSpanExporter, OutboxActivityTracker, type PgPool, PgQueryExecutor, readClaimString, SystemClock, verifyZeroPublicSchemaTables } from "../common/infrastructure/index.js";
 import type { OrbitHttpEnv } from "../common/presentation/index.js";
-import {
-  type CatalogModuleRegistration,
-  migrateCatalogModule,
-  registerCatalogModule,
-} from "../modules/catalog/infrastructure/index.js";
-import {
-  migrateInventoryModule,
-  registerInventoryModule,
-} from "../modules/inventory/infrastructure/index.js";
-import {
-  migrateOrdersModule,
-  registerOrdersModule,
-} from "../modules/orders/infrastructure/index.js";
-import {
-  migrateShipmentsModule,
-  registerShipmentsModule,
-} from "../modules/shipments/infrastructure/index.js";
-import {
-  type UsersModuleRegistration,
-  migrateUsersModule,
-  registerUsersModule,
-} from "../modules/users/infrastructure/index.js";
-import { DEMO_PERSONAS, createSystemRouter } from "./system.js";
-
+import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
+import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
+import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
+import { registerShipmentsModule, migrateShipmentsModule } from "../modules/shipments/index.js";
+import { registerUsersModule, type UsersModuleRegistration, migrateUsersModule } from "../modules/users/index.js";
+import { createSystemRouter, DEMO_PERSONAS } from "./system.js";
 const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
 
 export interface OrbitRuntimeInstance {
