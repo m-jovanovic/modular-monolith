@@ -31,7 +31,9 @@ impl AuthenticatedPrincipal {
     }
 }
 
-pub fn require_authenticated(outcome: Option<&AuthOutcome>) -> Result<&AuthenticatedPrincipal, Response> {
+pub fn require_authenticated(
+    outcome: Option<&AuthOutcome>,
+) -> Result<&AuthenticatedPrincipal, Response> {
     match outcome {
         Some(AuthOutcome::Authenticated(principal)) => Ok(principal),
         _ => Err(StatusCode::UNAUTHORIZED.into_response()),
@@ -130,12 +132,14 @@ where
             .await
             .map_err(|e| api_problem(AppError::single_validation("Request.Body", e.to_string())))?;
 
-        serde_json::from_slice::<T>(&bytes).map(ApiJson).map_err(|e| {
-            api_problem(AppError::single_validation(
-                "Request.InvalidJson",
-                format!("Invalid JSON payload: {e}"),
-            ))
-        })
+        serde_json::from_slice::<T>(&bytes)
+            .map(ApiJson)
+            .map_err(|e| {
+                api_problem(AppError::single_validation(
+                    "Request.InvalidJson",
+                    format!("Invalid JSON payload: {e}"),
+                ))
+            })
     }
 }
 

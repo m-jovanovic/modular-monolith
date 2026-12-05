@@ -11,14 +11,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use orbit_catalog_application::{CatalogModuleApi, CreateCategoryCommand, CreateProductCommand};
-use orbit_catalog_infrastructure::{build_catalog_module, migrate_catalog_schema};
-use orbit_catalog_presentation::catalog_router;
-use orbit_catalog_public_api::CatalogPublicApi;
 use orbit_common_application::{
     with_trace_parent, CacheService, DateTimeProvider, EventBus, EventBusDiagnostics,
-    ExternalIdentityInfo, PermissionService, PermissionsResponse, RecordedSpan, SpanKind,
-    SpanSink, W3cTraceContext,
+    ExternalIdentityInfo, PermissionService, PermissionsResponse, RecordedSpan, SpanKind, SpanSink,
+    W3cTraceContext,
 };
 use orbit_common_event_bus::{
     ChannelEventBus, EventBusOptions, LazyEventBus, SubscriptionRegistrar,
@@ -32,19 +28,17 @@ use orbit_common_infrastructure::{
 use orbit_common_presentation::{
     parse_uuid_param, require_permission, AuthOutcome, AuthenticatedPrincipal, RawIdPath,
 };
-use orbit_inventory_application::InventoryModuleApi;
-use orbit_inventory_infrastructure::{migrate_inventory_schema, InventoryModuleBuilder};
-use orbit_inventory_presentation::inventory_router;
-use orbit_orders_application::OrdersModuleApi;
-use orbit_orders_infrastructure::{migrate_orders_schema, OrdersModuleBuilder};
-use orbit_orders_presentation::orders_router;
-use orbit_shipments_application::ShipmentsModuleApi;
-use orbit_shipments_infrastructure::{migrate_shipments_schema, ShipmentsModuleBuilder};
-use orbit_shipments_presentation::shipments_router;
-use orbit_users_application::{RegisterUserCommand, UsersModuleApi};
-use orbit_users_infrastructure::{build_users_module, migrate_users_schema};
-use orbit_users_presentation::users_router;
-use rust_decimal::Decimal;
+use orbit_modules::catalog::contracts::CatalogPublicApi;
+use orbit_modules::catalog::migrate_catalog_schema;
+use orbit_modules::catalog::CatalogModule;
+use orbit_modules::inventory::migrate_inventory_schema;
+use orbit_modules::inventory::InventoryModule;
+use orbit_modules::orders::migrate_orders_schema;
+use orbit_modules::orders::OrdersModule;
+use orbit_modules::shipments::migrate_shipments_schema;
+use orbit_modules::shipments::ShipmentsModule;
+use orbit_modules::users::migrate_users_schema;
+use orbit_modules::users::{DemoUser, UsersModule};
 use serde::Serialize;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
@@ -72,7 +66,8 @@ pub const DEMO_PERSONAS: &[DemoPersonaDescriptor] = &[
         password: "Orbit!Admin123",
         first_name: "Elena",
         last_name: "Vance",
-        summary: "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry.",
+        summary:
+            "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry.",
     },
     DemoPersonaDescriptor {
         label: "Catalog Manager",
@@ -90,7 +85,8 @@ pub const DEMO_PERSONAS: &[DemoPersonaDescriptor] = &[
         password: "Orbit!Warehouse123",
         first_name: "Sora",
         last_name: "Takahashi",
-        summary: "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery.",
+        summary:
+            "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery.",
     },
     DemoPersonaDescriptor {
         label: "B2B Buyer",
@@ -130,11 +126,14 @@ impl AppConfig {
         F: Fn(&str) -> Option<String>,
     {
         let port = read_port(&lookup);
-        let database_url = read_non_empty(&lookup, &["DATABASE_URL", "ConnectionStrings__Database"])
-            .unwrap_or_else(|| {
-                "Host=localhost;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password"
-                    .to_string()
-            });
+        let database_url = read_non_empty(
+            &lookup,
+            &["DATABASE_URL", "ConnectionStrings__Database"],
+        )
+        .unwrap_or_else(|| {
+            "Host=localhost;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password"
+                .to_string()
+        });
 
         let apply_migrations = read_bool(
             &lookup,
@@ -144,15 +143,22 @@ impl AppConfig {
             ],
             true,
         );
-        let seed_demo_data =
-            read_bool(&lookup, &["Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"], false);
+        let seed_demo_data = read_bool(
+            &lookup,
+            &["Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"],
+            false,
+        );
 
         let auth_mode = read_non_empty(&lookup, &["Authentication__Mode", "AUTH_MODE"])
             .unwrap_or_else(|| "LocalJwt".into());
-        let oidc_authority =
-            read_non_empty(&lookup, &["Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY"]);
-        let oidc_audience =
-            read_non_empty(&lookup, &["Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE"]);
+        let oidc_authority = read_non_empty(
+            &lookup,
+            &["Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY"],
+        );
+        let oidc_audience = read_non_empty(
+            &lookup,
+            &["Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE"],
+        );
         let oidc_metadata_address = read_non_empty(
             &lookup,
             &[
@@ -202,8 +208,11 @@ impl AppConfig {
                     String::new()
                 }
             });
-        let jwt_expiration_minutes =
-            read_i64(&lookup, &["Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"], 480);
+        let jwt_expiration_minutes = read_i64(
+            &lookup,
+            &["Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"],
+            480,
+        );
 
         let auth_config = AuthConfig {
             mode: auth_mode,
@@ -303,12 +312,12 @@ pub struct OrbitApp {
     pub channel_bus: Arc<ChannelEventBus>,
     pub event_bus: Arc<dyn EventBus>,
     pub outbox_tracker: Arc<OutboxActivityTracker>,
-    pub users_api: Arc<UsersModuleApi>,
-    pub catalog_api: Arc<CatalogModuleApi>,
+    pub users: Arc<UsersModule>,
+    pub catalog: Arc<CatalogModule>,
     pub catalog_public_api: Arc<dyn CatalogPublicApi>,
-    pub inventory_api: Arc<InventoryModuleApi>,
-    pub orders_api: Arc<OrdersModuleApi>,
-    pub shipments_api: Arc<ShipmentsModuleApi>,
+    pub inventory: Arc<InventoryModule>,
+    pub orders: Arc<OrdersModule>,
+    pub shipments: Arc<ShipmentsModule>,
     pub permission_service: Arc<dyn PermissionService>,
     pub cache: Arc<dyn CacheService>,
     background_handles: Vec<JoinHandle<()>>,
@@ -384,38 +393,37 @@ pub async fn build_app_with_span_sink(
     let lazy_bus = LazyEventBus::new();
     let event_bus_dyn: Arc<dyn EventBus> = lazy_bus.clone();
 
-    let users_runtime = build_users_module(
+    let users = UsersModule::new(
         pool.clone(),
         config.auth_config.clone(),
         Arc::clone(&cache),
         Arc::clone(&clock),
         Arc::clone(&event_bus_dyn),
-        Arc::clone(&outbox_tracker),
+        span_sink.clone(),
+    );
+    let permission_service = users.permission_service();
+
+    let catalog = CatalogModule::new(
+        pool.clone(),
+        Arc::clone(&clock),
+        Arc::clone(&event_bus_dyn),
         span_sink.clone(),
     );
 
-    let catalog_runtime = build_catalog_module(
-        pool.clone(),
-        Arc::clone(&clock),
-        Arc::clone(&event_bus_dyn),
-        Arc::clone(&outbox_tracker),
-        span_sink.clone(),
-    );
-
-    let inventory_builder = InventoryModuleBuilder::new(
+    let inventory = InventoryModule::new(
         pool.clone(),
         Arc::clone(&clock),
         Arc::clone(&event_bus_dyn),
         span_sink.clone(),
     );
-    let orders_builder = OrdersModuleBuilder::new(
+    let orders = OrdersModule::new(
         pool.clone(),
-        Arc::clone(&catalog_runtime.public_api),
+        Arc::clone(&catalog.public_api),
         Arc::clone(&clock),
         Arc::clone(&event_bus_dyn),
         span_sink.clone(),
     );
-    let shipments_builder = ShipmentsModuleBuilder::new(
+    let shipments = ShipmentsModule::new(
         pool.clone(),
         Arc::clone(&clock),
         Arc::clone(&event_bus_dyn),
@@ -423,9 +431,9 @@ pub async fn build_app_with_span_sink(
     );
 
     let mut registrar = SubscriptionRegistrar::new(config.channel_capacity);
-    inventory_builder.register_subscriptions(&mut registrar);
-    orders_builder.register_subscriptions(&mut registrar);
-    shipments_builder.register_subscriptions(&mut registrar);
+    inventory.register_subscriptions(&mut registrar);
+    orders.register_subscriptions(&mut registrar);
+    shipments.register_subscriptions(&mut registrar);
 
     let channel_bus = ChannelEventBus::from_registrar(
         registrar,
@@ -439,32 +447,22 @@ pub async fn build_app_with_span_sink(
     lazy_bus.bind(Arc::clone(&channel_bus));
     let mut background_handles = channel_bus.start_consumers();
 
-    let inventory_runtime = inventory_builder.start_outbox(Arc::clone(&outbox_tracker));
-    let orders_runtime = orders_builder.start_outbox(Arc::clone(&outbox_tracker));
-    let shipments_runtime = shipments_builder.start_outbox(Arc::clone(&outbox_tracker));
-
-    background_handles.push(users_runtime.outbox_handle);
-    background_handles.push(catalog_runtime.outbox_handle);
-    background_handles.push(inventory_runtime.outbox_handle);
-    background_handles.push(orders_runtime.outbox_handle);
-    background_handles.push(shipments_runtime.outbox_handle);
+    background_handles.push(users.start_outbox(Arc::clone(&outbox_tracker)));
+    background_handles.push(catalog.start_outbox(Arc::clone(&outbox_tracker)));
+    background_handles.push(inventory.start_outbox(Arc::clone(&outbox_tracker)));
+    background_handles.push(orders.start_outbox(Arc::clone(&outbox_tracker)));
+    background_handles.push(shipments.start_outbox(Arc::clone(&outbox_tracker)));
 
     if config.seed_demo_data {
-        seed_demo_workspace(
-            &users_runtime.api,
-            &catalog_runtime.api,
-            channel_bus.as_ref(),
-            &outbox_tracker,
-        )
-        .await;
+        seed_demo_workspace(&users, &catalog, channel_bus.as_ref(), &outbox_tracker).await;
     }
 
     let mut modules = vec![
-        catalog_runtime.schema_descriptor,
-        inventory_runtime.schema_descriptor,
-        orders_runtime.schema_descriptor,
-        shipments_runtime.schema_descriptor,
-        users_runtime.schema_descriptor,
+        CatalogModule::schema_descriptor(),
+        InventoryModule::schema_descriptor(),
+        OrdersModule::schema_descriptor(),
+        ShipmentsModule::schema_descriptor(),
+        UsersModule::schema_descriptor(),
     ];
     modules.sort_by(|a, b| a.module_name.cmp(&b.module_name));
 
@@ -501,7 +499,7 @@ pub async fn build_app_with_span_sink(
         auth_config: config.auth_config.clone(),
         oidc_verifier,
         cache: Arc::clone(&cache),
-        permission_service: Arc::clone(&users_runtime.permission_service),
+        permission_service: Arc::clone(&permission_service),
         span_sink,
     };
 
@@ -509,11 +507,11 @@ pub async fn build_app_with_span_sink(
 
     let router = Router::new()
         .merge(system_router(sys_state))
-        .merge(users_router(Arc::clone(&users_runtime.api)))
-        .merge(catalog_router(Arc::clone(&catalog_runtime.api)))
-        .merge(inventory_router(Arc::clone(&inventory_runtime.api)))
-        .merge(orders_router(Arc::clone(&orders_runtime.api)))
-        .merge(shipments_router(Arc::clone(&shipments_runtime.api)))
+        .merge(users.router())
+        .merge(catalog.router())
+        .merge(inventory.router())
+        .merge(orders.router())
+        .merge(shipments.router())
         .layer(middleware::from_fn_with_state(
             mw_state,
             trace_and_auth_middleware,
@@ -528,13 +526,13 @@ pub async fn build_app_with_span_sink(
         channel_bus,
         event_bus: event_bus_dyn,
         outbox_tracker,
-        users_api: users_runtime.api,
-        catalog_api: catalog_runtime.api,
-        catalog_public_api: catalog_runtime.public_api,
-        inventory_api: inventory_runtime.api,
-        orders_api: orders_runtime.api,
-        shipments_api: shipments_runtime.api,
-        permission_service: users_runtime.permission_service,
+        users,
+        catalog_public_api: Arc::clone(&catalog.public_api),
+        catalog,
+        inventory,
+        orders,
+        shipments,
+        permission_service,
         cache,
         background_handles,
     })
@@ -813,10 +811,7 @@ async fn resolve_auth_outcome(
             return AuthOutcome::InvalidToken;
         };
 
-        let identity_id = claims
-            .nameid
-            .clone()
-            .unwrap_or_else(|| claims.sub.clone());
+        let identity_id = claims.nameid.clone().unwrap_or_else(|| claims.sub.clone());
 
         let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, None).await
         else {
@@ -839,10 +834,12 @@ async fn resolve_auth_outcome(
         return AuthOutcome::InvalidToken;
     };
     let identity_id = orbit_common_infrastructure::external_identity_key(&claims.iss, &claims.sub);
-    let email = claims
-        .email
-        .clone()
-        .unwrap_or_else(|| format!("{}@external.idp.local", identity_id.trim_start_matches("oidc:")));
+    let email = claims.email.clone().unwrap_or_else(|| {
+        format!(
+            "{}@external.idp.local",
+            identity_id.trim_start_matches("oidc:")
+        )
+    });
     let first_name = claims
         .given_name
         .clone()
@@ -913,161 +910,24 @@ async fn get_cached_or_load_permissions(
 }
 
 async fn seed_demo_workspace(
-    users_api: &UsersModuleApi,
-    catalog_api: &CatalogModuleApi,
+    users: &UsersModule,
+    catalog: &CatalogModule,
     bus_diagnostics: &dyn EventBusDiagnostics,
     outbox_tracker: &OutboxActivityTracker,
 ) {
-    for persona in DEMO_PERSONAS {
-        let _ = users_api
-            .register_user(RegisterUserCommand {
-                email: persona.email.to_string(),
-                password: persona.password.to_string(),
-                first_name: persona.first_name.to_string(),
-                last_name: persona.last_name.to_string(),
-                role_name: Some(persona.role.to_string()),
-            })
-            .await;
-    }
-
-    if let Ok(existing) = catalog_api.get_categories().await {
-        if !existing.is_empty() {
-            wait_for_seed_drain(bus_diagnostics, outbox_tracker).await;
-            return;
-        }
-    }
-
-    tracing::info!("Seeding initial Orbit B2B catalog and warehouse stock...");
-
-    let compute_cat = catalog_api
-        .create_category(CreateCategoryCommand {
-            slug: "compute-nodes".into(),
-            name: "Compute & Rack Nodes".into(),
-            description: "High-density rack servers and AI inference blade units.".into(),
+    let demo_users: Vec<DemoUser<'_>> = DEMO_PERSONAS
+        .iter()
+        .map(|p| DemoUser {
+            email: p.email,
+            password: p.password,
+            first_name: p.first_name,
+            last_name: p.last_name,
+            role: p.role,
         })
-        .await;
+        .collect();
+    users.seed_demo_users(&demo_users).await;
 
-    let network_cat = catalog_api
-        .create_category(CreateCategoryCommand {
-            slug: "optical-networking".into(),
-            name: "Optical Networking".into(),
-            description: "Top-of-rack switches, transceivers, and low-latency interconnects."
-                .into(),
-        })
-        .await;
-
-    let edge_cat = catalog_api
-        .create_category(CreateCategoryCommand {
-            slug: "industrial-edge".into(),
-            name: "Industrial Edge Gateways".into(),
-            description: "Ruggedized telemetry gateways and DIN-rail sensor controllers.".into(),
-        })
-        .await;
-
-    if let Ok(cat_id) = compute_cat {
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "SRV-BLADE-X2".into(),
-                name: "Orbit Blade Server X2 (64-Core)".into(),
-                description: "Dual-socket 2U rackmount compute node with redundant NVMe bays."
-                    .into(),
-                unit_price: Decimal::new(425000, 2),
-                currency: "USD".into(),
-                weight_grams: 14800,
-                initial_stock_quantity: 18,
-                reorder_threshold: 5,
-                publish_immediately: true,
-            })
-            .await;
-
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "GPU-MOD-H200".into(),
-                name: "Tensor Accelerator Module 141GB".into(),
-                description:
-                    "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation."
-                        .into(),
-                unit_price: Decimal::new(890000, 2),
-                currency: "USD".into(),
-                weight_grams: 3200,
-                initial_stock_quantity: 2,
-                reorder_threshold: 3,
-                publish_immediately: true,
-            })
-            .await;
-    }
-
-    if let Ok(cat_id) = network_cat {
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "SW-TOR-400G".into(),
-                name: "32-Port 400GbE Top-of-Rack Switch".into(),
-                description: "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs."
-                    .into(),
-                unit_price: Decimal::new(610000, 2),
-                currency: "USD".into(),
-                weight_grams: 9400,
-                initial_stock_quantity: 12,
-                reorder_threshold: 4,
-                publish_immediately: true,
-            })
-            .await;
-
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "OPT-QSFP-DD".into(),
-                name: "400G QSFP-DD Optical Transceiver".into(),
-                description: "Single-mode 2km optical transceiver module for data center fabrics."
-                    .into(),
-                unit_price: Decimal::new(39000, 2),
-                currency: "USD".into(),
-                weight_grams: 180,
-                initial_stock_quantity: 60,
-                reorder_threshold: 15,
-                publish_immediately: true,
-            })
-            .await;
-    }
-
-    if let Ok(cat_id) = edge_cat {
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "EDG-GW-PRO".into(),
-                name: "Rugged Industrial Telemetry Gateway".into(),
-                description:
-                    "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.".into(),
-                unit_price: Decimal::new(115000, 2),
-                currency: "USD".into(),
-                weight_grams: 2100,
-                initial_stock_quantity: 24,
-                reorder_threshold: 6,
-                publish_immediately: true,
-            })
-            .await;
-
-        let _ = catalog_api
-            .create_product(CreateProductCommand {
-                category_id: cat_id,
-                sku: "EDG-NPU-MINI".into(),
-                name: "Compact Vision Edge Unit (Draft)".into(),
-                description:
-                    "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off."
-                        .into(),
-                unit_price: Decimal::new(78000, 2),
-                currency: "USD".into(),
-                weight_grams: 950,
-                initial_stock_quantity: 15,
-                reorder_threshold: 5,
-                publish_immediately: false,
-            })
-            .await;
-    }
-
+    catalog.seed_demo_catalog().await;
     wait_for_seed_drain(bus_diagnostics, outbox_tracker).await;
 }
 
@@ -1223,8 +1083,9 @@ mod tests {
         )]))
         .is_err());
 
-        let default_cfg = AppConfig::from_lookup(map_lookup(&[("ASPNETCORE_ENVIRONMENT", "Development")]))
-            .expect("development default config valid");
+        let default_cfg =
+            AppConfig::from_lookup(map_lookup(&[("ASPNETCORE_ENVIRONMENT", "Development")]))
+                .expect("development default config valid");
         assert_eq!(default_cfg.port, 8080);
         assert!(default_cfg.apply_migrations);
         assert!(!default_cfg.seed_demo_data);

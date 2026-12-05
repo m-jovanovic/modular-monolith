@@ -1,0 +1,183 @@
+use crate::catalog::database::CatalogDb;
+use crate::catalog::domain::CatalogErrors;
+use crate::catalog::domain::Product;
+use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
+use crate::catalog::features::validation::is_slug_or_sku_chars;
+use crate::catalog::CatalogModule;
+use axum::extract::Extension;
+use axum::extract::State;
+use axum::http::header;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::Json;
+use orbit_common_application::DateTimeProvider;
+use orbit_common_application::Validator;
+use orbit_common_domain::OrbitResult;
+use orbit_common_presentation::api_problem;
+use orbit_common_presentation::require_permission;
+use orbit_common_presentation::ApiJson;
+use orbit_common_presentation::AuthOutcome;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct CreateProductCommand {
+    pub category_id: Uuid,
+    pub sku: String,
+    pub name: String,
+    pub description: String,
+    pub unit_price: Decimal,
+    pub currency: String,
+    pub weight_grams: i32,
+    pub initial_stock_quantity: i32,
+    pub reorder_threshold: i32,
+    pub publish_immediately: bool,
+}
+
+pub struct CreateProductHandler;
+
+impl CreateProductHandler {
+    pub async fn handle(
+        db: &CatalogDb,
+        clock: &dyn DateTimeProvider,
+        cmd: CreateProductCommand,
+    ) -> OrbitResult<Uuid> {
+        let mut v = Validator::new();
+        v.not_nil_uuid(cmd.category_id, "CategoryId");
+        v.not_empty(&cmd.sku, "Sku");
+        v.max_len(&cmd.sku, 40, "Sku");
+        v.check(
+            is_slug_or_sku_chars(cmd.sku.trim()),
+            "Sku.InvalidFormat",
+            "'Sku' must match ^[a-zA-Z0-9-]+$.",
+        );
+        v.not_empty(&cmd.name, "Name");
+        v.max_len(&cmd.name, 200, "Name");
+        v.max_len(&cmd.description, 2000, "Description");
+        v.check(
+            cmd.unit_price > Decimal::ZERO,
+            "UnitPrice.GreaterThanZero",
+            "'UnitPrice' must be greater than zero.",
+        );
+        v.check(
+            cmd.currency.trim().len() == 3,
+            "Currency.Length",
+            "'Currency' must be a 3-letter ISO currency code.",
+        );
+        v.check(
+            cmd.weight_grams > 0,
+            "WeightGrams.GreaterThanZero",
+            "'WeightGrams' must be greater than zero.",
+        );
+        v.check(
+            cmd.initial_stock_quantity >= 0,
+            "InitialStockQuantity.NonNegative",
+            "'InitialStockQuantity' must be non-negative.",
+        );
+        v.check(
+            cmd.reorder_threshold >= 0,
+            "ReorderThreshold.NonNegative",
+            "'ReorderThreshold' must be non-negative.",
+        );
+        v.finish()?;
+
+        if db.get_category_by_id(cmd.category_id).await?.is_none() {
+            return Err(CatalogErrors::category_not_found(cmd.category_id));
+        }
+
+        let normalized_sku = cmd.sku.trim().to_ascii_uppercase();
+        if db.exists_product_by_sku(&normalized_sku).await? {
+            return Err(CatalogErrors::duplicate_sku(&normalized_sku));
+        }
+
+        let now = clock.utc_now();
+        let mut product = Product::create_draft(
+            cmd.category_id,
+            &normalized_sku,
+            &cmd.name,
+            &cmd.description,
+            cmd.unit_price,
+            &cmd.currency,
+            cmd.weight_grams,
+            cmd.initial_stock_quantity,
+            cmd.reorder_threshold,
+            now,
+        )?;
+
+        if cmd.publish_immediately {
+            product.publish(now)?;
+        }
+
+        let events = product.take_domain_events();
+        db.insert_product(&product, &events).await?;
+        Ok(product.id)
+    }
+}
+
+fn default_reorder_threshold() -> i32 {
+    5
+}
+
+fn default_publish_immediately() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateProductRequest {
+    category_id: Uuid,
+    #[serde(default)]
+    sku: String,
+    #[serde(default)]
+    name: String,
+    description: Option<String>,
+    #[serde(with = "rust_decimal::serde::float")]
+    unit_price: Decimal,
+    currency: Option<String>,
+    weight_grams: i32,
+    #[serde(default)]
+    initial_stock_quantity: i32,
+    #[serde(default = "default_reorder_threshold")]
+    reorder_threshold: i32,
+    #[serde(default = "default_publish_immediately")]
+    publish_immediately: bool,
+}
+
+pub(crate) async fn create_product(
+    State(module): State<Arc<CatalogModule>>,
+    auth: Option<Extension<AuthOutcome>>,
+    ApiJson(req): ApiJson<CreateProductRequest>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG) {
+        return resp;
+    }
+    match CreateProductHandler::handle(
+        &module.db,
+        module.clock.as_ref(),
+        CreateProductCommand {
+            category_id: req.category_id,
+            sku: req.sku,
+            name: req.name,
+            description: req.description.unwrap_or_default(),
+            unit_price: req.unit_price,
+            currency: req.currency.unwrap_or_else(|| "USD".to_string()),
+            weight_grams: req.weight_grams,
+            initial_stock_quantity: req.initial_stock_quantity,
+            reorder_threshold: req.reorder_threshold,
+            publish_immediately: req.publish_immediately,
+        },
+    )
+    .await
+    {
+        Ok(id) => (
+            StatusCode::CREATED,
+            [(header::LOCATION, format!("/api/catalog/products/{id}"))],
+            Json(serde_json::json!({ "productId": id })),
+        )
+            .into_response(),
+        Err(err) => api_problem(err),
+    }
+}

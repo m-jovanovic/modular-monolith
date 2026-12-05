@@ -221,23 +221,21 @@ public sealed class DomainInvariantsTests
 }
 
 function applyRustSkeleton(root) {
+  const modulesSrc = path.join(root, "crates", "modules", "src");
   for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "crates", "modules", mod));
+    rmDirIfExists(path.join(modulesSrc, mod));
   }
   rmDirIfExists(path.join(root, "crates", "orbit-api", "tests"));
-
-  const filterCargo = (cargoPath) => {
-    const content = fs.readFileSync(cargoPath, "utf8");
-    const filtered = content
+  const modulesLibPath = path.join(modulesSrc, "lib.rs");
+  fs.writeFileSync(
+    modulesLibPath,
+    fs
+      .readFileSync(modulesLibPath, "utf8")
       .split(/\r?\n/)
-      .filter((line) => !/(catalog|inventory|orders|shipments)/.test(line))
-      .filter((line) => !/^rust_decimal[.\s]/.test(line))
-      .join("\n");
-    fs.writeFileSync(cargoPath, filtered, "utf8");
-  };
-
-  filterCargo(path.join(root, "Cargo.toml"));
-  filterCargo(path.join(root, "crates", "orbit-api", "Cargo.toml"));
+      .filter((line) => !/^pub mod (catalog|inventory|orders|shipments);/.test(line))
+      .join("\n"),
+    "utf8",
+  );
 
   const archPath = path.join(root, "crates", "architecture-tests", "src", "lib.rs");
   const arch = fs
@@ -245,79 +243,31 @@ function applyRustSkeleton(root) {
     .replace(
       'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
       'const MODULES: &[&str] = &["users"];',
-    )
-    .replace("manifests.len() >= 33", "manifests.len() >= 12")
-    .replace("33 Cargo workspace crates (5 common + 26 module", "12 Cargo workspace crates (5 common + 5 Users");
+    );
   fs.writeFileSync(archPath, arch, "utf8");
 
   const libRsPath = path.join(root, "crates", "orbit-api", "src", "lib.rs");
   let libRs = fs.readFileSync(libRsPath, "utf8");
+  libRs = libRs.replace(/^    let (catalog|inventory|orders|shipments) = \w+Module::new\([\s\S]*?\);\n/gm, "");
   libRs = libRs
     .split(/\r?\n/)
-    .filter((line) => !/^use orbit_(catalog|inventory|orders|shipments)_/.test(line))
-    .filter((line) => !/^use rust_decimal::Decimal;/.test(line))
+    .filter((line) => !/^use orbit_modules::(catalog|inventory|orders|shipments)::/.test(line))
     .filter((line) => !/migrate_(catalog|inventory|orders|shipments)_schema/.test(line))
-    .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)_router/.test(line))
-    .filter((line) => !/(catalog_api|catalog_public_api|inventory_api|orders_api|shipments_api)/.test(line))
+    .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)\.router\(\)\)/.test(line))
+    .filter((line) => !/catalog_public_api/.test(line))
+    .filter((line) => !/(Catalog|Inventory|Orders|Shipments)Module::schema_descriptor\(\),/.test(line))
+    .filter((line) => !/pub (catalog|inventory|orders|shipments): Arc</.test(line))
+    .filter((line) => !/(catalog|inventory|orders|shipments)\.(start_outbox|register_subscriptions|seed_demo_catalog)\(/.test(line))
+    .filter((line) => !/^\s+(catalog|inventory|orders|shipments),$/.test(line))
+    .filter((line) => !/^\s+catalog: &CatalogModule,$/.test(line))
     .join("\n");
-
-  libRs = libRs.replace(
-    /let catalog_runtime = build_catalog_module[\s\S]*?let mut modules = vec!\[[\s\S]*?\];/,
-    `let registrar = SubscriptionRegistrar::new(config.channel_capacity);
-    let channel_bus = ChannelEventBus::from_registrar(
-        registrar,
-        EventBusOptions {
-            channel_capacity: config.channel_capacity,
-            max_delivery_attempts: config.max_delivery_attempts,
-            initial_retry_delay_ms: config.initial_retry_delay_ms,
-        },
-        span_sink.clone(),
+  libRs = libRs
+    .replace("let mut registrar = SubscriptionRegistrar::new", "let registrar = SubscriptionRegistrar::new")
+    .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
+    .replace(
+      'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
+      'let schemas = ["users"];',
     );
-    lazy_bus.bind(Arc::clone(&channel_bus));
-    let mut background_handles = channel_bus.start_consumers();
-    background_handles.push(users_runtime.outbox_handle);
-
-    if config.seed_demo_data {
-        seed_demo_workspace(
-            &users_runtime.api,
-            channel_bus.as_ref(),
-            &outbox_tracker,
-        )
-        .await;
-    }
-
-    let mut modules = vec![users_runtime.schema_descriptor];`,
-  );
-
-  libRs = libRs.replace(
-    'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
-    'let schemas = ["users"];',
-  );
-
-  libRs = libRs.replace(
-    /async fn seed_demo_workspace\([\s\S]*?\nasync fn wait_for_seed_drain/,
-    `async fn seed_demo_workspace(
-    users_api: &Arc<UsersModuleApi>,
-    bus_diagnostics: &dyn EventBusDiagnostics,
-    outbox_tracker: &OutboxActivityTracker,
-) {
-    for persona in DEMO_PERSONAS {
-        let _ = users_api
-            .register_user(RegisterUserCommand {
-                email: persona.email.into(),
-                password: persona.password.into(),
-                first_name: persona.first_name.into(),
-                last_name: persona.last_name.into(),
-                role_name: Some(persona.role.into()),
-            })
-            .await;
-    }
-
-    wait_for_seed_drain(bus_diagnostics, outbox_tracker).await;
-}
-
-async fn wait_for_seed_drain`,
-  );
 
   fs.writeFileSync(libRsPath, stripCommerceOpenApiPaths(libRs), "utf8");
 }
