@@ -20,7 +20,7 @@ Use this runbook to transform this repository into a production modular monolith
    - Decide whether to retain the built-in `Users` module (`users` schema: PBKDF2 auth, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
 
 2. **Preserve Core Infrastructure (Do Not Rewrite)**:
-   - Keep `src/Common/*` (`Domain`, `Application`, `Presentation`, `EventBus`, `Infrastructure`), `docker-compose.yml`, `.env.example`, `Directory.Build.props`, `Directory.Packages.props`, and `tests/Orbit.ArchitectureTests` intact.
+   - Keep `src/Common/Orbit.Common` (`Domain`, `EventBus`, `Outbox`, `Inbox`, `Auth`, `Web`), `docker-compose.yml`, `.env.example`, `Directory.Build.props`, `Directory.Packages.props`, and `tests/Orbit.ArchitectureTests` intact.
    - If renaming the root namespace prefix from `Orbit` to `<Product>`:
      1. Rename project folders, `.csproj` files, and `Orbit.slnx` -> `<Product>.slnx`.
      2. Replace `Orbit.` namespace declarations across `src/`, `tests/`, `scripts/`, and `src/Api/Dockerfile`.
@@ -28,7 +28,7 @@ Use this runbook to transform this repository into a production modular monolith
 
 3. **Remove Sample Commerce Modules**:
    - Delete `src/Modules/Catalog`, `src/Modules/Inventory`, `src/Modules/Orders`, and `src/Modules/Shipments` (keep `src/Modules/Users` if using built-in auth/RBAC).
-   - Remove their `<Folder>` entries from `.slnx`, `ProjectReference`s and `Add*Module` calls from `src/Api`, `COPY` lines from `src/Api/Dockerfile`, and demo seeding from `SystemAndMigrationExtensions.cs`.
+   - Remove their `Add*Module` / `Map*Endpoints` calls from `src/Api/Program.cs`, their `MigrateContextAsync` calls and demo seeding from `SystemAndMigrationExtensions.cs`, and their entries in `ModuleDescriptorCatalog.All` and `SchemaPerModuleTests`.
 
 4. **Scaffold & Implement Target Modules**:
    - For each new Bounded Context, follow `../scaffold-module/SKILL.md` (`./scripts/new-module.ps1` or `./scripts/new-module.sh`).
@@ -47,8 +47,8 @@ Use this runbook to transform this repository into a production modular monolith
 ## Workflow B: Applying to an Existing (Brownfield) Codebase
 
 1. **Transplant `Common` Building Blocks**:
-   - Copy `Common.Domain`, `Common.Application`, `Common.Presentation`, `Common.EventBus`, and `Common.Infrastructure` into `src/Common/`.
+   - Copy `src/Common/Orbit.Common` into `src/Common/` and create an empty `src/Modules/<Product>.Modules.csproj`.
 2. **Introduce `ArchitectureTests` First**:
    - Add `ArchitectureTests` with `SchemaPerModuleTests` and `ModuleIsolationTests` covering newly extracted modules from day one so legacy coupling cannot creep in.
 3. **Strangle One Bounded Context at a Time**:
-   - Carve out one cohesive module with its own `DbContext` (`modelBuilder.HasDefaultSchema("<module_schema>")`), migrate its tables out of `public` into `<module_schema>`, replace cross-table SQL joins with `IntegrationEvent` projections or narrow `PublicApi` lookups, and lock the boundary in `ArchitectureTests`.
+   - Carve out one cohesive module with its own `DbContext` (`modelBuilder.HasDefaultSchema("<module_schema>")`), migrate its tables out of `public` into `<module_schema>`, replace cross-table SQL joins with `IntegrationEvent` projections or narrow `Contracts` public API lookups, and lock the boundary in `ArchitectureTests`.

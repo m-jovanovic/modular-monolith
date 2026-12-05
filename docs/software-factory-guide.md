@@ -11,7 +11,7 @@ Instead of dumping thousands of lines into a single prompt file:
 2. **On-Demand Procedural Skills (`.agents/skills/*/SKILL.md`)**:
    - Agents load only the specific runbook and C# templates needed for the current task (`domain-adaptation`, `scaffold-module`, `add-vertical-slice`, `cross-module-messaging`, `database-migrations`, `verify-architecture`, `frontend-feature`).
 3. **Executable Automation (`scripts/`)**:
-   - `scripts/new-module.ps1` & `scripts/new-module.sh` deterministically scaffold all 5 Clean Architecture projects for a new module.
+   - `scripts/new-module.ps1` & `scripts/new-module.sh` deterministically scaffold a new module folder (`Contracts`, `Domain`, `Features`, `Database`) in the `Orbit.Modules` project.
    - `scripts/verify.ps1` & `scripts/verify.sh` give agents a single command to validate compilation (`TreatWarningsAsErrors`), `SonarAnalyzer.CSharp`, 49+ architecture & schema checks, unit tests, PostgreSQL integration tests, and Vite production bundling.
 
 ## 2. Example Agent Prompts

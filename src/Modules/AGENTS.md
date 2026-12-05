@@ -1,25 +1,45 @@
 # Module Implementation Rules (`src/Modules/`)
 
-Every module inside `src/Modules/<ModuleName>/` enforces identical Clean Architecture boundaries verified automatically by `Orbit.ArchitectureTests`.
+All modules compile into one project, `Orbit.Modules.csproj`. Each module is a folder with its own root namespace, and the boundaries between modules are namespaces, verified by `Orbit.ArchitectureTests`.
 
-## Layer Rules
+```
+src/Modules/
+  Orbit.Modules.csproj
+  Orders/
+    OrdersModule.cs        AddOrdersModule() + MapOrdersEndpoints() + DI registrations, all explicit
+    Permissions.cs, Tags.cs
+    Contracts/             the ONLY namespace other modules may use: *IntegrationEvent records, public API interfaces + DTOs
+    Domain/<Aggregate>/    aggregates, value objects, *Errors, *DomainEvent records
+    Features/<Area>/       one file per use case (command/query, handler, validator, endpoint, event handlers)
+    Database/              <Module>DbContext, EF configurations, Schemas, Migrations/
+```
 
-- **`*.Domain`**:
-  - Depends ONLY on `Orbit.Common.Domain`.
-  - All `Entity` subclasses MUST be `public sealed`, define a `private` parameterless constructor, mutate state through intention-revealing methods returning `Result` / `Result<T>`, expose collections as `IReadOnlyCollection<T>`, and raise `sealed record *DomainEvent : DomainEvent`.
-- **`*.IntegrationEvents` / `*.PublicApi`**:
-  - Pure contract assemblies containing immutable `sealed record *IntegrationEvent : IntegrationEvent` or minimal synchronous `I*PublicApi` interfaces + primitive/record DTOs. Zero dependencies on internal module layers.
-- **`*.Application`**:
-  - Depends ONLY on its own `*.Domain`, `*.IntegrationEvents`, `Orbit.Common.Application`, and approved peer `*.IntegrationEvents` / `*.PublicApi` assemblies.
-  - Organize strictly by **Vertical Slice Architecture (VSA)**: `<FeatureGroup>/<UseCase>/` with separate files per type (`*Command.cs`, `*CommandValidator.cs`, `*CommandHandler.cs`, `*Query.cs`, `*QueryHandler.cs`, `*Response.cs`, `*DomainEventHandler.cs`, `*IntegrationEventHandler.cs`). Never combine multiple use cases into a single file.
-  - Commands (`public sealed record *Command`) and Queries (`public sealed record *Query`) are handled by `internal sealed *CommandHandler` and `internal sealed *QueryHandler`.
-  - Validators (`internal sealed *Validator : AbstractValidator<TCommand>`) run automatically via `ValidationCommandHandlerDecorator`.
-  - Every Dapper query MUST qualify every table with the module's own schema (`SELECT ... FROM <module_schema>.<table>`). Cross-schema SQL or unqualified table names fail `SchemaPerModuleTests`.
-- **`*.Presentation`**:
-  - Depends ONLY on `*.Application` and `Orbit.Common.Presentation`.
-  - Mirror the Application `<FeatureGroup>/` folders with one `*Endpoint.cs` file per use case.
-  - Endpoints implement `IEndpoint`, are `internal sealed *Endpoint`, apply `.RequirePermission(...)` or `.AllowAnonymous()`, and convert failures with `result.Match(..., ApiResults.Problem)`.
-- **`*.Infrastructure`**:
-  - Referenced ONLY by `Orbit.Api`.
-  - Contains `public static class Schemas`, `public sealed class <Module>DbContext` calling `modelBuilder.HasDefaultSchema(Schemas.<Module>)` + Outbox/Inbox configurations, EF Core `Database/Migrations`, repositories (`internal sealed`), and `public static class <Module>Module` (`Add<Module>Module`).
-  - Subscribe inbound integration events exclusively via `services.AddIdempotentIntegrationEventHandler<TEvent, THandler, <Module>DbContext>("<consumer_schema>.<kebab-topic>")`.
+## Boundary Rules
+
+- **Other modules**: a module may reference another module only through `Orbit.Modules.<Other>.Contracts`. Using another module's `Domain`, `Features`, `Database`, or root types fails `Module_ShouldOnlyUseOtherModules_ThroughTheirContracts`.
+- **`Contracts/`**: immutable `sealed record *IntegrationEvent : IntegrationEvent` types, minimal synchronous read-only interfaces (for example `ICatalogPublicApi`), and their DTOs. No dependency on any module internals, EF Core, Npgsql, Dapper, or ASP.NET Core. Implementations live in `Features/`.
+- **`Domain/`**: depends only on `Orbit.Common.Domain`. Entities are `public sealed`, have a `private` parameterless constructor, mutate state through intention-revealing methods returning `Result` / `Result<T>`, expose collections as `IReadOnlyCollection<T>`, and raise `sealed record *DomainEvent : DomainEvent`.
+- **`Database/`**: the module's `DbContext` (`modelBuilder.HasDefaultSchema(Schemas.<Module>)` + outbox/inbox configurations), EF configurations, migrations, and SQL helpers such as `FOR UPDATE` lock queries. It must not depend on `Features/` or HTTP.
+
+## Use Cases (`Features/<Area>/<UseCase>.cs`)
+
+One file per use case, in this order:
+
+1. `public sealed record <UseCase>Command` / `<UseCase>Query` (plain records, no marker interfaces) and any response records.
+2. `internal sealed class <UseCase>CommandHandler` / `<UseCase>QueryHandler` with a `Handle(...)` method returning `Result` / `Result<T>`. There is no handler interface: register the class with `services.AddScoped<...>()` in `<Module>Module` and inject it directly.
+3. `internal sealed class <UseCase>CommandValidator : AbstractValidator<...>` when input needs validation. The handler takes `IValidator<TCommand>` and calls it first:
+   ```csharp
+   if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+   {
+       return validationError;
+   }
+   ```
+4. `internal static class <UseCase>Endpoint` with `public static void MapEndpoint(IEndpointRouteBuilder app)`. It injects the handler class, applies `.RequirePermission(...)` or `.AllowAnonymous()`, and converts failures with `result.Match(..., ApiResults.Problem)`. Add it to `Map<Module>Endpoints`.
+5. `*DomainEventHandler : DomainEventHandler<T>` (registered as `IDomainEventHandler<T>`) and `*IntegrationEventHandler : IntegrationEventHandler<T>` that belong to this use case.
+
+Handlers use the module `DbContext` directly for writes (no repository or unit-of-work interfaces), and `NpgsqlDataSource` + Dapper for read projections. Use .NET `TimeProvider` for time and `IMemoryCache` for caching.
+
+## SQL & Messaging
+
+- Every Dapper/raw SQL statement MUST qualify every table with the module's own schema (`SELECT ... FROM <module_schema>.<table>`). Cross-schema SQL or unqualified table names fail `SchemaPerModuleTests`.
+- Subscribe inbound integration events exclusively via `services.AddIdempotentIntegrationEventHandler<TEvent, THandler, <Module>DbContext>("<consumer_schema>.<kebab-topic>")`.

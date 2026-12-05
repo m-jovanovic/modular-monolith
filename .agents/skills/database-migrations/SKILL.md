@@ -33,16 +33,17 @@ description: >-
 ## Generating a Module Migration
 
 1. Build the solution first (`dotnet build Orbit.slnx`).
-2. Run `dotnet ef migrations add` targeting the specific module project and `DbContext`:
+2. Run `dotnet ef migrations add` against the modules project, selecting the module's `DbContext` and migrations folder:
    ```sh
    dotnet ef migrations add <MigrationName> \
-     --project src/Modules/<Module>/Orbit.Modules.<Module>.Infrastructure \
+     --project src/Modules/Orbit.Modules.csproj \
      --startup-project src/Api/Orbit.Api.csproj \
      --context <Module>DbContext \
-     --output-dir Database/Migrations \
+     --output-dir <Module>/Database/Migrations \
+     --namespace Orbit.Modules.<Module>.Database.Migrations \
      --no-build
    ```
-3. Inspect the generated migration in `Database/Migrations/` to confirm `schema: "<module_schema>"` is present on every `CreateTable` / `AddColumn` operation.
+3. Inspect the generated migration in `src/Modules/<Module>/Database/Migrations/` to confirm `schema: "<module_schema>"` is present on every `CreateTable` / `AddColumn` operation.
 
 ## Validation
 

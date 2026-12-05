@@ -37,117 +37,30 @@ if (Test-Path $ModuleRoot) {
     throw "Module directory already exists at $ModuleRoot"
 }
 
-$DomainProj = "$SolutionPrefix.Modules.$ModuleName.Domain"
-$EventsProj = "$SolutionPrefix.Modules.$ModuleName.IntegrationEvents"
-$AppProj    = "$SolutionPrefix.Modules.$ModuleName.Application"
-$PresProj   = "$SolutionPrefix.Modules.$ModuleName.Presentation"
-$InfraProj  = "$SolutionPrefix.Modules.$ModuleName.Infrastructure"
+$Ns = "$SolutionPrefix.Modules.$ModuleName"
+$PermissionPrefix = $SchemaName.Replace('_', '-')
 
-foreach ($proj in @($DomainProj, $EventsProj, $AppProj, $PresProj, $InfraProj)) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $ModuleRoot $proj) | Out-Null
+foreach ($folder in @("Contracts", "Domain", "Features", "Database")) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $ModuleRoot $folder) | Out-Null
 }
 
-Set-Content -Path (Join-Path $ModuleRoot "$DomainProj/$DomainProj.csproj") -Value @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\$SolutionPrefix.Common.Domain\$SolutionPrefix.Common.Domain.csproj" />
-  </ItemGroup>
-</Project>
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$DomainProj/I${ModuleName}UnitOfWork.cs") -Value @"
-namespace $DomainProj;
-
-public interface I${ModuleName}UnitOfWork
-{
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
-}
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$EventsProj/$EventsProj.csproj") -Value @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\$SolutionPrefix.Common.Application\$SolutionPrefix.Common.Application.csproj" />
-  </ItemGroup>
-</Project>
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$AppProj/$AppProj.csproj") -Value @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\$SolutionPrefix.Common.Application\$SolutionPrefix.Common.Application.csproj" />
-    <ProjectReference Include="..\$DomainProj\$DomainProj.csproj" />
-    <ProjectReference Include="..\$EventsProj\$EventsProj.csproj" />
-  </ItemGroup>
-</Project>
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$AppProj/AssemblyReference.cs") -Value @"
-using System.Reflection;
-
-namespace $AppProj;
-
-public static class AssemblyReference
-{
-    public static readonly Assembly Assembly = typeof(AssemblyReference).Assembly;
-}
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$PresProj/$PresProj.csproj") -Value @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\$SolutionPrefix.Common.Presentation\$SolutionPrefix.Common.Presentation.csproj" />
-    <ProjectReference Include="..\$AppProj\$AppProj.csproj" />
-  </ItemGroup>
-</Project>
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$PresProj/AssemblyReference.cs") -Value @"
-using System.Reflection;
-
-namespace $PresProj;
-
-public static class AssemblyReference
-{
-    public static readonly Assembly Assembly = typeof(AssemblyReference).Assembly;
-}
-
-internal static class Tags
-{
-    internal const string $ModuleName = "$ModuleName";
-}
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$InfraProj/$InfraProj.csproj") -Value @"
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\$SolutionPrefix.Common.Infrastructure\$SolutionPrefix.Common.Infrastructure.csproj" />
-    <ProjectReference Include="..\$AppProj\$AppProj.csproj" />
-    <ProjectReference Include="..\$PresProj\$PresProj.csproj" />
-  </ItemGroup>
-</Project>
-"@
-
-Set-Content -Path (Join-Path $ModuleRoot "$InfraProj/${ModuleName}Module.cs") -Value @"
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using $SolutionPrefix.Common.Infrastructure;
-using $SolutionPrefix.Common.Infrastructure.Inbox;
-using $SolutionPrefix.Common.Infrastructure.Outbox;
-using $SolutionPrefix.Common.Infrastructure.Pipeline;
-using $SolutionPrefix.Common.Presentation.Endpoints;
-using $DomainProj;
-
-namespace $InfraProj;
+Set-Content -Path (Join-Path $ModuleRoot "Database/Schemas.cs") -Value @"
+namespace $Ns.Database;
 
 public static class Schemas
 {
     public const string $ModuleName = "$SchemaName";
 }
+"@
 
-public sealed class ${ModuleName}DbContext(DbContextOptions<${ModuleName}DbContext> options)
-    : DbContext(options), I${ModuleName}UnitOfWork
+Set-Content -Path (Join-Path $ModuleRoot "Database/${ModuleName}DbContext.cs") -Value @"
+using Microsoft.EntityFrameworkCore;
+using $SolutionPrefix.Common.Inbox;
+using $SolutionPrefix.Common.Outbox;
+
+namespace $Ns.Database;
+
+public sealed class ${ModuleName}DbContext(DbContextOptions<${ModuleName}DbContext> options) : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -159,6 +72,35 @@ public sealed class ${ModuleName}DbContext(DbContextOptions<${ModuleName}DbConte
         modelBuilder.ApplyConfiguration(new InboxMessageConsumerConfiguration());
     }
 }
+"@
+
+Set-Content -Path (Join-Path $ModuleRoot "Tags.cs") -Value @"
+namespace $Ns;
+
+internal static class Tags
+{
+    internal const string $ModuleName = "$ModuleName";
+}
+"@
+
+Set-Content -Path (Join-Path $ModuleRoot "Permissions.cs") -Value @"
+namespace $Ns;
+
+internal static class Permissions
+{
+    internal const string Read$ModuleName = "${PermissionPrefix}:read";
+    internal const string Modify$ModuleName = "${PermissionPrefix}:modify";
+}
+"@
+
+Set-Content -Path (Join-Path $ModuleRoot "${ModuleName}Module.cs") -Value @"
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using $SolutionPrefix.Common;
+using $Ns.Database;
+
+namespace $Ns;
 
 public static class ${ModuleName}Module
 {
@@ -166,21 +108,25 @@ public static class ${ModuleName}Module
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        services.AddModuleApplication(Application.AssemblyReference.Assembly);
-        services.AddEndpoints(Presentation.AssemblyReference.Assembly);
+        // Register every use case handler, validator, and domain event handler here (see the add-vertical-slice skill).
 
         services.AddModuleDatabase<${ModuleName}DbContext>(
             configuration,
             moduleName: "$ModuleName",
             schemaName: Schemas.$ModuleName,
-            domainAssembly: typeof(I${ModuleName}UnitOfWork).Assembly);
-
-        services.AddScoped<I${ModuleName}UnitOfWork>(sp => sp.GetRequiredService<${ModuleName}DbContext>());
+            domainAssembly: typeof(${ModuleName}DbContext).Assembly);
 
         return services;
+    }
+
+    public static IEndpointRouteBuilder Map${ModuleName}Endpoints(this IEndpointRouteBuilder app)
+    {
+        // Map every use case endpoint here by calling its static MapEndpoint method.
+
+        return app;
     }
 }
 "@
 
 Write-Host "Scaffolded module '$ModuleName' with schema '$SchemaName' at $ModuleRoot" -ForegroundColor Green
-Write-Host "Next steps: see .agents/skills/scaffold-module/SKILL.md to register in Orbit.slnx, Orbit.Api, Migrations, and ArchitectureTests." -ForegroundColor Yellow
+Write-Host "Next steps: see .agents/skills/scaffold-module/SKILL.md to wire Program.cs, migrations, permissions, and ArchitectureTests." -ForegroundColor Yellow

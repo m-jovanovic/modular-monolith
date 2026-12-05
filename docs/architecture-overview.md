@@ -5,22 +5,22 @@
 ```text
 Orbit.slnx
 ├── src/
-│   ├── Api/                              # Composition root, OpenAPI/Scalar, Health/Readiness, Dockerfile
-│   ├── Common/
-│   │   ├── Orbit.Common.Domain           # Entity, IDomainEvent, Result<T>, Error, ValidationError
-│   │   ├── Orbit.Common.Application      # CQRS interfaces, IEventBus abstractions, IDbConnectionFactory
-│   │   ├── Orbit.Common.Presentation     # IEndpoint auto-discovery, ApiResults (RFC 9457 ProblemDetails)
-│   │   ├── Orbit.Common.EventBus         # Standalone System.Threading.Channels Topic Pub/Sub broker
-│   │   └── Orbit.Common.Infrastructure   # EF Outbox/Inbox, CQRS decorators, JWT/RBAC, OpenTelemetry
-│   ├── Modules/
-│   │   ├── Users/                        # Domain, Application, Presentation, Infrastructure, IntegrationEvents
-│   │   ├── Catalog/                      # + Catalog.PublicApi (ICatalogPublicApi)
+│   ├── Api/Orbit.Api.csproj              # Composition root, OpenAPI/Scalar, Health/Readiness, demo seed, Dockerfile
+│   ├── Common/Orbit.Common/              # One project:
+│   │   ├── Domain/                       #   Entity, IDomainEvent, Result<T>, Error, ValidationError
+│   │   ├── EventBus/                     #   System.Threading.Channels topic pub/sub broker + IEventBus
+│   │   ├── Outbox/ Inbox/                #   EF outbox/inbox, IDomainEventHandler<T>, idempotent consumers
+│   │   ├── Auth/                         #   JWT (LocalJwt/OIDC), permission authorization
+│   │   └── Web/                          #   ApiResults (RFC 9457 ProblemDetails), endpoint helpers
+│   ├── Modules/Orbit.Modules.csproj      # One project for all modules; one folder + root namespace per module:
+│   │   ├── Users/                        #   Contracts/, Domain/, Features/, Database/, UsersModule.cs
+│   │   ├── Catalog/                      #   Contracts/ also holds ICatalogPublicApi + ProductSnapshot
 │   │   ├── Inventory/
 │   │   ├── Orders/
 │   │   └── Shipments/
 │   └── Web/                              # React 19 + TypeScript + Vite + TailwindCSS v4 Console
 └── tests/
-    ├── Orbit.ArchitectureTests           # 49 static IL, ProjectReference, DDD, DbContext & SQL schema checks
+    ├── Orbit.ArchitectureTests           # Namespace boundaries, DDD conventions, DbContext & SQL schema checks
     ├── Orbit.UnitTests                   # Domain state machines & Channels Topic Pub/Sub isolation tests
     └── Orbit.IntegrationTests            # Testcontainers PostgreSQL 17 sagas, readiness & race proofs
 ```
@@ -29,19 +29,19 @@ Orbit.slnx
 
 ```mermaid
 flowchart LR
-    Api["Orbit.Api"] --> Infra["Module.Infrastructure"]
-    Infra --> Pres["Module.Presentation"]
-    Infra --> App["Module.Application"]
-    Infra --> Dom["Module.Domain"]
-    Pres --> App
-    App --> Dom
-    App --> Contracts["Module.IntegrationEvents / PublicApi"]
+    Api["Orbit.Api"] --> Module["&lt;Module&gt;Module.cs"]
+    Module --> Features["Features/"]
+    Module --> Database["Database/"]
+    Features --> Database
+    Features --> Domain["Domain/"]
+    Database --> Domain
+    Features --> Contracts["Contracts/ (own + other modules)"]
 ```
 
-- **`Domain`** has zero framework dependencies (references only `Orbit.Common.Domain`).
-- **`Application`** orchestrates use cases and never references EF Core, Npgsql, or ASP.NET Core.
-- **`Presentation`** defines `internal sealed` Minimal API `IEndpoint`s and never touches `Infrastructure` or Dapper/EF Core.
-- **`Infrastructure`** wires persistence, repositories, Outbox/Inbox, and module DI; only `Orbit.Api` can reference it.
+- **`Domain`** has zero framework dependencies (only `Orbit.Common.Domain`).
+- **`Features`** holds one file per use case: the command/query record, its handler class, validator, Minimal API endpoint, and event handlers. Handlers use the module `DbContext` (writes) or `NpgsqlDataSource` + Dapper (reads) directly; there are no handler, repository, or unit-of-work interfaces.
+- **`Database`** holds the `DbContext`, EF configurations, migrations, and lock helpers; it never depends on `Features`.
+- **`Contracts`** is the only namespace another module may use. All of this is enforced by `Orbit.ArchitectureTests` over namespaces, since every module compiles into the same assembly.
 
 ## 3. Four-Layer Schema-per-Module Enforcement
 
