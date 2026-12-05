@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type { Clock, DbQueryExecutor, DomainEventHandler, IEventBus } from "../../common/application/index.js";
 import type { TopicSubscriptionRegistry } from "../../common/event-bus/index.js";
 import { createIdempotentIntegrationEventHandler, ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { OrbitHttpEnv } from "../../common/presentation/index.js";
+import type { AppHttpEnv } from "../../common/presentation/index.js";
 import { AdjustStockCommandHandler, createLowStockDetectedDomainEventHandler, registerAdjustStockEndpoint } from "./features/adjust-stock.js";
 import { CreatePurchaseOrderCommandHandler, registerCreatePurchaseOrderEndpoint } from "./features/create-purchase-order.js";
 import { ReceivePurchaseOrderCommandHandler, registerReceivePurchaseOrderEndpoint } from "./features/receive-purchase-order.js";
@@ -30,7 +30,7 @@ import type { ShipmentDispatchedIntegrationEvent } from "../shipments/contracts/
 export { INVENTORY_SCHEMA, migrateInventoryModule };
 
 export interface InventoryModuleRegistration {
-  readonly router: Hono<OrbitHttpEnv>;
+  readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
 }
 
@@ -280,8 +280,8 @@ export interface InventoryEndpointsDeps {
   readonly getStockMovementsHandler: GetStockMovementsQueryHandler;
 }
 
-export function createInventoryRouter(deps: InventoryEndpointsDeps): Hono<OrbitHttpEnv> {
-  const router = new Hono<OrbitHttpEnv>();
+export function createInventoryRouter(deps: InventoryEndpointsDeps): Hono<AppHttpEnv> {
+  const router = new Hono<AppHttpEnv>();
 
   registerCreatePurchaseOrderEndpoint(router, deps.createPurchaseOrderHandler);
   registerReceivePurchaseOrderEndpoint(router, deps.receivePurchaseOrderHandler);

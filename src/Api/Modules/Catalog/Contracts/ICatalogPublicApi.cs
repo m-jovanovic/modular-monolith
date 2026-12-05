@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Catalog.Contracts;
+namespace ModularMonolith.Modules.Catalog.Contracts;
 
 public sealed record ProductSnapshot(
     Guid ProductId,

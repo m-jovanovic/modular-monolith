@@ -103,14 +103,14 @@ describe('api client', () => {
     });
 
     it('strips trailing slash from VITE_API_BASE_URL', async () => {
-      vi.stubEnv('VITE_API_BASE_URL', 'https://orbit.example.com/');
+      vi.stubEnv('VITE_API_BASE_URL', 'https://app.example.com/');
       vi.resetModules();
       const { api: freshApi } = await import('./api');
       fetchMock.mockResolvedValue(mockResponse({ status: 'Healthy', totalDurationMs: 2, checks: [] }));
 
       await freshApi.getReadiness();
 
-      expect(fetchMock).toHaveBeenCalledWith('https://orbit.example.com/ready', {
+      expect(fetchMock).toHaveBeenCalledWith('https://app.example.com/ready', {
         headers: { Accept: 'application/json' }
       });
     });
@@ -143,10 +143,10 @@ describe('api client', () => {
 
     it('calls login and register with JSON body', async () => {
       fetchMock.mockResolvedValue(mockResponse({ accessToken: 'jwt' }));
-      await api.login('admin@orbit.io', 'secret');
+      await api.login('admin@example.com', 'secret');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/users/login', {
         method: 'POST',
-        body: JSON.stringify({ email: 'admin@orbit.io', password: 'secret' }),
+        body: JSON.stringify({ email: 'admin@example.com', password: 'secret' }),
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json'
@@ -154,11 +154,11 @@ describe('api client', () => {
       });
 
       fetchMock.mockResolvedValue(mockResponse({ userId: 'u-1' }));
-      await api.register('new@orbit.io', 'pw123', 'Ada', 'Lovelace');
+      await api.register('new@example.com', 'pw123', 'Ada', 'Lovelace');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/users/register', {
         method: 'POST',
         body: JSON.stringify({
-          email: 'new@orbit.io',
+          email: 'new@example.com',
           password: 'pw123',
           firstName: 'Ada',
           lastName: 'Lovelace'

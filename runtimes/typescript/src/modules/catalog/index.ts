@@ -2,7 +2,7 @@ import { CatalogDb } from "./database/catalog-db.js";
 import { Hono } from "hono";
 import type { Clock, DbQueryExecutor, DomainEventHandler, IEventBus } from "../../common/application/index.js";
 import { ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { OrbitHttpEnv } from "../../common/presentation/index.js";
+import type { AppHttpEnv } from "../../common/presentation/index.js";
 import { GetCategoriesQueryHandler, registerGetCategoriesEndpoint } from "./features/get-categories.js";
 import { CreateCategoryCommandHandler, registerCreateCategoryEndpoint } from "./features/create-category.js";
 import { CreateProductCommandHandler, registerCreateProductEndpoint } from "./features/create-product.js";
@@ -23,7 +23,7 @@ import { PgCatalogPublicApi } from "./features/catalog-public-api.js";
 export { CATALOG_SCHEMA, migrateCatalogModule };
 
 export interface CatalogModuleRegistration {
-  readonly router: Hono<OrbitHttpEnv>;
+  readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
   readonly catalogPublicApi: ICatalogPublicApi;
   readonly getCategoriesHandler: GetCategoriesQueryHandler;
@@ -170,8 +170,8 @@ export interface CatalogEndpointsDeps {
   readonly discontinueProductHandler: DiscontinueProductCommandHandler;
 }
 
-export function createCatalogRouter(deps: CatalogEndpointsDeps): Hono<OrbitHttpEnv> {
-  const router = new Hono<OrbitHttpEnv>();
+export function createCatalogRouter(deps: CatalogEndpointsDeps): Hono<AppHttpEnv> {
+  const router = new Hono<AppHttpEnv>();
 
   registerGetCategoriesEndpoint(router, deps);
   registerCreateCategoryEndpoint(router, deps);

@@ -32,19 +32,19 @@ description: >-
 
 ## Generating a Module Migration
 
-1. Build the solution first (`dotnet build Orbit.slnx`).
-2. Run `dotnet ef migrations add` against the `Orbit.Api` project (which holds the modules), selecting the module's `DbContext` and migrations folder:
+1. Build the solution first (`dotnet build ModularMonolith.slnx`).
+2. Run `dotnet ef migrations add` against the `ModularMonolith.Api` project (which holds the modules), selecting the module's `DbContext` and migrations folder:
    ```sh
    dotnet ef migrations add <MigrationName> \
-     --project src/Api/Orbit.Api.csproj \
-     --startup-project src/Api/Orbit.Api.csproj \
+     --project src/Api/ModularMonolith.Api.csproj \
+     --startup-project src/Api/ModularMonolith.Api.csproj \
      --context <Module>DbContext \
      --output-dir <Module>/Database/Migrations \
-     --namespace Orbit.Modules.<Module>.Database.Migrations \
+     --namespace ModularMonolith.Modules.<Module>.Database.Migrations \
      --no-build
    ```
 3. Inspect the generated migration in `src/Api/Modules/<Module>/Database/Migrations/` to confirm `schema: "<module_schema>"` is present on every `CreateTable` / `AddColumn` operation.
 
 ## Validation
 
-Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj` and `dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj`.
+Run `dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj` and `dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj`.

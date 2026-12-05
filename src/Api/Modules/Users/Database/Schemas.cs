@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Users.Database;
+namespace ModularMonolith.Modules.Users.Database;
 
 public static class Schemas
 {

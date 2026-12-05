@@ -11,9 +11,9 @@ RUN mvn -B package -Dmaven.test.skip=true
 FROM eclipse-temurin:27-jre-alpine AS runtime
 WORKDIR /app
 
-COPY --from=build /src/target/orbit-api-java.jar /app/orbit-api-java.jar
+COPY --from=build /src/target/modular-monolith-api-java.jar /app/modular-monolith-api-java.jar
 
 ENV PORT=8080
 EXPOSE 8080
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-jar", "/app/orbit-api-java.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-jar", "/app/modular-monolith-api-java.jar"]

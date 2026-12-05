@@ -4,16 +4,16 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
-using Orbit.Modules.Users.Contracts;
-using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Domain.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Users.Contracts;
+using ModularMonolith.Modules.Users.Database;
+using ModularMonolith.Modules.Users.Domain.Users;
 
-namespace Orbit.Modules.Users.Features.Users;
+namespace ModularMonolith.Modules.Users.Features.Users;
 
 public sealed record UpdateUserProfileCommand(Guid UserId, string FirstName, string LastName);
 
@@ -65,7 +65,7 @@ internal static class UpdateUserProfileEndpoint
             UpdateUserProfileCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue("orbit_uid")
+            string? sub = claims.FindFirstValue("modular_monolith_uid")
                 ?? claims.FindFirstValue("sub")
                 ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
             if (!Guid.TryParse(sub, out Guid userId))

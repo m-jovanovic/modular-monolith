@@ -6,22 +6,24 @@ use crate::users::features::provision_external_user::{
 };
 use crate::users::UsersModule;
 use async_trait::async_trait;
-use orbit_common_application::{ExternalIdentityInfo, PermissionService, PermissionsResponse};
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::{
+    ExternalIdentityInfo, PermissionService, PermissionsResponse,
+};
+use modular_monolith_common_domain::AppResult;
 
 /// Implements the common `PermissionService` seam (used by the auth middleware) on top of the users handlers.
 pub(crate) struct UsersPermissionService(pub(crate) Arc<UsersModule>);
 
 #[async_trait]
 impl PermissionService for UsersPermissionService {
-    async fn get_user_permissions(&self, identity_id: &str) -> OrbitResult<PermissionsResponse> {
+    async fn get_user_permissions(&self, identity_id: &str) -> AppResult<PermissionsResponse> {
         GetUserPermissionsHandler::handle(&self.0.pool, identity_id).await
     }
 
     async fn get_or_provision_external_user(
         &self,
         ext: ExternalIdentityInfo,
-    ) -> OrbitResult<PermissionsResponse> {
+    ) -> AppResult<PermissionsResponse> {
         ProvisionExternalUserHandler::handle(
             &self.0.db,
             self.0.clock.as_ref(),

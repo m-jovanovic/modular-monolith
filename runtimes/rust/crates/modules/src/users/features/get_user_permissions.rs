@@ -1,6 +1,6 @@
-use orbit_common_application::PermissionsResponse;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::PermissionsResponse;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
 use sqlx::PgPool;
 use sqlx::Row;
 use uuid::Uuid;
@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub struct GetUserPermissionsHandler;
 
 impl GetUserPermissionsHandler {
-    pub async fn handle(pool: &PgPool, identity_id: &str) -> OrbitResult<PermissionsResponse> {
+    pub async fn handle(pool: &PgPool, identity_id: &str) -> AppResult<PermissionsResponse> {
         query_get_permissions_by_identity_id(pool, identity_id)
             .await?
             .ok_or_else(|| {
@@ -23,7 +23,7 @@ impl GetUserPermissionsHandler {
 pub(crate) async fn query_get_permissions_by_identity_id(
     pool: &PgPool,
     identity_id: &str,
-) -> OrbitResult<Option<PermissionsResponse>> {
+) -> AppResult<Option<PermissionsResponse>> {
     let rows = sqlx::query(
         r#"SELECT DISTINCT
             u.id AS user_id,

@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Users.Domain.Users;
+namespace ModularMonolith.Modules.Users.Domain.Users;
 
 public sealed class Role
 {

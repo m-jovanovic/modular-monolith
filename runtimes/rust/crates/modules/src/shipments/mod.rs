@@ -12,10 +12,10 @@ use async_trait::async_trait;
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::{DateTime, Utc};
-use orbit_common_application::{DateTimeProvider, EventBus, SpanSink};
-use orbit_common_domain::{AppError, OrbitResult};
-use orbit_common_event_bus::{SubscriptionRegistrar, TypedIntegrationEventHandler};
-use orbit_common_infrastructure::{
+use modular_monolith_common_application::{DateTimeProvider, EventBus, SpanSink};
+use modular_monolith_common_domain::{AppError, AppResult};
+use modular_monolith_common_event_bus::{SubscriptionRegistrar, TypedIntegrationEventHandler};
+use modular_monolith_common_infrastructure::{
     spawn_module_outbox_processor, IdempotentInboxHandler, ModuleOutboxDispatcher,
     OutboxActivityTracker, OutboxWakeupSignal, RegisteredModuleSchema,
 };
@@ -180,7 +180,7 @@ impl ModuleOutboxDispatcher for OutboxDispatcher {
         _event_type: &str,
         occurred_on_utc: DateTime<Utc>,
         content: &serde_json::Value,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let bus = self.0.event_bus.as_ref();
         match handler_name {
             "ShipmentDispatchedDomainEventHandler" => {
@@ -206,7 +206,7 @@ impl ModuleOutboxDispatcher for OutboxDispatcher {
     }
 }
 
-fn deserialize<T: serde::de::DeserializeOwned>(content: &serde_json::Value) -> OrbitResult<T> {
+fn deserialize<T: serde::de::DeserializeOwned>(content: &serde_json::Value) -> AppResult<T> {
     serde_json::from_value(content.clone())
         .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))
 }

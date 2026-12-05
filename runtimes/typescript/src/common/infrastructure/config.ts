@@ -28,7 +28,7 @@ export interface JwtConfig {
   readonly expirationInMinutes: number;
 }
 
-export interface OrbitConfig {
+export interface AppConfig {
   readonly port: number;
   readonly database: PgConnectionOptions;
   readonly applyMigrationsOnStartup: boolean;
@@ -99,8 +99,8 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   const host = kv.get("host") ?? kv.get("server") ?? "localhost";
   const portRaw = kv.get("port");
   const port = portRaw ? Number.parseInt(portRaw, 10) : 5432;
-  const database = kv.get("database") ?? kv.get("initial catalog") ?? "orbit";
-  const user = kv.get("username") ?? kv.get("user id") ?? kv.get("uid") ?? kv.get("user") ?? "orbit";
+  const database = kv.get("database") ?? kv.get("initial catalog") ?? "modular_monolith";
+  const user = kv.get("username") ?? kv.get("user id") ?? kv.get("uid") ?? kv.get("user") ?? "modular_monolith";
   const password = kv.get("password") ?? kv.get("pwd") ?? "";
   const sslMode = (kv.get("ssl mode") ?? kv.get("sslmode") ?? "disable").toLowerCase();
   const ssl = sslMode === "require" || sslMode === "verify-full" || sslMode === "verify-ca";
@@ -119,20 +119,20 @@ export function isKnownInsecureJwtSecret(secret: string): boolean {
   const normalized = secret.trim().toLowerCase();
   return (
     normalized.length === 0 ||
-    normalized.startsWith("orbit-local-development-jwt-signing-key") ||
+    normalized.startsWith("modular-monolith-local-development-jwt-signing-key") ||
     normalized.startsWith("replace-with-") ||
     normalized.includes("change-in-production")
   );
 }
 
-export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConfig {
+export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const rawPort = (env["PORT"] ?? env["ASPNETCORE_HTTP_PORTS"] ?? "8080").split(";")[0];
   const port = parseIntOrDefault(rawPort, 8080);
 
   const rawDb =
     env["DATABASE_URL"] ??
     env["ConnectionStrings__Database"] ??
-    "Host=localhost;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password";
+    "Host=localhost;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password";
   const database = parseDatabaseConnection(rawDb);
 
   const applyMigrationsOnStartup = parseBool(
@@ -146,7 +146,7 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
 
   const envName = (
     env["ASPNETCORE_ENVIRONMENT"] ??
-    env["ORBIT_ENV"] ??
+    env["APP_ENV"] ??
     env["NODE_ENV"] ??
     ""
   )
@@ -191,12 +191,12 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     configuredSecret.length > 0
       ? configuredSecret
       : isDevelopment
-        ? "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+        ? "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!"
         : "";
 
   const jwt: JwtConfig = {
-    issuer: (env["Jwt__Issuer"] ?? env["JWT_ISSUER"] ?? "orbit-api").trim(),
-    audience: (env["Jwt__Audience"] ?? env["JWT_AUDIENCE"] ?? "orbit-web").trim(),
+    issuer: (env["Jwt__Issuer"] ?? env["JWT_ISSUER"] ?? "modular-monolith-api").trim(),
+    audience: (env["Jwt__Audience"] ?? env["JWT_AUDIENCE"] ?? "modular-monolith-web").trim(),
     secretKey: resolvedSecret,
     expirationInMinutes: parseIntOrDefault(
       env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
@@ -264,7 +264,7 @@ export function loadOrbitConfig(env: NodeJS.ProcessEnv = process.env): OrbitConf
     },
     corsAllowedOrigins,
     otel: {
-      serviceName: (env["OTEL_SERVICE_NAME"] ?? "Orbit.Api").trim(),
+      serviceName: (env["OTEL_SERVICE_NAME"] ?? "ModularMonolith.Api").trim(),
       otlpEndpoint: rawOtlp.length > 0 ? rawOtlp : null,
     },
   };

@@ -40,12 +40,12 @@ func TestUsersAggregateInvariants(t *testing.T) {
 		t.Fatal("expected blank email to fail")
 	}
 
-	res := usersdomain.CreateUser("  Admin@Orbit.IO ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
+	res := usersdomain.CreateUser("  Admin@Example.COM ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
 	if res.IsFailure() {
 		t.Fatalf("unexpected failure creating user: %v", res.Error())
 	}
 	u := res.Value()
-	if u.Email != "admin@orbit.io" || u.FirstName != "Elena" || len(u.DomainEvents()) != 1 {
+	if u.Email != "admin@example.com" || u.FirstName != "Elena" || len(u.DomainEvents()) != 1 {
 		t.Fatalf("unexpected user state: %+v", u)
 	}
 	u.ClearDomainEvents()
@@ -72,7 +72,7 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if bad := usersdomain.CreateUserFromExternalIdentity("ext-1", " ", "A", "B", usersdomain.RoleCustomer, now); bad.IsSuccess() {
 		t.Fatal("expected blank email on external user to fail")
 	}
-	extRes := usersdomain.CreateUserFromExternalIdentity(" ext-1 ", "Ext@Orbit.IO", "Ext", "User", usersdomain.RoleCustomer, now)
+	extRes := usersdomain.CreateUserFromExternalIdentity(" ext-1 ", "Ext@Example.COM", "Ext", "User", usersdomain.RoleCustomer, now)
 	if extRes.IsFailure() || extRes.Value().IdentityID != "ext-1" || extRes.Value().PasswordHash != nil {
 		t.Fatalf("unexpected external user: %+v", extRes)
 	}
@@ -294,7 +294,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatal("unexpected orders error codes")
 	}
 
-	cust := orddomain.CreateCustomer(uuid.New(), " Buyer@Orbit.IO ", " Liam ", " O'Connor ", now)
+	cust := orddomain.CreateCustomer(uuid.New(), " Buyer@Example.COM ", " Liam ", " O'Connor ", now)
 	if cust.FullName() != "Liam O'Connor" {
 		t.Fatalf("unexpected FullName: %q", cust.FullName())
 	}
@@ -311,7 +311,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		cust.ID,
 		"Liam O'Connor",
 		"", // fallback recipient name to customer name
-		"buyer@orbit.io",
+		"buyer@example.com",
 		"742 Evergreen Terrace",
 		"Austin",
 		"USA",

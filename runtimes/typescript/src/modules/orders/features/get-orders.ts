@@ -3,7 +3,7 @@ import { Result } from "../../../common/domain/index.js";
 import { mapOrderHead, type OrderHeadSqlRow, type OrderItemSqlRow } from "./order-row.js";
 import type { OrderItemResponse, OrderResponse } from "./get-order-by-id.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetOrdersQuery {
@@ -109,7 +109,7 @@ export class GetOrdersQueryHandler {
 }
 
 export function registerGetOrdersEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getOrdersHandler: GetOrdersQueryHandler;
   },

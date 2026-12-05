@@ -69,13 +69,13 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
 function buildDotnetReferenceSlnx() {
   return `<Solution>
   <Folder Name="/src/">
-    <Project Path="src/Api/Orbit.Api.csproj" />
-    <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
+    <Project Path="src/Api/ModularMonolith.Api.csproj" />
+    <Project Path="src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj" />
   </Folder>
   <Folder Name="/Tests/">
-    <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
-    <Project Path="tests/Orbit.UnitTests/Orbit.UnitTests.csproj" />
-    <Project Path="tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj" />
+    <Project Path="tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj" />
+    <Project Path="tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj" />
+    <Project Path="tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj" />
   </Folder>
 </Solution>
 `;
@@ -223,23 +223,23 @@ export async function scaffoldProject({
       copyCleanDirectory(path.join(sourceRoot, "src", "Api"), path.join(absTarget, "src", "Api"));
       copyCleanDirectory(path.join(sourceRoot, "src", "Common"), path.join(absTarget, "src", "Common"));
       copyCleanDirectory(
-        path.join(sourceRoot, "tests", "Orbit.ArchitectureTests"),
-        path.join(absTarget, "tests", "Orbit.ArchitectureTests"),
+        path.join(sourceRoot, "tests", "ModularMonolith.ArchitectureTests"),
+        path.join(absTarget, "tests", "ModularMonolith.ArchitectureTests"),
       );
       copyCleanDirectory(
-        path.join(sourceRoot, "tests", "Orbit.UnitTests"),
-        path.join(absTarget, "tests", "Orbit.UnitTests"),
+        path.join(sourceRoot, "tests", "ModularMonolith.UnitTests"),
+        path.join(absTarget, "tests", "ModularMonolith.UnitTests"),
       );
       copyCleanDirectory(
-        path.join(sourceRoot, "tests", "Orbit.IntegrationTests"),
-        path.join(absTarget, "tests", "Orbit.IntegrationTests"),
+        path.join(sourceRoot, "tests", "ModularMonolith.IntegrationTests"),
+        path.join(absTarget, "tests", "ModularMonolith.IntegrationTests"),
       );
 
       fs.copyFileSync(
         path.join(sourceRoot, "runtimes", "dotnet", "Dockerfile"),
         path.join(absTarget, "Dockerfile"),
       );
-      fs.writeFileSync(path.join(absTarget, "Orbit.slnx"), buildDotnetReferenceSlnx(), "utf8");
+      fs.writeFileSync(path.join(absTarget, "ModularMonolith.slnx"), buildDotnetReferenceSlnx(), "utf8");
 
       for (const scriptName of ["new-module.ps1", "new-module.sh"]) {
         const srcScript = path.join(sourceRoot, "scripts", scriptName);
@@ -315,12 +315,12 @@ export async function scaffoldProject({
     if (oidcProviderDescriptor?.localDocker) {
       const srcKeycloak = path.join(sourceRoot, "infra", "keycloak");
       const dstKeycloak = path.join(absTarget, "infra", "keycloak");
-      if (fs.existsSync(path.join(srcKeycloak, "orbit-realm.json"))) {
+      if (fs.existsSync(path.join(srcKeycloak, "modular-monolith-realm.json"))) {
         copyCleanDirectory(srcKeycloak, dstKeycloak);
       } else {
         fs.mkdirSync(dstKeycloak, { recursive: true });
         fs.writeFileSync(
-          path.join(dstKeycloak, "orbit-realm.json"),
+          path.join(dstKeycloak, "modular-monolith-realm.json"),
           buildKeycloakRealmJson(),
           "utf8",
         );

@@ -1,6 +1,6 @@
-using Orbit.Common.EventBus;
+using ModularMonolith.Common.EventBus;
 
-namespace Orbit.Modules.Catalog.Contracts;
+namespace ModularMonolith.Modules.Catalog.Contracts;
 
 public sealed record ProductPublishedIntegrationEvent(
     Guid Id,

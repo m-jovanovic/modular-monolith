@@ -31,9 +31,9 @@ func (e testIntegrationEvt) OccurredOnUTC() time.Time { return e.Occurred }
 func (e testIntegrationEvt) EventTypeName() string    { return e.EventType }
 
 func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
-	dbURL := os.Getenv("ORBIT_TEST_DATABASE_URL")
+	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
 	if dbURL == "" {
-		t.Skip("ORBIT_TEST_DATABASE_URL not set")
+		t.Skip("APP_TEST_DATABASE_URL not set")
 	}
 
 	ctx := context.Background()
@@ -45,7 +45,7 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	// Unreachable host error path
 	shortCtx, cancelShort := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancelShort()
-	if _, err := infrastructure.NewPgPool(shortCtx, "postgres://orbit:bad@127.0.0.1:1/orbit?sslmode=disable"); err == nil {
+	if _, err := infrastructure.NewPgPool(shortCtx, "postgres://modular_monolith:bad@127.0.0.1:1/modular_monolith?sslmode=disable"); err == nil {
 		t.Fatal("expected error pinging unreachable postgres")
 	}
 
@@ -66,14 +66,14 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	}
 
 	// Create temporary isolated test schema for outbox/inbox/tx tests, cleaned up on exit
-	const schema = "orbit_infra_test"
+	const schema = "modular_monolith_infra_test"
 	defer func() {
-		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS orbit_infra_test CASCADE")
+		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS modular_monolith_infra_test CASCADE")
 	}()
 
 	_, err = pool.Exec(ctx, `
-		CREATE SCHEMA IF NOT EXISTS orbit_infra_test;
-		CREATE TABLE IF NOT EXISTS orbit_infra_test.outbox_messages (
+		CREATE SCHEMA IF NOT EXISTS modular_monolith_infra_test;
+		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.outbox_messages (
 			id uuid PRIMARY KEY,
 			type varchar(300) NOT NULL,
 			content jsonb NOT NULL,
@@ -82,19 +82,19 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 			processed_on_utc timestamptz NULL,
 			error varchar(2000) NULL
 		);
-		CREATE TABLE IF NOT EXISTS orbit_infra_test.outbox_message_consumers (
+		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.outbox_message_consumers (
 			outbox_message_id uuid NOT NULL,
 			name varchar(500) NOT NULL,
 			PRIMARY KEY (outbox_message_id, name)
 		);
-		CREATE TABLE IF NOT EXISTS orbit_infra_test.inbox_messages (
+		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.inbox_messages (
 			id uuid PRIMARY KEY,
 			type varchar(300) NOT NULL,
 			content jsonb NOT NULL,
 			occurred_on_utc timestamptz NOT NULL,
 			processed_on_utc timestamptz NOT NULL
 		);
-		CREATE TABLE IF NOT EXISTS orbit_infra_test.inbox_message_consumers (
+		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.inbox_message_consumers (
 			inbox_message_id uuid NOT NULL,
 			name varchar(500) NOT NULL,
 			PRIMARY KEY (inbox_message_id, name)
@@ -109,11 +109,11 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	}
 
 	outboxSQL := infrastructure.OutboxSQL{
-		InsertMessageSQL:  `INSERT INTO orbit_infra_test.outbox_messages (id, type, content, trace_parent, occurred_on_utc, processed_on_utc, error) VALUES ($1, $2, $3, $4, $5, NULL, NULL)`,
-		FetchPendingSQL:   `SELECT id, type, content, trace_parent, occurred_on_utc FROM orbit_infra_test.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($2::uuid[]) ORDER BY occurred_on_utc ASC LIMIT $1 FOR UPDATE SKIP LOCKED`,
-		FetchConsumersSQL: `SELECT name FROM orbit_infra_test.outbox_message_consumers WHERE outbox_message_id = $1`,
-		InsertConsumerSQL: `INSERT INTO orbit_infra_test.outbox_message_consumers (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-		MarkProcessedSQL:  `UPDATE orbit_infra_test.outbox_messages SET processed_on_utc = $1, error = $2 WHERE id = $3`,
+		InsertMessageSQL:  `INSERT INTO modular_monolith_infra_test.outbox_messages (id, type, content, trace_parent, occurred_on_utc, processed_on_utc, error) VALUES ($1, $2, $3, $4, $5, NULL, NULL)`,
+		FetchPendingSQL:   `SELECT id, type, content, trace_parent, occurred_on_utc FROM modular_monolith_infra_test.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($2::uuid[]) ORDER BY occurred_on_utc ASC LIMIT $1 FOR UPDATE SKIP LOCKED`,
+		FetchConsumersSQL: `SELECT name FROM modular_monolith_infra_test.outbox_message_consumers WHERE outbox_message_id = $1`,
+		InsertConsumerSQL: `INSERT INTO modular_monolith_infra_test.outbox_message_consumers (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		MarkProcessedSQL:  `UPDATE modular_monolith_infra_test.outbox_messages SET processed_on_utc = $1, error = $2 WHERE id = $3`,
 	}
 
 	// ExecuteWithNewTx + RunInTx (nested ambient + standalone + error rollback + postCommit)
@@ -226,9 +226,9 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 
 	// Inbox idempotency + postCommit + error rollback
 	inboxSQL := infrastructure.InboxSQL{
-		CheckConsumerExistsSQL: `SELECT EXISTS (SELECT 1 FROM orbit_infra_test.inbox_message_consumers WHERE inbox_message_id = $1 AND (name = $2 OR name = $3 OR name LIKE '%.' || $3))`,
-		InsertInboxMessageSQL:  `INSERT INTO orbit_infra_test.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
-		InsertInboxConsumerSQL: `INSERT INTO orbit_infra_test.inbox_message_consumers (inbox_message_id, name) VALUES ($1, $2)`,
+		CheckConsumerExistsSQL: `SELECT EXISTS (SELECT 1 FROM modular_monolith_infra_test.inbox_message_consumers WHERE inbox_message_id = $1 AND (name = $2 OR name = $3 OR name LIKE '%.' || $3))`,
+		InsertInboxMessageSQL:  `INSERT INTO modular_monolith_infra_test.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
+		InsertInboxConsumerSQL: `INSERT INTO modular_monolith_infra_test.inbox_message_consumers (inbox_message_id, name) VALUES ($1, $2)`,
 	}
 	ie := testIntegrationEvt{ID: uuid.New(), Occurred: time.Now().UTC(), EventType: "SampleIntegrationEvent"}
 

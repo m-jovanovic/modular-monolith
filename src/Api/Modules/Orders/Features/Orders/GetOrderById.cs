@@ -5,11 +5,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Orders.Domain.Orders;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Orders.Domain.Orders;
 
-namespace Orbit.Modules.Orders.Features.Orders;
+namespace ModularMonolith.Modules.Orders.Features.Orders;
 
 public sealed record GetOrderByIdQuery(Guid OrderId, Guid? CustomerId = null);
 

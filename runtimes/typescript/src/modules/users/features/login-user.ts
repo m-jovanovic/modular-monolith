@@ -6,7 +6,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { UserErrors } from "../domain/index.js";
 
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface LoginUserCommand {
   readonly email: string;
@@ -35,7 +35,7 @@ export function validateLoginUser(cmd: LoginUserCommand): readonly DomainError[]
 }
 
 const DUMMY_ARGON2ID_HASH =
-  "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+  "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
 export class LoginUserCommandHandler {
   public constructor(
@@ -102,7 +102,7 @@ export class LoginUserCommandHandler {
 }
 
 export function registerLoginUserEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly isOidcMode: boolean;
     readonly loginUserHandler: LoginUserCommandHandler;

@@ -20,6 +20,6 @@
    # or: ./scripts/verify.sh
    ```
 4. Ensure:
-   - `dotnet build Orbit.slnx` finishes with **0 warnings and 0 errors**.
-   - `Orbit.ArchitectureTests` confirms strict module boundaries, acyclic project references, `snake_case` schema ownership, and zero `public` or cross-schema SQL queries.
-   - Contended domain invariants include a PostgreSQL integration test in `Orbit.IntegrationTests`.
+   - `dotnet build ModularMonolith.slnx` finishes with **0 warnings and 0 errors**.
+   - `ModularMonolith.ArchitectureTests` confirms strict module boundaries, acyclic project references, `snake_case` schema ownership, and zero `public` or cross-schema SQL queries.
+   - Contended domain invariants include a PostgreSQL integration test in `ModularMonolith.IntegrationTests`.

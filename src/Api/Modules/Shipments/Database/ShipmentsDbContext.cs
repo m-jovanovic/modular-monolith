@@ -1,9 +1,9 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Inbox;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Shipments.Domain.Shipments;
+using ModularMonolith.Common.Inbox;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Shipments.Domain.Shipments;
 
-namespace Orbit.Modules.Shipments.Database;
+namespace ModularMonolith.Modules.Shipments.Database;
 
 public sealed class ShipmentsDbContext(DbContextOptions<ShipmentsDbContext> options) : DbContext(options)
 {

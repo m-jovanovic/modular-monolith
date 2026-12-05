@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Inventory.Domain.Reservations;
+namespace ModularMonolith.Modules.Inventory.Domain.Reservations;
 
 public enum ReservationStatus
 {

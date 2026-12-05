@@ -11,13 +11,13 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::ApiJson;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::ApiJson;
+use modular_monolith_common_presentation::AuthOutcome;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ impl CreateProductHandler {
         db: &CatalogDb,
         clock: &dyn DateTimeProvider,
         cmd: CreateProductCommand,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_nil_uuid(cmd.category_id, "CategoryId");
         v.not_empty(&cmd.sku, "Sku");

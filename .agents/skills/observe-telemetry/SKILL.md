@@ -10,7 +10,7 @@ description: >-
 
 # Observe Live OpenTelemetry Traces, Logs & Metrics (`grafana/otel-lgtm`)
 
-The app streams standard OpenTelemetry (`OTLP gRPC :4317` and `OTLP HTTP :4318`) from **Traefik v3 (`Orbit.Gateway`)** and **all 6 monolith runtimes (`Orbit.Api`)**—including W3C `trace_parent` propagation across `<schema>.outbox_messages`, bounded-channel topic routing, and `<schema>.inbox_message_consumers`—directly into **`grafana/otel-lgtm`** on `http://localhost:3001`.
+The app streams standard OpenTelemetry (`OTLP gRPC :4317` and `OTLP HTTP :4318`) from **Traefik v3 (`ModularMonolith.Gateway`)** and **all 6 monolith runtimes (`ModularMonolith.Api`)**—including W3C `trace_parent` propagation across `<schema>.outbox_messages`, bounded-channel topic routing, and `<schema>.inbox_message_consumers`—directly into **`grafana/otel-lgtm`** on `http://localhost:3001`.
 
 Any AI coding agent can inspect live telemetry in two ways:
 
@@ -20,7 +20,7 @@ Any AI coding agent can inspect live telemetry in two ways:
 
 The repository root includes `.mcp.json` pre-wired to `mcp/grafana` against `http://host.docker.internal:3001` (anonymous local Admin enabled in dev—zero API token setup required).
 
-If your agent runtime loads MCP tools (`search_dashboards`, `query_prometheus`, `query_loki_logs`, Tempo trace tools), call them directly to inspect `Orbit.Gateway` and `Orbit.Api`.
+If your agent runtime loads MCP tools (`search_dashboards`, `query_prometheus`, `query_loki_logs`, Tempo trace tools), call them directly to inspect `ModularMonolith.Gateway` and `ModularMonolith.Api`.
 
 ---
 
@@ -32,7 +32,7 @@ When `docker compose up -d` is running, Grafana proxies Tempo (`uid: tempo`), Lo
 ```sh
 # Find the 10 most recent traces across Gateway + Monolith + Outbox/Inbox:
 curl -sG "http://localhost:3001/api/datasources/proxy/uid/tempo/api/search" \
-  --data-urlencode 'q={resource.service.name=~"Orbit.*"}' \
+  --data-urlencode 'q={resource.service.name=~"ModularMonolith.*"}' \
   --data-urlencode "limit=10"
 
 # Find slow (>250ms) or erroring spans:
@@ -50,7 +50,7 @@ curl -s "http://localhost:3001/api/datasources/proxy/uid/tempo/api/traces/<TRACE
 ### C. Query Structured Logs in Loki (LogQL)
 ```sh
 curl -sG "http://localhost:3001/api/datasources/proxy/uid/loki/loki/api/v1/query_range" \
-  --data-urlencode 'query={service_name=~"Orbit.*"}' \
+  --data-urlencode 'query={service_name=~"ModularMonolith.*"}' \
   --data-urlencode "limit=50"
 ```
 

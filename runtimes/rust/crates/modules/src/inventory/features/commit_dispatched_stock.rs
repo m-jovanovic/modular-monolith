@@ -2,8 +2,8 @@ use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
 use crate::inventory::domain::StockItem;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct CommitDispatchedStockHandler;
@@ -14,7 +14,7 @@ impl CommitDispatchedStockHandler {
         clock: &dyn DateTimeProvider,
         order_id: Uuid,
         shipment_number: &str,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let Some(mut reservation) = db.get_reservation_by_order_id(order_id).await? else {
             return Ok(());
         };
@@ -60,7 +60,7 @@ impl ShipmentDispatchedIntegrationEventHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         ev: ShipmentDispatchedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         CommitDispatchedStockHandler::handle(db, clock, ev.order_id, &ev.shipment_number).await
     }
 }

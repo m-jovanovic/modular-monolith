@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Inbox;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Catalog.Domain.Categories;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Common.Inbox;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Catalog.Domain.Categories;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Database;
+namespace ModularMonolith.Modules.Catalog.Database;
 
 public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options) : DbContext(options)
 {

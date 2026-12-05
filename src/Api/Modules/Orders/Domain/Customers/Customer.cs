@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Orders.Domain.Customers;
+namespace ModularMonolith.Modules.Orders.Domain.Customers;
 
 public sealed class Customer : Entity
 {

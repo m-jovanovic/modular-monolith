@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ProductDiscontinuedIntegrationEvent } from "../../catalog/contracts/index.js";
 
@@ -37,7 +37,7 @@ export function createProductDiscontinuedIntegrationEventHandler(
     async handle(integrationEvent: ProductDiscontinuedIntegrationEvent): Promise<void> {
       const res = await handler.handle({ productId: integrationEvent.productId });
       if (res.isFailure) {
-        throw new OrbitApplicationError("MarkStockDiscontinuedCommand", res.error);
+        throw new AppError("MarkStockDiscontinuedCommand", res.error);
       }
     },
   };

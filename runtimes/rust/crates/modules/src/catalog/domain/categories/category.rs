@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{AppError, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ impl Category {
         name: &str,
         description: &str,
         created_at_utc: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         if slug.trim().is_empty() || name.trim().is_empty() {
             return Err(AppError::problem(
                 "Catalog.InvalidCategory",

@@ -9,12 +9,12 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -38,7 +38,7 @@ pub struct UserResponse {
 pub struct GetUserHandler;
 
 impl GetUserHandler {
-    pub async fn handle(pool: &PgPool, user_id: Uuid) -> OrbitResult<UserResponse> {
+    pub async fn handle(pool: &PgPool, user_id: Uuid) -> AppResult<UserResponse> {
         query_get_user_by_id(pool, user_id)
             .await?
             .ok_or_else(|| UserErrors::not_found(user_id))
@@ -62,7 +62,7 @@ pub(crate) async fn get_current_user(
 pub(crate) async fn query_get_user_by_id(
     pool: &PgPool,
     user_id: Uuid,
-) -> OrbitResult<Option<UserResponse>> {
+) -> AppResult<Option<UserResponse>> {
     let rows = sqlx::query(
         r#"SELECT
             u.id,

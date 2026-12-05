@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 public sealed record GetProductByIdQuery(Guid ProductId);
 

@@ -3,16 +3,16 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Catalog.Database;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 public sealed record UpdateProductPriceCommand(Guid ProductId, decimal UnitPrice);
 

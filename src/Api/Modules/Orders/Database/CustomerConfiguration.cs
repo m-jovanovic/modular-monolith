@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Orders.Domain.Customers;
+using ModularMonolith.Modules.Orders.Domain.Customers;
 
-namespace Orbit.Modules.Orders.Database;
+namespace ModularMonolith.Modules.Orders.Database;
 
 internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
 {

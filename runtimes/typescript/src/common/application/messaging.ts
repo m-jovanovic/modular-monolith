@@ -60,13 +60,13 @@ export function isValidEmail(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && EMAIL_REGEX.test(value.trim());
 }
 
-export class OrbitApplicationError extends Error {
+export class AppError extends Error {
   public readonly domainError: DomainError;
   public readonly operationName: string;
 
   public constructor(operationName: string, domainError: DomainError) {
     super(`Application operation '${operationName}' failed with '${domainError.code}': ${domainError.description}`);
-    this.name = "OrbitApplicationError";
+    this.name = "AppError";
     this.operationName = operationName;
     this.domainError = domainError;
   }

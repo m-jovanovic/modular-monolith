@@ -1,9 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Catalog.Domain.Categories;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Modules.Catalog.Domain.Categories;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Database;
+namespace ModularMonolith.Modules.Catalog.Database;
 
 internal sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 {

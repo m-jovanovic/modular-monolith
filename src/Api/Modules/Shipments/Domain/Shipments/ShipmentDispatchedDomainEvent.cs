@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Shipments.Domain.Shipments;
+namespace ModularMonolith.Modules.Shipments.Domain.Shipments;
 
 public sealed record ShipmentDispatchedDomainEvent(
     Guid ShipmentId,

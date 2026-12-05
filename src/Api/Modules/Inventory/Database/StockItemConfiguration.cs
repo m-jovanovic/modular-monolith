@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Database;
+namespace ModularMonolith.Modules.Inventory.Database;
 
 internal sealed class StockItemConfiguration : IEntityTypeConfiguration<StockItem>
 {

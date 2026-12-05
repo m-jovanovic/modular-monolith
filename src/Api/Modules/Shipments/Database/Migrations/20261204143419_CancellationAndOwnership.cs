@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Orbit.Modules.Shipments.Database.Migrations;
+namespace ModularMonolith.Modules.Shipments.Database.Migrations;
 
 /// <inheritdoc />
 public partial class _20261204143419_CancellationAndOwnership : Migration

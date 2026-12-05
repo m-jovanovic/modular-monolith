@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Orders.Domain.Orders;
+namespace ModularMonolith.Modules.Orders.Domain.Orders;
 
 public sealed record OrderCancelledDomainEvent(
     Guid OrderId,

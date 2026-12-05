@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Customers;
-using Orbit.Modules.Users.Contracts;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Customers;
+using ModularMonolith.Modules.Users.Contracts;
 
-namespace Orbit.Modules.Orders.Features.Customers;
+namespace ModularMonolith.Modules.Orders.Features.Customers;
 
 internal sealed class UserProfileUpdatedIntegrationEventHandler(
     OrdersDbContext dbContext)

@@ -1,6 +1,6 @@
-using Orbit.Common.EventBus;
+using ModularMonolith.Common.EventBus;
 
-namespace Orbit.Modules.Users.Contracts;
+namespace ModularMonolith.Modules.Users.Contracts;
 
 public sealed record UserRegisteredIntegrationEvent(
     Guid Id,

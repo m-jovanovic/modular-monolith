@@ -13,7 +13,7 @@ Fill out this blueprint before scaffolding modules for a new domain:
 ## 2. Cross-Module Communication Rules
 
 - **Prefer Asynchronous Integration Events (`*.IntegrationEvents`)**:
-  - Whenever Module B reacts to a committed business fact in Module A, publish `<Fact>IntegrationEvent` from Module A's Outbox over `Orbit.Common.EventBus`.
+  - Whenever Module B reacts to a committed business fact in Module A, publish `<Fact>IntegrationEvent` from Module A's Outbox over `ModularMonolith.Common.EventBus`.
   - If Module B can reject/fail downstream business validation, publish a compensating `<Fact>RejectedIntegrationEvent` so Module A transitions its aggregate cleanly (Saga pattern).
 - **Restrict Synchronous Contracts (`*.PublicApi`)**:
   - Only create `<Module>.PublicApi` when a command handler in another module *must* validate or snapshot read-only data synchronously before accepting an HTTP request.

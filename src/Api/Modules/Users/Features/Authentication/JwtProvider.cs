@@ -3,9 +3,9 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
-using Orbit.Common.Auth;
+using ModularMonolith.Common.Auth;
 
-namespace Orbit.Modules.Users.Features.Authentication;
+namespace ModularMonolith.Modules.Users.Features.Authentication;
 
 internal sealed class JwtProvider(IOptions<JwtOptions> options)
 {

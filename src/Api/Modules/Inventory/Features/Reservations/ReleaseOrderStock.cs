@@ -1,13 +1,13 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Inventory.Domain.Reservations;
-using Orbit.Modules.Inventory.Domain.Stock;
-using Orbit.Modules.Orders.Contracts;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Inventory.Database;
+using ModularMonolith.Modules.Inventory.Domain.Reservations;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Modules.Orders.Contracts;
 
-namespace Orbit.Modules.Inventory.Features.Reservations;
+namespace ModularMonolith.Modules.Inventory.Features.Reservations;
 
 public sealed record ReleaseOrderStockCommand(Guid OrderId, string OrderNumber);
 
@@ -68,7 +68,7 @@ internal sealed class OrderCancelledIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(ReleaseOrderStockCommand), result.Error);
+            throw new AppException(nameof(ReleaseOrderStockCommand), result.Error);
         }
     }
 }

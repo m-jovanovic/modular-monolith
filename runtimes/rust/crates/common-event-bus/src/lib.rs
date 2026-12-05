@@ -5,12 +5,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use chrono::Utc;
-use orbit_common_application::{
+use modular_monolith_common_application::{
     build_topic_name, with_trace_parent, DeadLetterItem, EventBus, EventBusDiagnostics,
     EventBusDiagnosticsSnapshot, IntegrationEvent, RawIntegrationEvent, RawIntegrationEventHandler,
     RecordedSpan, SpanKind, SpanSink, TopicSubscriptionTelemetry, W3cTraceContext,
 };
-use orbit_common_domain::{AppError, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -100,7 +100,7 @@ impl SubscriptionChannel {
         }
     }
 
-    async fn enqueue(&self, event: RawIntegrationEvent) -> OrbitResult<oneshot::Receiver<bool>> {
+    async fn enqueue(&self, event: RawIntegrationEvent) -> AppResult<oneshot::Receiver<bool>> {
         let (acknowledged, receipt) = oneshot::channel();
         self.pending_count.fetch_add(1, Ordering::SeqCst);
         if let Err(err) = self
@@ -286,7 +286,10 @@ impl ChannelEventBus {
                             end_time_unix_nano: end_ns,
                             status_error: None,
                             attributes: vec![
-                                ("messaging.system".into(), "orbit.channels".into()),
+                                (
+                                    "messaging.system".into(),
+                                    "modular_monolith.channels".into(),
+                                ),
                                 ("messaging.destination.name".into(), sub.topic_name.clone()),
                                 (
                                     "messaging.consumer.group.name".into(),
@@ -314,7 +317,10 @@ impl ChannelEventBus {
                             end_time_unix_nano: end_ns,
                             status_error: Some(err_msg.clone()),
                             attributes: vec![
-                                ("messaging.system".into(), "orbit.channels".into()),
+                                (
+                                    "messaging.system".into(),
+                                    "modular_monolith.channels".into(),
+                                ),
                                 ("messaging.destination.name".into(), sub.topic_name.clone()),
                                 (
                                     "messaging.consumer.group.name".into(),
@@ -384,7 +390,7 @@ impl ChannelEventBus {
 
 #[async_trait]
 impl EventBus for ChannelEventBus {
-    async fn publish_raw(&self, mut event: RawIntegrationEvent) -> OrbitResult<()> {
+    async fn publish_raw(&self, mut event: RawIntegrationEvent) -> AppResult<()> {
         let topic_name = if event.topic_name.is_empty() {
             build_topic_name(&event.event_type_name)
         } else {
@@ -427,7 +433,10 @@ impl EventBus for ChannelEventBus {
                 end_time_unix_nano: end_ns,
                 status_error: None,
                 attributes: vec![
-                    ("messaging.system".into(), "orbit.channels".into()),
+                    (
+                        "messaging.system".into(),
+                        "modular_monolith.channels".into(),
+                    ),
                     ("messaging.destination.name".into(), topic_name),
                     ("messaging.message.id".into(), event.id.to_string()),
                     (
@@ -563,7 +572,7 @@ impl LazyEventBus {
 
 #[async_trait]
 impl EventBus for LazyEventBus {
-    async fn publish_raw(&self, event: RawIntegrationEvent) -> OrbitResult<()> {
+    async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
         let bus = self.inner.get().ok_or_else(|| {
             AppError::failure(
                 "EventBus.NotInitialized",
@@ -578,7 +587,7 @@ impl EventBus for LazyEventBus {
 mod tests {
     use super::*;
     use chrono::DateTime;
-    use orbit_common_application::publish_integration_event;
+    use modular_monolith_common_application::publish_integration_event;
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::AtomicU32;
 

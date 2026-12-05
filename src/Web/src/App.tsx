@@ -26,8 +26,8 @@ import System from './System';
 import { ActionForm, field, Modal, Notice, words, type Page, type ScreenProps } from './ui';
 import { useWorkspace } from './workspace';
 
-const sessionKey = 'orbit_auth_session_v1';
-const signedOutKey = 'orbit_signed_out';
+const sessionKey = 'modular_monolith_auth_session_v1';
+const signedOutKey = 'modular_monolith_signed_out';
 const pages = [
   { page: 'overview', label: 'Overview', icon: LayoutDashboard, permission: '' },
   { page: 'inventory', label: 'Inventory', icon: Boxes, permission: '' },

@@ -1,7 +1,7 @@
 use crate::inventory::contracts::OrderStockRejectedIntegrationEvent;
 use crate::orders::database::OrdersDb;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct RejectOrderStockHandler;
@@ -12,7 +12,7 @@ impl RejectOrderStockHandler {
         clock: &dyn DateTimeProvider,
         order_id: Uuid,
         reason: &str,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let Some(mut order) = db.get_order_by_id(order_id).await? else {
             return Ok(());
         };
@@ -29,7 +29,7 @@ impl OrderStockRejectedIntegrationEventHandler {
         db: &OrdersDb,
         clock: &dyn DateTimeProvider,
         ev: OrderStockRejectedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         RejectOrderStockHandler::handle(db, clock, ev.order_id, &ev.reason).await
     }
 }

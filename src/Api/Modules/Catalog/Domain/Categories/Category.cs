@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Catalog.Domain.Categories;
+namespace ModularMonolith.Modules.Catalog.Domain.Categories;
 
 public sealed class Category : Entity
 {

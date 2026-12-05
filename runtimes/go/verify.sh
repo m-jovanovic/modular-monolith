@@ -28,7 +28,7 @@ if [[ "${FAST}" == "true" ]]; then
         echo "==> Local 'go' toolchain not found; running fast verification inside golang:1.27-alpine container..."
         docker run --rm \
             -v "${GO_ROOT}:/workspace/runtimes/go" \
-            -v orbit-go-cache:/go/pkg/mod \
+            -v modular-monolith-go-cache:/go/pkg/mod \
             -w /workspace/runtimes/go \
             golang:1.27-alpine \
             sh -c "go vet ./... && go test -v ./..."
@@ -57,7 +57,7 @@ wait_for_pg() {
     local container="$1"
     echo "==> Waiting for PostgreSQL container '${container}' to become ready..."
     for _ in $(seq 1 150); do
-        if docker exec "${container}" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
+        if docker exec "${container}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -68,13 +68,13 @@ wait_for_pg() {
 
 if command -v go >/dev/null 2>&1; then
     PG_START_PID=""
-    if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
-        PG_CONTAINER="orbit-go-pg-${RUN_ID}"
+    if [[ -z "${APP_TEST_DATABASE_URL:-}" ]]; then
+        PG_CONTAINER="modular-monolith-go-pg-${RUN_ID}"
         echo "==> Starting ephemeral postgres:18-alpine container '${PG_CONTAINER}' in background..."
         docker run -d --name "${PG_CONTAINER}" \
-            -e POSTGRES_USER=orbit \
-            -e POSTGRES_PASSWORD=orbit_test_password \
-            -e POSTGRES_DB=orbit_test \
+            -e POSTGRES_USER=modular_monolith \
+            -e POSTGRES_PASSWORD=modular_monolith_test_password \
+            -e POSTGRES_DB=modular_monolith_test \
             -p 127.0.0.1::5432 \
             postgres:18-alpine \
             postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
@@ -89,7 +89,7 @@ if command -v go >/dev/null 2>&1; then
         wait "${PG_START_PID}"
         wait_for_pg "${PG_CONTAINER}"
         HOST_PORT="$(docker port "${PG_CONTAINER}" 5432/tcp | head -n1 | awk -F: '{print $NF}')"
-        export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_password@127.0.0.1:${HOST_PORT}/orbit_test?sslmode=disable"
+        export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith_test_password@127.0.0.1:${HOST_PORT}/modular_monolith_test?sslmode=disable"
     fi
 
     echo "==> Running local go test with coverage (unit + PostgreSQL integration)..."
@@ -104,31 +104,31 @@ if command -v go >/dev/null 2>&1; then
     }
 else
     echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-    CONTAINER_DB_URL="${ORBIT_TEST_DATABASE_URL:-}"
+    CONTAINER_DB_URL="${APP_TEST_DATABASE_URL:-}"
     DOCKER_NET_ARGS=()
 
     if [[ -z "${CONTAINER_DB_URL}" ]]; then
-        DOCKER_NET="orbit-go-net-${RUN_ID}"
-        PG_CONTAINER="orbit-go-pg-${RUN_ID}"
+        DOCKER_NET="modular-monolith-go-net-${RUN_ID}"
+        PG_CONTAINER="modular-monolith-go-pg-${RUN_ID}"
         echo "==> Creating ephemeral Docker network '${DOCKER_NET}' and postgres:18-alpine '${PG_CONTAINER}'..."
         docker network create "${DOCKER_NET}" >/dev/null
         docker run -d --name "${PG_CONTAINER}" --network "${DOCKER_NET}" \
-            -e POSTGRES_USER=orbit \
-            -e POSTGRES_PASSWORD=orbit_test_password \
-            -e POSTGRES_DB=orbit_test \
+            -e POSTGRES_USER=modular_monolith \
+            -e POSTGRES_PASSWORD=modular_monolith_test_password \
+            -e POSTGRES_DB=modular_monolith_test \
             postgres:18-alpine >/dev/null
 
         wait_for_pg "${PG_CONTAINER}"
 
-        CONTAINER_DB_URL="postgres://orbit:orbit_test_password@${PG_CONTAINER}:5432/orbit_test?sslmode=disable"
+        CONTAINER_DB_URL="postgres://modular_monolith:modular_monolith_test_password@${PG_CONTAINER}:5432/modular_monolith_test?sslmode=disable"
         DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
     fi
 
     docker run --rm \
         "${DOCKER_NET_ARGS[@]}" \
-        -e "ORBIT_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
+        -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
-        -v orbit-go-cache:/go/pkg/mod \
+        -v modular-monolith-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \
         golang:1.27-alpine \
         sh -c '

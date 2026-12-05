@@ -22,7 +22,7 @@
 The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
 - **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
-- **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `orbit-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
+- **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `modular-monolith-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
 - **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
 - **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
 - **`Python 3.15`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
@@ -55,7 +55,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Warehouse workspace** (`src/Web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
-- **Unified C# Black-Box Conformance Suite** (`tests/Orbit.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
+- **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
 
@@ -64,7 +64,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 ```mermaid
 flowchart TB
     Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
-    GW --> Api["API Host (:8080)\nORBIT_RUNTIME = dotnet | rust | go | typescript | python | java"]
+    GW --> Api["API Host (:8080)\nAPP_RUNTIME = dotnet | rust | go | typescript | python | java"]
 
     subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
         Api --> Users["Users Module (users)"]
@@ -104,11 +104,11 @@ flowchart TB
    docker compose up -d --build
 
    # Or swap the monolith runtime with zero infra, schema, or UI changes:
-   ORBIT_RUNTIME=rust docker compose up -d --build
-   ORBIT_RUNTIME=go docker compose up -d --build
-   ORBIT_RUNTIME=typescript docker compose up -d --build
-   ORBIT_RUNTIME=python docker compose up -d --build
-   ORBIT_RUNTIME=java docker compose up -d --build
+   APP_RUNTIME=rust docker compose up -d --build
+   APP_RUNTIME=go docker compose up -d --build
+   APP_RUNTIME=typescript docker compose up -d --build
+   APP_RUNTIME=python docker compose up -d --build
+   APP_RUNTIME=java docker compose up -d --build
    ```
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
@@ -136,10 +136,10 @@ Use **Workspace account** in the sidebar to sign in with credentials or switch a
 
 | Persona | Role | Email | Password |
 | :--- | :--- | :--- | :--- |
-| **Platform Admin** | `Admin` | `admin@orbit.io` | `Orbit!Admin123` |
-| **Catalog Manager** | `CatalogManager` | `catalog@orbit.io` | `Orbit!Catalog123` |
-| **Warehouse Operator** | `WarehouseOperator` | `warehouse@orbit.io` | `Orbit!Warehouse123` |
-| **B2B Buyer** | `Customer` | `buyer@orbit.io` | `Orbit!Buyer123` |
+| **Platform Admin** | `Admin` | `admin@example.com` | `Demo!Admin123` |
+| **Catalog Manager** | `CatalogManager` | `catalog@example.com` | `Demo!Catalog123` |
+| **Warehouse Operator** | `WarehouseOperator` | `warehouse@example.com` | `Demo!Warehouse123` |
+| **B2B Buyer** | `Customer` | `buyer@example.com` | `Demo!Buyer123` |
 
 ---
 

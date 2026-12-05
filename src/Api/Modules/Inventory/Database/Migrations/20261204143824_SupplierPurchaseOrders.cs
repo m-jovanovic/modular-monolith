@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Orbit.Modules.Inventory.Database.Migrations;
+namespace ModularMonolith.Modules.Inventory.Database.Migrations;
 
 /// <inheritdoc />
 public partial class _20261204143824_SupplierPurchaseOrders : Migration

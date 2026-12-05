@@ -125,7 +125,7 @@ describe("create-modular-monolith CLI", () => {
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
       assert.ok(compose.includes("traefik:v3.8"));
       assert.ok(compose.includes("grafana/otel-lgtm:latest"));
-      assert.equal(compose.includes("ORBIT_RUNTIME"), false);
+      assert.equal(compose.includes("APP_RUNTIME"), false);
       assert.ok(compose.includes("web:"));
     });
 
@@ -143,10 +143,10 @@ describe("create-modular-monolith CLI", () => {
       });
 
       assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
       const envExample = fs.readFileSync(path.join(targetDir, ".env.example"), "utf8");
       assert.ok(envExample.includes("AUTH_MODE=Oidc"));
-      assert.ok(envExample.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/orbit"));
+      assert.ok(envExample.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/modular-monolith"));
       assert.ok(envExample.includes("DATABASE_SEED_DEMO_DATA=false"));
 
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
@@ -154,18 +154,18 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(compose.includes("  web:"), false);
 
       if (runtime === "rust") {
-        const app = fs.readFileSync(path.join(targetDir, "crates/orbit-api/src/lib.rs"), "utf8");
+        const app = fs.readFileSync(path.join(targetDir, "crates/modular-monolith-api/src/lib.rs"), "utf8");
         assert.match(app, /users\.seed_demo_users\(/);
         assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
         const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
         assert.match(manifest, /^sqlx = /m);
       } else if (runtime === "java") {
         const guards = fs.readFileSync(
-          path.join(targetDir, "src/test/java/io/orbit/architecture/ArchitectureAndSchemaTests.java"), "utf8",
+          path.join(targetDir, "src/test/java/io/modularmonolith/architecture/ArchitectureAndSchemaTests.java"), "utf8",
         );
-        assert.match(guards, /resideInAPackage\("io\.orbit\.modules\.\.contracts\.\."\)/);
+        assert.match(guards, /resideInAPackage\("io\.modularmonolith\.modules\.\.contracts\.\."\)/);
         assert.match(guards, /@ValueSource\(strings = \{"users"\}\)/);
-        assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/orbit/modules/catalog")), false);
+        assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/modularmonolith/modules/catalog")), false);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
@@ -173,13 +173,13 @@ describe("create-modular-monolith CLI", () => {
       }
 
       if (runtime === "go") {
-        assert.equal(fs.existsSync(path.join(targetDir, "cmd/orbit-api/integration_test.go")), false);
+        assert.equal(fs.existsSync(path.join(targetDir, "cmd/modular-monolith-api/integration_test.go")), false);
       }
       const staticSpecs = {
-        go: "cmd/orbit-api/main.go",
-        rust: "crates/orbit-api/src/lib.rs",
+        go: "cmd/modular-monolith-api/main.go",
+        rust: "crates/modular-monolith-api/src/lib.rs",
         typescript: "src/api/openapi.ts",
-        java: "src/main/java/io/orbit/api/SystemHttpRouter.java",
+        java: "src/main/java/io/modularmonolith/api/SystemHttpRouter.java",
       };
       if (staticSpecs[runtime]) {
         const spec = fs.readFileSync(path.join(targetDir, staticSpecs[runtime]), "utf8");

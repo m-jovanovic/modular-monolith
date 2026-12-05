@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $RustRoot = (Resolve-Path $PSScriptRoot).Path
 # Sharing Cargo's mtime-based build artifacts across checkouts can reuse stale crate metadata.
 $rootHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($RustRoot)))
-$targetVolume = "orbit-rust-target-" + $rootHash.Substring(0, 16).ToLowerInvariant()
+$targetVolume = "modular-monolith-rust-target-" + $rootHash.Substring(0, 16).ToLowerInvariant()
 $CovIgnoreRegex = '(architecture-tests|[/\\]tests[/\\]|[/\\]main\.rs$)'
 $MinLineCoverage = 90
 
@@ -17,7 +17,7 @@ function Wait-ForPostgres {
         [string]$ContainerName
     )
     for ($i = 0; $i -lt 45; $i++) {
-        docker exec $ContainerName pg_isready -U orbit -d orbit_test 2>&1 | Out-Null
+        docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -29,7 +29,7 @@ function Wait-ForPostgres {
 if (Get-Command cargo -ErrorAction SilentlyContinue) {
     Push-Location $RustRoot
     $PgContainer = $null
-    $PrevDbUrl = $env:ORBIT_TEST_DATABASE_URL
+    $PrevDbUrl = $env:APP_TEST_DATABASE_URL
     $SetTempDbUrl = $false
     try {
         Write-Host "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
@@ -42,23 +42,23 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         else {
-            if ([string]::IsNullOrWhiteSpace($env:ORBIT_TEST_DATABASE_URL)) {
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
                 $Suffix = [guid]::NewGuid().ToString("N").Substring(0, 8)
-                $PgContainer = "orbit-rust-test-pg-$Suffix"
+                $PgContainer = "modular-monolith-rust-test-pg-$Suffix"
                 Write-Host "==> [Rust] Starting ephemeral postgres:18-alpine container ($PgContainer)..."
                 docker run -d --rm `
                     --name $PgContainer `
                     -p 127.0.0.1::5432 `
-                    -e POSTGRES_USER=orbit `
-                    -e POSTGRES_PASSWORD=orbit_test_pw `
-                    -e POSTGRES_DB=orbit_test `
+                    -e POSTGRES_USER=modular_monolith `
+                    -e POSTGRES_PASSWORD=modular_monolith_test_pw `
+                    -e POSTGRES_DB=modular_monolith_test `
                     postgres:18-alpine | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
                 $PortMapping = (docker port $PgContainer 5432/tcp | Select-Object -First 1).Trim()
                 $HostPort = ($PortMapping -split ':')[-1]
-                $env:ORBIT_TEST_DATABASE_URL = "postgres://orbit:orbit_test_pw@127.0.0.1:${HostPort}/orbit_test"
+                $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_test_pw@127.0.0.1:${HostPort}/modular_monolith_test"
                 $SetTempDbUrl = $true
             }
 
@@ -83,10 +83,10 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
     finally {
         if ($SetTempDbUrl) {
             if ($null -eq $PrevDbUrl) {
-                Remove-Item Env:\ORBIT_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+                Remove-Item Env:\APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
             }
             else {
-                $env:ORBIT_TEST_DATABASE_URL = $PrevDbUrl
+                $env:APP_TEST_DATABASE_URL = $PrevDbUrl
             }
         }
         if ($PgContainer) {
@@ -100,9 +100,9 @@ else {
     if ($Fast) {
         docker run --rm `
             -v "${RustRoot}:/workspace" `
-            -v "orbit-rustup:/usr/local/rustup" `
-            -v "orbit-cargo-registry:/usr/local/cargo/registry" `
-            -v "orbit-cargo-git:/usr/local/cargo/git" `
+            -v "modular-monolith-rustup:/usr/local/rustup" `
+            -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" `
+            -v "modular-monolith-cargo-git:/usr/local/cargo/git" `
             -v "${targetVolume}:/workspace/target" `
             -w /workspace `
             rust:1-trixie `
@@ -116,9 +116,9 @@ else {
         try {
             $DockerNetArgs = @()
             $DockerEnvArgs = @()
-            if ([string]::IsNullOrWhiteSpace($env:ORBIT_TEST_DATABASE_URL)) {
-                $NetName = "orbit-rust-test-net-$Suffix"
-                $PgContainer = "orbit-rust-test-pg-$Suffix"
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
+                $NetName = "modular-monolith-rust-test-net-$Suffix"
+                $PgContainer = "modular-monolith-rust-test-pg-$Suffix"
                 Write-Host "==> [Rust] Starting ephemeral postgres:18-alpine container ($PgContainer)..."
                 docker network create $NetName | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -127,33 +127,33 @@ else {
                     --name $PgContainer `
                     --network $NetName `
                     --network-alias postgres `
-                    -e POSTGRES_USER=orbit `
-                    -e POSTGRES_PASSWORD=orbit_test_pw `
-                    -e POSTGRES_DB=orbit_test `
+                    -e POSTGRES_USER=modular_monolith `
+                    -e POSTGRES_PASSWORD=modular_monolith_test_pw `
+                    -e POSTGRES_DB=modular_monolith_test `
                     postgres:18-alpine | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
                 $DockerNetArgs = @("--network", $NetName)
-                $DockerEnvArgs = @("-e", "ORBIT_TEST_DATABASE_URL=postgres://orbit:orbit_test_pw@postgres:5432/orbit_test")
+                $DockerEnvArgs = @("-e", "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
             }
             else {
                 $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
-                $DockerEnvArgs = @("-e", "ORBIT_TEST_DATABASE_URL=$($env:ORBIT_TEST_DATABASE_URL)")
+                $DockerEnvArgs = @("-e", "APP_TEST_DATABASE_URL=$($env:APP_TEST_DATABASE_URL)")
             }
 
             $ContainerCmd = @'
 set -eu
-export PATH="/opt/orbit-cargo-tools/bin:$PATH"
-mkdir -p /opt/orbit-cargo-tools/bin
+export PATH="/opt/modular-monolith-cargo-tools/bin:$PATH"
+mkdir -p /opt/modular-monolith-cargo-tools/bin
 (cargo clippy --version >/dev/null 2>&1 || rustup component add clippy)
 (rustup component list --installed | grep -q llvm-tools || rustup component add llvm-tools-preview)
 if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
     ARCH="$(uname -m)"
     echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
-    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C /opt/orbit-cargo-tools/bin; then
+    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C /opt/modular-monolith-cargo-tools/bin; then
         echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
-        cargo install cargo-llvm-cov --locked --root /opt/orbit-cargo-tools
+        cargo install cargo-llvm-cov --locked --root /opt/modular-monolith-cargo-tools
     fi
 fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
@@ -167,10 +167,10 @@ cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|
                 @DockerNetArgs `
                 @DockerEnvArgs `
                 -v "${RustRoot}:/workspace" `
-                -v "orbit-rustup:/usr/local/rustup" `
-                -v "orbit-cargo-registry:/usr/local/cargo/registry" `
-                -v "orbit-cargo-git:/usr/local/cargo/git" `
-                -v "orbit-cargo-tools:/opt/orbit-cargo-tools" `
+                -v "modular-monolith-rustup:/usr/local/rustup" `
+                -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" `
+                -v "modular-monolith-cargo-git:/usr/local/cargo/git" `
+                -v "modular-monolith-cargo-tools:/opt/modular-monolith-cargo-tools" `
                 -v "${targetVolume}:/workspace/target" `
                 -w /workspace `
                 rust:1-trixie `

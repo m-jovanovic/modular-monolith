@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Features.Stock;
+namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
 public sealed record GetStockByProductQuery(Guid ProductId);
 

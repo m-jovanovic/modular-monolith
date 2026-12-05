@@ -3,13 +3,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Inventory.Database;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Features.Stock;
+namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
 public sealed record RestockItemCommand(Guid ProductId, int Quantity, string Reference);
 

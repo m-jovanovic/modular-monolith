@@ -2,7 +2,7 @@ import type { PurchaseOrder } from "../domain/index.js";
 import type { DbQueryExecutor } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export type GetPurchaseOrdersQuery = Record<string, never>;
@@ -30,7 +30,7 @@ export class GetPurchaseOrdersQueryHandler {
 }
 
 export function registerGetPurchaseOrdersEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   handler: GetPurchaseOrdersQueryHandler,
 ): void {
   router.get("/api/inventory/purchase-orders", requirePermission(INVENTORY_MODIFY_PERMISSION), async (c) => {

@@ -38,24 +38,24 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
 
 ## 2. Environment Variables & Startup Configuration
 
-Every runtime binary/server MUST read these environment variables (matching `docker-compose.yml` & `Orbit.ConformanceTests`):
+Every runtime binary/server MUST read these environment variables (matching `docker-compose.yml` & `ModularMonolith.ConformanceTests`):
 
 - **HTTP Port**: `PORT` or `ASPNETCORE_HTTP_PORTS` (default `"8080"`, bind `0.0.0.0:<port>`).
 - **Database Connection**:
-  - Check `DATABASE_URL` first; if unset, parse `ConnectionStrings__Database` (supports both `postgres://user:pass@host:port/db` URLs AND ADO.NET/Npgsql key-value strings `Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;...`!).
+  - Check `DATABASE_URL` first; if unset, parse `ConnectionStrings__Database` (supports both `postgres://user:pass@host:port/db` URLs AND ADO.NET/Npgsql key-value strings `Host=postgres;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password;...`!).
 - **Startup Flags**:
   - `Database__ApplyMigrationsOnStartup` (or `DATABASE_APPLY_MIGRATIONS`, default `"true"`): Run all 5 module schema migrations + verify 0 tables in `public`.
   - Demo data is opt-in via `Database__SeedDemoData` or `DATABASE_SEED_DEMO_DATA`. Password personas and their credentials require Development, LocalJwt and explicit seeding.
 - **Auth & JWT**:
   - `Authentication__Mode` (or `AUTH_MODE`, default `"LocalJwt"`, or `"Oidc"` case-insensitive).
   - `Authentication__Oidc__Authority` (`AUTH_OIDC_AUTHORITY`), `Authentication__Oidc__Audience` (`AUTH_OIDC_AUDIENCE`), `Authentication__Oidc__AutoProvisionUsers` (default `"true"`).
-  - `Jwt__Issuer` (`JWT_ISSUER`, default `"orbit-api"`), `Jwt__Audience` (`JWT_AUDIENCE`, default `"orbit-web"`), `Jwt__SecretKey` (`JWT_SECRET_KEY`, default `"orbit-local-development-jwt-signing-key-change-in-production!"`, must be >= 32 chars in `LocalJwt` mode), `Jwt__ExpirationInMinutes` (`JWT_EXPIRATION_MINUTES`, default `480`).
+  - `Jwt__Issuer` (`JWT_ISSUER`, default `"modular-monolith-api"`), `Jwt__Audience` (`JWT_AUDIENCE`, default `"modular-monolith-web"`), `Jwt__SecretKey` (`JWT_SECRET_KEY`, default `"modular-monolith-local-development-jwt-signing-key-change-in-production!"`, must be >= 32 chars in `LocalJwt` mode), `Jwt__ExpirationInMinutes` (`JWT_EXPIRATION_MINUTES`, default `480`).
 - **EventBus**:
   - `EventBus__ChannelCapacity` (default `1024`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`).
 - **CORS**:
   - Allow origins from `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, `Cors__AllowedOrigins__2` (defaulting to `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`), allowing any header and methods `GET, POST, PUT, DELETE, OPTIONS`.
 - **OpenTelemetry**:
-  - `OTEL_SERVICE_NAME` (default `"Orbit.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`.
+  - `OTEL_SERVICE_NAME` (default `"ModularMonolith.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`.
 
 ---
 
@@ -349,12 +349,12 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 - Algorithm: `Argon2id` (`v=19`, `m=19456` KiB / 19 MiB, `t=2`, `p=1`, `salt = 16 random bytes`, `tagLength = 32 bytes`).
 - Encoded String (standard PHC format): `"$argon2id$v=19$m=19456,t=2,p=1$<UNPADDED_STD_BASE64_SALT>$<UNPADDED_STD_BASE64_HASH>"`.
 - **Mandatory Unit Test Vector (Argon2id)**:
-  - Password: `"Orbit!Admin123"`
+  - Password: `"Demo!Admin123"`
   - Salt Hex: `"000102030405060708090A0B0C0D0E0F"` (Base64 unpadded: `"AAECAwQFBgcICQoLDA0ODw"`)
-  - Expected PHC String: `"$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"`
+  - Expected PHC String: `"$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"`
 - **Legacy PBKDF2-HMAC-SHA512 Fallback (`Verify` only)**:
   - Format `"<UPPERCASE_HEX_HASH>-<UPPERCASE_HEX_SALT>"` (`100_000` iterations, 32-byte key) MUST continue to verify (and transparently re-hash to Argon2id on login).
-  - Legacy Vector: `"AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"`
+  - Legacy Vector: `"052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"`
 - Constant-time comparison on `Verify`, and dummy Argon2id verification on unknown email during login.
 
 ### 4.2 JWT HS512 (LocalJwt) & Asymmetric JWKS (Oidc) Format + RBAC Claims Enrichment
@@ -364,8 +364,8 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
   - `sub`: `user.id` (UUID lowercase string)
   - `email`: `user.email`
   - `jti`: random UUID string
-  - `iss`: `Jwt__Issuer` (`"orbit-api"`)
-  - `aud`: `Jwt__Audience` (`"orbit-web"`)
+  - `iss`: `Jwt__Issuer` (`"modular-monolith-api"`)
+  - `aud`: `Jwt__Audience` (`"modular-monolith-web"`)
   - `iat`, `exp` (`now + ExpirationInMinutes * 60`)
 - On incoming `Authorization: Bearer <token>`:
   - Missing/invalid/expired token on protected endpoint -> `401 Unauthorized`
@@ -375,10 +375,10 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 
 ### 4.3 Demo Personas & Catalog Seed (Idempotent)
 1. **4 Demo Personas** (register if email does not exist, in this exact order — `personas[0]` MUST be `Admin`):
-   - `("Platform Admin", "Admin", "admin@orbit.io", "Orbit!Admin123", "Elena", "Vance", "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry.")`
-   - `("Catalog Manager", "CatalogManager", "catalog@orbit.io", "Orbit!Catalog123", "Marcus", "Chen", "Manages categories, SKUs, pricing, and product lifecycle transitions.")`
-   - `("Warehouse Operator", "WarehouseOperator", "warehouse@orbit.io", "Orbit!Warehouse123", "Sora", "Takahashi", "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery.")`
-   - `("B2B Buyer", "Customer", "buyer@orbit.io", "Orbit!Buyer123", "Liam", "O'Connor", "Browses active SKUs, submits purchase orders, and tracks or cancels orders.")`
+   - `("Platform Admin", "Admin", "admin@example.com", "Demo!Admin123", "Elena", "Vance", "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry.")`
+   - `("Catalog Manager", "CatalogManager", "catalog@example.com", "Demo!Catalog123", "Marcus", "Chen", "Manages categories, SKUs, pricing, and product lifecycle transitions.")`
+   - `("Warehouse Operator", "WarehouseOperator", "warehouse@example.com", "Demo!Warehouse123", "Sora", "Takahashi", "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery.")`
+   - `("B2B Buyer", "Customer", "buyer@example.com", "Demo!Buyer123", "Liam", "O'Connor", "Browses active SKUs, submits purchase orders, and tracks or cancels orders.")`
    *(Ensure `orders.customers` is populated via Outbox -> EventBus -> Inbox `UserRegisteredIntegrationEvent`!)*
 2. **3 Categories & 6 Products** (seed only if `SELECT COUNT(*) FROM catalog.categories` == 0):
    - `compute-nodes` ("Compute & Rack Nodes", "High-density rack servers and AI inference blade units."):
@@ -490,7 +490,7 @@ A receipt locks the purchase order before checking its delivery reference. A mat
 
 The following conflicts return `409`: ordering or receiving a discontinued SKU, receiving more than the outstanding balance, receiving on a closed order, exceeding stock capacity, or cancelling a fully received order. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
 
-Phase 8 of `Orbit.ConformanceTests` sends duplicate receipts concurrently, races two deliveries against the final units, and checks the resulting stock movements. It also verifies cancellation after partial delivery, missing identifiers, and buyer access restrictions.
+Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurrently, races two deliveries against the final units, and checks the resulting stock movements. It also verifies cancellation after partial delivery, missing identifiers, and buyer access restrictions.
 
 ### 5.6 Orders (5 Endpoints)
 1. `POST /api/orders` (`orders:create`) -> `{ recipientName?, shippingStreet, shippingCity, shippingCountry, shippingPostalCode, items: [{ productId, quantity }] }` ->

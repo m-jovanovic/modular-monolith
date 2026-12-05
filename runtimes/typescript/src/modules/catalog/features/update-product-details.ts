@@ -3,7 +3,7 @@ import { type Clock, isValidUuid } from "../../../common/application/index.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductDetailsCommand {
@@ -69,7 +69,7 @@ export class UpdateProductDetailsCommandHandler {
 }
 
 export function registerUpdateProductDetailsEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly updateProductDetailsHandler: UpdateProductDetailsCommandHandler;
   },

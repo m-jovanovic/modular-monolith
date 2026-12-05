@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Inventory.Contracts;
+namespace ModularMonolith.Modules.Inventory.Contracts;
 
 public sealed record ReservedOrderLineContract(
     Guid ProductId,

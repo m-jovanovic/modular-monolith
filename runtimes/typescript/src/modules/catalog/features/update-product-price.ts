@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { CatalogErrors, type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
 import { createProductPriceUpdatedIntegrationEvent } from "../contracts/product-price-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductPriceCommand {
@@ -79,7 +79,7 @@ export function createProductPriceUpdatedDomainEventHandler(deps: {
 }
 
 export function registerUpdateProductPriceEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly updateProductPriceHandler: UpdateProductPriceCommandHandler;
   },

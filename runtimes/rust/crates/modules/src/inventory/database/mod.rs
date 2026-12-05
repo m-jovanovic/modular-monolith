@@ -6,7 +6,7 @@ pub use inventory_db::InventoryDb;
 pub use migrations::migrate_inventory_schema;
 pub(crate) use migrations::MESSAGING_SQL;
 
-use orbit_common_infrastructure::try_active_module_tx;
+use modular_monolith_common_infrastructure::try_active_module_tx;
 use uuid::Uuid;
 
 /// Serializes the inbox handlers of one order inside the active inbox transaction, and

@@ -1,11 +1,11 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Inbox;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Inventory.Domain.PurchaseOrders;
-using Orbit.Modules.Inventory.Domain.Reservations;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Common.Inbox;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
+using ModularMonolith.Modules.Inventory.Domain.Reservations;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Database;
+namespace ModularMonolith.Modules.Inventory.Database;
 
 public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> options) : DbContext(options)
 {

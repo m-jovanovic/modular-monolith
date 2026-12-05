@@ -1,6 +1,6 @@
-using Orbit.Common.EventBus;
+using ModularMonolith.Common.EventBus;
 
-namespace Orbit.Modules.Inventory.Contracts;
+namespace ModularMonolith.Modules.Inventory.Contracts;
 
 public sealed record OrderStockRejectedIntegrationEvent(
     Guid Id,

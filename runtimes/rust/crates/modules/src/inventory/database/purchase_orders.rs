@@ -1,6 +1,6 @@
 use crate::inventory::domain::{InventoryErrors, PurchaseOrder, PurchaseReceipt};
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{AppError, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ fn database_error(error: sqlx::Error) -> AppError {
     AppError::failure("Inventory.DatabaseError", error.to_string())
 }
 
-async fn locked_order(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> OrbitResult<PurchaseOrder> {
+async fn locked_order(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> AppResult<PurchaseOrder> {
     let row = sqlx::query(r#"SELECT id, product_id, supplier, ordered_quantity, received_quantity, status, created_at_utc, updated_at_utc
         FROM inventory.purchase_orders WHERE id = $1 FOR UPDATE"#)
         .bind(id).fetch_optional(&mut **tx).await.map_err(database_error)?
@@ -27,7 +27,7 @@ async fn locked_order(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> OrbitResu
     })
 }
 
-async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &PurchaseOrder) -> OrbitResult<()> {
+async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &PurchaseOrder) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE inventory.purchase_orders
         SET received_quantity = $2, status = $3, updated_at_utc = $4 WHERE id = $1"#,
@@ -43,7 +43,7 @@ async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &PurchaseOrder) -
 }
 
 impl InventoryDb {
-    pub async fn insert_order(&self, order: &PurchaseOrder) -> OrbitResult<()> {
+    pub async fn insert_order(&self, order: &PurchaseOrder) -> AppResult<()> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
         let discontinued: bool = sqlx::query_scalar(
             r#"SELECT is_discontinued FROM inventory.stock_items WHERE product_id = $1 FOR SHARE"#,
@@ -68,7 +68,7 @@ impl InventoryDb {
         id: Uuid,
         receipt: &PurchaseReceipt,
         now: DateTime<Utc>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
         let mut order = locked_order(&mut tx, id).await?;
         let recorded: Option<i32> = sqlx::query_scalar(
@@ -118,7 +118,7 @@ impl InventoryDb {
         tx.commit().await.map_err(database_error)
     }
 
-    pub async fn cancel_order(&self, id: Uuid, now: DateTime<Utc>) -> OrbitResult<()> {
+    pub async fn cancel_order(&self, id: Uuid, now: DateTime<Utc>) -> AppResult<()> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
         let mut order = locked_order(&mut tx, id).await?;
         if order.status != "Cancelled" {

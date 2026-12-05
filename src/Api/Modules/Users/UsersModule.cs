@@ -2,16 +2,16 @@ using FluentValidation;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Orbit.Common;
-using Orbit.Common.Auth;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Domain.Users;
-using Orbit.Modules.Users.Features.Authentication;
-using Orbit.Modules.Users.Features.Authorization;
-using Orbit.Modules.Users.Features.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Users.Database;
+using ModularMonolith.Modules.Users.Domain.Users;
+using ModularMonolith.Modules.Users.Features.Authentication;
+using ModularMonolith.Modules.Users.Features.Authorization;
+using ModularMonolith.Modules.Users.Features.Users;
 
-namespace Orbit.Modules.Users;
+namespace ModularMonolith.Modules.Users;
 
 public static class UsersModule
 {

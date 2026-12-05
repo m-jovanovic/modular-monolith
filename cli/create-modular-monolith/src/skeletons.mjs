@@ -59,25 +59,25 @@ function applyDotnetSkeleton(root) {
   for (const mod of COMMERCE_PASCAL) {
     rmDirIfExists(path.join(root, "src", "Api", "Modules", mod));
   }
-  rmDirIfExists(path.join(root, "tests", "Orbit.IntegrationTests"));
+  rmDirIfExists(path.join(root, "tests", "ModularMonolith.IntegrationTests"));
   for (const testFile of [
     "CatalogDomainTests.cs",
     "InventoryDomainTests.cs",
     "OrdersAndShipmentsDomainTests.cs",
   ]) {
-    rmDirIfExists(path.join(root, "tests", "Orbit.UnitTests", "Domain", testFile));
+    rmDirIfExists(path.join(root, "tests", "ModularMonolith.UnitTests", "Domain", testFile));
   }
 
   fs.writeFileSync(
-    path.join(root, "Orbit.slnx"),
+    path.join(root, "ModularMonolith.slnx"),
     `<Solution>
   <Folder Name="/src/">
-    <Project Path="src/Api/Orbit.Api.csproj" />
-    <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
+    <Project Path="src/Api/ModularMonolith.Api.csproj" />
+    <Project Path="src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj" />
   </Folder>
   <Folder Name="/Tests/">
-    <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
-    <Project Path="tests/Orbit.UnitTests/Orbit.UnitTests.csproj" />
+    <Project Path="tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj" />
+    <Project Path="tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj" />
   </Folder>
 </Solution>
 `,
@@ -94,15 +94,15 @@ function applyDotnetSkeleton(root) {
   };
 
   filterCommerceLines(path.join(root, "Dockerfile"));
-  filterCommerceLines(path.join(root, "src", "Api", "Orbit.Api.csproj"));
+  filterCommerceLines(path.join(root, "src", "Api", "ModularMonolith.Api.csproj"));
   filterCommerceLines(path.join(root, "src", "Api", "Program.cs"));
-  filterCommerceLines(path.join(root, "tests", "Orbit.UnitTests", "Orbit.UnitTests.csproj"));
+  filterCommerceLines(path.join(root, "tests", "ModularMonolith.UnitTests", "ModularMonolith.UnitTests.csproj"));
 
   const sysExtPath = path.join(root, "src", "Api", "Extensions", "SystemAndMigrationExtensions.cs");
   let sysExt = fs.readFileSync(sysExtPath, "utf8");
   sysExt = sysExt
     .split(/\r?\n/)
-    .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
+    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
     .join("\n");
   sysExt = sysExt.replace(
     /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app, bool seedPasswordPersonas\)[\s\S]*?\n    \}\n\}/,
@@ -121,38 +121,38 @@ function applyDotnetSkeleton(root) {
   );
   fs.writeFileSync(sysExtPath, sysExt, "utf8");
 
-  const archPath = path.join(root, "tests", "Orbit.ArchitectureTests", "ArchitectureAndBoundaryTests.cs");
+  const archPath = path.join(root, "tests", "ModularMonolith.ArchitectureTests", "ArchitectureAndBoundaryTests.cs");
   let arch = fs.readFileSync(archPath, "utf8");
   arch = arch
     .split(/\r?\n/)
-    .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
+    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
     .join("\n");
   arch = arch.replace(
     /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
     `public static readonly ModuleDescriptor[] All =
     [
-        new("Users", Orbit.Modules.Users.Database.Schemas.Users)
+        new("Users", ModularMonolith.Modules.Users.Database.Schemas.Users)
     ];`,
   );
   fs.writeFileSync(archPath, arch, "utf8");
 
-  const schemaTestPath = path.join(root, "tests", "Orbit.ArchitectureTests", "SchemaPerModuleTests.cs");
+  const schemaTestPath = path.join(root, "tests", "ModularMonolith.ArchitectureTests", "SchemaPerModuleTests.cs");
   let schemaTest = fs.readFileSync(schemaTestPath, "utf8");
   schemaTest = schemaTest
     .split(/\r?\n/)
-    .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
+    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
     .filter((line) => !/BuildContext<(Catalog|Inventory|Orders|Shipments)DbContext>/.test(line))
     .join("\n");
   schemaTest = schemaTest.replace(/,\s*\n(\s*\];)/, "\n$1");
   fs.writeFileSync(schemaTestPath, schemaTest, "utf8");
 
   fs.writeFileSync(
-    path.join(root, "tests", "Orbit.UnitTests", "Domain", "DomainInvariantsTests.cs"),
-    `using Orbit.Common.Domain;
-using Orbit.Modules.Users.Domain.Users;
+    path.join(root, "tests", "ModularMonolith.UnitTests", "Domain", "DomainInvariantsTests.cs"),
+    `using ModularMonolith.Common.Domain;
+using ModularMonolith.Modules.Users.Domain.Users;
 using Xunit;
 
-namespace Orbit.UnitTests.Domain;
+namespace ModularMonolith.UnitTests.Domain;
 
 public sealed class DomainInvariantsTests
 {
@@ -162,7 +162,7 @@ public sealed class DomainInvariantsTests
     public void User_CreateAndUpdateProfile_NormalizesEmailAndEmitsDomainEvents()
     {
         Result<User> created = User.Create(
-            "  Admin@Orbit.IO ",
+            "  Admin@Example.COM ",
             " Elena ",
             " Vance ",
             "HASH-SALT",
@@ -171,7 +171,7 @@ public sealed class DomainInvariantsTests
 
         Assert.True(created.IsSuccess);
         User user = created.ValueOrThrow;
-        Assert.Equal("admin@orbit.io", user.Email);
+        Assert.Equal("admin@example.com", user.Email);
         Assert.Equal("Elena", user.FirstName);
         Assert.Single(user.DomainEvents);
 
@@ -225,7 +225,7 @@ function applyRustSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(modulesSrc, mod));
   }
-  rmDirIfExists(path.join(root, "crates", "orbit-api", "tests"));
+  rmDirIfExists(path.join(root, "crates", "modular-monolith-api", "tests"));
   const modulesLibPath = path.join(modulesSrc, "lib.rs");
   fs.writeFileSync(
     modulesLibPath,
@@ -246,12 +246,12 @@ function applyRustSkeleton(root) {
     );
   fs.writeFileSync(archPath, arch, "utf8");
 
-  const libRsPath = path.join(root, "crates", "orbit-api", "src", "lib.rs");
+  const libRsPath = path.join(root, "crates", "modular-monolith-api", "src", "lib.rs");
   let libRs = fs.readFileSync(libRsPath, "utf8");
   libRs = libRs.replace(/^    let (catalog|inventory|orders|shipments) = \w+Module::new\([\s\S]*?\);\n/gm, "");
   libRs = libRs
     .split(/\r?\n/)
-    .filter((line) => !/^use orbit_modules::(catalog|inventory|orders|shipments)::/.test(line))
+    .filter((line) => !/^use modular_monolith_modules::(catalog|inventory|orders|shipments)::/.test(line))
     .filter((line) => !/migrate_(catalog|inventory|orders|shipments)_schema/.test(line))
     .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)\.router\(\)\)/.test(line))
     .filter((line) => !/catalog_public_api/.test(line))
@@ -276,7 +276,7 @@ function applyGoSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
     rmDirIfExists(path.join(root, "internal", "modules", mod));
   }
-  rmDirIfExists(path.join(root, "cmd", "orbit-api", "integration_test.go"));
+  rmDirIfExists(path.join(root, "cmd", "modular-monolith-api", "integration_test.go"));
 
   const archPath = path.join(root, "tests", "architecture", "architecture_test.go");
   const arch = fs
@@ -300,12 +300,12 @@ import (
 
 func TestUsersAggregateInvariants(t *testing.T) {
 \tnow := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-\tres := usersdomain.CreateUser("  Admin@Orbit.IO ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
+\tres := usersdomain.CreateUser("  Admin@Example.COM ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
 \tif res.IsFailure() {
 \t\tt.Fatalf("unexpected failure creating user: %v", res.Error())
 \t}
 \tu := res.Value()
-\tif u.Email != "admin@orbit.io" || u.FirstName != "Elena" || len(u.DomainEvents()) != 1 {
+\tif u.Email != "admin@example.com" || u.FirstName != "Elena" || len(u.DomainEvents()) != 1 {
 \t\tt.Fatalf("unexpected user state: %+v", u)
 \t}
 \tu.ClearDomainEvents()
@@ -322,7 +322,7 @@ func TestUsersAggregateInvariants(t *testing.T) {
     "utf8",
   );
 
-  const mainGoPath = path.join(root, "cmd", "orbit-api", "main.go");
+  const mainGoPath = path.join(root, "cmd", "modular-monolith-api", "main.go");
   let mainGo = fs.readFileSync(mainGoPath, "utf8");
   mainGo = mainGo.replace(
     /func applyMigrations\(ctx context\.Context, pool \*pgxpool\.Pool\) error \{[\s\S]*?\n\}/,
@@ -454,7 +454,7 @@ function applyTypeScriptSkeleton(root) {
 
 function applyPythonSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "orbit", "modules", mod));
+    rmDirIfExists(path.join(root, "modular_monolith", "modules", mod));
   }
   rmDirIfExists(path.join(root, "tests", "test_integration.py"));
 
@@ -474,25 +474,25 @@ function applyPythonSkeleton(root) {
   let unitPy = fs.readFileSync(unitPath, "utf8");
   unitPy = unitPy
     .replace(
-      /^from orbit\.modules\.(?:catalog|inventory|orders|shipments)\.[^\n]*\([\s\S]*?\)\r?\n/gm,
+      /^from modular_monolith\.modules\.(?:catalog|inventory|orders|shipments)\.[^\n]*\([\s\S]*?\)\r?\n/gm,
       "",
     )
     .split(/\r?\n/)
-    .filter((line) => !/^from orbit\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
+    .filter((line) => !/^from modular_monolith\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
     .join("\n");
   unitPy = unitPy
     .replace(/^    def test_catalog_category_[\s\S]*?(?=^class ApplicationErrorBranchTests)/m, "\n")
     .replace(/(async def test_integration_and_domain_event_handlers[^\n]*\n)        now = utc_now\(\)\n/, "$1")
     .replace(/^        # Catalog domain event handlers[\s\S]*?(?=^class PasswordConcurrencyTests)/m,
       '        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)\n\n\n')
-    .replace(/^from orbit\.modules\.users\.contracts import UserRegisteredIntegrationEvent\r?\n/m, "");
+    .replace(/^from modular_monolith\.modules\.users\.contracts import UserRegisteredIntegrationEvent\r?\n/m, "");
   fs.writeFileSync(unitPath, unitPy, "utf8");
 
-  const mainPyPath = path.join(root, "orbit", "api", "main.py");
+  const mainPyPath = path.join(root, "modular_monolith", "api", "main.py");
   let mainPy = fs.readFileSync(mainPyPath, "utf8");
   mainPy = mainPy.replace(/^from decimal import Decimal\n/m, "");
   mainPy = mainPy.replace(
-    /from orbit\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from orbit\.modules\.shipments import [^\n]*\n/,
+    /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from modular_monolith\.modules\.shipments import [^\n]*\n/,
     "",
   );
   mainPy = mainPy.replace(
@@ -550,10 +550,10 @@ def _build_auth_resolver`,
 
 function applyJavaSkeleton(root) {
   for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "src", "main", "java", "io", "orbit", "modules", mod));
+    rmDirIfExists(path.join(root, "src", "main", "java", "io", "modularmonolith", "modules", mod));
   }
-  rmDirIfExists(path.join(root, "src", "test", "java", "io", "orbit", "integration"));
-  rmDirIfExists(path.join(root, "src", "test", "java", "io", "orbit", "unit", "DomainAndFacadeUnitTests.java"));
+  rmDirIfExists(path.join(root, "src", "test", "java", "io", "modularmonolith", "integration"));
+  rmDirIfExists(path.join(root, "src", "test", "java", "io", "modularmonolith", "unit", "DomainAndFacadeUnitTests.java"));
 
   const filterJavaCommerce = (p) => {
     const content = fs.readFileSync(p, "utf8");
@@ -568,9 +568,9 @@ function applyJavaSkeleton(root) {
     );
   };
 
-  filterJavaCommerce(path.join(root, "src", "main", "java", "io", "orbit", "api", "OrbitApplication.java"));
+  filterJavaCommerce(path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "ModularMonolithApplication.java"));
 
-  const routerPath = path.join(root, "src", "main", "java", "io", "orbit", "api", "SystemHttpRouter.java");
+  const routerPath = path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "SystemHttpRouter.java");
   fs.writeFileSync(
     routerPath,
     fs
@@ -584,15 +584,15 @@ function applyJavaSkeleton(root) {
   );
 
   fs.writeFileSync(
-    path.join(root, "src", "main", "java", "io", "orbit", "api", "WorkspaceBootstrap.java"),
-    `package io.orbit.api;
+    path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "WorkspaceBootstrap.java"),
+    `package io.modularmonolith.api;
 
-import io.orbit.common.eventbus.ChannelEventBus;
-import io.orbit.common.infrastructure.ModuleOutboxWorker;
-import io.orbit.common.infrastructure.ModuleSchemaMigration;
-import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
-import io.orbit.common.infrastructure.OutboxActivityTracker;
-import io.orbit.modules.users.UsersModule;
+import io.modularmonolith.common.eventbus.ChannelEventBus;
+import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
+import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
+import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
+import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
+import io.modularmonolith.modules.users.UsersModule;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -609,7 +609,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private static final Logger LOG = LoggerFactory.getLogger(WorkspaceBootstrap.class);
     private static final List<String> MIGRATION_ORDER = List.of("users");
 
-    private final OrbitEnvironmentConfig config;
+    private final AppEnvironmentConfig config;
     private final JdbcTemplate jdbcTemplate;
     private final List<ModuleSchemaMigration> migrations;
     private final ChannelEventBus eventBus;
@@ -618,7 +618,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private final UsersModule usersFacade;
 
     public WorkspaceBootstrap(
-            OrbitEnvironmentConfig config,
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             List<ModuleSchemaMigration> migrations,
             ChannelEventBus eventBus,
@@ -702,7 +702,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     "test",
     "java",
     "io",
-    "orbit",
+    "modularmonolith",
     "architecture",
     "ArchitectureAndSchemaTests.java",
   );
@@ -724,15 +724,15 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     "test",
     "java",
     "io",
-    "orbit",
+    "modularmonolith",
     "unit",
     "DomainAndEventBusTests.java",
   );
   let unitJava = fs.readFileSync(unitJavaPath, "utf8");
   unitJava = unitJava
     .split(/\r?\n/)
-    .filter((line) => !/^import io\.orbit\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
-    .filter((line) => !/^import io\.orbit\.common\.domain\.(ErrorType|Result);/.test(line))
+    .filter((line) => !/^import io\.modularmonolith\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
+    .filter((line) => !/^import io\.modularmonolith\.common\.domain\.(ErrorType|Result);/.test(line))
     .join("\n");
   unitJava = unitJava.replace(
     /ObjectMapper om = OutboxSerializer\.createObjectMapper\(\);[\s\S]*?void channelEventBusIsolatesTopicsRetriesDeadLettersAndReplaysCleanly/,

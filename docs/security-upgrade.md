@@ -24,20 +24,20 @@ For a new LocalJwt installation, register the operator through the API. In OIDC 
 
 Check migration history in each of the five module schemas. EF tracks its migrations in `"__EFMigrationsHistory"`. A native runtime records versions in `schema_migrations`. On a database initialized by a native runtime, .NET can attempt the initial EF migration and fail with PostgreSQL error `42P07` on an existing table. An empty EF history table from an earlier startup attempt has the same effect. A native version marker alone is insufficient evidence to insert an EF history row.
 
-Use a fresh, EF-managed destination when the existing tables lack matching EF history. Rehearse on a backup with the actual source data and both release versions. The following commands use PostgreSQL 18 client tools and libpq connection service names `orbit_source` and `orbit_destination` for two separate databases.
+Use a fresh, EF-managed destination when the existing tables lack matching EF history. Rehearse on a backup with the actual source data and both release versions. The following commands use PostgreSQL 18 client tools and libpq connection service names `modular_monolith_source` and `modular_monolith_destination` for two separate databases.
 
 1. Stop all writers and background workers on the source and take a recoverable backup. Keep the source quiescent during the cutover so its data stays consistent with the export. Inventory the five module schemas, any custom tables or triggers, and the role grants. Handle site-specific schema objects separately.
 2. Initialize a new, empty destination with the target .NET release, `Database__ApplyMigrationsOnStartup=true` and `Database__SeedDemoData=false`. Keep it off the public network. Once migrations finish, stop the API so no workers process rows during import. Verify that all five module histories are populated and that the only data present is the built-in Users roles, permissions and role grants.
 3. Copy application data, including pending outbox messages, inbox receipts, cancellation records and user-role assignments. Keep EF's own migration metadata in the destination. The restore replaces the three sets of built-in authorization rows with the source's sets inside a single transaction. Run it only against the **new destination**. Treat the export as a database backup containing credentials and personal data.
 
    ```sh
-   pg_dump --dbname='service=orbit_source' --data-only --no-owner --no-privileges \
+   pg_dump --dbname='service=modular_monolith_source' --data-only --no-owner --no-privileges \
      --schema=users --schema=catalog --schema=inventory --schema=orders --schema=shipments \
      --exclude-table='*.schema_migrations' --exclude-table='*."__EFMigrationsHistory"' \
-     --file=orbit-module-data.sql &&
-   psql -X --dbname='service=orbit_destination' --set=ON_ERROR_STOP=1 --single-transaction \
+     --file=modular-monolith-module-data.sql &&
+   psql -X --dbname='service=modular_monolith_destination' --set=ON_ERROR_STOP=1 --single-transaction \
      --command='DELETE FROM users.role_permissions; DELETE FROM users.permissions; DELETE FROM users.roles;' \
-     --file=orbit-module-data.sql
+     --file=modular-monolith-module-data.sql
    ```
 
 4. Compare per-table counts and contents, role grants, pending work and consumer receipts before starting workers. A restore error rolls back the import. Resolve any schema or data differences on a copy and repeat against a fresh destination. Start .NET there, verify readiness, sign in with an existing account, confirm its user ID and permissions, and check that pending work completes. Route traffic only after those checks pass. Keep the original database available for rollback and account for any writes accepted after cutover.

@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ShipmentDispatchedIntegrationEvent } from "../../shipments/contracts/index.js";
 
@@ -42,7 +42,7 @@ export function createOrdersShipmentDispatchedIntegrationEventHandler(
         trackingCode: integrationEvent.trackingCode,
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("MarkOrderShippedCommand", res.error);
+        throw new AppError("MarkOrderShippedCommand", res.error);
       }
     },
   };
