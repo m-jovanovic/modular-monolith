@@ -1,11 +1,16 @@
 using Orbit.Api.Extensions;
-using Orbit.Common.Infrastructure;
-using Orbit.Common.Presentation.Endpoints;
-using Orbit.Modules.Catalog.Infrastructure;
-using Orbit.Modules.Inventory.Infrastructure;
-using Orbit.Modules.Orders.Infrastructure;
-using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Users.Infrastructure;
+using Orbit.Common;
+using Orbit.Common.Web;
+using Orbit.Modules.Catalog;
+using Orbit.Modules.Catalog.Database;
+using Orbit.Modules.Inventory;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Orders;
+using Orbit.Modules.Orders.Database;
+using Orbit.Modules.Shipments;
+using Orbit.Modules.Shipments.Database;
+using Orbit.Modules.Users;
+using Orbit.Modules.Users.Database;
 using Scalar.AspNetCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -65,7 +70,11 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapSystemEndpoints(exposeDemoPersonas: seedPasswordPersonas);
-app.MapEndpoints();
+app.MapUsersEndpoints();
+app.MapCatalogEndpoints();
+app.MapInventoryEndpoints();
+app.MapOrdersEndpoints();
+app.MapShipmentsEndpoints();
 
 await app.RunAsync();
 

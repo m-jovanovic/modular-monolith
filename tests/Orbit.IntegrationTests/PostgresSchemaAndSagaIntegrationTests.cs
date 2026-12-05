@@ -8,18 +8,16 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Orbit.Common.Application.Data;
-using Orbit.Common.Application.EventBus;
-using Orbit.Common.Application.Messaging;
-using Orbit.Modules.Shipments.Application.Shipments.CreateShipmentForOrder;
-using Orbit.Common.Application.Paging;
-using Orbit.Common.Infrastructure.Outbox;
-using Orbit.Modules.Catalog.Application.Categories.GetCategories;
-using Orbit.Modules.Inventory.Application.Stock.GetStockItems;
-using Orbit.Modules.Orders.Application.Orders.GetOrderById;
-using Orbit.Modules.Shipments.Application.Shipments.GetShipments;
-using Orbit.Modules.Users.Application.Authentication.LoginUser;
-using Orbit.Modules.Users.Application.Users.GetUser;
+using Npgsql;
+using Orbit.Common;
+using Orbit.Common.EventBus;
+using Orbit.Common.Outbox;
+using Orbit.Modules.Catalog.Features.Categories;
+using Orbit.Modules.Inventory.Features.Stock;
+using Orbit.Modules.Orders.Features.Orders;
+using Orbit.Modules.Shipments.Features.Shipments;
+using Orbit.Modules.Users.Features.Authentication;
+using Orbit.Modules.Users.Features.Users;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -59,7 +57,7 @@ public sealed class OrbitWebAppFactory : WebApplicationFactory<Program>, IAsyncL
         TimeSpan maxWait = timeout ?? TimeSpan.FromSeconds(10);
         Stopwatch sw = Stopwatch.StartNew();
 
-        IDbConnectionFactory dbFactory = Services.GetRequiredService<IDbConnectionFactory>();
+        NpgsqlDataSource dbFactory = Services.GetRequiredService<NpgsqlDataSource>();
         IEventBusDiagnostics busDiagnostics = Services.GetRequiredService<IEventBusDiagnostics>();
         OutboxActivityTracker outboxTracker = Services.GetRequiredService<OutboxActivityTracker>();
 
@@ -142,7 +140,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         Assert.Contains("schema:orders", readyBody, StringComparison.Ordinal);
         Assert.Contains("schema:shipments", readyBody, StringComparison.Ordinal);
 
-        IDbConnectionFactory dbFactory = factory.Services.GetRequiredService<IDbConnectionFactory>();
+        NpgsqlDataSource dbFactory = factory.Services.GetRequiredService<NpgsqlDataSource>();
         await using DbConnection connection = await dbFactory.OpenConnectionAsync();
 
         // 1. Public schema must have ZERO tables
@@ -462,12 +460,12 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
 
         await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
         {
-            Orbit.Common.Application.Authorization.IPermissionService permissionService =
-                scope.ServiceProvider.GetRequiredService<Orbit.Common.Application.Authorization.IPermissionService>();
+            Orbit.Common.Auth.IPermissionService permissionService =
+                scope.ServiceProvider.GetRequiredService<Orbit.Common.Auth.IPermissionService>();
 
-            Orbit.Common.Domain.Result<Orbit.Common.Application.Authorization.PermissionsResponse> jitResult =
+            Orbit.Common.Domain.Result<Orbit.Common.Auth.PermissionsResponse> jitResult =
                 await permissionService.GetOrProvisionExternalUserAsync(
-                    new Orbit.Common.Application.Authorization.ExternalIdentityInfo(
+                    new Orbit.Common.Auth.ExternalIdentityInfo(
                         externalSub,
                         externalEmail,
                         "Nadia",
@@ -479,7 +477,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
             Assert.Contains("catalog:read", jitResult.ValueOrThrow.Permissions);
 
             // Calling a second time is idempotent and returns the exact same internal UserId
-            Orbit.Common.Domain.Result<Orbit.Common.Application.Authorization.PermissionsResponse> repeatResult =
+            Orbit.Common.Domain.Result<Orbit.Common.Auth.PermissionsResponse> repeatResult =
                 await permissionService.GetUserPermissionsAsync(externalSub);
 
             Assert.True(repeatResult.IsSuccess);
@@ -489,7 +487,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         // Verify UserRegisteredIntegrationEvent propagated to Orders schema (orders.customers)
         await factory.WaitForAsyncProcessingAsync();
 
-        IDbConnectionFactory dbFactory = factory.Services.GetRequiredService<IDbConnectionFactory>();
+        NpgsqlDataSource dbFactory = factory.Services.GetRequiredService<NpgsqlDataSource>();
         await using DbConnection conn = await dbFactory.OpenConnectionAsync();
 
         int syncedCustomerCount = await conn.ExecuteScalarAsync<int>(
@@ -501,7 +499,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
     [Fact]
     public async Task FailedLegacyOutboxRowRetriesUntilBothConsumersCommit()
     {
-        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         Guid id = Guid.NewGuid();
         Guid orderId = Guid.NewGuid();
         string content = System.Text.Json.JsonSerializer.Serialize(new { orderId, orderNumber = "RECOVERY", reason = "Customer request" });
@@ -529,7 +527,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
     [Fact]
     public async Task DuplicateDeliveryHonorsHistoricalHandlerNameAndCommitsOneReceipt()
     {
-        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         Guid id = Guid.NewGuid();
         Guid orderId = Guid.NewGuid();
         await connection.ExecuteAsync(
@@ -540,7 +538,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
             VALUES (@id, 'Orbit.Modules.Inventory.Application.OrderCancelledIntegrationEventHandler');
             """, new { id });
         IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
-        var cancellation = new Orbit.Modules.Orders.IntegrationEvents.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "LEGACY", "Cancelled");
+        var cancellation = new Orbit.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "LEGACY", "Cancelled");
         await Task.WhenAll(bus.PublishAsync(cancellation), bus.PublishAsync(cancellation));
 
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM inventory.cancelled_orders WHERE order_id = @orderId", new { orderId }));
@@ -554,17 +552,17 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(OrbitWebAppFactory fac
         IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
         Guid orderId = Guid.NewGuid();
         DateTime now = DateTime.UtcNow;
-        await bus.PublishAsync(new Orbit.Modules.Orders.IntegrationEvents.OrderCancelledIntegrationEvent(
+        await bus.PublishAsync(new Orbit.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(
             Guid.NewGuid(), now, orderId, "EARLY", "Cancelled before reservation"));
-        await bus.PublishAsync(new Orbit.Modules.Orders.IntegrationEvents.OrderPlacedIntegrationEvent(
+        await bus.PublishAsync(new Orbit.Modules.Orders.Contracts.OrderPlacedIntegrationEvent(
             Guid.NewGuid(), now, orderId, "EARLY", Guid.NewGuid(), "Buyer", "buyer@example.test",
             "Street", "City", "Country", "123", []));
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        var createShipment = scope.ServiceProvider.GetRequiredService<ICommandHandler<CreateShipmentForOrderCommand, Guid>>();
+        var createShipment = scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Assert.True((await createShipment.Handle(
             new CreateShipmentForOrderCommand(orderId, "EARLY", "Buyer", "Street", "City", "Country", "123", []))).IsSuccess);
 
-        await using DbConnection connection = await factory.Services.GetRequiredService<IDbConnectionFactory>().OpenConnectionAsync();
+        await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         int created = await connection.ExecuteScalarAsync<int>(
             """
             SELECT (SELECT count(*) FROM inventory.stock_reservations WHERE order_id = @orderId) +

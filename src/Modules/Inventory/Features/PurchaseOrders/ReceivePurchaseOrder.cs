@@ -1,0 +1,112 @@
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Orbit.Common.Domain;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Inventory.Domain.PurchaseOrders;
+using Orbit.Modules.Inventory.Domain.Stock;
+
+namespace Orbit.Modules.Inventory.Features.PurchaseOrders;
+
+public sealed record ReceivePurchaseOrderCommand(Guid Id, int Quantity, string ReceiptReference);
+
+internal sealed class ReceivePurchaseOrderCommandHandler(
+    TimeProvider clock,
+    IValidator<ReceivePurchaseOrderCommand> validator,
+    InventoryDbContext dbContext)
+{
+    public async Task<Result> Handle(ReceivePurchaseOrderCommand command, CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        return await dbContext.RunInTransactionAsync(() => ReceiveAsync(command, cancellationToken), cancellationToken);
+    }
+
+    private async Task<Result> ReceiveAsync(ReceivePurchaseOrderCommand command, CancellationToken cancellationToken)
+    {
+        PurchaseOrder? order = await dbContext.GetPurchaseOrderForUpdateAsync(command.Id, cancellationToken);
+        if (order is null)
+        {
+            return PurchaseOrderErrors.NotFound;
+        }
+
+        string reference = command.ReceiptReference.Trim();
+        PurchaseOrderReceipt? previous = await dbContext.PurchaseOrderReceipts.SingleOrDefaultAsync(
+            r => r.PurchaseOrderId == order.Id && r.ReceiptReference == reference,
+            cancellationToken);
+        if (previous is not null)
+        {
+            return previous.Quantity == command.Quantity ? Result.Success() : PurchaseOrderErrors.DuplicateReference;
+        }
+
+        DateTime now = clock.GetUtcNow().UtcDateTime;
+        var locked = await dbContext.GetStockItemsForUpdateAsync([order.ProductId], cancellationToken);
+        StockItem item = locked[order.ProductId];
+        if (item.IsDiscontinued)
+        {
+            return PurchaseOrderErrors.Discontinued;
+        }
+
+        if (item.QuantityOnHand > int.MaxValue - command.Quantity)
+        {
+            return PurchaseOrderErrors.StockCapacityExceeded;
+        }
+
+        Result<PurchaseOrderReceipt> receipt = order.Receive(reference, command.Quantity, now);
+        if (receipt is not PurchaseOrderReceipt newReceipt)
+        {
+            return receipt.Error;
+        }
+
+        Result<StockMovement> movement = item.Restock(command.Quantity, reference, now);
+        if (movement is not StockMovement restock)
+        {
+            return movement.Error;
+        }
+
+        dbContext.PurchaseOrderReceipts.Add(newReceipt);
+        dbContext.StockMovements.Add(restock);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+}
+
+internal sealed class ReceivePurchaseOrderCommandValidator : AbstractValidator<ReceivePurchaseOrderCommand>
+{
+    public ReceivePurchaseOrderCommandValidator()
+    {
+        RuleFor(c => c.Id).NotEmpty();
+        RuleFor(c => c.Quantity).InclusiveBetween(1, PurchaseOrder.MaxQuantity);
+        RuleFor(c => c.ReceiptReference).Must(PurchaseOrder.IsValidReceiptReference)
+            .WithMessage($"Receipt reference must be between 1 and {PurchaseOrder.ReferenceMaxLength} characters.");
+    }
+}
+
+internal static class ReceivePurchaseOrderEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPost("api/inventory/purchase-orders/{id:guid}/receive", async (
+            Guid id,
+            Request request,
+            ReceivePurchaseOrderCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(
+                new ReceivePurchaseOrderCommand(id, request.Quantity, request.ReceiptReference?.Trim() ?? string.Empty), cancellationToken);
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.ModifyInventory)
+        .WithTags(Tags.Inventory);
+    }
+
+    internal sealed record Request(int Quantity, string? ReceiptReference);
+}

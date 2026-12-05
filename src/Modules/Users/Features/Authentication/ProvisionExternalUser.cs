@@ -1,0 +1,73 @@
+using FluentValidation;
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common.Domain;
+using Orbit.Common.Outbox;
+using Orbit.Common;
+using Orbit.Modules.Users.Database;
+using Orbit.Modules.Users.Domain.Users;
+
+namespace Orbit.Modules.Users.Features.Authentication;
+
+public sealed record ProvisionExternalUserCommand(
+    string IdentityId,
+    string Email,
+    string FirstName,
+    string LastName);
+
+internal sealed class ProvisionExternalUserCommandHandler(
+    TimeProvider timeProvider,
+    IValidator<ProvisionExternalUserCommand> validator,
+    UsersDbContext dbContext)
+{
+    public async Task<Result<Guid>> Handle(
+        ProvisionExternalUserCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        User? byIdentity = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.IdentityId == command.IdentityId.Trim(), cancellationToken);
+        if (byIdentity is not null)
+        {
+            return byIdentity.Id;
+        }
+
+        string normalizedEmail = command.Email.Trim().ToLowerInvariant();
+        User? byEmail = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+        if (byEmail is not null)
+        {
+            return UserErrors.EmailAlreadyInUse;
+        }
+
+        Result<User> created = User.CreateFromExternalIdentity(
+            command.IdentityId,
+            normalizedEmail,
+            command.FirstName,
+            command.LastName,
+            Role.Customer,
+            timeProvider.GetUtcNow().UtcDateTime);
+
+        if (created is not User provisionedUser)
+        {
+            return created.Error;
+        }
+
+        dbContext.AddUser(provisionedUser);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return provisionedUser.Id;
+    }
+}
+
+internal sealed class ProvisionExternalUserCommandValidator : AbstractValidator<ProvisionExternalUserCommand>
+{
+    public ProvisionExternalUserCommandValidator()
+    {
+        RuleFor(c => c.IdentityId).NotEmpty().MaximumLength(128);
+        RuleFor(c => c.Email).NotEmpty().MaximumLength(256);
+        RuleFor(c => c.FirstName).NotEmpty().MaximumLength(100);
+        RuleFor(c => c.LastName).NotEmpty().MaximumLength(100);
+    }
+}

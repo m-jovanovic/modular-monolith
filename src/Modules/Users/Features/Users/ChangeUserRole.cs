@@ -1,0 +1,80 @@
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Orbit.Common.Domain;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
+using Orbit.Common;
+using Orbit.Modules.Users.Database;
+using Orbit.Modules.Users.Domain.Users;
+
+namespace Orbit.Modules.Users.Features.Users;
+
+public sealed record ChangeUserRoleCommand(Guid UserId, string RoleName);
+
+internal sealed class ChangeUserRoleCommandHandler(
+    IMemoryCache memoryCache,
+    IValidator<ChangeUserRoleCommand> validator,
+    UsersDbContext dbContext)
+{
+    public async Task<Result> Handle(ChangeUserRoleCommand command, CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        Role? role = Role.FromName(command.RoleName.Trim());
+        if (role is null)
+        {
+            return Result.Failure(UserErrors.InvalidRole(command.RoleName));
+        }
+
+        User? user = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Id == command.UserId, cancellationToken);
+        if (user is null)
+        {
+            return Result.Failure(UserErrors.NotFound(command.UserId));
+        }
+
+        user.SetSingleRole(role);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        memoryCache.Remove($"auth:permissions:{user.IdentityId}");
+
+        return Result.Success();
+    }
+}
+
+internal sealed class ChangeUserRoleCommandValidator : AbstractValidator<ChangeUserRoleCommand>
+{
+    public ChangeUserRoleCommandValidator()
+    {
+        RuleFor(c => c.UserId).NotEmpty();
+        RuleFor(c => c.RoleName).NotEmpty().MaximumLength(50);
+    }
+}
+
+internal static class ChangeUserRoleEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPut("api/users/{id:guid}/role", async (
+            Guid id,
+            Request request,
+            ChangeUserRoleCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(
+                new ChangeUserRoleCommand(id, request.RoleName),
+                cancellationToken);
+
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.ModifyUser)
+        .WithTags(Tags.Users);
+    }
+
+    internal sealed record Request(string RoleName);
+}
