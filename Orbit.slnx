@@ -1,49 +1,8 @@
 <Solution>
-  <Folder Name="/Api/">
+  <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
-  </Folder>
-  <Folder Name="/Common/">
-    <Project Path="src/Common/Orbit.Common.Domain/Orbit.Common.Domain.csproj" />
-    <Project Path="src/Common/Orbit.Common.Application/Orbit.Common.Application.csproj" />
-    <Project Path="src/Common/Orbit.Common.Presentation/Orbit.Common.Presentation.csproj" />
-    <Project Path="src/Common/Orbit.Common.EventBus/Orbit.Common.EventBus.csproj" />
-    <Project Path="src/Common/Orbit.Common.Infrastructure/Orbit.Common.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Users/">
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Domain/Orbit.Modules.Users.Domain.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.IntegrationEvents/Orbit.Modules.Users.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Application/Orbit.Modules.Users.Application.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Presentation/Orbit.Modules.Users.Presentation.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Infrastructure/Orbit.Modules.Users.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Catalog/">
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.Domain/Orbit.Modules.Catalog.Domain.csproj" />
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.PublicApi/Orbit.Modules.Catalog.PublicApi.csproj" />
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.IntegrationEvents/Orbit.Modules.Catalog.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.Application/Orbit.Modules.Catalog.Application.csproj" />
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.Presentation/Orbit.Modules.Catalog.Presentation.csproj" />
-    <Project Path="src/Modules/Catalog/Orbit.Modules.Catalog.Infrastructure/Orbit.Modules.Catalog.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Inventory/">
-    <Project Path="src/Modules/Inventory/Orbit.Modules.Inventory.Domain/Orbit.Modules.Inventory.Domain.csproj" />
-    <Project Path="src/Modules/Inventory/Orbit.Modules.Inventory.IntegrationEvents/Orbit.Modules.Inventory.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Inventory/Orbit.Modules.Inventory.Application/Orbit.Modules.Inventory.Application.csproj" />
-    <Project Path="src/Modules/Inventory/Orbit.Modules.Inventory.Presentation/Orbit.Modules.Inventory.Presentation.csproj" />
-    <Project Path="src/Modules/Inventory/Orbit.Modules.Inventory.Infrastructure/Orbit.Modules.Inventory.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Orders/">
-    <Project Path="src/Modules/Orders/Orbit.Modules.Orders.Domain/Orbit.Modules.Orders.Domain.csproj" />
-    <Project Path="src/Modules/Orders/Orbit.Modules.Orders.IntegrationEvents/Orbit.Modules.Orders.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Orders/Orbit.Modules.Orders.Application/Orbit.Modules.Orders.Application.csproj" />
-    <Project Path="src/Modules/Orders/Orbit.Modules.Orders.Presentation/Orbit.Modules.Orders.Presentation.csproj" />
-    <Project Path="src/Modules/Orders/Orbit.Modules.Orders.Infrastructure/Orbit.Modules.Orders.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Shipments/">
-    <Project Path="src/Modules/Shipments/Orbit.Modules.Shipments.Domain/Orbit.Modules.Shipments.Domain.csproj" />
-    <Project Path="src/Modules/Shipments/Orbit.Modules.Shipments.IntegrationEvents/Orbit.Modules.Shipments.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Shipments/Orbit.Modules.Shipments.Application/Orbit.Modules.Shipments.Application.csproj" />
-    <Project Path="src/Modules/Shipments/Orbit.Modules.Shipments.Presentation/Orbit.Modules.Shipments.Presentation.csproj" />
-    <Project Path="src/Modules/Shipments/Orbit.Modules.Shipments.Infrastructure/Orbit.Modules.Shipments.Infrastructure.csproj" />
+    <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
+    <Project Path="src/Modules/Orbit.Modules.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />

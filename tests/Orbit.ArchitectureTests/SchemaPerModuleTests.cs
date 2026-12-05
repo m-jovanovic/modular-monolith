@@ -1,13 +1,18 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Orbit.Common.Infrastructure.Inbox;
-using Orbit.Common.Infrastructure.Outbox;
-using Orbit.Modules.Catalog.Infrastructure;
-using Orbit.Modules.Inventory.Infrastructure;
-using Orbit.Modules.Orders.Infrastructure;
-using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Users.Infrastructure;
+using Orbit.Common.Inbox;
+using Orbit.Common.Outbox;
+using Orbit.Modules.Catalog;
+using Orbit.Modules.Catalog.Database;
+using Orbit.Modules.Inventory;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Orders;
+using Orbit.Modules.Orders.Database;
+using Orbit.Modules.Shipments;
+using Orbit.Modules.Shipments.Database;
+using Orbit.Modules.Users;
+using Orbit.Modules.Users.Database;
 using Xunit;
 
 namespace Orbit.ArchitectureTests;
@@ -36,11 +41,11 @@ public sealed partial class SchemaPerModuleTests
     {
         (string Module, string ExpectedSchema, DbContext Context)[] contexts =
         [
-            ("Users", Orbit.Modules.Users.Infrastructure.Schemas.Users, BuildContext<UsersDbContext>((o) => new UsersDbContext(o))),
-            ("Catalog", Orbit.Modules.Catalog.Infrastructure.Schemas.Catalog, BuildContext<CatalogDbContext>((o) => new CatalogDbContext(o))),
-            ("Inventory", Orbit.Modules.Inventory.Infrastructure.Schemas.Inventory, BuildContext<InventoryDbContext>((o) => new InventoryDbContext(o))),
-            ("Orders", Orbit.Modules.Orders.Infrastructure.Schemas.Orders, BuildContext<OrdersDbContext>((o) => new OrdersDbContext(o))),
-            ("Shipments", Orbit.Modules.Shipments.Infrastructure.Schemas.Shipments, BuildContext<ShipmentsDbContext>((o) => new ShipmentsDbContext(o)))
+            ("Users", Orbit.Modules.Users.Database.Schemas.Users, BuildContext<UsersDbContext>((o) => new UsersDbContext(o))),
+            ("Catalog", Orbit.Modules.Catalog.Database.Schemas.Catalog, BuildContext<CatalogDbContext>((o) => new CatalogDbContext(o))),
+            ("Inventory", Orbit.Modules.Inventory.Database.Schemas.Inventory, BuildContext<InventoryDbContext>((o) => new InventoryDbContext(o))),
+            ("Orders", Orbit.Modules.Orders.Database.Schemas.Orders, BuildContext<OrdersDbContext>((o) => new OrdersDbContext(o))),
+            ("Shipments", Orbit.Modules.Shipments.Database.Schemas.Shipments, BuildContext<ShipmentsDbContext>((o) => new ShipmentsDbContext(o)))
         ];
 
         foreach ((string module, string expectedSchema, DbContext context) in contexts)
@@ -101,7 +106,7 @@ public sealed partial class SchemaPerModuleTests
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
     public void ModuleSqlQueries_MustExplicitlyTargetOnlyOwnedSchema_AndNeverTouchPublicOrOtherSchemas(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies current =
+        ModuleDescriptorCatalog.ModuleDescriptor current =
             ModuleDescriptorCatalog.All.Single(m => m.Name == moduleName);
 
         string root = ModuleDescriptorCatalog.FindRepositoryRoot();

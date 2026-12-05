@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="Orbit.UnitTests" />
+    <InternalsVisibleTo Include="Orbit.IntegrationTests" />
+    <InternalsVisibleTo Include="Orbit.ArchitectureTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\Orbit.Common\Orbit.Common.csproj" />
+  </ItemGroup>
+</Project>

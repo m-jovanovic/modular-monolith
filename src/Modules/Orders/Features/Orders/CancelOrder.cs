@@ -1,0 +1,103 @@
+using System.Security.Claims;
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common.Domain;
+using Orbit.Common.EventBus;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
+using Orbit.Common;
+using Orbit.Modules.Orders.Contracts;
+using Orbit.Modules.Orders.Database;
+using Orbit.Modules.Orders.Domain.Orders;
+
+namespace Orbit.Modules.Orders.Features.Orders;
+
+public sealed record CancelOrderCommand(Guid OrderId, string Reason, Guid? CustomerId = null);
+
+internal sealed class CancelOrderCommandHandler(
+    TimeProvider timeProvider,
+    IValidator<CancelOrderCommand> validator,
+    OrdersDbContext dbContext)
+{
+    public async Task<Result> Handle(CancelOrderCommand command, CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        Order? order = await dbContext.Orders.Include(o => o.Items).SingleOrDefaultAsync(o => o.Id == command.OrderId, cancellationToken);
+        if (order is null || (command.CustomerId.HasValue && order.CustomerId != command.CustomerId))
+        {
+            return Result.Failure(OrderErrors.NotFound(command.OrderId));
+        }
+
+        Result result = order.Cancel(command.Reason, timeProvider.GetUtcNow().UtcDateTime);
+        if (result.IsFailure)
+        {
+            return result;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+}
+
+internal sealed class CancelOrderCommandValidator : AbstractValidator<CancelOrderCommand>
+{
+    public CancelOrderCommandValidator()
+    {
+        RuleFor(c => c.OrderId).NotEmpty();
+        RuleFor(c => c.Reason).MaximumLength(500);
+    }
+}
+
+internal sealed class OrderCancelledDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<OrderCancelledDomainEvent>
+{
+    public override async Task Handle(
+        OrderCancelledDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new OrderCancelledIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.OrderId,
+                domainEvent.OrderNumber,
+                domainEvent.Reason),
+            cancellationToken);
+    }
+}
+
+internal static class CancelOrderEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPost("api/orders/{id:guid}/cancel", async (
+            ClaimsPrincipal claims,
+            Guid id,
+            Request? request,
+            CancelOrderCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            if (!claims.TryGetCustomerScope(Permissions.ManageOrders, out Guid? customerId))
+            {
+                return Results.Unauthorized();
+            }
+
+            Result result = await handler.Handle(
+                new CancelOrderCommand(id, request?.Reason ?? "Cancelled via API", customerId),
+                cancellationToken);
+
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.CreateOrders)
+        .WithTags(Tags.Orders);
+    }
+
+    internal sealed record Request(string? Reason);
+}

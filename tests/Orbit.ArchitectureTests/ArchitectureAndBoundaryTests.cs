@@ -1,84 +1,59 @@
 using System.Reflection;
 using System.Xml.Linq;
 using NetArchTest.Rules;
-using Orbit.Common.Application.EventBus;
-using Orbit.Common.Application.Messaging;
 using Orbit.Common.Domain;
-using Orbit.Common.Presentation.Endpoints;
-using Orbit.Modules.Catalog.Domain.Products;
-using Orbit.Modules.Catalog.Infrastructure;
-using Orbit.Modules.Catalog.IntegrationEvents;
-using Orbit.Modules.Catalog.PublicApi;
-using Orbit.Modules.Inventory.Domain.Stock;
-using Orbit.Modules.Inventory.Infrastructure;
-using Orbit.Modules.Inventory.IntegrationEvents;
-using Orbit.Modules.Orders.Domain.Orders;
-using Orbit.Modules.Orders.Infrastructure;
-using Orbit.Modules.Orders.IntegrationEvents;
-using Orbit.Modules.Shipments.Domain.Shipments;
-using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Shipments.IntegrationEvents;
-using Orbit.Modules.Users.Domain.Users;
-using Orbit.Modules.Users.Infrastructure;
-using Orbit.Modules.Users.IntegrationEvents;
+using Orbit.Common.EventBus;
+using Orbit.Modules.Users;
 using Xunit;
 
 namespace Orbit.ArchitectureTests;
 
+/// <summary>
+/// All modules compile into the single <c>Orbit.Modules</c> assembly. Module boundaries are namespaces:
+/// <c>Orbit.Modules.&lt;Module&gt;.{Contracts,Domain,Features,Database}</c> plus the module root
+/// (<c>&lt;Module&gt;Module</c>, <c>Permissions</c>, <c>Tags</c>). Only <c>Contracts</c> may be used by other modules.
+/// </summary>
 internal static class ModuleDescriptorCatalog
 {
-    public sealed record ModuleAssemblies(
-        string Name,
-        string Schema,
-        Assembly Domain,
-        Assembly Application,
-        Assembly Presentation,
-        Assembly Infrastructure,
-        Assembly[] PublicContracts);
+    public sealed record ModuleDescriptor(string Name, string Schema)
+    {
+        public string RootNamespace => $"Orbit.Modules.{Name}";
 
-    public static readonly ModuleAssemblies[] All =
+        public string ContractsNamespace => $"{RootNamespace}.Contracts";
+
+        public string DomainNamespace => $"{RootNamespace}.Domain";
+
+        public string FeaturesNamespace => $"{RootNamespace}.Features";
+
+        public string DatabaseNamespace => $"{RootNamespace}.Database";
+
+        /// <summary>
+        /// Everything in the module that other modules must never touch: its internal namespaces plus the
+        /// types declared directly in the module root namespace.
+        /// </summary>
+        public string[] InternalNamespacesAndRootTypes() =>
+        [
+            DomainNamespace,
+            FeaturesNamespace,
+            DatabaseNamespace,
+            .. ModulesAssembly.GetTypes()
+                .Where(t => t.Namespace == RootNamespace && !t.IsNested)
+                .Select(t => t.FullName!)
+        ];
+    }
+
+    public static readonly Assembly ModulesAssembly = typeof(UsersModule).Assembly;
+
+    public static readonly ModuleDescriptor[] All =
     [
-        new(
-            "Users",
-            Orbit.Modules.Users.Infrastructure.Schemas.Users,
-            typeof(User).Assembly,
-            Orbit.Modules.Users.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Users.Presentation.AssemblyReference.Assembly,
-            typeof(UsersModule).Assembly,
-            [typeof(UserRegisteredIntegrationEvent).Assembly]),
-        new(
-            "Catalog",
-            Orbit.Modules.Catalog.Infrastructure.Schemas.Catalog,
-            typeof(Product).Assembly,
-            Orbit.Modules.Catalog.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Catalog.Presentation.AssemblyReference.Assembly,
-            typeof(CatalogModule).Assembly,
-            [typeof(ProductPublishedIntegrationEvent).Assembly, typeof(ICatalogPublicApi).Assembly]),
-        new(
-            "Inventory",
-            Orbit.Modules.Inventory.Infrastructure.Schemas.Inventory,
-            typeof(StockItem).Assembly,
-            Orbit.Modules.Inventory.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Inventory.Presentation.AssemblyReference.Assembly,
-            typeof(InventoryModule).Assembly,
-            [typeof(OrderStockReservedIntegrationEvent).Assembly]),
-        new(
-            "Orders",
-            Orbit.Modules.Orders.Infrastructure.Schemas.Orders,
-            typeof(Order).Assembly,
-            Orbit.Modules.Orders.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Orders.Presentation.AssemblyReference.Assembly,
-            typeof(OrdersModule).Assembly,
-            [typeof(OrderPlacedIntegrationEvent).Assembly]),
-        new(
-            "Shipments",
-            Orbit.Modules.Shipments.Infrastructure.Schemas.Shipments,
-            typeof(Shipment).Assembly,
-            Orbit.Modules.Shipments.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Shipments.Presentation.AssemblyReference.Assembly,
-            typeof(ShipmentsModule).Assembly,
-            [typeof(ShipmentDispatchedIntegrationEvent).Assembly])
+        new("Users", Orbit.Modules.Users.Database.Schemas.Users),
+        new("Catalog", Orbit.Modules.Catalog.Database.Schemas.Catalog),
+        new("Inventory", Orbit.Modules.Inventory.Database.Schemas.Inventory),
+        new("Orders", Orbit.Modules.Orders.Database.Schemas.Orders),
+        new("Shipments", Orbit.Modules.Shipments.Database.Schemas.Shipments)
     ];
+
+    public static ModuleDescriptor Get(string name) => All.Single(m => m.Name == name);
 
     public static string FindRepositoryRoot()
     {
@@ -95,6 +70,11 @@ internal static class ModuleDescriptorCatalog
 
         throw new InvalidOperationException("Could not locate repository root containing Orbit.slnx.");
     }
+
+    public static PredicateList TypesIn(string @namespace) =>
+        Types.InAssembly(ModulesAssembly).That().ResideInNamespace(@namespace);
+
+    public static string Describe(TestResult result) => string.Join(", ", result.FailingTypeNames ?? []);
 }
 
 public sealed class ModuleIsolationTests
@@ -102,7 +82,7 @@ public sealed class ModuleIsolationTests
     public static TheoryData<string> ModuleNames()
     {
         TheoryData<string> data = new();
-        foreach (ModuleDescriptorCatalog.ModuleAssemblies module in ModuleDescriptorCatalog.All)
+        foreach (ModuleDescriptorCatalog.ModuleDescriptor module in ModuleDescriptorCatalog.All)
         {
             data.Add(module.Name);
         }
@@ -110,87 +90,63 @@ public sealed class ModuleIsolationTests
         return data;
     }
 
-    [Theory]
-    [MemberData(nameof(ModuleNames))]
-    public void Module_ShouldNotDependOn_AnyOtherModulesInternalLayers(string moduleName)
+    [Fact]
+    public void EveryTypeInTheModulesAssembly_ShouldBelongToAKnownModule()
     {
-        ModuleDescriptorCatalog.ModuleAssemblies current =
-            ModuleDescriptorCatalog.All.Single(m => m.Name == moduleName);
+        string[] knownRoots = ModuleDescriptorCatalog.All.Select(m => m.RootNamespace).ToArray();
 
-        string[] forbiddenOtherModuleNamespaces = ModuleDescriptorCatalog.All
-            .Where(m => m.Name != moduleName)
-            .SelectMany(other => new[]
-            {
-                other.Domain.GetName().Name!,
-                other.Application.GetName().Name!,
-                other.Presentation.GetName().Name!,
-                other.Infrastructure.GetName().Name!
-            })
+        Type[] strays = ModuleDescriptorCatalog.ModulesAssembly
+            .GetTypes()
+            .Where(t => t.Namespace is not null &&
+                        t.Namespace.StartsWith("Orbit.", StringComparison.Ordinal) &&
+                        !knownRoots.Any(root => t.Namespace == root || t.Namespace.StartsWith(root + ".", StringComparison.Ordinal)))
             .ToArray();
 
-        if (forbiddenOtherModuleNamespaces.Length == 0)
-        {
-            return;
-        }
+        Assert.True(
+            strays.Length == 0,
+            $"Types outside of a module namespace: {string.Join(", ", strays.Select(t => t.FullName))}");
+    }
 
-        Assembly[] currentAssemblies =
-        [
-            current.Domain,
-            current.Application,
-            current.Presentation,
-            current.Infrastructure,
-            .. current.PublicContracts
-        ];
+    [Theory]
+    [MemberData(nameof(ModuleNames))]
+    public void Module_ShouldOnlyUseOtherModules_ThroughTheirContracts(string moduleName)
+    {
+        ModuleDescriptorCatalog.ModuleDescriptor current = ModuleDescriptorCatalog.Get(moduleName);
 
-        TestResult result = Types
-            .InAssemblies(currentAssemblies)
+        string[] forbidden = ModuleDescriptorCatalog.All
+            .Where(m => m.Name != moduleName)
+            .SelectMany(m => m.InternalNamespacesAndRootTypes())
+            .ToArray();
+
+        TestResult result = ModuleDescriptorCatalog.TypesIn(current.RootNamespace)
             .Should()
-            .NotHaveDependencyOnAny(forbiddenOtherModuleNamespaces)
+            .NotHaveDependencyOnAny(forbidden)
             .GetResult();
 
         Assert.True(
             result.IsSuccessful,
-            $"Module '{moduleName}' illegally references internal types of another module: " +
-            string.Join(", ", result.FailingTypeNames ?? []));
-
-        // Also check compiled assembly-level metadata references (catches unused ProjectReferences)
-        foreach (Assembly assembly in currentAssemblies)
-        {
-            string[] referencedNames = assembly.GetReferencedAssemblies().Select(a => a.Name!).ToArray();
-            string[] illegalRefs = referencedNames.Intersect(forbiddenOtherModuleNamespaces, StringComparer.Ordinal).ToArray();
-
-            Assert.True(
-                illegalRefs.Length == 0,
-                $"Assembly '{assembly.GetName().Name}' has forbidden assembly reference(s): {string.Join(", ", illegalRefs)}");
-        }
+            $"Module '{moduleName}' uses another module's internals (only *.Contracts is allowed): {ModuleDescriptorCatalog.Describe(result)}");
     }
 
-    [Fact]
-    public void PublicContractAssemblies_ShouldNotDependOn_InternalModuleLayers()
+    [Theory]
+    [MemberData(nameof(ModuleNames))]
+    public void Contracts_ShouldNotDependOn_AnyModuleInternals(string moduleName)
     {
-        Assembly[] contractAssemblies = ModuleDescriptorCatalog.All
-            .SelectMany(m => m.PublicContracts)
+        ModuleDescriptorCatalog.ModuleDescriptor current = ModuleDescriptorCatalog.Get(moduleName);
+
+        string[] forbidden = ModuleDescriptorCatalog.All
+            .SelectMany(m => m.InternalNamespacesAndRootTypes())
+            .Concat(["Microsoft.EntityFrameworkCore", "Npgsql", "Dapper", "Microsoft.AspNetCore"])
             .ToArray();
 
-        string[] forbiddenLayerFragments =
-        [
-            ".Domain",
-            ".Application",
-            ".Presentation",
-            ".Infrastructure"
-        ];
+        TestResult result = ModuleDescriptorCatalog.TypesIn(current.ContractsNamespace)
+            .Should()
+            .NotHaveDependencyOnAny(forbidden)
+            .GetResult();
 
-        foreach (Assembly contractAssembly in contractAssemblies)
-        {
-            string[] badRefs = contractAssembly
-                .GetReferencedAssemblies()
-                .Select(r => r.Name ?? string.Empty)
-                .Where(name => name.StartsWith("Orbit.Modules.", StringComparison.Ordinal) &&
-                               forbiddenLayerFragments.Any(f => name.Contains(f, StringComparison.Ordinal)))
-                .ToArray();
-
-            Assert.Empty(badRefs);
-        }
+        Assert.True(
+            result.IsSuccessful,
+            $"{current.ContractsNamespace} must be a pure contract surface: {ModuleDescriptorCatalog.Describe(result)}");
     }
 
     [Fact]
@@ -222,16 +178,14 @@ public sealed class ModuleIsolationTests
             string projectName = Path.GetFileNameWithoutExtension(fullPath);
             if (!string.Equals(projectName, "Orbit.Api", StringComparison.Ordinal))
             {
-                string[] infraModuleRefs = refs
+                string[] moduleRefs = refs
                     .Select(Path.GetFileNameWithoutExtension)
-                    .Where(n => n is not null &&
-                                n.StartsWith("Orbit.Modules.", StringComparison.Ordinal) &&
-                                n.EndsWith(".Infrastructure", StringComparison.Ordinal))
+                    .Where(n => n is not null && n.StartsWith("Orbit.Modules", StringComparison.Ordinal))
                     .ToArray()!;
 
                 Assert.True(
-                    infraModuleRefs.Length == 0,
-                    $"Only Orbit.Api may reference module Infrastructure projects, but '{projectName}' references: {string.Join(", ", infraModuleRefs)}");
+                    moduleRefs.Length == 0,
+                    $"Only Orbit.Api may reference the modules project, but '{projectName}' references: {string.Join(", ", moduleRefs)}");
             }
         }
 
@@ -281,94 +235,52 @@ public sealed class LayerDependencyTests
 {
     [Theory]
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
-    public void DomainLayer_ShouldBePure_WithNoOutwardOrFrameworkDependencies(string moduleName)
+    public void Domain_ShouldBePure_WithNoOutwardOrFrameworkDependencies(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
         string[] forbidden =
         [
-            m.Application.GetName().Name!,
-            m.Presentation.GetName().Name!,
-            m.Infrastructure.GetName().Name!,
-            .. m.PublicContracts.Select(c => c.GetName().Name!),
-            "Orbit.Common.Application",
-            "Orbit.Common.Presentation",
+            m.FeaturesNamespace,
+            m.DatabaseNamespace,
+            .. ModuleDescriptorCatalog.All.Select(x => x.ContractsNamespace),
+            .. ModuleDescriptorCatalog.All.Where(x => x.Name != moduleName).SelectMany(x => x.InternalNamespacesAndRootTypes()),
+            "Orbit.Common.Auth",
             "Orbit.Common.EventBus",
-            "Orbit.Common.Infrastructure",
+            "Orbit.Common.Inbox",
+            "Orbit.Common.Outbox",
+            "Orbit.Common.Web",
             "Microsoft.EntityFrameworkCore",
             "Npgsql",
             "Dapper",
+            "FluentValidation",
             "Microsoft.AspNetCore"
         ];
 
-        TestResult result = Types
-            .InAssembly(m.Domain)
+        TestResult result = ModuleDescriptorCatalog.TypesIn(m.DomainNamespace)
             .Should()
             .NotHaveDependencyOnAny(forbidden)
             .GetResult();
 
         Assert.True(
             result.IsSuccessful,
-            $"{m.Domain.GetName().Name} violated Domain purity: {string.Join(", ", result.FailingTypeNames ?? [])}");
+            $"{m.DomainNamespace} violated Domain purity: {ModuleDescriptorCatalog.Describe(result)}");
     }
 
     [Theory]
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
-    public void ApplicationLayer_ShouldNotDependOn_PresentationOrInfrastructure(string moduleName)
+    public void Database_ShouldNotDependOn_FeaturesOrHttp(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
-        string[] forbidden =
-        [
-            m.Presentation.GetName().Name!,
-            m.Infrastructure.GetName().Name!,
-            "Orbit.Common.Presentation",
-            "Orbit.Common.EventBus",
-            "Orbit.Common.Infrastructure",
-            "Microsoft.EntityFrameworkCore",
-            "Npgsql",
-            "Microsoft.AspNetCore"
-        ];
-
-        TestResult result = Types
-            .InAssembly(m.Application)
+        TestResult result = ModuleDescriptorCatalog.TypesIn(m.DatabaseNamespace)
             .Should()
-            .NotHaveDependencyOnAny(forbidden)
+            .NotHaveDependencyOnAny(m.FeaturesNamespace, "Orbit.Common.Web", "Microsoft.AspNetCore")
             .GetResult();
 
         Assert.True(
             result.IsSuccessful,
-            $"{m.Application.GetName().Name} violated Application layer boundary: {string.Join(", ", result.FailingTypeNames ?? [])}");
-    }
-
-    [Theory]
-    [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
-    public void PresentationLayer_ShouldNotDependOn_InfrastructureOrPersistence(string moduleName)
-    {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
-
-        string[] forbidden =
-        [
-            m.Infrastructure.GetName().Name!,
-            "Orbit.Common.EventBus",
-            "Orbit.Common.Infrastructure",
-            "Microsoft.EntityFrameworkCore",
-            "Npgsql",
-            "Dapper"
-        ];
-
-        TestResult result = Types
-            .InAssembly(m.Presentation)
-            .Should()
-            .NotHaveDependencyOnAny(forbidden)
-            .GetResult();
-
-        Assert.True(
-            result.IsSuccessful,
-            $"{m.Presentation.GetName().Name} violated Presentation boundary: {string.Join(", ", result.FailingTypeNames ?? [])}");
+            $"{m.DatabaseNamespace} must not know about use cases or HTTP: {ModuleDescriptorCatalog.Describe(result)}");
     }
 }
 
@@ -378,16 +290,15 @@ public sealed class CodingConventionsAndDddTests
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
     public void DomainEntities_ShouldBeSealed_AndHavePrivateParameterlessConstructor(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
-        IEnumerable<Type> entityTypes = Types
-            .InAssembly(m.Domain)
-            .That()
+        Type[] entityTypes = ModuleDescriptorCatalog.TypesIn(m.DomainNamespace)
+            .And()
             .Inherit(typeof(Entity))
             .And()
             .AreNotAbstract()
-            .GetTypes();
+            .GetTypes()
+            .ToArray();
 
         Assert.NotEmpty(entityTypes);
 
@@ -395,8 +306,7 @@ public sealed class CodingConventionsAndDddTests
         {
             Assert.True(entityType.IsSealed, $"Entity '{entityType.FullName}' must be sealed.");
 
-            ConstructorInfo[] constructors = entityType.GetConstructors(
-                BindingFlags.NonPublic | BindingFlags.Instance);
+            ConstructorInfo[] constructors = entityType.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
 
             bool hasPrivateParameterless = constructors.Any(c => c.IsPrivate && c.GetParameters().Length == 0);
             Assert.True(
@@ -409,12 +319,10 @@ public sealed class CodingConventionsAndDddTests
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
     public void DomainEvents_And_IntegrationEvents_ShouldBeSealedAndFollowNamingConvention(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
-        TestResult domainEventResult = Types
-            .InAssembly(m.Domain)
-            .That()
+        TestResult domainEventResult = ModuleDescriptorCatalog.TypesIn(m.RootNamespace)
+            .And()
             .ImplementInterface(typeof(IDomainEvent))
             .And()
             .AreNotAbstract()
@@ -422,15 +330,16 @@ public sealed class CodingConventionsAndDddTests
             .BeSealed()
             .And()
             .HaveNameEndingWith("DomainEvent", StringComparison.Ordinal)
+            .And()
+            .ResideInNamespace(m.DomainNamespace)
             .GetResult();
 
         Assert.True(
             domainEventResult.IsSuccessful,
-            $"DomainEvent convention failed in {moduleName}: {string.Join(", ", domainEventResult.FailingTypeNames ?? [])}");
+            $"DomainEvent convention failed in {moduleName}: {ModuleDescriptorCatalog.Describe(domainEventResult)}");
 
-        TestResult integrationEventResult = Types
-            .InAssemblies(m.PublicContracts)
-            .That()
+        TestResult integrationEventResult = ModuleDescriptorCatalog.TypesIn(m.RootNamespace)
+            .And()
             .ImplementInterface(typeof(IIntegrationEvent))
             .And()
             .AreNotAbstract()
@@ -438,76 +347,59 @@ public sealed class CodingConventionsAndDddTests
             .BeSealed()
             .And()
             .HaveNameEndingWith("IntegrationEvent", StringComparison.Ordinal)
+            .And()
+            .ResideInNamespace(m.ContractsNamespace)
             .GetResult();
 
         Assert.True(
             integrationEventResult.IsSuccessful,
-            $"IntegrationEvent convention failed in {moduleName}: {string.Join(", ", integrationEventResult.FailingTypeNames ?? [])}");
+            $"IntegrationEvent convention failed in {moduleName}: {ModuleDescriptorCatalog.Describe(integrationEventResult)}");
     }
 
     [Theory]
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
-    public void ApplicationHandlersAndValidators_ShouldBeInternalAndSealed(string moduleName)
+    public void Handlers_And_Validators_ShouldBeInternalAndSealed(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
-        TestResult commandHandlers = Types
-            .InAssembly(m.Application)
-            .That()
-            .ImplementInterface(typeof(ICommandHandler<>))
+        TestResult handlers = ModuleDescriptorCatalog.TypesIn(m.FeaturesNamespace)
+            .And()
+            .HaveNameEndingWith("Handler", StringComparison.Ordinal)
             .Or()
-            .ImplementInterface(typeof(ICommandHandler<,>))
+            .HaveNameEndingWith("Validator", StringComparison.Ordinal)
             .Should()
             .BeSealed()
             .And()
             .NotBePublic()
-            .And()
-            .HaveNameEndingWith("CommandHandler", StringComparison.Ordinal)
             .GetResult();
 
         Assert.True(
-            commandHandlers.IsSuccessful,
-            $"CommandHandlers must be internal sealed *CommandHandler in {moduleName}: {string.Join(", ", commandHandlers.FailingTypeNames ?? [])}");
-
-        TestResult queryHandlers = Types
-            .InAssembly(m.Application)
-            .That()
-            .ImplementInterface(typeof(IQueryHandler<,>))
-            .Should()
-            .BeSealed()
-            .And()
-            .NotBePublic()
-            .And()
-            .HaveNameEndingWith("QueryHandler", StringComparison.Ordinal)
-            .GetResult();
-
-        Assert.True(
-            queryHandlers.IsSuccessful,
-            $"QueryHandlers must be internal sealed *QueryHandler in {moduleName}: {string.Join(", ", queryHandlers.FailingTypeNames ?? [])}");
+            handlers.IsSuccessful,
+            $"Handlers and validators must be internal sealed in {moduleName}: {ModuleDescriptorCatalog.Describe(handlers)}");
     }
 
     [Theory]
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
-    public void Endpoints_ShouldBeInternalSealed_AndEndWithEndpoint(string moduleName)
+    public void Endpoints_ShouldBeInternalStaticClasses_InFeatures(string moduleName)
     {
-        ModuleDescriptorCatalog.ModuleAssemblies m =
-            ModuleDescriptorCatalog.All.Single(x => x.Name == moduleName);
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
 
-        TestResult endpointResult = Types
-            .InAssembly(m.Presentation)
-            .That()
-            .ImplementInterface(typeof(IEndpoint))
-            .Should()
-            .BeSealed()
-            .And()
-            .NotBePublic()
+        Type[] endpoints = ModuleDescriptorCatalog.TypesIn(m.RootNamespace)
             .And()
             .HaveNameEndingWith("Endpoint", StringComparison.Ordinal)
-            .GetResult();
+            .GetTypes()
+            .Where(t => !t.IsNested)
+            .ToArray();
 
-        Assert.True(
-            endpointResult.IsSuccessful,
-            $"Endpoints in {moduleName} must be internal sealed *Endpoint: {string.Join(", ", endpointResult.FailingTypeNames ?? [])}");
+        Assert.NotEmpty(endpoints);
+
+        foreach (Type endpoint in endpoints)
+        {
+            Assert.True(
+                endpoint is { IsAbstract: true, IsSealed: true, IsPublic: false },
+                $"Endpoint '{endpoint.FullName}' must be an internal static class.");
+            Assert.StartsWith(m.FeaturesNamespace, endpoint.Namespace, StringComparison.Ordinal);
+            Assert.NotNull(endpoint.GetMethod("MapEndpoint", BindingFlags.Public | BindingFlags.Static));
+        }
     }
 }

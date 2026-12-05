@@ -8,21 +8,25 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
-using Orbit.Common.Application.Data;
-using Orbit.Common.Application.EventBus;
-using Orbit.Common.Application.Messaging;
+using Npgsql;
+using Orbit.Common;
 using Orbit.Common.Domain;
-using Orbit.Common.Infrastructure.Data;
-using Orbit.Common.Presentation.Endpoints;
-using Orbit.Modules.Catalog.Application.Categories.CreateCategory;
-using Orbit.Modules.Catalog.Application.Categories.GetCategories;
-using Orbit.Modules.Catalog.Application.Products.CreateProduct;
-using Orbit.Modules.Catalog.Infrastructure;
-using Orbit.Modules.Inventory.Infrastructure;
-using Orbit.Modules.Orders.Infrastructure;
-using Orbit.Modules.Shipments.Infrastructure;
-using Orbit.Modules.Users.Application.Authentication.RegisterUser;
-using Orbit.Modules.Users.Infrastructure;
+using Orbit.Common.EventBus;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
+using Orbit.Modules.Catalog;
+using Orbit.Modules.Catalog.Database;
+using Orbit.Modules.Catalog.Features.Categories;
+using Orbit.Modules.Catalog.Features.Products;
+using Orbit.Modules.Inventory;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Orders;
+using Orbit.Modules.Orders.Database;
+using Orbit.Modules.Shipments;
+using Orbit.Modules.Shipments.Database;
+using Orbit.Modules.Users;
+using Orbit.Modules.Users.Database;
+using Orbit.Modules.Users.Features.Authentication;
 
 namespace Orbit.Api.Extensions;
 
@@ -56,8 +60,8 @@ internal static class MigrationAndSeedExtensions
         IServiceProvider serviceProvider,
         ILogger logger)
     {
-        IDbConnectionFactory connectionFactory = serviceProvider.GetRequiredService<IDbConnectionFactory>();
-        await using DbConnection connection = await connectionFactory.OpenConnectionAsync();
+        NpgsqlDataSource dataSource = serviceProvider.GetRequiredService<NpgsqlDataSource>();
+        await using DbConnection connection = await dataSource.OpenConnectionAsync();
 
         const string sql =
             """
@@ -86,131 +90,11 @@ internal static class MigrationAndSeedExtensions
 
         if (seedPasswordPersonas)
         {
-            ICommandHandler<RegisterUserCommand, Guid> registerUser =
-                services.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
-
-            foreach (DemoPersonaDescriptor persona in SystemEndpoints.DemoPersonas)
-            {
-                await registerUser.Handle(new RegisterUserCommand(
-                    persona.Email,
-                    persona.Password,
-                    persona.FirstName,
-                    persona.LastName,
-                    persona.Role));
-            }
+            await services.SeedDemoUsersAsync(SystemEndpoints.DemoPersonas
+                .Select(p => new DemoUser(p.Email, p.Password, p.FirstName, p.LastName, p.Role)));
         }
 
-        IQueryHandler<GetCategoriesQuery, IReadOnlyCollection<CategoryResponse>> getCategories =
-            services.GetRequiredService<IQueryHandler<GetCategoriesQuery, IReadOnlyCollection<CategoryResponse>>>();
-
-        Result<IReadOnlyCollection<CategoryResponse>> existingCategories = await getCategories.Handle(new GetCategoriesQuery());
-        if (existingCategories is IReadOnlyCollection<CategoryResponse> cats && cats.Count > 0)
-        {
-            return;
-        }
-
-        logger.LogInformation("Seeding initial Orbit B2B catalog and warehouse stock...");
-
-        ICommandHandler<CreateCategoryCommand, Guid> createCategory =
-            services.GetRequiredService<ICommandHandler<CreateCategoryCommand, Guid>>();
-        ICommandHandler<CreateProductCommand, Guid> createProduct =
-            services.GetRequiredService<ICommandHandler<CreateProductCommand, Guid>>();
-
-        Result<Guid> computeCat = await createCategory.Handle(new CreateCategoryCommand(
-            "compute-nodes",
-            "Compute & Rack Nodes",
-            "High-density rack servers and AI inference blade units."));
-
-        Result<Guid> networkCat = await createCategory.Handle(new CreateCategoryCommand(
-            "optical-networking",
-            "Optical Networking",
-            "Top-of-rack switches, transceivers, and low-latency interconnects."));
-
-        Result<Guid> edgeCat = await createCategory.Handle(new CreateCategoryCommand(
-            "industrial-edge",
-            "Industrial Edge Gateways",
-            "Ruggedized telemetry gateways and DIN-rail sensor controllers."));
-
-        if (computeCat is Guid computeCategoryId)
-        {
-            await createProduct.Handle(new CreateProductCommand(
-                computeCategoryId,
-                "SRV-BLADE-X2",
-                "Orbit Blade Server X2 (64-Core)",
-                "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-                4250.00m,
-                "USD",
-                14800,
-                InitialStockQuantity: 18,
-                ReorderThreshold: 5,
-                PublishImmediately: true));
-
-            await createProduct.Handle(new CreateProductCommand(
-                computeCategoryId,
-                "GPU-MOD-H200",
-                "Tensor Accelerator Module 141GB",
-                "High-bandwidth PCIe Gen5 inference accelerator card â€” scarce allocation.",
-                8900.00m,
-                "USD",
-                3200,
-                InitialStockQuantity: 2,
-                ReorderThreshold: 3,
-                PublishImmediately: true));
-        }
-
-        if (networkCat is Guid networkCategoryId)
-        {
-            await createProduct.Handle(new CreateProductCommand(
-                networkCategoryId,
-                "SW-TOR-400G",
-                "32-Port 400GbE Top-of-Rack Switch",
-                "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-                6100.00m,
-                "USD",
-                9400,
-                InitialStockQuantity: 12,
-                ReorderThreshold: 4,
-                PublishImmediately: true));
-
-            await createProduct.Handle(new CreateProductCommand(
-                networkCategoryId,
-                "OPT-QSFP-DD",
-                "400G QSFP-DD Optical Transceiver",
-                "Single-mode 2km optical transceiver module for data center fabrics.",
-                390.00m,
-                "USD",
-                180,
-                InitialStockQuantity: 60,
-                ReorderThreshold: 15,
-                PublishImmediately: true));
-        }
-
-        if (edgeCat is Guid edgeCategoryId)
-        {
-            await createProduct.Handle(new CreateProductCommand(
-                edgeCategoryId,
-                "EDG-GW-PRO",
-                "Rugged Industrial Telemetry Gateway",
-                "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-                1150.00m,
-                "USD",
-                2100,
-                InitialStockQuantity: 24,
-                ReorderThreshold: 6,
-                PublishImmediately: true));
-
-            await createProduct.Handle(new CreateProductCommand(
-                edgeCategoryId,
-                "EDG-NPU-MINI",
-                "Compact Vision Edge Unit (Draft)",
-                "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-                780.00m,
-                "USD",
-                950,
-                InitialStockQuantity: 15,
-                ReorderThreshold: 5,
-                PublishImmediately: false));
-        }
+        await services.SeedDemoCatalogAsync(logger);
     }
 }
 
