@@ -1,0 +1,37 @@
+[package]
+name = "modular-monolith-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "modular_monolith_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "modular-monolith-api"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+modular-monolith-common-application.workspace = true
+modular-monolith-common-event-bus.workspace = true
+modular-monolith-common-infrastructure.workspace = true
+modular-monolith-common-presentation.workspace = true
+modular-monolith-modules.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+modular-monolith-common-domain.workspace = true
+reqwest.workspace = true
+uuid.workspace = true

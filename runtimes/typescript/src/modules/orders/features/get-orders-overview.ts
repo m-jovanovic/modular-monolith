@@ -1,7 +1,7 @@
 import type { DbQueryExecutor } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetOrdersOverviewQuery {
@@ -61,7 +61,7 @@ export class GetOrdersOverviewQueryHandler {
 }
 
 export function registerGetOrdersOverviewEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getOrdersOverviewHandler: GetOrdersOverviewQueryHandler;
   },

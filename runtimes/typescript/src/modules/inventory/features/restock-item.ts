@@ -3,7 +3,7 @@ import { type Clock, isValidUuid } from "../../../common/application/index.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface RestockItemCommand {
@@ -60,7 +60,7 @@ export class RestockItemCommandHandler {
 }
 
 export function registerRestockItemEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly restockItemHandler: RestockItemCommandHandler;
   },

@@ -14,7 +14,7 @@ done
 
 RUST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Keep Cargo's mtime-based build artifacts local to this checkout.
-TARGET_VOLUME="orbit-rust-target-$(printf '%s' "$RUST_ROOT" | cksum | cut -d' ' -f1)"
+TARGET_VOLUME="modular-monolith-rust-target-$(printf '%s' "$RUST_ROOT" | cksum | cut -d' ' -f1)"
 
 COV_IGNORE_REGEX='(architecture-tests|/tests/|/main\.rs$)'
 MIN_LINE_COVERAGE=90
@@ -35,7 +35,7 @@ trap cleanup EXIT
 wait_for_postgres() {
     local container_name="$1"
     for _ in $(seq 1 150); do
-        if docker exec "$container_name" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
+        if docker exec "$container_name" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -53,16 +53,16 @@ if command -v cargo >/dev/null 2>&1; then
     export PATH="${CARGO_BIN_DIR}:$PATH"
 
     if [[ "$FAST" != "true" ]]; then
-        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+        if [[ -z "${APP_TEST_DATABASE_URL:-}" ]]; then
             SUFFIX="$(date +%s)-$$"
-            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
+            PG_CONTAINER="modular-monolith-rust-test-pg-${SUFFIX}"
             echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER}) in background..."
             docker run -d --rm \
                 --name "$PG_CONTAINER" \
                 -p 127.0.0.1::5432 \
-                -e POSTGRES_USER=orbit \
-                -e POSTGRES_PASSWORD=orbit_test_pw \
-                -e POSTGRES_DB=orbit_test \
+                -e POSTGRES_USER=modular_monolith \
+                -e POSTGRES_PASSWORD=modular_monolith_test_pw \
+                -e POSTGRES_DB=modular_monolith_test \
                 postgres:18-alpine \
                 postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
             PG_START_PID=$!
@@ -101,7 +101,7 @@ if command -v cargo >/dev/null 2>&1; then
             wait "$PG_START_PID"
             wait_for_postgres "$PG_CONTAINER"
             HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
-            export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit_test_pw@127.0.0.1:${HOST_PORT}/orbit_test"
+            export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith_test_pw@127.0.0.1:${HOST_PORT}/modular_monolith_test"
         fi
         if [[ -n "$TOOLS_PID" ]]; then
             wait "$TOOLS_PID"
@@ -115,47 +115,47 @@ else
     if [[ "$FAST" == "true" ]]; then
         docker run --rm \
             -v "${RUST_ROOT}:/workspace" \
-            -v "orbit-rustup:/usr/local/rustup" \
-            -v "orbit-cargo-registry:/usr/local/cargo/registry" \
-            -v "orbit-cargo-git:/usr/local/cargo/git" \
+            -v "modular-monolith-rustup:/usr/local/rustup" \
+            -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" \
+            -v "modular-monolith-cargo-git:/usr/local/cargo/git" \
             -v "${TARGET_VOLUME}:/workspace/target" \
             -w /workspace \
             rust:1-trixie \
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
     else
         DOCKER_EXTRA_ARGS=()
-        if [[ -z "${ORBIT_TEST_DATABASE_URL:-}" ]]; then
+        if [[ -z "${APP_TEST_DATABASE_URL:-}" ]]; then
             SUFFIX="$(date +%s)-$$"
-            TEST_NETWORK="orbit-rust-test-net-${SUFFIX}"
-            PG_CONTAINER="orbit-rust-test-pg-${SUFFIX}"
+            TEST_NETWORK="modular-monolith-rust-test-net-${SUFFIX}"
+            PG_CONTAINER="modular-monolith-rust-test-pg-${SUFFIX}"
             echo "==> [Rust] Starting ephemeral postgres:18-alpine container (${PG_CONTAINER})..."
             docker network create "$TEST_NETWORK" >/dev/null
             docker run -d --rm \
                 --name "$PG_CONTAINER" \
                 --network "$TEST_NETWORK" \
                 --network-alias postgres \
-                -e POSTGRES_USER=orbit \
-                -e POSTGRES_PASSWORD=orbit_test_pw \
-                -e POSTGRES_DB=orbit_test \
+                -e POSTGRES_USER=modular_monolith \
+                -e POSTGRES_PASSWORD=modular_monolith_test_pw \
+                -e POSTGRES_DB=modular_monolith_test \
                 postgres:18-alpine >/dev/null
             wait_for_postgres "$PG_CONTAINER"
-            DOCKER_EXTRA_ARGS+=(--network "$TEST_NETWORK" -e "ORBIT_TEST_DATABASE_URL=postgres://orbit:orbit_test_pw@postgres:5432/orbit_test")
+            DOCKER_EXTRA_ARGS+=(--network "$TEST_NETWORK" -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
         else
-            DOCKER_EXTRA_ARGS+=(--add-host=host.docker.internal:host-gateway -e "ORBIT_TEST_DATABASE_URL=${ORBIT_TEST_DATABASE_URL}")
+            DOCKER_EXTRA_ARGS+=(--add-host=host.docker.internal:host-gateway -e "APP_TEST_DATABASE_URL=${APP_TEST_DATABASE_URL}")
         fi
 
         CONTAINER_CMD='
 set -eu
-export PATH="/opt/orbit-cargo-tools/bin:$PATH"
-mkdir -p /opt/orbit-cargo-tools/bin
+export PATH="/opt/modular-monolith-cargo-tools/bin:$PATH"
+mkdir -p /opt/modular-monolith-cargo-tools/bin
 (cargo clippy --version >/dev/null 2>&1 || rustup component add clippy)
 (rustup component list --installed | grep -q llvm-tools || rustup component add llvm-tools-preview)
 if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
     ARCH="$(uname -m)"
     echo "==> [Rust] Downloading prebuilt cargo-llvm-cov for ${ARCH}-unknown-linux-gnu..."
-    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C /opt/orbit-cargo-tools/bin; then
+    if ! curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-${ARCH}-unknown-linux-gnu.tar.gz" | tar xzf - -C /opt/modular-monolith-cargo-tools/bin; then
         echo "==> [Rust] Prebuilt download failed; falling back to cargo install cargo-llvm-cov --locked..."
-        cargo install cargo-llvm-cov --locked --root /opt/orbit-cargo-tools
+        cargo install cargo-llvm-cov --locked --root /opt/modular-monolith-cargo-tools
     fi
 fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
@@ -166,10 +166,10 @@ cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/test
         docker run --rm \
             "${DOCKER_EXTRA_ARGS[@]}" \
             -v "${RUST_ROOT}:/workspace" \
-            -v "orbit-rustup:/usr/local/rustup" \
-            -v "orbit-cargo-registry:/usr/local/cargo/registry" \
-            -v "orbit-cargo-git:/usr/local/cargo/git" \
-            -v "orbit-cargo-tools:/opt/orbit-cargo-tools" \
+            -v "modular-monolith-rustup:/usr/local/rustup" \
+            -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" \
+            -v "modular-monolith-cargo-git:/usr/local/cargo/git" \
+            -v "modular-monolith-cargo-tools:/opt/modular-monolith-cargo-tools" \
             -v "${TARGET_VOLUME}:/workspace/target" \
             -w /workspace \
             rust:1-trixie \

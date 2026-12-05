@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{DomainEventEnvelope, OrbitResult};
+use modular_monolith_common_domain::{AppResult, DomainEventEnvelope};
 use uuid::Uuid;
 
 use super::{
@@ -122,7 +122,7 @@ impl Shipment {
         }
     }
 
-    pub fn start_picking(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn start_picking(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status != ShipmentStatus::Pending {
             return Err(ShipmentErrors::invalid_transition(
                 self.status,
@@ -134,7 +134,7 @@ impl Shipment {
         Ok(())
     }
 
-    pub fn mark_packed(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn mark_packed(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if !matches!(
             self.status,
             ShipmentStatus::Pending | ShipmentStatus::Picking
@@ -154,7 +154,7 @@ impl Shipment {
         carrier: &str,
         tracking_code: Option<&str>,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if !matches!(
             self.status,
             ShipmentStatus::Pending | ShipmentStatus::Picking | ShipmentStatus::Packed
@@ -196,7 +196,7 @@ impl Shipment {
         Ok(())
     }
 
-    pub fn confirm_delivery(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn confirm_delivery(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status != ShipmentStatus::Dispatched {
             return Err(ShipmentErrors::invalid_transition(
                 self.status,
@@ -220,7 +220,7 @@ impl Shipment {
         Ok(())
     }
 
-    pub fn cancel_before_dispatch(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn cancel_before_dispatch(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status == ShipmentStatus::Cancelled {
             return Ok(());
         }

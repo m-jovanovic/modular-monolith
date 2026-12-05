@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Catalog;
+namespace ModularMonolith.Modules.Catalog;
 
 internal static class Permissions
 {

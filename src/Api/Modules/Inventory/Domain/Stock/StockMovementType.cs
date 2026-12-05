@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Inventory.Domain.Stock;
+namespace ModularMonolith.Modules.Inventory.Domain.Stock;
 
 public enum StockMovementType
 {

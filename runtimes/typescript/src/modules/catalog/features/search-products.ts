@@ -3,7 +3,7 @@ import { Errors, Result } from "../../../common/domain/index.js";
 import { mapProductRow, type ProductSqlRow } from "./product-row.js";
 import type { ProductResponse } from "./get-product-by-id.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface SearchProductsQuery {
   readonly searchTerm?: string | null;
@@ -92,7 +92,7 @@ export class SearchProductsQueryHandler {
 }
 
 export function registerSearchProductsEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly searchProductsHandler: SearchProductsQueryHandler;
   },

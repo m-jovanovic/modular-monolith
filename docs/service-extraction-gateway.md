@@ -12,14 +12,14 @@ All external clients and the React 19 operations UI (`src/Web`) talk exclusively
 
 | Traefik Router | Route Rule | Header Emitted | Upstream Env Var | Day-1 Target |
 | :--- | :--- | :--- | :--- | :--- |
-| `users-router` | `/api/users`, `/api/users/*` | `X-Orbit-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
-| `catalog-router` | `/api/categories*`, `/api/products*` | `X-Orbit-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
-| `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-Orbit-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
-| `orders-router` | `/api/orders`, `/api/orders/*` | `X-Orbit-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
-| `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-Orbit-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
-| `system-router` | `/health`, `/ready`, `/api/system/*` | `X-Orbit-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
+| `users-router` | `/api/users`, `/api/users/*` | `X-ModularMonolith-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
+| `catalog-router` | `/api/categories*`, `/api/products*` | `X-ModularMonolith-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
+| `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-ModularMonolith-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
+| `orders-router` | `/api/orders`, `/api/orders/*` | `X-ModularMonolith-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
+| `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-ModularMonolith-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
+| `system-router` | `/health`, `/ready`, `/api/system/*` | `X-ModularMonolith-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
 
-Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: Orbit.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, Outbox, bounded channel, Inbox, and PostgreSQL 18.
+Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: ModularMonolith.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, Outbox, bounded channel, Inbox, and PostgreSQL 18.
 
 ---
 

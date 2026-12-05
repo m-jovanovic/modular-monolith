@@ -35,7 +35,7 @@ git worktree prune
 
 ## 1. Golden Architectural Rules (Non-Negotiable Across All 6 Languages)
 
-1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context with four parts: `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case), and `Database`. Other modules may only use a module's `Contracts`. In .NET the solution is two projects, `Orbit.Api` and `Orbit.Common`: every module is a folder under `src/Api/Modules/` with its own namespace, and these boundaries (plus "host code only uses a module's root and `Contracts`") are enforced by `Orbit.ArchitectureTests`; other runtimes mirror the same four parts per module. Keep it simple: no handler/repository/unit-of-work interfaces and no interface for a service with a single implementation; use cases are plain classes injected directly.
+1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context with four parts: `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case), and `Database`. Other modules may only use a module's `Contracts`. In .NET the solution is two projects, `ModularMonolith.Api` and `ModularMonolith.Common`: every module is a folder under `src/Api/Modules/` with its own namespace, and these boundaries (plus "host code only uses a module's root and `Contracts`") are enforced by `ModularMonolith.ArchitectureTests`; other runtimes mirror the same four parts per module. Keep it simple: no handler/repository/unit-of-work interfaces and no interface for a service with a single implementation; use cases are plain classes injected directly.
 2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`). **Zero tables are permitted in `public`.** Every SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
 3. **CQRS & Deterministic Concurrency**:
    - **Commands (Writes)**: Rich DDD aggregates persisted inside explicit schema transactions (`snake_case`, `xmin` optimistic concurrency, and sorted `SELECT *, xmin ... ORDER BY product_id FOR UPDATE` row locks on contended inventory).
@@ -44,7 +44,7 @@ git worktree prune
    - Modules communicate asynchronously by raising `DomainEvent`s on aggregates -> persisted atomically to `<schema>.outbox_messages` (carrying W3C `trace_parent`) -> pulsed via per-module wakeup signal -> routed in `O(1)` to per-subscriber bounded queues (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, TS `BoundedAsyncChannel`, Python `asyncio.Queue`, Java `LinkedBlockingQueue` — **never broadcast fan-out**) -> consumed idempotently via `<schema>.inbox_message_consumers`.
    - Synchronous cross-module calls (a `Contracts` public API interface) are reserved strictly for immediate read-only validation/snapshotting (`CatalogPublicApi` during order placement).
 5. **Result Pattern Over Exceptions**: Expected domain and validation failures return typed `Result` / `Result<T>` mapped to RFC 7231/9457 `ProblemDetails` (`400`/`404`/`409` + `errors[]` array). Reserve exceptions/panics for unexpected infrastructure faults.
-6. **Zero-Warning Build, Native Guardrails & Conformance Harness**: Every language enforces a zero-warning build (`TreatWarningsAsErrors` + `SonarAnalyzer`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`), native module/layer/SQL architecture tests, and passes `tests/Orbit.ConformanceTests` against PostgreSQL 18. Never weaken guardrail tests to make a failing change pass.
+6. **Zero-Warning Build, Native Guardrails & Conformance Harness**: Every language enforces a zero-warning build (`TreatWarningsAsErrors` + `SonarAnalyzer`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`), native module/layer/SQL architecture tests, and passes `tests/ModularMonolith.ConformanceTests` against PostgreSQL 18. Never weaken guardrail tests to make a failing change pass.
 
 ## 2. Module Ownership & Schema Map
 
@@ -60,8 +60,8 @@ git worktree prune
 
 | Runtime ID | Location | Stack & Bounded-Channel Primitive | Architecture & SQL Guardrails |
 | :--- | :--- | :--- | :--- |
-| **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `Orbit.ArchitectureTests` (`NetArchTest` + SQL scanner) |
-| **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `orbit-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
+| **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `ModularMonolith.ArchitectureTests` (`NetArchTest` + SQL scanner) |
+| **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `modular-monolith-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
 | **`go`** | `runtimes/go/` | Go 1.27 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
 | **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
 | **`python`** | `runtimes/python/` | Python 3.15, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
@@ -98,5 +98,5 @@ Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-
 ```sh
 # Boot the complete stack with ANY runtime (dotnet | rust | go | typescript | python | java):
 cp .env.example .env
-ORBIT_RUNTIME=rust docker compose up -d --build
+APP_RUNTIME=rust docker compose up -d --build
 ```

@@ -159,7 +159,7 @@ func NewJWTManager(cfg Config) *JWTManager {
 	}
 }
 
-type orbitJWTClaims struct {
+type appJWTClaims struct {
 	Email      string   `json:"email"`
 	IdentityID string   `json:"identity_id,omitempty"`
 	Roles      []string `json:"roles,omitempty"`
@@ -170,7 +170,7 @@ type orbitJWTClaims struct {
 
 func (m *JWTManager) CreateToken(userID uuid.UUID, identityID, email string, roles []string) (string, error) {
 	now := time.Now().UTC()
-	claims := orbitJWTClaims{
+	claims := appJWTClaims{
 		Email:      email,
 		IdentityID: identityID,
 		Roles:      roles,
@@ -199,7 +199,7 @@ func (m *JWTManager) VerifyToken(tokenString string) (application.TokenClaims, e
 		return m.verifyOIDCToken(tokenString)
 	}
 
-	claims := &orbitJWTClaims{}
+	claims := &appJWTClaims{}
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS512.Alg()}),
 		jwt.WithExpirationRequired(),

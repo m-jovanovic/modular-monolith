@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type { Clock, DbQueryExecutor, DomainEventHandler, IEventBus } from "../../common/application/index.js";
 import type { TopicSubscriptionRegistry } from "../../common/event-bus/index.js";
 import { createIdempotentIntegrationEventHandler, ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { OrbitHttpEnv } from "../../common/presentation/index.js";
+import type { AppHttpEnv } from "../../common/presentation/index.js";
 import type { ICatalogPublicApi } from "../catalog/contracts/index.js";
 import { CancelOrderCommandHandler, createOrderCancelledDomainEventHandler, registerCancelOrderEndpoint } from "./features/cancel-order.js";
 import { ConfirmOrderStockCommandHandler, createOrdersOrderStockReservedIntegrationEventHandler } from "./features/confirm-order-stock.js";
@@ -28,7 +28,7 @@ import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "./feature
 export { ORDERS_SCHEMA, migrateOrdersModule };
 
 export interface OrdersModuleRegistration {
-  readonly router: Hono<OrbitHttpEnv>;
+  readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
 }
 
@@ -279,8 +279,8 @@ export interface OrdersEndpointsDeps {
   readonly cancelOrderHandler: CancelOrderCommandHandler;
 }
 
-export function createOrdersRouter(deps: OrdersEndpointsDeps): Hono<OrbitHttpEnv> {
-  const router = new Hono<OrbitHttpEnv>();
+export function createOrdersRouter(deps: OrdersEndpointsDeps): Hono<AppHttpEnv> {
+  const router = new Hono<AppHttpEnv>();
 
   registerPlaceOrderEndpoint(router, deps);
   registerGetOrdersEndpoint(router, deps);

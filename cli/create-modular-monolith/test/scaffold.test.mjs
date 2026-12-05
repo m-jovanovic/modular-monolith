@@ -163,7 +163,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       env: { NO_COLOR: "1" },
     });
     assert.ok(kcOut.includes("Keycloak OIDC"));
-    assert.equal(fs.existsSync(path.join(kcDir, "infra", "keycloak", "orbit-realm.json")), true);
+    assert.equal(fs.existsSync(path.join(kcDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
 
     const clerkDir = path.join(TMP_ROOT, "cli-clerk-manual");
     let clerkOut = "";
@@ -178,7 +178,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       env: { NO_COLOR: "1" },
     });
     assert.ok(clerkOut.includes("Manual OIDC setup: Configure Clerk"));
-    assert.equal(fs.existsSync(path.join(clerkDir, "infra", "keycloak", "orbit-realm.json")), false);
+    assert.equal(fs.existsSync(path.join(clerkDir, "infra", "keycloak", "modular-monolith-realm.json")), false);
   });
 
   it("runs non-interactive runCli with defaults and prints reference summary", async () => {
@@ -198,7 +198,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.ok(out.includes("Scaffolded cli-noninteractive-ref"));
     assert.ok(out.includes("UI Console"));
     assert.ok(out.includes("re-target this modular monolith to my domain"));
-    assert.equal(fs.existsSync(path.join(targetDir, "Orbit.slnx")), true);
+    assert.equal(fs.existsSync(path.join(targetDir, "ModularMonolith.slnx")), true);
   });
 
   it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, ui)", async () => {
@@ -247,7 +247,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(out.includes("UI Console"), false);
     assert.equal(fs.existsSync(path.join(targetDir, "go.mod")), true);
     assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
-    assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
+    assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
   });
 });
 
@@ -381,7 +381,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
       assert.equal(result.targetDir, path.resolve(targetDir));
       assert.equal(result.oidcProvider, "keycloak");
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "orbit-realm.json")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
       const dockerfile = fs.readFileSync(path.join(targetDir, "Dockerfile"), "utf8");
       assert.equal(dockerfile.includes("runtimes/go"), false);
       assert.equal(fs.existsSync(path.join(targetDir, ".agents", "skills", "polyglot-adapters.md")), true);

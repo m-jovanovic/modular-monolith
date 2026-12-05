@@ -76,7 +76,7 @@ describe("tarball module", () => {
         queueMicrotask(() => {
           callback(res);
           res.emit("data", Buffer.from("hello "));
-          res.emit("data", Buffer.from("orbit"));
+          res.emit("data", Buffer.from("modular_monolith"));
           res.emit("end");
         });
         return req;
@@ -84,7 +84,7 @@ describe("tarball module", () => {
 
       try {
         const buf = await fetchBuffer("https://example.com/archive.tar.gz");
-        assert.equal(buf.toString("utf8"), "hello orbit");
+        assert.equal(buf.toString("utf8"), "hello modular_monolith");
         assert.ok(seenHeaders["User-Agent"].startsWith("create-modular-monolith/"));
       } finally {
         restore.mock.restore();

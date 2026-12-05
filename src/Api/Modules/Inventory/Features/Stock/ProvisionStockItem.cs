@@ -1,13 +1,13 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Inventory.Database;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Features.Stock;
+namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
 public sealed record ProvisionStockItemCommand(
     Guid ProductId,
@@ -86,7 +86,7 @@ internal sealed class ProductPublishedIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(ProvisionStockItemCommand), result.Error);
+            throw new AppException(nameof(ProvisionStockItemCommand), result.Error);
         }
     }
 }

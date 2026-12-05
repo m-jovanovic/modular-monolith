@@ -1,8 +1,8 @@
 use crate::catalog::contracts::ProductPublishedIntegrationEvent;
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::StockItem;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct ProvisionStockItemHandler;
@@ -16,7 +16,7 @@ impl ProvisionStockItemHandler {
         product_name: &str,
         initial_quantity: i32,
         reorder_threshold: i32,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if db.get_by_product_id(product_id).await?.is_some() {
             return Ok(());
         }
@@ -39,7 +39,7 @@ impl ProductPublishedIntegrationEventHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         ev: ProductPublishedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         ProvisionStockItemHandler::handle(
             db,
             clock,

@@ -319,9 +319,9 @@ func (p *OutboxProcessor) processBatch(ctx context.Context, deferred *[]uuid.UUI
 					startUTC,
 					endUTC,
 					map[string]string{
-						"orbit.module":       p.moduleName,
-						"orbit.outbox.id":    msg.id.String(),
-						"orbit.outbox.event": msg.eventType,
+						"modular_monolith.module":       p.moduleName,
+						"modular_monolith.outbox.id":    msg.id.String(),
+						"modular_monolith.outbox.event": msg.eventType,
 					},
 					errStr,
 				)

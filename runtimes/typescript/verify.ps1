@@ -39,13 +39,13 @@ try {
         }
     }
     else {
-        if (-not $env:ORBIT_TEST_DATABASE_URL) {
+        if (-not $env:APP_TEST_DATABASE_URL) {
             Write-Host "==> [TypeScript] Starting ephemeral postgres:18-alpine container for integration & coverage tests..." -ForegroundColor Cyan
             $ContainerId = (docker run -d `
                 -p 127.0.0.1::5432 `
-                -e POSTGRES_DB=orbit_test `
-                -e POSTGRES_USER=orbit `
-                -e POSTGRES_PASSWORD=orbit `
+                -e POSTGRES_DB=modular_monolith_test `
+                -e POSTGRES_USER=modular_monolith `
+                -e POSTGRES_PASSWORD=modular_monolith `
                 postgres:18-alpine).Trim()
 
             if ($LASTEXITCODE -ne 0 -or -not $ContainerId) {
@@ -60,7 +60,7 @@ try {
 
             $ready = $false
             for ($i = 0; $i -lt 60; $i++) {
-                docker exec $ContainerId pg_isready -U orbit -d orbit_test | Out-Null
+                docker exec $ContainerId pg_isready -U modular_monolith -d modular_monolith_test | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $ready = $true
                     break
@@ -72,7 +72,7 @@ try {
                 throw "Timed out waiting for PostgreSQL container ($ContainerId) to become ready."
             }
 
-            $env:ORBIT_TEST_DATABASE_URL = "postgres://orbit:orbit@127.0.0.1:$hostPort/orbit_test"
+            $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith@127.0.0.1:$hostPort/modular_monolith_test"
             $SetTempDbUrl = $true
             Write-Host "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
         }
@@ -88,7 +88,7 @@ try {
 }
 finally {
     if ($SetTempDbUrl) {
-        Remove-Item Env:ORBIT_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
     }
     if ($ContainerId) {
         Write-Host "==> [TypeScript] Cleaning up ephemeral PostgreSQL container..." -ForegroundColor DarkGray

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::catalog::contracts::{CatalogPublicApi, ProductSnapshot};
 use async_trait::async_trait;
-use orbit_common_domain::{AppError, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ impl CatalogPublicApi for CatalogPublicApiImpl {
     async fn get_active_products_by_ids(
         &self,
         product_ids: &[Uuid],
-    ) -> OrbitResult<HashMap<Uuid, ProductSnapshot>> {
+    ) -> AppResult<HashMap<Uuid, ProductSnapshot>> {
         if product_ids.is_empty() {
             return Ok(HashMap::new());
         }

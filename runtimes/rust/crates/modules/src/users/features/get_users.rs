@@ -7,11 +7,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub struct GetUsersHandler;
 
 impl GetUsersHandler {
-    pub async fn handle(pool: &PgPool) -> OrbitResult<Vec<UserResponse>> {
+    pub async fn handle(pool: &PgPool) -> AppResult<Vec<UserResponse>> {
         query_get_all_users(pool).await
     }
 }
@@ -39,7 +39,7 @@ pub(crate) async fn get_users(
     }
 }
 
-pub(crate) async fn query_get_all_users(pool: &PgPool) -> OrbitResult<Vec<UserResponse>> {
+pub(crate) async fn query_get_all_users(pool: &PgPool) -> AppResult<Vec<UserResponse>> {
     let rows = sqlx::query(
         r#"SELECT
             u.id,

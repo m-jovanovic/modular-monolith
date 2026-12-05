@@ -27,15 +27,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "${FAST}" != true ] && [ -z "${ORBIT_TEST_DATABASE_URL:-}" ]; then
-  CONTAINER_NAME="orbit-ts-pg-$(date +%s)-$$"
+if [ "${FAST}" != true ] && [ -z "${APP_TEST_DATABASE_URL:-}" ]; then
+  CONTAINER_NAME="modular-monolith-ts-pg-$(date +%s)-$$"
   echo "==> [TypeScript] Starting ephemeral postgres:18-alpine container (${CONTAINER_NAME}) in background..."
   docker run -d \
     --name "${CONTAINER_NAME}" \
     -p 127.0.0.1::5432 \
-    -e POSTGRES_DB=orbit_test \
-    -e POSTGRES_USER=orbit \
-    -e POSTGRES_PASSWORD=orbit \
+    -e POSTGRES_DB=modular_monolith_test \
+    -e POSTGRES_USER=modular_monolith \
+    -e POSTGRES_PASSWORD=modular_monolith \
     postgres:18-alpine \
     postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
   PG_START_PID=$!
@@ -65,7 +65,7 @@ else
 
     READY=false
     for _ in $(seq 1 150); do
-      if docker exec "${CONTAINER_NAME}" pg_isready -U orbit -d orbit_test >/dev/null 2>&1; then
+      if docker exec "${CONTAINER_NAME}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
         READY=true
         break
       fi
@@ -77,7 +77,7 @@ else
       exit 1
     fi
 
-    export ORBIT_TEST_DATABASE_URL="postgres://orbit:orbit@127.0.0.1:${HOST_PORT}/orbit_test"
+    export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith@127.0.0.1:${HOST_PORT}/modular_monolith_test"
     echo "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:${HOST_PORT}"
   fi
 

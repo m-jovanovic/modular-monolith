@@ -47,7 +47,7 @@ func LoadConfigFromEnv() (Config, error) {
 
 	rawDB := firstNonEmpty(os.Getenv("DATABASE_URL"), os.Getenv("ConnectionStrings__Database"))
 	if rawDB == "" {
-		rawDB = "postgres://orbit:orbit_dev_password@localhost:5432/orbit?sslmode=disable"
+		rawDB = "postgres://modular_monolith:modular_monolith_dev_password@localhost:5432/modular_monolith?sslmode=disable"
 	}
 	dbURL, err := ParseDatabaseURL(rawDB)
 	if err != nil {
@@ -58,7 +58,7 @@ func LoadConfigFromEnv() (Config, error) {
 	if !strings.EqualFold(authMode, "LocalJwt") && !strings.EqualFold(authMode, "Oidc") {
 		return Config{}, fmt.Errorf("Authentication__Mode must be LocalJwt or Oidc")
 	}
-	envName := firstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("ORBIT_ENV"), os.Getenv("GO_ENV"))
+	envName := firstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("APP_ENV"), os.Getenv("GO_ENV"))
 	isDevelopment := strings.EqualFold(envName, "Development")
 
 	secretKey := firstNonEmpty(
@@ -66,7 +66,7 @@ func LoadConfigFromEnv() (Config, error) {
 		os.Getenv("JWT_SECRET_KEY"),
 	)
 	if secretKey == "" && isDevelopment {
-		secretKey = "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+		secretKey = "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!"
 	}
 	if strings.EqualFold(authMode, "LocalJwt") {
 		if len([]byte(secretKey)) < 64 {
@@ -101,8 +101,8 @@ func LoadConfigFromEnv() (Config, error) {
 		OidcRequireHttpsMetadata: parseBoolEnv([]string{"Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"}, true),
 		OidcAutoProvisionUsers:   parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),
 
-		JwtIssuer:              firstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "orbit-api"),
-		JwtAudience:            firstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "orbit-web"),
+		JwtIssuer:              firstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "modular-monolith-api"),
+		JwtAudience:            firstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "modular-monolith-web"),
 		JwtSecretKey:           secretKey,
 		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 480),
 
@@ -112,7 +112,7 @@ func LoadConfigFromEnv() (Config, error) {
 
 		CorsAllowedOrigins: origins,
 
-		OtelServiceName:  firstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "Orbit.Api"),
+		OtelServiceName:  firstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
 		OtelEndpoint:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
 		OtelHttpEndpoint: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
 		OtelProtocol:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
@@ -155,7 +155,7 @@ func ParseDatabaseURL(raw string) (string, error) {
 	}
 	database := firstMapVal(kv, "database", "initial catalog")
 	if database == "" {
-		database = "orbit"
+		database = "modular_monolith"
 	}
 	username := firstMapVal(kv, "username", "user id", "uid", "user")
 	password := firstMapVal(kv, "password", "pwd")
@@ -204,7 +204,7 @@ func collectCorsOrigins() []string {
 func isKnownInsecureJwtSecret(secret string) bool {
 	lower := strings.ToLower(strings.TrimSpace(secret))
 	return lower == "" ||
-		strings.HasPrefix(lower, "orbit-local-development-jwt-signing-key") ||
+		strings.HasPrefix(lower, "modular-monolith-local-development-jwt-signing-key") ||
 		strings.HasPrefix(lower, "replace-with-") ||
 		strings.Contains(lower, "change-in-production")
 }

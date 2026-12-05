@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Orders.Domain.Orders;
+using ModularMonolith.Modules.Orders.Domain.Orders;
 
-namespace Orbit.Modules.Orders.Database;
+namespace ModularMonolith.Modules.Orders.Database;
 
 internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
 {

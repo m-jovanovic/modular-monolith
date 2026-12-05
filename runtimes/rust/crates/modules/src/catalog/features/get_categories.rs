@@ -6,10 +6,10 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -32,7 +32,7 @@ pub struct CategoryResponse {
 pub struct GetCategoriesHandler;
 
 impl GetCategoriesHandler {
-    pub async fn handle(pool: &PgPool) -> OrbitResult<Vec<CategoryResponse>> {
+    pub async fn handle(pool: &PgPool) -> AppResult<Vec<CategoryResponse>> {
         query_get_categories(pool).await
     }
 }
@@ -44,7 +44,7 @@ pub(crate) async fn get_categories(State(module): State<Arc<CatalogModule>>) -> 
     }
 }
 
-pub(crate) async fn query_get_categories(pool: &PgPool) -> OrbitResult<Vec<CategoryResponse>> {
+pub(crate) async fn query_get_categories(pool: &PgPool) -> AppResult<Vec<CategoryResponse>> {
     let rows = sqlx::query(
         r#"SELECT
             c.id,

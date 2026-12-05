@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { CatalogErrors, Product } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreateProductCommand {
@@ -134,7 +134,7 @@ export class CreateProductCommandHandler {
 }
 
 export function registerCreateProductEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly createProductHandler: CreateProductCommandHandler;
   },

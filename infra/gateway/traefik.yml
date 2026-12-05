@@ -23,7 +23,7 @@ log:
   level: INFO
 
 tracing:
-  serviceName: Orbit.Gateway
+  serviceName: ModularMonolith.Gateway
   otlp:
     http:
       endpoint: http://otel-lgtm:4318/v1/traces

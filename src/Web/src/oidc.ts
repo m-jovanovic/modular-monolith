@@ -3,7 +3,7 @@ import { OidcClient, WebStorageStateStore } from 'oidc-client-ts';
 function client(authority: string) {
   return new OidcClient({
     authority,
-    client_id: import.meta.env.VITE_OIDC_CLIENT_ID || 'orbit-web',
+    client_id: import.meta.env.VITE_OIDC_CLIENT_ID || 'modular-monolith-web',
     redirect_uri: window.location.origin + '/',
     response_type: 'code',
     scope: import.meta.env.VITE_OIDC_SCOPE || 'openid profile email',

@@ -1,12 +1,12 @@
 [package]
-name = "orbit-common-presentation"
+name = "modular-monolith-common-presentation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 axum.workspace = true
-orbit-common-domain.workspace = true
+modular-monolith-common-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

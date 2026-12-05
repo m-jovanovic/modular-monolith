@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import { Customer } from "../domain/index.js";
 import type { UserRegisteredIntegrationEvent } from "../../users/contracts/index.js";
@@ -53,7 +53,7 @@ export function createOrdersUserRegisteredIntegrationEventHandler(
         lastName: integrationEvent.lastName,
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("UpsertCustomerCommand", res.error);
+        throw new AppError("UpsertCustomerCommand", res.error);
       }
     },
   };

@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Inventory.Domain.Reservations;
+namespace ModularMonolith.Modules.Inventory.Domain.Reservations;
 
 public sealed class StockReservation : Entity
 {

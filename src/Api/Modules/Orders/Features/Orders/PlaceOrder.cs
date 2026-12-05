@@ -4,18 +4,18 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Orders.Contracts;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Customers;
-using Orbit.Modules.Orders.Domain.Orders;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Orders.Contracts;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Customers;
+using ModularMonolith.Modules.Orders.Domain.Orders;
 
-namespace Orbit.Modules.Orders.Features.Orders;
+namespace ModularMonolith.Modules.Orders.Features.Orders;
 
 public sealed record PlaceOrderCommand(
     Guid CustomerId,
@@ -155,7 +155,7 @@ internal static class PlaceOrderEndpoint
             PlaceOrderCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue("orbit_uid")
+            string? sub = claims.FindFirstValue("modular_monolith_uid")
                 ?? claims.FindFirstValue("sub")
                 ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
             if (!Guid.TryParse(sub, out Guid customerId))

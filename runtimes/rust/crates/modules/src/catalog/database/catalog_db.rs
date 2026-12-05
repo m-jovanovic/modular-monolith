@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use crate::catalog::domain::{CatalogErrors, Category, Product, ProductStatus};
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
-use orbit_common_infrastructure::{
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common_infrastructure::{
     insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
 };
 use sqlx::{PgPool, Row};
@@ -17,7 +17,7 @@ pub struct CatalogDb {
 }
 
 impl CatalogDb {
-    pub async fn get_category_by_id(&self, id: Uuid) -> OrbitResult<Option<Category>> {
+    pub async fn get_category_by_id(&self, id: Uuid) -> AppResult<Option<Category>> {
         let row_opt = sqlx::query(
             "SELECT id, slug, name, description, created_at_utc FROM catalog.categories WHERE id = $1",
         )
@@ -35,7 +35,7 @@ impl CatalogDb {
         }))
     }
 
-    pub async fn exists_category_by_slug(&self, slug: &str) -> OrbitResult<bool> {
+    pub async fn exists_category_by_slug(&self, slug: &str) -> AppResult<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM catalog.categories WHERE slug = $1)")
             .bind(slug)
             .fetch_one(&self.pool)
@@ -43,7 +43,7 @@ impl CatalogDb {
             .map_err(|e| AppError::failure("Catalog.DbError", e.to_string()))
     }
 
-    pub async fn insert_category(&self, category: &Category) -> OrbitResult<()> {
+    pub async fn insert_category(&self, category: &Category) -> AppResult<()> {
         let res = sqlx::query(
             "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES ($1, $2, $3, $4, $5)",
         )
@@ -69,7 +69,7 @@ impl CatalogDb {
         Ok(())
     }
 
-    pub async fn get_product_by_id(&self, id: Uuid) -> OrbitResult<Option<Product>> {
+    pub async fn get_product_by_id(&self, id: Uuid) -> AppResult<Option<Product>> {
         let row_opt = sqlx::query(
             r#"SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
                       initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
@@ -101,7 +101,7 @@ impl CatalogDb {
         }))
     }
 
-    pub async fn exists_product_by_sku(&self, sku: &str) -> OrbitResult<bool> {
+    pub async fn exists_product_by_sku(&self, sku: &str) -> AppResult<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM catalog.products WHERE sku = $1)")
             .bind(sku)
             .fetch_one(&self.pool)
@@ -113,7 +113,7 @@ impl CatalogDb {
         &self,
         product: &Product,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("catalog") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -146,7 +146,7 @@ impl CatalogDb {
         &self,
         product: &Product,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("catalog") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -179,7 +179,7 @@ impl CatalogDb {
 async fn write_product_insert(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     product: &Product,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let res = sqlx::query(
         r#"INSERT INTO catalog.products (
             id, category_id, sku, name, description, unit_price, currency,
@@ -220,7 +220,7 @@ async fn write_product_insert(
 async fn write_product_update(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     product: &Product,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE catalog.products
            SET name = $2, description = $3, unit_price = $4, weight_grams = $5,

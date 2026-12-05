@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { type OrderCancelledDomainEvent, OrderErrors } from "../domain/index.js";
 import { createOrderCancelledIntegrationEvent } from "../contracts/order-cancelled-integration-event.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { ORDERS_CREATE_PERMISSION, ORDERS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface CancelOrderCommand {
@@ -76,7 +76,7 @@ export function createOrderCancelledDomainEventHandler(deps: {
 }
 
 export function registerCancelOrderEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly cancelOrderHandler: CancelOrderCommandHandler;
   },

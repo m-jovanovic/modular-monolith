@@ -4,13 +4,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Domain.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Users.Database;
+using ModularMonolith.Modules.Users.Domain.Users;
 
-namespace Orbit.Modules.Users.Features.Users;
+namespace ModularMonolith.Modules.Users.Features.Users;
 
 public sealed record ChangeUserRoleCommand(Guid UserId, string RoleName);
 

@@ -1,10 +1,10 @@
 import { serve } from "@hono/node-server";
-import { loadOrbitConfig } from "../common/infrastructure/index.js";
-import { bootstrapOrbitApp } from "./app.js";
+import { loadAppConfig } from "../common/infrastructure/index.js";
+import { bootstrapModularMonolithApp } from "./app.js";
 
 async function main(): Promise<void> {
-  const config = loadOrbitConfig(process.env);
-  const runtime = await bootstrapOrbitApp(config);
+  const config = loadAppConfig(process.env);
+  const runtime = await bootstrapModularMonolithApp(config);
 
   const server = serve(
     {

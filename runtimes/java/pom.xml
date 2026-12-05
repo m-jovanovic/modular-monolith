@@ -11,8 +11,8 @@
         <relativePath/>
     </parent>
 
-    <groupId>io.orbit</groupId>
-    <artifactId>orbit-modular-monolith</artifactId>
+    <groupId>io.modularmonolith</groupId>
+    <artifactId>modular-monolith</artifactId>
     <version>1.0.0</version>
     <name>Modular Monolith (Java 27)</name>
     <description>Modular Monolith — Java 27 + Spring Boot 4.2 + Virtual Threads</description>
@@ -71,7 +71,7 @@
     </dependencies>
 
     <build>
-        <finalName>orbit-api-java</finalName>
+        <finalName>modular-monolith-api-java</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -100,7 +100,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>io.orbit.api.OrbitApplication</mainClass>
+                    <mainClass>io.modularmonolith.api.ModularMonolithApplication</mainClass>
                 </configuration>
             </plugin>
             <plugin>

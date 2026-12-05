@@ -1,15 +1,15 @@
-using Orbit.Api.Extensions;
-using Orbit.Common;
-using Orbit.Modules.Catalog;
-using Orbit.Modules.Inventory;
-using Orbit.Modules.Orders;
-using Orbit.Modules.Shipments;
-using Orbit.Modules.Users;
+using ModularMonolith.Api.Extensions;
+using ModularMonolith.Common;
+using ModularMonolith.Modules.Catalog;
+using ModularMonolith.Modules.Inventory;
+using ModularMonolith.Modules.Orders;
+using ModularMonolith.Modules.Shipments;
+using ModularMonolith.Modules.Users;
 using Scalar.AspNetCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
-builder.Logging.AddOrbitOpenTelemetryLogging(builder.Configuration, "Orbit.Api");
+builder.Logging.AddAppOpenTelemetryLogging(builder.Configuration, "ModularMonolith.Api");
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
@@ -22,13 +22,13 @@ string[] allowedOrigins = builder.Configuration
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("OrbitWeb", policy =>
+    options.AddPolicy("ModularMonolithWeb", policy =>
         policy.WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod());
 });
 
-builder.Services.AddCommonInfrastructure(builder.Configuration, "Orbit.Api");
+builder.Services.AddCommonInfrastructure(builder.Configuration, "ModularMonolith.Api");
 
 builder.Services.AddUsersModule(builder.Configuration);
 builder.Services.AddCatalogModule(builder.Configuration);
@@ -58,7 +58,7 @@ app.MapOpenApi();
 app.MapScalarApiReference();
 
 app.UseExceptionHandler();
-app.UseCors("OrbitWeb");
+app.UseCors("ModularMonolithWeb");
 
 app.UseAuthentication();
 app.UseAuthorization();

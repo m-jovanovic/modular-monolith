@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Shipments.Domain.Shipments;
+using ModularMonolith.Modules.Shipments.Domain.Shipments;
 
-namespace Orbit.Modules.Shipments.Database;
+namespace ModularMonolith.Modules.Shipments.Database;
 
 internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
 {

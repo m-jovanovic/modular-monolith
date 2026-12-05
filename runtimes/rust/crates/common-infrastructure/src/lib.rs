@@ -17,12 +17,12 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{
     decode, decode_header, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation,
 };
-use orbit_common_application::{
+use modular_monolith_common_application::{
     with_trace_parent, CacheService, DateTimeProvider, IntegrationEvent, RecordedSpan, SpanKind,
     SpanSink, W3cTraceContext,
 };
-use orbit_common_domain::{AppError, OrbitResult};
-use orbit_common_event_bus::TypedIntegrationEventHandler;
+use modular_monolith_common_domain::{AppError, AppResult};
+use modular_monolith_common_event_bus::TypedIntegrationEventHandler;
 use pbkdf2::pbkdf2_hmac;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
     }
 
     // Parse ADO.NET / Npgsql key-value connection string:
-    // Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;...
+    // Host=postgres;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password;...
     let mut opts = PgConnectOptions::new();
     let mut found_any = false;
 
@@ -355,7 +355,7 @@ fn verify_password_legacy_pbkdf2(password: &str, encoded_hash: &str) -> bool {
 pub fn is_known_insecure_jwt_secret(secret: &str) -> bool {
     let lower = secret.trim().to_ascii_lowercase();
     lower.is_empty()
-        || lower.starts_with("orbit-local-development-jwt-signing-key")
+        || lower.starts_with("modular-monolith-local-development-jwt-signing-key")
         || lower.starts_with("replace-with-")
         || lower.contains("change-in-production")
 }
@@ -384,7 +384,7 @@ impl AuthConfig {
 pub struct JwtClaims {
     pub sub: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orbit_uid: Option<String>,
+    pub modular_monolith_uid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nameid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,12 +413,12 @@ pub fn issue_hs512_jwt(
     identity_id: &str,
     email: &str,
     roles: &[String],
-) -> OrbitResult<String> {
+) -> AppResult<String> {
     let now = Utc::now().timestamp().max(0) as usize;
     let exp = now + (config.jwt_expiration_minutes.max(1) as usize) * 60;
     let claims = JwtClaims {
         sub: user_id.to_string(),
-        orbit_uid: Some(user_id.to_string()),
+        modular_monolith_uid: Some(user_id.to_string()),
         nameid: Some(identity_id.to_string()),
         email: Some(email.to_string()),
         given_name: None,
@@ -674,9 +674,9 @@ pub async fn run_in_module_tx<F, T>(
     schema: &'static str,
     wakeup: &OutboxWakeupSignal,
     fut: F,
-) -> OrbitResult<T>
+) -> AppResult<T>
 where
-    F: Future<Output = OrbitResult<T>>,
+    F: Future<Output = AppResult<T>>,
 {
     if try_active_module_tx(schema).is_some() {
         return fut.await;
@@ -854,12 +854,12 @@ fn normalize_event_payload(value: &mut serde_json::Value) {
 pub async fn insert_outbox_events_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     sql: &ModuleMessagingSql,
-    events: &[orbit_common_domain::DomainEventEnvelope],
-) -> OrbitResult<bool> {
+    events: &[modular_monolith_common_domain::DomainEventEnvelope],
+) -> AppResult<bool> {
     if events.is_empty() {
         return Ok(false);
     }
-    let trace_parent = orbit_common_application::current_trace_parent();
+    let trace_parent = modular_monolith_common_application::current_trace_parent();
     for ev in events {
         sqlx::query(sql.insert_outbox)
             .bind(ev.id)
@@ -885,7 +885,7 @@ pub trait ModuleOutboxDispatcher: Send + Sync + 'static {
         event_type: &str,
         occurred_on_utc: DateTime<Utc>,
         content: &serde_json::Value,
-    ) -> OrbitResult<()>;
+    ) -> AppResult<()>;
 }
 
 pub fn spawn_module_outbox_processor(
@@ -1088,7 +1088,7 @@ where
     H: TypedIntegrationEventHandler<E>,
 {
     async fn handle(&self, event: E) -> Result<(), String> {
-        let parent_ctx = orbit_common_application::current_trace_parent()
+        let parent_ctx = modular_monolith_common_application::current_trace_parent()
             .as_deref()
             .and_then(W3cTraceContext::parse_traceparent)
             .unwrap_or_else(W3cTraceContext::generate_root);
@@ -1331,7 +1331,7 @@ fn build_otlp_json_payload(service_name: &str, spans: &[RecordedSpan]) -> serde_
                 }]
             },
             "scopeSpans": [{
-                "scope": { "name": "Orbit.Rust" },
+                "scope": { "name": "ModularMonolith.Rust" },
                 "spans": otlp_spans
             }]
         }]
@@ -1369,42 +1369,42 @@ mod tests {
     #[test]
     fn argon2id_phc_and_legacy_pbkdf2_match_canonical_cross_runtime_vectors() {
         let salt = hex::decode("000102030405060708090A0B0C0D0E0F").expect("valid salt hex");
-        let encoded = hash_password_with_salt("Orbit!Admin123", &salt);
+        let encoded = hash_password_with_salt("Demo!Admin123", &salt);
         assert_eq!(
             encoded,
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
         );
-        assert!(verify_password("Orbit!Admin123", &encoded));
+        assert!(verify_password("Demo!Admin123", &encoded));
         assert!(!verify_password("WrongPassword!", &encoded));
 
         let legacy_pbkdf2 =
-            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
-        assert!(verify_password("Orbit!Admin123", legacy_pbkdf2));
+            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
+        assert!(verify_password("Demo!Admin123", legacy_pbkdf2));
         assert!(!verify_password("WrongPassword!", legacy_pbkdf2));
 
-        assert!(!verify_password("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
-        assert!(!verify_password("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
-        assert!(!verify_password("Orbit!Admin123", "$argon2id$invalid"));
+        assert!(!verify_password("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        assert!(!verify_password("Demo!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        assert!(!verify_password("Demo!Admin123", "$argon2id$invalid"));
     }
 
     #[test]
     fn parses_both_postgres_url_and_adonet_connection_strings() {
         let url_opts =
-            parse_pg_connect_options("postgres://orbit:orbit_dev_password@localhost:5432/orbit")
+            parse_pg_connect_options("postgres://modular_monolith:modular_monolith_dev_password@localhost:5432/modular_monolith")
                 .expect("valid postgres URL");
         assert_eq!(url_opts.get_host(), "localhost");
         assert_eq!(url_opts.get_port(), 5432);
-        assert_eq!(url_opts.get_username(), "orbit");
-        assert_eq!(url_opts.get_database(), Some("orbit"));
+        assert_eq!(url_opts.get_username(), "modular_monolith");
+        assert_eq!(url_opts.get_database(), Some("modular_monolith"));
 
         let ado_opts = parse_pg_connect_options(
-            "Host=postgres;Port=15431;Database=orbit;Username=orbit;Password=orbit_dev_password;Include Error Detail=true",
+            "Host=postgres;Port=15431;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password;Include Error Detail=true",
         )
         .expect("valid ADO.NET connection string");
         assert_eq!(ado_opts.get_host(), "postgres");
         assert_eq!(ado_opts.get_port(), 15431);
-        assert_eq!(ado_opts.get_username(), "orbit");
-        assert_eq!(ado_opts.get_database(), Some("orbit"));
+        assert_eq!(ado_opts.get_username(), "modular_monolith");
+        assert_eq!(ado_opts.get_database(), Some("modular_monolith"));
     }
 
     #[test]
@@ -1416,8 +1416,8 @@ mod tests {
             oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
-            jwt_issuer: "orbit-api".into(),
-            jwt_audience: "orbit-web".into(),
+            jwt_issuer: "modular-monolith-api".into(),
+            jwt_audience: "modular-monolith-web".into(),
             jwt_secret_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
                 .into(),
             jwt_expiration_minutes: 60,
@@ -1427,18 +1427,18 @@ mod tests {
             &cfg,
             uid,
             &uid.to_string(),
-            "admin@orbit.io",
+            "admin@example.com",
             &["Admin".to_string()],
         )
         .expect("token issued");
         let claims = verify_hs512_jwt(&cfg, &token).expect("token verified");
         assert_eq!(claims.sub, uid.to_string());
-        assert_eq!(claims.email.as_deref(), Some("admin@orbit.io"));
+        assert_eq!(claims.email.as_deref(), Some("admin@example.com"));
         assert!(!cfg.is_oidc_mode());
         assert!(verify_hs512_jwt(&cfg, "not.a.valid.jwt").is_err());
 
         assert!(is_known_insecure_jwt_secret(
-            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"
+            "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!"
         ));
         assert!(is_known_insecure_jwt_secret("replace-with-random-key"));
         assert!(!is_known_insecure_jwt_secret(&cfg.jwt_secret_key));
@@ -1499,7 +1499,7 @@ mod tests {
 
         assert!(OtlpHttpExporter::start("svc".into(), "   ").is_none());
         let payload = build_otlp_json_payload(
-            "Orbit.Test",
+            "ModularMonolith.Test",
             &[
                 RecordedSpan {
                     trace_id: "0123456789abcdef0123456789abcdef".into(),
@@ -1550,7 +1550,7 @@ mod tests {
             "other",
         ] {
             let conn = format!(
-                "Server=db.local;Initial Catalog=orbit;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
+                "Server=db.local;Initial Catalog=modular_monolith;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
             );
             let opts = parse_pg_connect_options(&conn).expect("valid conn");
             assert_eq!(opts.get_host(), "db.local");

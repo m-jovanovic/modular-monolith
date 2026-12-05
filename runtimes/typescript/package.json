@@ -1,5 +1,5 @@
 {
-  "name": "@orbit/runtime-typescript",
+  "name": "@modular-monolith/runtime-typescript",
   "version": "1.0.0",
   "private": true,
   "description": "Modular Monolith — TypeScript (Node 24 + Hono + PostgreSQL 18) Runtime",

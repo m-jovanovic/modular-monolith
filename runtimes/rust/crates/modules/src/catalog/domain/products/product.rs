@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{DomainEventEnvelope, OrbitResult};
+use modular_monolith_common_domain::{AppResult, DomainEventEnvelope};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -41,7 +41,7 @@ impl Product {
         initial_stock_quantity: i32,
         reorder_threshold: i32,
         created_at_utc: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         if unit_price <= Decimal::ZERO {
             return Err(CatalogErrors::non_positive_price());
         }
@@ -102,7 +102,7 @@ impl Product {
         }
     }
 
-    pub fn publish(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn publish(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status == ProductStatus::Discontinued {
             return Err(CatalogErrors::cannot_publish_discontinued());
         }
@@ -137,7 +137,7 @@ impl Product {
         description: &str,
         weight_grams: i32,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if self.status == ProductStatus::Discontinued {
             return Err(CatalogErrors::cannot_modify_discontinued());
         }
@@ -152,7 +152,7 @@ impl Product {
         &mut self,
         new_unit_price: Decimal,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if self.status == ProductStatus::Discontinued {
             return Err(CatalogErrors::cannot_modify_discontinued());
         }
@@ -183,7 +183,7 @@ impl Product {
         Ok(())
     }
 
-    pub fn discontinue(&mut self, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn discontinue(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status == ProductStatus::Discontinued {
             return Err(CatalogErrors::not_active_for_discontinue());
         }

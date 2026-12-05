@@ -4,7 +4,7 @@ using System.Text;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
 
-namespace Orbit.Modules.Users.Features.Authentication;
+namespace ModularMonolith.Modules.Users.Features.Authentication;
 
 internal static class PasswordHasher
 {

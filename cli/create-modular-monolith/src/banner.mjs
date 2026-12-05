@@ -62,10 +62,10 @@ export const OIDC_PROVIDERS = [
     id: "keycloak",
     label: "Keycloak (Local Docker — ready to run)",
     shortLabel: "Keycloak",
-    hint: "Pre-wired container + orbit realm JSON + demo users (http://localhost:8081)",
+    hint: "Pre-wired container + modular-monolith realm JSON + demo users (http://localhost:8081)",
     localDocker: true,
-    authority: "http://localhost:8081/realms/orbit",
-    audience: "orbit-api",
+    authority: "http://localhost:8081/realms/modular-monolith",
+    audience: "modular-monolith-api",
     requireHttps: false,
   },
   {
@@ -75,7 +75,7 @@ export const OIDC_PROVIDERS = [
     hint: "Configure Clerk Frontend API issuer & audience in .env",
     localDocker: false,
     authority: "https://<your-clerk-frontend-api>.clerk.accounts.dev",
-    audience: "orbit-api",
+    audience: "modular-monolith-api",
     requireHttps: true,
   },
   {
@@ -85,7 +85,7 @@ export const OIDC_PROVIDERS = [
     hint: "Configure Auth0 tenant domain & API identifier in .env",
     localDocker: false,
     authority: "https://<your-tenant>.us.auth0.com/",
-    audience: "https://api.orbit.io",
+    audience: "https://api.example.com",
     requireHttps: true,
   },
   {

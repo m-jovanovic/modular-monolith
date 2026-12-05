@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Orders;
+namespace ModularMonolith.Modules.Orders;
 
 internal static class Tags
 {

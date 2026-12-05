@@ -5,7 +5,7 @@ use axum::extract::{FromRequest, Path, Request};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use orbit_common_domain::{AppError, ErrorType, ValidationIssue};
+use modular_monolith_common_domain::{AppError, ErrorType, ValidationIssue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use uuid::Uuid;
@@ -273,12 +273,12 @@ mod tests {
     #[tokio::test]
     async fn api_json_and_optional_json_extractors_handle_valid_empty_null_and_invalid() {
         let req_ok = Request::builder()
-            .body(Body::from(r#"{"name":"orbit"}"#))
+            .body(Body::from(r#"{"name":"modular_monolith"}"#))
             .unwrap();
         let ApiJson(parsed) = ApiJson::<SampleBody>::from_request(req_ok, &())
             .await
             .expect("valid json");
-        assert_eq!(parsed.name, "orbit");
+        assert_eq!(parsed.name, "modular_monolith");
 
         let req_bad = Request::builder().body(Body::from("{bad")).unwrap();
         let err_resp = ApiJson::<SampleBody>::from_request(req_bad, &())

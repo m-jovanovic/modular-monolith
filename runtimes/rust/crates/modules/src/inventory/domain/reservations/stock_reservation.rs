@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::DomainEventEnvelope;
+use modular_monolith_common_domain::DomainEventEnvelope;
 use uuid::Uuid;
 
 use super::{

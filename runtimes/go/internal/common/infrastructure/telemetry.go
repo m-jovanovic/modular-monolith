@@ -248,7 +248,7 @@ func (t *OTLPTracer) exportBatch(spans []otlpSpan) {
 				},
 				ScopeSpans: []otlpScopeSpan{
 					{
-						Scope: otlpScope{Name: "Orbit.Go.Telemetry"},
+						Scope: otlpScope{Name: "ModularMonolith.Go.Telemetry"},
 						Spans: spans,
 					},
 				},

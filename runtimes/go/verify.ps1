@@ -27,7 +27,7 @@ if ($Fast) {
         Write-Host "==> Local 'go' toolchain not found; running fast verification inside golang:1.27-alpine container..."
         docker run --rm `
             -v "${GoRoot}:/workspace/runtimes/go" `
-            -v orbit-go-cache:/go/pkg/mod `
+            -v modular-monolith-go-cache:/go/pkg/mod `
             -w /workspace/runtimes/go `
             golang:1.27-alpine `
             sh -c "go vet ./... && go test -v ./..."
@@ -42,13 +42,13 @@ $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
 $PgContainer = ""
 $DockerNet = ""
 $CoverageFile = Join-Path $GoRoot "coverage.out"
-$PrevDbUrl = $env:ORBIT_TEST_DATABASE_URL
+$PrevDbUrl = $env:APP_TEST_DATABASE_URL
 $DbUrlSetByScript = $false
 
 function Wait-ForPostgresReady([string]$ContainerName) {
     Write-Host "==> Waiting for PostgreSQL container '$ContainerName' to become ready..."
     for ($i = 0; $i -lt 60; $i++) {
-        docker exec $ContainerName pg_isready -U orbit -d orbit_test *> $null
+        docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test *> $null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -59,13 +59,13 @@ function Wait-ForPostgresReady([string]$ContainerName) {
 
 try {
     if ($HasLocalGo) {
-        if ([string]::IsNullOrWhiteSpace($env:ORBIT_TEST_DATABASE_URL)) {
-            $PgContainer = "orbit-go-pg-$RunId"
+        if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
+            $PgContainer = "modular-monolith-go-pg-$RunId"
             Write-Host "==> Starting ephemeral postgres:18-alpine container '$PgContainer'..."
             docker run -d --name $PgContainer `
-                -e POSTGRES_USER=orbit `
-                -e POSTGRES_PASSWORD=orbit_test_password `
-                -e POSTGRES_DB=orbit_test `
+                -e POSTGRES_USER=modular_monolith `
+                -e POSTGRES_PASSWORD=modular_monolith_test_password `
+                -e POSTGRES_DB=modular_monolith_test `
                 -p 127.0.0.1::5432 `
                 postgres:18-alpine *> $null
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -74,7 +74,7 @@ try {
 
             $PortBinding = (docker port $PgContainer 5432/tcp | Select-Object -First 1).Trim()
             $HostPort = ($PortBinding -split ":")[-1]
-            $env:ORBIT_TEST_DATABASE_URL = "postgres://orbit:orbit_test_password@127.0.0.1:${HostPort}/orbit_test?sslmode=disable"
+            $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_test_password@127.0.0.1:${HostPort}/modular_monolith_test?sslmode=disable"
             $DbUrlSetByScript = $true
         }
 
@@ -106,27 +106,27 @@ try {
         }
     } else {
         Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-        $ContainerDbUrl = $env:ORBIT_TEST_DATABASE_URL
+        $ContainerDbUrl = $env:APP_TEST_DATABASE_URL
         $DockerArgs = @("run", "--rm")
 
         if ([string]::IsNullOrWhiteSpace($ContainerDbUrl)) {
-            $DockerNet = "orbit-go-net-$RunId"
-            $PgContainer = "orbit-go-pg-$RunId"
+            $DockerNet = "modular-monolith-go-net-$RunId"
+            $PgContainer = "modular-monolith-go-pg-$RunId"
 
             Write-Host "==> Creating ephemeral Docker network '$DockerNet' and postgres:18-alpine '$PgContainer'..."
             docker network create $DockerNet *> $null
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             docker run -d --name $PgContainer --network $DockerNet `
-                -e POSTGRES_USER=orbit `
-                -e POSTGRES_PASSWORD=orbit_test_password `
-                -e POSTGRES_DB=orbit_test `
+                -e POSTGRES_USER=modular_monolith `
+                -e POSTGRES_PASSWORD=modular_monolith_test_password `
+                -e POSTGRES_DB=modular_monolith_test `
                 postgres:18-alpine *> $null
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Wait-ForPostgresReady $PgContainer
 
-            $ContainerDbUrl = "postgres://orbit:orbit_test_password@${PgContainer}:5432/orbit_test?sslmode=disable"
+            $ContainerDbUrl = "postgres://modular_monolith:modular_monolith_test_password@${PgContainer}:5432/modular_monolith_test?sslmode=disable"
             $DockerArgs += @("--network", $DockerNet)
         }
 
@@ -144,9 +144,9 @@ awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
 '@
 
         $DockerArgs += @(
-            "-e", "ORBIT_TEST_DATABASE_URL=$ContainerDbUrl",
+            "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
             "-v", "${GoRoot}:/workspace/runtimes/go",
-            "-v", "orbit-go-cache:/go/pkg/mod",
+            "-v", "modular-monolith-go-cache:/go/pkg/mod",
             "-w", "/workspace/runtimes/go",
             "golang:1.27-alpine",
             "sh", "-c", ($ContainerCmd -replace "`r", "")
@@ -158,9 +158,9 @@ awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
 } finally {
     if ($DbUrlSetByScript) {
         if ($null -eq $PrevDbUrl) {
-            Remove-Item Env:ORBIT_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+            Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
         } else {
-            $env:ORBIT_TEST_DATABASE_URL = $PrevDbUrl
+            $env:APP_TEST_DATABASE_URL = $PrevDbUrl
         }
     }
     if (Test-Path $CoverageFile) {
