@@ -8,16 +8,16 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
 
 1. **5 Isolated Bounded Context Modules**:
    - `users` (schema: `users`), `catalog` (schema: `catalog`), `inventory` (schema: `inventory`), `orders` (schema: `orders`), `shipments` (schema: `shipments`), plus `common` shared kernel and `api` composition root.
-   - Each module is physically separated into Clean Architecture layers:
+   - Each module is split into four folders plus a module root:
+     - `contracts`: Immutable cross-module `*IntegrationEvent` contracts, plus the read-only synchronous `CatalogPublicApi` (`GetActiveProductsByIds`) on `catalog`. **Zero dependencies on module internals, frameworks or drivers.**
      - `domain`: Pure aggregates, entities, value objects, typed `Result<T>` / `Error`, and `*DomainEvent` records. **Zero outward or framework/DB/HTTP dependencies.**
-     - `integration_events` (`IntegrationEvents`): Immutable cross-module `*IntegrationEvent` contracts. **Zero dependencies on internal module layers.**
-     - `public_api` (`PublicApi`, only on `catalog`): Read-only synchronous contract (`CatalogPublicApi` -> `GetActiveProductsByIds`). **Zero dependencies on internal module layers.**
-     - `application`: Commands, Validators, `*CommandHandler`s, Queries, `*QueryHandler`s, `*DomainEventHandler`s (which publish `*IntegrationEvent`s to `EventBus`), and `*IntegrationEventHandler`s. Depends ONLY on `common`, its own `domain` + `integration_events`, and allowed upstream `integration_events` / `public_api` seams. **Never depends on `presentation` or `infrastructure` or SQL drivers/HTTP frameworks.**
-     - `presentation`: HTTP route registration / `*Endpoint` handlers mapping `Result<T>` to HTTP responses & RFC 7231/9457 `ProblemDetails`, gated by RBAC permissions. Depends ONLY on `common` and its own `application`. **Never depends on `infrastructure` or SQL drivers.**
-     - `infrastructure`: Schema-scoped SQL repositories, Unit of Work / transaction + Outbox writer (`InsertOutboxMessages` + wakeup signal), per-module Outbox background processor, idempotent Inbox decorator, per-module schema migration runner, and module DI/wiring registration. **Only the `api` composition root may depend on module `infrastructure` packages/crates!**
+     - `features`: One file per use case holding its command/query, validation, handler, HTTP endpoint (mapping `Result<T>` to RFC 7231/9457 `ProblemDetails`, gated by RBAC permissions), `*DomainEventHandler`s (which publish `*IntegrationEvent`s to `EventBus`) and `*IntegrationEventHandler`s. Read queries may run SQL against the module's own schema. **Never depends on the module root or the host.**
+     - `database`: Concrete schema-scoped repositories, the module database (transaction + Outbox writer with wakeup signal), migrations and read SQL. **Never depends on `features`, HTTP or the host.**
+     - Module root: wires handlers, endpoints, the per-module Outbox processor, idempotent Inbox subscriptions and schema registration. **The host (`api`) may depend only on a module's root and `contracts`.**
+     - No interface per service: handlers, repositories and the module database are concrete. Interfaces are kept for contracts, shared-kernel seams (clock, event bus, cache) and middleware.
 2. **Strict Module Isolation**:
-   - Module `A` MUST NEVER import or depend on Module `B`'s `domain`, `application`, `presentation`, or `infrastructure`.
-   - Cross-module imports are restricted strictly to `<Producer>.integration_events` and `catalog.public_api`.
+   - Module `A` MUST NEVER import or depend on Module `B`'s `domain`, `features`, `database` or root.
+   - Cross-module imports are restricted strictly to `<producer>.contracts`.
    - Production module/package dependency graph MUST be strictly acyclic (verified via DFS cycle detection in each runtime's architecture test suite).
 3. **PostgreSQL 18 Schema-per-Module & SQL Guardrails**:
    - **Zero base tables in `public`**: Verified at startup (`VerifyZeroPublicSchemaTables` throws/panics on startup if `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'` returns > 0 rows) AND verified in integration/conformance tests.

@@ -2,11 +2,11 @@
 
 Every runtime under `runtimes/<language>/` implements the **exact same Orbit Modular Monolith** ("Invariant Core + Thin Language Harness"):
 
-1. **Identical 5 Bounded Contexts, Clean Architecture Layers & Vertical Slice Folders**:
+1. **Identical 5 Modules with the Same Four Folders**:
    - Modules: `users`, `catalog`, `inventory`, `orders`, `shipments` (+ `common` shared kernel + `api` composition root).
-   - Layers inside every module: `domain`, `integration_events` (+ `public_api` on `catalog`), `application`, `presentation`, `infrastructure`.
-   - Inside `application`, organize every use case in `<feature-group>/<use-case>/` with separate files per type (command/query, validator, handler, response, domain/integration event handlers). Mirror `<feature-group>/` with per-use-case endpoint files in `presentation`, and keep `domain`, `integration_events`, and `infrastructure` split into clean per-concept folders and per-type files.
-   - **Never** import another module's `domain`, `application`, `presentation`, or `infrastructure`. Only `api` may import module `infrastructure`.
+   - Inside every module: `contracts` (integration events, plus the read-only public API on `catalog`), `domain`, `features` (one file per use case holding its command/query, handler, validation, endpoint and event handlers), `database` (concrete repositories, the module database/transaction wrapper, migrations and SQL), plus a module root that wires the module (`mod.rs`, `module.go`, `index.ts`, `__init__.py`, `<M>Module`).
+   - No interface per service: handlers, repositories and the module database are concrete classes/structs. Abstractions exist only for contracts, shared kernel seams and middleware.
+   - **Never** import another module's `domain`, `features`, `database` or root. Cross-module dependencies go through the producer's `contracts` only, and the host (`api`) uses only a module's root and `contracts`.
 2. **Identical PostgreSQL 18 Schema-per-Module Isolation**:
    - Schemas: `users`, `catalog`, `inventory`, `orders`, `shipments` — **zero tables in `public`** (verified statically and at startup).
    - Every SQL `FROM`, `JOIN`, `INTO`, and `UPDATE` statement in a module MUST explicitly qualify `<module_schema>.<table>` and NEVER reference another module's schema.

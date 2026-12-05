@@ -1,15 +1,5 @@
 package io.orbit.unit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -26,10 +16,10 @@ import com.sun.net.httpserver.HttpServer;
 import io.orbit.common.application.ICacheService;
 import io.orbit.common.application.IIntegrationEvent;
 import io.orbit.common.application.IIntegrationEventHandler;
-import io.orbit.common.application.IPermissionService;
 import io.orbit.common.application.IPermissionService.AuthenticatedUser;
 import io.orbit.common.application.IPermissionService.ExternalIdentityInfo;
 import io.orbit.common.application.IPermissionService.PermissionsResponse;
+import io.orbit.common.application.IPermissionService;
 import io.orbit.common.application.IRequestAuthenticator;
 import io.orbit.common.application.OrbitException;
 import io.orbit.common.application.PagedList;
@@ -44,13 +34,13 @@ import io.orbit.common.eventbus.EventBusOptions;
 import io.orbit.common.eventbus.TopicSubscriptionRegistry;
 import io.orbit.common.infrastructure.Argon2idPasswordHasher;
 import io.orbit.common.infrastructure.InMemoryCacheService;
+import io.orbit.common.infrastructure.JwtRequestAuthenticator;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.infrastructure.OrbitJwtCodec;
 import io.orbit.common.infrastructure.OtlpHttpTraceExporter;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
 import io.orbit.common.infrastructure.OutboxSerializer;
 import io.orbit.common.infrastructure.OutboxWakeupSignal;
-import io.orbit.common.infrastructure.JwtRequestAuthenticator;
 import io.orbit.common.infrastructure.SystemDateTimeProvider;
 import io.orbit.common.presentation.ApiResults;
 import io.orbit.common.presentation.AuthAndTraceInterceptor;
@@ -88,6 +78,15 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.function.ServerRequest;
 import org.springframework.web.servlet.function.ServerResponse;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class CommonAndSecurityUnitTests {
     private static final String TEST_SECRET =

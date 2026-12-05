@@ -162,7 +162,9 @@ describe("create-modular-monolith CLI", () => {
         const guards = fs.readFileSync(
           path.join(targetDir, "src/test/java/io/orbit/architecture/ArchitectureAndSchemaTests.java"), "utf8",
         );
-        assert.match(guards, /"io\.orbit\.modules\.\.integrationevents\.\.",\s*"io\.orbit\.modules\.\.publicapi\.\."\)/);
+        assert.match(guards, /resideInAPackage\("io\.orbit\.modules\.\.contracts\.\."\)/);
+        assert.match(guards, /@ValueSource\(strings = \{"users"\}\)/);
+        assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/orbit/modules/catalog")), false);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
