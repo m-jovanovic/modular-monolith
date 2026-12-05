@@ -492,7 +492,7 @@ function applyPythonSkeleton(root) {
   let mainPy = fs.readFileSync(mainPyPath, "utf8");
   mainPy = mainPy.replace(/^from decimal import Decimal\n/m, "");
   mainPy = mainPy.replace(
-    /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from modular_monolith\.modules\.shipments import [^\n]*\n/,
+    /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from modular_monolith\.modules\.shipments import (?:\([\s\S]*?\)|[^\n]*)\n/,
     "",
   );
   mainPy = mainPy.replace(
