@@ -71,22 +71,10 @@ function applyDotnetSkeleton(root) {
   fs.writeFileSync(
     path.join(root, "Orbit.slnx"),
     `<Solution>
-  <Folder Name="/Api/">
+  <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
-  </Folder>
-  <Folder Name="/Common/">
-    <Project Path="src/Common/Orbit.Common.Domain/Orbit.Common.Domain.csproj" />
-    <Project Path="src/Common/Orbit.Common.Application/Orbit.Common.Application.csproj" />
-    <Project Path="src/Common/Orbit.Common.Presentation/Orbit.Common.Presentation.csproj" />
-    <Project Path="src/Common/Orbit.Common.EventBus/Orbit.Common.EventBus.csproj" />
-    <Project Path="src/Common/Orbit.Common.Infrastructure/Orbit.Common.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Users/">
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Domain/Orbit.Modules.Users.Domain.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.IntegrationEvents/Orbit.Modules.Users.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Application/Orbit.Modules.Users.Application.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Presentation/Orbit.Modules.Users.Presentation.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Infrastructure/Orbit.Modules.Users.Infrastructure.csproj" />
+    <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
+    <Project Path="src/Modules/Orbit.Modules.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
@@ -128,19 +116,8 @@ function applyDotnetSkeleton(root) {
         }
 
         using IServiceScope scope = app.Services.CreateScope();
-        IServiceProvider services = scope.ServiceProvider;
-        ICommandHandler<RegisterUserCommand, Guid> registerUser =
-            services.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
-
-        foreach (DemoPersonaDescriptor persona in SystemEndpoints.DemoPersonas)
-        {
-            await registerUser.Handle(new RegisterUserCommand(
-                persona.Email,
-                persona.Password,
-                persona.FirstName,
-                persona.LastName,
-                persona.Role));
-        }
+        await scope.ServiceProvider.SeedDemoUsersAsync(SystemEndpoints.DemoPersonas
+            .Select(p => new DemoUser(p.Email, p.Password, p.FirstName, p.LastName, p.Role)));
     }
 }`,
   );
@@ -153,17 +130,10 @@ function applyDotnetSkeleton(root) {
     .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
     .join("\n");
   arch = arch.replace(
-    /public static readonly ModuleAssemblies\[\] All =\s*\[[\s\S]*?\];/,
-    `public static readonly ModuleAssemblies[] All =
+    /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
+    `public static readonly ModuleDescriptor[] All =
     [
-        new(
-            "Users",
-            Orbit.Modules.Users.Infrastructure.Schemas.Users,
-            typeof(User).Assembly,
-            Orbit.Modules.Users.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Users.Presentation.AssemblyReference.Assembly,
-            typeof(UsersModule).Assembly,
-            [typeof(UserRegisteredIntegrationEvent).Assembly])
+        new("Users", Orbit.Modules.Users.Database.Schemas.Users)
     ];`,
   );
   fs.writeFileSync(archPath, arch, "utf8");
