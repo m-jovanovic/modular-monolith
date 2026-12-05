@@ -15,13 +15,6 @@ type Clock interface {
 	NowUTC() time.Time
 }
 
-// Cache abstracts in-memory TTL caching (e.g., RBAC permission lookups).
-type Cache interface {
-	Get(key string) (any, bool)
-	Set(key string, val any, ttl time.Duration)
-	Remove(key string)
-}
-
 // UserPermissions holds the resolved internal user ID and RBAC permission codes.
 type UserPermissions struct {
 	UserID      uuid.UUID
