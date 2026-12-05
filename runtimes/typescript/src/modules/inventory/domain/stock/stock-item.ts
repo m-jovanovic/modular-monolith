@@ -1,4 +1,4 @@
-import { Entity, Result, newUuid } from "../../../../common/domain/index.js";
+import { Entity, newUuid, Result } from "../../../../common/domain/index.js";
 import { InventoryErrors } from "./inventory-errors.js";
 import type { LowStockDetectedDomainEvent } from "./low-stock-detected-domain-event.js";
 import { StockMovement } from "./stock-movement.js";

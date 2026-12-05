@@ -404,10 +404,7 @@ function applyTypeScriptSkeleton(root) {
 
   const appPath = path.join(root, "src", "api", "app.ts");
   let appTs = fs.readFileSync(appPath, "utf8");
-  appTs = appTs.replace(
-    /import \{\s*type CatalogModuleRegistration,[\s\S]*?from "\.\.\/modules\/shipments\/infrastructure\/index\.js";\n/,
-    "",
-  );
+  appTs = appTs.replace(/^import [^\n]*from "\.\.\/modules\/(?:catalog|inventory|orders|shipments)\/index\.js";\r?\n/gm, "");
   appTs = appTs.replace(
     /const catalogModule = registerCatalogModule[\s\S]*?const outboxProcessors: readonly ModuleOutboxProcessor\[\] = \[[\s\S]*?\];/,
     `const outboxProcessors: readonly ModuleOutboxProcessor[] = [usersModule.outboxProcessor];`,
@@ -442,6 +439,7 @@ function applyTypeScriptSkeleton(root) {
     .join("\n")
     .replaceAll("all 5 ", "all ")
     .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
+    .replace(/^    assert\.ok\(\n      ALL_PARSED\.some\(\(f\) => f\.relPath === "src\/modules\/catalog\/contracts\/catalog-public-api\.ts"\),[\s\S]*?\n    \);\n/m, "")
     .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)");
   fs.writeFileSync(archPath, archTs, "utf8");
 

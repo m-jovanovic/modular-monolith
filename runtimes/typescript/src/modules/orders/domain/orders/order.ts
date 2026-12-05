@@ -1,11 +1,4 @@
-import {
-  Entity,
-  Result,
-  compactUuidPrefixUpper,
-  formatDateStampUtc,
-  newUuid,
-  roundMoney,
-} from "../../../../common/domain/index.js";
+import { compactUuidPrefixUpper, Entity, formatDateStampUtc, newUuid, Result, roundMoney } from "../../../../common/domain/index.js";
 import type { OrderCancelledDomainEvent } from "./order-cancelled-domain-event.js";
 import { OrderErrors } from "./order-errors.js";
 import type { OrderLineSnapshot } from "./order-line-snapshot.js";

@@ -1,0 +1,93 @@
+import { ShipmentsDb } from "../database/shipments-db.js";
+import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
+import { type ShipmentDeliveredDomainEvent, ShipmentErrors } from "../domain/index.js";
+import { createShipmentDeliveredIntegrationEvent } from "../contracts/shipment-delivered-integration-event.js";
+import type { Hono } from "hono";
+import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
+
+export interface ConfirmShipmentDeliveryCommand {
+  readonly shipmentId: string;
+}
+
+export function validateConfirmShipmentDelivery(
+  cmd: ConfirmShipmentDeliveryCommand,
+): readonly DomainError[] {
+  return isValidUuid(cmd.shipmentId)
+    ? []
+    : [Errors.validationItem("ShipmentId.Invalid", "Valid shipmentId is required.")];
+}
+
+export class ConfirmShipmentDeliveryCommandHandler {
+  public constructor(
+    private readonly deps: {
+  db: ShipmentsDb;
+  clock: Clock;
+},
+  ) {}
+
+  public async handle(command: ConfirmShipmentDeliveryCommand): Promise<Result<void>> {
+    const failures = validateConfirmShipmentDelivery(command);
+    if (failures.length > 0) {
+      return Result.fail<void>(Errors.validation(failures));
+    }
+
+    return this.deps.db.runInTransaction(async (repo) => {
+      const shipment = await repo.getById(command.shipmentId);
+      if (!shipment) {
+        return Result.fail(ShipmentErrors.notFound(command.shipmentId));
+      }
+      const res = shipment.confirmDelivery(this.deps.clock.utcNow());
+      if (res.isFailure) {
+        return res;
+      }
+      await repo.update(shipment);
+      return Result.ok();
+    });
+  }
+}
+
+export function createShipmentDeliveredDomainEventHandler(deps: {
+  eventBus: IEventBus;
+}): DomainEventHandler<ShipmentDeliveredDomainEvent> {
+  return {
+    handlerName: "Shipments.ShipmentDeliveredDomainEventHandler",
+    eventType: "Shipments.ShipmentDeliveredDomainEvent",
+    async handle(domainEvent: ShipmentDeliveredDomainEvent): Promise<void> {
+      await deps.eventBus.publish(
+        createShipmentDeliveredIntegrationEvent({
+          id: domainEvent.id,
+          occurredOnUtc: domainEvent.occurredOnUtc,
+          shipmentId: domainEvent.shipmentId,
+          shipmentNumber: domainEvent.shipmentNumber,
+          orderId: domainEvent.orderId,
+          deliveredAtUtc: domainEvent.deliveredAtUtc,
+        }),
+      );
+    },
+  };
+}
+
+export function registerConfirmShipmentDeliveryEndpoint(
+  router: Hono<OrbitHttpEnv>,
+  deps: {
+    readonly confirmDeliveryHandler: ConfirmShipmentDeliveryCommandHandler;
+  },
+): void {
+  router.post(
+    "/api/shipments/:id/deliver",
+    requirePermission(SHIPMENTS_MANAGE_PERMISSION),
+    async (c) => {
+      const id = c.req.param("id");
+      if (!isValidUuid(id)) {
+        return c.body(null, 404);
+      }
+      const result = await deps.confirmDeliveryHandler.handle({ shipmentId: id });
+      if (result.isFailure) {
+        return resultProblemResponse(c, result);
+      }
+      return c.body(null, 204);
+    },
+  );
+}

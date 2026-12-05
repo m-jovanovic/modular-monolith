@@ -1,0 +1,182 @@
+import { insertOutboxMessages, type OutboxWakeupSignal, type SchemaTransactionContext } from "../../../common/infrastructure/index.js";
+import { Shipment, type ShipmentItem, type ShipmentStatus } from "../domain/index.js";
+
+export class ShipmentRepository {
+  private readonly schemaName: string;
+  private readonly tx: SchemaTransactionContext;
+  private readonly wakeupSignal: OutboxWakeupSignal;
+
+  public constructor(
+    schemaName: string,
+    tx: SchemaTransactionContext,
+    wakeupSignal: OutboxWakeupSignal,
+  ) {
+    this.schemaName = schemaName;
+    this.tx = tx;
+    this.wakeupSignal = wakeupSignal;
+  }
+
+  public async lockOrder(orderId: string): Promise<void> {
+    await this.tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [orderId]);
+  }
+
+  public async isOrderCancelled(orderId: string): Promise<boolean> {
+    const result = await this.tx.client.query("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1", [orderId]);
+    return result.rows.length > 0;
+  }
+
+  public async recordCancellation(orderId: string): Promise<void> {
+    await this.tx.client.query("INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [orderId]);
+  }
+
+  public async getById(id: string): Promise<Shipment | null> {
+    return this.findOne("WHERE id = $1::uuid FOR UPDATE", [id]);
+  }
+
+  public async getByOrderId(orderId: string): Promise<Shipment | null> {
+    return this.findOne("WHERE order_id = $1::uuid FOR UPDATE", [orderId]);
+  }
+
+  private async findOne(whereClause: string, params: readonly unknown[]): Promise<Shipment | null> {
+    const headRes = await this.tx.client.query<{
+      id: string;
+      shipment_number: string;
+      order_id: string;
+      order_number: string;
+      recipient_name: string;
+      shipping_street: string;
+      shipping_city: string;
+      shipping_country: string;
+      shipping_postal_code: string;
+      status: ShipmentStatus;
+      carrier: string | null;
+      tracking_code: string | null;
+      created_at_utc: Date | string;
+      updated_at_utc: Date | string;
+      dispatched_at_utc: Date | string | null;
+      delivered_at_utc: Date | string | null;
+    }>(
+      `SELECT id, shipment_number, order_id, order_number, recipient_name,
+              shipping_street, shipping_city, shipping_country, shipping_postal_code,
+              status, carrier, tracking_code, created_at_utc, updated_at_utc,
+              dispatched_at_utc, delivered_at_utc
+       FROM shipments.shipments
+       ${whereClause}`,
+      [...params],
+    );
+
+    const head = headRes.rows[0];
+    if (!head) {
+      return null;
+    }
+
+    const itemRes = await this.tx.client.query<{
+      id: string;
+      shipment_id: string;
+      product_id: string;
+      sku: string;
+      product_name: string;
+      quantity: number | string;
+    }>(
+      `SELECT id, shipment_id, product_id, sku, product_name, quantity
+       FROM shipments.shipment_items
+       WHERE shipment_id = $1::uuid
+       ORDER BY sku ASC`,
+      [head.id],
+    );
+
+    const items: ShipmentItem[] = itemRes.rows.map((r) => ({
+      id: r.id,
+      shipmentId: r.shipment_id,
+      productId: r.product_id,
+      sku: r.sku,
+      productName: r.product_name,
+      quantity: Number(r.quantity),
+    }));
+
+    return Shipment.rehydrate({
+      id: head.id,
+      shipmentNumber: head.shipment_number,
+      orderId: head.order_id,
+      orderNumber: head.order_number,
+      recipientName: head.recipient_name,
+      shippingStreet: head.shipping_street,
+      shippingCity: head.shipping_city,
+      shippingCountry: head.shipping_country,
+      shippingPostalCode: head.shipping_postal_code,
+      status: head.status,
+      carrier: head.carrier,
+      trackingCode: head.tracking_code,
+      createdAtUtc: new Date(head.created_at_utc),
+      updatedAtUtc: new Date(head.updated_at_utc),
+      dispatchedAtUtc: head.dispatched_at_utc ? new Date(head.dispatched_at_utc) : null,
+      deliveredAtUtc: head.delivered_at_utc ? new Date(head.delivered_at_utc) : null,
+      items,
+    });
+  }
+
+  public async insert(shipment: Shipment, customerId: string | null = null): Promise<void> {
+    await this.tx.client.query(
+      `INSERT INTO shipments.shipments (
+         id, shipment_number, order_id, order_number, recipient_name,
+         shipping_street, shipping_city, shipping_country, shipping_postal_code,
+         status, carrier, tracking_code, created_at_utc, updated_at_utc,
+         dispatched_at_utc, delivered_at_utc, customer_id
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,  $15, $16, $17)`,
+      [
+        shipment.id,
+        shipment.shipmentNumber,
+        shipment.orderId,
+        shipment.orderNumber,
+        shipment.recipientName,
+        shipment.shippingStreet,
+        shipment.shippingCity,
+        shipment.shippingCountry,
+        shipment.shippingPostalCode,
+        shipment.status,
+        shipment.carrier,
+        shipment.trackingCode,
+        shipment.createdAtUtc,
+        shipment.updatedAtUtc,
+        shipment.dispatchedAtUtc,
+        shipment.deliveredAtUtc,
+        customerId,
+      ],
+    );
+
+    for (const item of shipment.items) {
+      await this.tx.client.query(
+        `INSERT INTO shipments.shipment_items (
+           id, shipment_id, product_id, sku, product_name, quantity
+         ) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [item.id, item.shipmentId, item.productId, item.sku, item.productName, item.quantity],
+      );
+    }
+
+    await insertOutboxMessages(this.tx, this.schemaName, [shipment], this.wakeupSignal);
+  }
+
+  public async update(shipment: Shipment): Promise<void> {
+    await this.tx.client.query(
+      `UPDATE shipments.shipments
+       SET status = $2,
+           carrier = $3,
+           tracking_code = $4,
+           updated_at_utc = $5,
+           dispatched_at_utc = $6,
+           delivered_at_utc = $7
+       WHERE id = $1::uuid`,
+      [
+        shipment.id,
+        shipment.status,
+        shipment.carrier,
+        shipment.trackingCode,
+        shipment.updatedAtUtc,
+        shipment.dispatchedAtUtc,
+        shipment.deliveredAtUtc,
+      ],
+    );
+
+    await insertOutboxMessages(this.tx, this.schemaName, [shipment], this.wakeupSignal);
+  }
+}
