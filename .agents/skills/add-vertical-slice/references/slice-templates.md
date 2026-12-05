@@ -1,6 +1,6 @@
 # Vertical Slice C# Templates
 
-## 1. Domain Aggregate & Domain Event (`*.Domain`)
+## 1. Domain Aggregate & Domain Event (`<Module>/Domain/<Aggregate>/`)
 
 ```csharp
 using Orbit.Common.Domain;
@@ -34,30 +34,36 @@ public sealed class Product : Entity
 }
 ```
 
-## 2. Command, Validator & Handler (`*.Application`)
+## 2. Command Use Case: record, handler, validator, endpoint (`<Module>/Features/<Area>/<UseCase>.cs`)
 
 ```csharp
 using FluentValidation;
-using Orbit.Common.Application.Messaging;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
+using Orbit.Common.Web;
+using Orbit.Modules.Catalog.Database;
+using Orbit.Modules.Catalog.Domain.Products;
 
-public sealed record ActivateProductCommand(Guid ProductId) : ICommand;
+namespace Orbit.Modules.Catalog.Features.Products;
 
-internal sealed class ActivateProductCommandValidator : AbstractValidator<ActivateProductCommand>
-{
-    public ActivateProductCommandValidator()
-    {
-        RuleFor(x => x.ProductId).NotEmpty();
-    }
-}
+public sealed record ActivateProductCommand(Guid ProductId);
 
 internal sealed class ActivateProductCommandHandler(
-    IProductRepository repository,
-    ICatalogUnitOfWork unitOfWork) : ICommandHandler<ActivateProductCommand>
+    CatalogDbContext dbContext,
+    IValidator<ActivateProductCommand> validator)
 {
     public async Task<Result> Handle(ActivateProductCommand command, CancellationToken cancellationToken = default)
     {
-        Product? product = await repository.GetByIdAsync(command.ProductId, cancellationToken);
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        Product? product = await dbContext.Products.SingleOrDefaultAsync(p => p.Id == command.ProductId, cancellationToken);
         if (product is null)
         {
             return Result.Failure(Error.NotFound("Catalog.NotFound", $"Product '{command.ProductId}' not found."));
@@ -69,32 +75,58 @@ internal sealed class ActivateProductCommandHandler(
             return result;
         }
 
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await dbContext.SaveChangesAsync(cancellationToken);
         return Result.Success();
+    }
+}
+
+internal sealed class ActivateProductCommandValidator : AbstractValidator<ActivateProductCommand>
+{
+    public ActivateProductCommandValidator()
+    {
+        RuleFor(x => x.ProductId).NotEmpty();
+    }
+}
+
+internal static class ActivateProductEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPost("api/catalog/products/{id:guid}/activate", async (
+            Guid id,
+            ActivateProductCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(new ActivateProductCommand(id), cancellationToken);
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.ModifyCatalog)
+        .WithTags(Tags.Catalog);
     }
 }
 ```
 
-## 3. Schema-Qualified Dapper Query (`*.Application`)
+## 3. Schema-Qualified Dapper Query (`<Module>/Features/<Area>/<QueryName>.cs`)
 
 ```csharp
 using System.Data.Common;
 using Dapper;
-using Orbit.Common.Application.Data;
-using Orbit.Common.Application.Messaging;
+using Npgsql;
 using Orbit.Common.Domain;
 
-public sealed record ProductSummaryResponse(Guid Id, string Sku, bool IsActive);
-public sealed record GetProductSummaryQuery(Guid ProductId) : IQuery<ProductSummaryResponse>;
+namespace Orbit.Modules.Catalog.Features.Products;
 
-internal sealed class GetProductSummaryQueryHandler(IDbConnectionFactory dbConnectionFactory)
-    : IQueryHandler<GetProductSummaryQuery, ProductSummaryResponse>
+public sealed record ProductSummaryResponse(Guid Id, string Sku, bool IsActive);
+
+public sealed record GetProductSummaryQuery(Guid ProductId);
+
+internal sealed class GetProductSummaryQueryHandler(NpgsqlDataSource dataSource)
 {
     public async Task<Result<ProductSummaryResponse>> Handle(
         GetProductSummaryQuery query,
         CancellationToken cancellationToken = default)
     {
-        await using DbConnection connection = await dbConnectionFactory.OpenConnectionAsync(cancellationToken);
+        await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         const string sql =
             """
@@ -114,31 +146,13 @@ internal sealed class GetProductSummaryQueryHandler(IDbConnectionFactory dbConne
 }
 ```
 
-## 4. Minimal API Endpoint (`*.Presentation`)
+## 4. Registration (`<Module>/<Module>Module.cs`)
 
 ```csharp
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
-using Orbit.Common.Application.Messaging;
-using Orbit.Common.Domain;
-using Orbit.Common.Presentation.Endpoints;
-using Orbit.Common.Presentation.Results;
+services.AddScoped<ActivateProductCommandHandler>();
+services.AddScoped<GetProductSummaryQueryHandler>();
+services.AddSingleton<IValidator<ActivateProductCommand>, ActivateProductCommandValidator>();
 
-internal sealed class ActivateProductEndpoint : IEndpoint
-{
-    public void MapEndpoint(IEndpointRouteBuilder app)
-    {
-        app.MapPost("api/catalog/products/{id:guid}/activate", async (
-            Guid id,
-            ICommandHandler<ActivateProductCommand> handler,
-            CancellationToken cancellationToken) =>
-        {
-            Result result = await handler.Handle(new ActivateProductCommand(id), cancellationToken);
-            return result.Match(Results.NoContent, ApiResults.Problem);
-        })
-        .RequirePermission(Permissions.ModifyCatalog)
-        .WithTags(Tags.Catalog);
-    }
-}
+// inside MapCatalogEndpoints(this IEndpointRouteBuilder app)
+ActivateProductEndpoint.MapEndpoint(app);
 ```

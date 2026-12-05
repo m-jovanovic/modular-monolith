@@ -80,7 +80,6 @@ jobs:
             dotnet:
               - 'src/Api/**'
               - 'src/Common/**'
-              - 'src/Modules/**'
               - 'tests/Orbit.ArchitectureTests/**'
               - 'tests/Orbit.UnitTests/**'
               - 'tests/Orbit.IntegrationTests/**'

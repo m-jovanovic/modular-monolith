@@ -1,17 +1,5 @@
 package io.orbit.unit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 import io.orbit.api.DemoPersonasCatalog;
 import io.orbit.api.SystemHttpRouter;
 import io.orbit.api.WorkspaceBootstrap;
@@ -23,65 +11,69 @@ import io.orbit.common.application.IRequestAuthenticator;
 import io.orbit.common.application.OrbitException;
 import io.orbit.common.domain.DomainError;
 import io.orbit.common.domain.Result;
+import io.orbit.common.infrastructure.Argon2idPasswordHasher;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
+import io.orbit.common.infrastructure.OrbitJwtCodec;
+import io.orbit.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
+import io.orbit.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.orbit.modules.catalog.domain.categories.Category;
 import io.orbit.modules.catalog.domain.products.Product;
-import io.orbit.modules.catalog.integrationevents.ProductDiscontinuedIntegrationEvent;
-import io.orbit.modules.catalog.integrationevents.ProductPublishedIntegrationEvent;
-import io.orbit.modules.inventory.application.InventoryApplicationFacade;
-import io.orbit.modules.inventory.domain.purchaseorders.IPurchaseOrderRepository;
-import io.orbit.modules.inventory.application.abstractions.IInventoryReadQueries;
-import io.orbit.modules.inventory.application.reservations.commitdispatchedstock.ShipmentDispatchedIntegrationEventHandler;
-import io.orbit.modules.inventory.application.reservations.releaseorderstock.OrderCancelledIntegrationEventHandler;
-import io.orbit.modules.inventory.application.reservations.reserveorderstock.OrderPlacedIntegrationEventHandler;
-import io.orbit.modules.inventory.application.stock.markstockdiscontinued.ProductDiscontinuedIntegrationEventHandler;
-import io.orbit.modules.inventory.application.stock.provisionstockitem.ProductPublishedIntegrationEventHandler;
-import io.orbit.modules.inventory.domain.abstractions.IInventoryUnitOfWork;
-import io.orbit.modules.inventory.domain.reservations.IStockReservationRepository;
+import io.orbit.modules.inventory.InventoryModule;
+import io.orbit.modules.inventory.contracts.OrderStockRejectedIntegrationEvent;
+import io.orbit.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
+import io.orbit.modules.inventory.contracts.ReservedOrderLineContract;
+import io.orbit.modules.inventory.database.InventoryDb;
+import io.orbit.modules.inventory.database.InventoryReadQueries;
+import io.orbit.modules.inventory.database.PurchaseOrderRepository;
+import io.orbit.modules.inventory.database.StockRepository;
+import io.orbit.modules.inventory.database.StockReservationRepository;
 import io.orbit.modules.inventory.domain.reservations.ReservationStatus;
 import io.orbit.modules.inventory.domain.reservations.ReservedLineSnapshot;
 import io.orbit.modules.inventory.domain.reservations.StockReservation;
-import io.orbit.modules.inventory.domain.stock.IStockRepository;
 import io.orbit.modules.inventory.domain.stock.StockItem;
 import io.orbit.modules.inventory.domain.stock.StockMovement;
-import io.orbit.modules.inventory.integrationevents.OrderStockRejectedIntegrationEvent;
-import io.orbit.modules.inventory.integrationevents.OrderStockReservedIntegrationEvent;
-import io.orbit.modules.inventory.integrationevents.ReservedOrderLineContract;
-import io.orbit.modules.orders.application.OrdersApplicationFacade;
-import io.orbit.modules.orders.application.customers.updatecustomerprofile.UserProfileUpdatedIntegrationEventHandler;
-import io.orbit.modules.orders.application.customers.upsertcustomer.UserRegisteredIntegrationEventHandler;
-import io.orbit.modules.orders.application.orders.confirmorderstock.OrderStockReservedIntegrationEventHandler;
-import io.orbit.modules.orders.application.orders.markorderdelivered.ShipmentDeliveredIntegrationEventHandler;
-import io.orbit.modules.orders.application.orders.rejectorderstock.OrderStockRejectedIntegrationEventHandler;
+import io.orbit.modules.inventory.features.CommitDispatchedStock.ShipmentDispatchedIntegrationEventHandler;
+import io.orbit.modules.inventory.features.MarkStockDiscontinued.ProductDiscontinuedIntegrationEventHandler;
+import io.orbit.modules.inventory.features.ProvisionStockItem.ProductPublishedIntegrationEventHandler;
+import io.orbit.modules.inventory.features.ReleaseOrderStock.OrderCancelledIntegrationEventHandler;
+import io.orbit.modules.inventory.features.ReserveOrderStock.OrderPlacedIntegrationEventHandler;
+import io.orbit.modules.orders.OrdersModule;
+import io.orbit.modules.orders.contracts.OrderCancelledIntegrationEvent;
+import io.orbit.modules.orders.contracts.OrderLineItemContract;
+import io.orbit.modules.orders.contracts.OrderPlacedIntegrationEvent;
 import io.orbit.modules.orders.domain.customers.Customer;
 import io.orbit.modules.orders.domain.orders.Order;
 import io.orbit.modules.orders.domain.orders.OrderLineSnapshot;
 import io.orbit.modules.orders.domain.orders.OrderStatus;
-import io.orbit.modules.orders.integrationevents.OrderCancelledIntegrationEvent;
-import io.orbit.modules.orders.integrationevents.OrderLineItemContract;
-import io.orbit.modules.orders.integrationevents.OrderPlacedIntegrationEvent;
-import io.orbit.modules.shipments.application.ShipmentsApplicationFacade;
+import io.orbit.modules.orders.features.ConfirmOrderStock.OrderStockReservedIntegrationEventHandler;
+import io.orbit.modules.orders.features.MarkOrderDelivered.ShipmentDeliveredIntegrationEventHandler;
+import io.orbit.modules.orders.features.MarkOrderShipped;
+import io.orbit.modules.orders.features.RejectOrderStock.OrderStockRejectedIntegrationEventHandler;
+import io.orbit.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
+import io.orbit.modules.orders.features.UpsertCustomer.UserRegisteredIntegrationEventHandler;
+import io.orbit.modules.shipments.ShipmentsModule;
+import io.orbit.modules.shipments.contracts.ShipmentDeliveredIntegrationEvent;
+import io.orbit.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
 import io.orbit.modules.shipments.domain.shipments.Shipment;
 import io.orbit.modules.shipments.domain.shipments.ShipmentItemInput;
-import io.orbit.modules.shipments.integrationevents.ShipmentDeliveredIntegrationEvent;
-import io.orbit.modules.shipments.integrationevents.ShipmentDispatchedIntegrationEvent;
-import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.abstractions.IUsersReadQueries;
-import io.orbit.modules.users.application.authentication.loginuser.LoginUserCommand;
-import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
-import io.orbit.modules.users.domain.abstractions.IJwtProvider;
-import io.orbit.modules.users.domain.abstractions.IPasswordHasher;
-import io.orbit.modules.users.domain.abstractions.IUsersUnitOfWork;
-import io.orbit.modules.users.domain.users.IUserRepository;
+import io.orbit.modules.shipments.features.CancelShipmentByOrder;
+import io.orbit.modules.shipments.features.CreateShipmentForOrder;
+import io.orbit.modules.users.UsersModule;
+import io.orbit.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
+import io.orbit.modules.users.contracts.UserRegisteredIntegrationEvent;
+import io.orbit.modules.users.database.UserRepository;
+import io.orbit.modules.users.database.UsersDb;
 import io.orbit.modules.users.domain.users.Permission;
 import io.orbit.modules.users.domain.users.Role;
 import io.orbit.modules.users.domain.users.User;
 import io.orbit.modules.users.domain.users.UserErrors;
 import io.orbit.modules.users.domain.users.UserRegisteredDomainEvent;
-import io.orbit.modules.users.presentation.authentication.LoginUserEndpoint;
-import io.orbit.modules.users.presentation.authentication.RegisterUserEndpoint;
-import io.orbit.modules.users.presentation.users.GetCurrentUserEndpoint;
-import io.orbit.modules.users.presentation.users.UpdateUserProfileEndpoint;
+import io.orbit.modules.users.features.GetUser.GetCurrentUserEndpoint;
+import io.orbit.modules.users.features.LoginUser.LoginUserCommand;
+import io.orbit.modules.users.features.LoginUser.LoginUserEndpoint;
+import io.orbit.modules.users.features.RegisterUser.RegisterUserCommand;
+import io.orbit.modules.users.features.RegisterUser.RegisterUserEndpoint;
+import io.orbit.modules.users.features.UpdateUserProfile.UpdateUserProfileEndpoint;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -97,6 +89,17 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerRequest;
 import org.springframework.web.servlet.function.ServerResponse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DomainAndFacadeUnitTests {
     private static final Instant NOW = Instant.parse("2026-12-03T12:00:00Z");
@@ -251,26 +254,22 @@ class DomainAndFacadeUnitTests {
 
     @Test
     void usersOidcAuthAndDeactivatedUserAndEndpointGuardsWork() {
-        IUserRepository userRepo = mock(IUserRepository.class);
-        IUsersReadQueries readQueries = mock(IUsersReadQueries.class);
-        IPasswordHasher hasher = mock(IPasswordHasher.class);
-        IJwtProvider jwtProvider = mock(IJwtProvider.class);
+        UserRepository userRepo = mock(UserRepository.class);
+        UserRepository readQueries = mock(UserRepository.class);
+        Argon2idPasswordHasher hasher = mock(Argon2idPasswordHasher.class);
+        OrbitJwtCodec jwtProvider = mock(OrbitJwtCodec.class);
         ICacheService cache = mock(ICacheService.class);
         IDateTimeProvider clock = () -> NOW;
-        IUsersUnitOfWork uow = new IUsersUnitOfWork() {
-            @Override
-            public <T> T inTransaction(Supplier<T> action) {
-                return action.get();
-            }
-        };
+        UsersDb uow = mock(UsersDb.class);
+        when(uow.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
         IEventBus bus = mock(IEventBus.class);
 
         when(readQueries.isOidcAuthMode()).thenReturn(true);
-        UsersApplicationFacade facade = new UsersApplicationFacade(
+        UsersModule facade = new UsersModule(
                 userRepo, readQueries, hasher, jwtProvider, cache, clock, uow, bus);
 
-        RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(facade);
-        LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(facade);
+        RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(facade.readQueries(), facade.registerHandler());
+        LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(facade.readQueries(), facade.loginHandler());
         ResponseEntity<Object> regResp = registerEndpoint.register(
                 new RegisterUserEndpoint.RegisterPayload("a@b.io", "Password!1", "A", "B"));
         assertEquals(HttpStatus.BAD_REQUEST, regResp.getStatusCode());
@@ -308,8 +307,8 @@ class DomainAndFacadeUnitTests {
                 .handleRaw(new UserRegisteredDomainEvent(missingUserId, NOW)));
 
         // Users profile endpoints null caller -> 401
-        GetCurrentUserEndpoint currentUserEndpoint = new GetCurrentUserEndpoint(facade);
-        UpdateUserProfileEndpoint updateProfileEndpoint = new UpdateUserProfileEndpoint(facade);
+        GetCurrentUserEndpoint currentUserEndpoint = new GetCurrentUserEndpoint(facade.getUserHandler());
+        UpdateUserProfileEndpoint updateProfileEndpoint = new UpdateUserProfileEndpoint(facade.updateProfileHandler());
         MockHttpServletRequest req = new MockHttpServletRequest();
         assertEquals(HttpStatus.UNAUTHORIZED, currentUserEndpoint.currentProfile(req).getStatusCode());
         assertEquals(HttpStatus.UNAUTHORIZED,
@@ -319,16 +318,12 @@ class DomainAndFacadeUnitTests {
     @Test
     void integrationEventHandlersThrowOrbitExceptionOnFailureAndSystemGuardsDetectIssues() throws Exception {
         // Inventory handlers failure paths
-        IStockRepository stockRepo = mock(IStockRepository.class);
-        IStockReservationRepository reservationRepo = mock(IStockReservationRepository.class);
-        IInventoryReadQueries invRead = mock(IInventoryReadQueries.class);
-        IInventoryUnitOfWork invUow = new IInventoryUnitOfWork() {
-            @Override
-            public <T> T inTransaction(Supplier<T> action) {
-                return action.get();
-            }
-        };
-        InventoryApplicationFacade invFacade = mock(InventoryApplicationFacade.class);
+        StockRepository stockRepo = mock(StockRepository.class);
+        StockReservationRepository reservationRepo = mock(StockReservationRepository.class);
+        InventoryReadQueries invRead = mock(InventoryReadQueries.class);
+        InventoryDb invUow = mock(InventoryDb.class);
+        when(invUow.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
+        InventoryModule invFacade = mock(InventoryModule.class);
         Result<Void> fail = Result.failure(DomainError.failure("Test.Fail", "Boom"));
         when(invFacade.provisionStockItem(any())).thenReturn(fail);
         when(invFacade.markDiscontinued(any())).thenReturn(fail);
@@ -350,7 +345,7 @@ class DomainAndFacadeUnitTests {
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
         // Orders handlers failure paths
-        OrdersApplicationFacade ordFacade = mock(OrdersApplicationFacade.class);
+        OrdersModule ordFacade = mock(OrdersModule.class);
         when(ordFacade.upsertCustomer(any())).thenReturn(fail);
         when(ordFacade.updateCustomerName(any(), anyString(), anyString())).thenReturn(fail);
         when(ordFacade.confirmStock(any())).thenReturn(fail);
@@ -359,11 +354,11 @@ class DomainAndFacadeUnitTests {
         when(ordFacade.markDelivered(any())).thenReturn(fail);
 
         assertThrows(OrbitException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
-                .handle(new io.orbit.modules.users.integrationevents.UserRegisteredIntegrationEvent(
+                .handle(new io.orbit.modules.users.contracts.UserRegisteredIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
         assertThrows(OrbitException.class, () -> new UserProfileUpdatedIntegrationEventHandler(
                         cmd -> ordFacade.updateCustomerName(cmd.customerId(), cmd.firstName(), cmd.lastName()))
-                .handle(new io.orbit.modules.users.integrationevents.UserProfileUpdatedIntegrationEvent(
+                .handle(new io.orbit.modules.users.contracts.UserProfileUpdatedIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "A", "B")));
         assertThrows(OrbitException.class, () -> new OrderStockReservedIntegrationEventHandler(
                         cmd -> ordFacade.confirmStock(cmd.orderId()))
@@ -373,7 +368,7 @@ class DomainAndFacadeUnitTests {
         assertThrows(OrbitException.class, () -> new OrderStockRejectedIntegrationEventHandler(
                         cmd -> ordFacade.rejectStock(cmd.orderId(), cmd.reason()))
                 .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "short")));
-        assertThrows(OrbitException.class, () -> new io.orbit.modules.orders.application.orders.markordershipped.ShipmentDispatchedIntegrationEventHandler(
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.orders.features.MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
                         cmd -> ordFacade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode()))
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
         assertThrows(OrbitException.class, () -> new ShipmentDeliveredIntegrationEventHandler(
@@ -381,20 +376,20 @@ class DomainAndFacadeUnitTests {
                 .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
-        ShipmentsApplicationFacade shpFacade = mock(ShipmentsApplicationFacade.class);
+        ShipmentsModule shpFacade = mock(ShipmentsModule.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
         when(shpFacade.cancelByOrder(any())).thenReturn(fail);
-        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.createshipmentfororder.OrderStockReservedIntegrationEventHandler(
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORB-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.application.shipments.cancelshipmentbyorder.OrderCancelledIntegrationEventHandler(
+        assertThrows(OrbitException.class, () -> new io.orbit.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
                         cmd -> shpFacade.cancelByOrder(cmd.orderId()))
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
 
         // Verify unused helper references compile cleanly
-        assertNotNull(new InventoryApplicationFacade(stockRepo, reservationRepo, mock(IPurchaseOrderRepository.class),
+        assertNotNull(new InventoryModule(stockRepo, reservationRepo, mock(PurchaseOrderRepository.class),
                 invRead, () -> NOW, invUow));
         assertEquals(4, DemoPersonasCatalog.ALL.size());
 

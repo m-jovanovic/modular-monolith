@@ -1,0 +1,102 @@
+use crate::catalog::database::CatalogDb;
+use crate::catalog::domain::CatalogErrors;
+use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
+use crate::catalog::CatalogModule;
+use axum::extract::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use orbit_common_application::DateTimeProvider;
+use orbit_common_application::Validator;
+use orbit_common_domain::OrbitResult;
+use orbit_common_presentation::api_problem;
+use orbit_common_presentation::parse_uuid_param;
+use orbit_common_presentation::require_permission;
+use orbit_common_presentation::ApiJson;
+use orbit_common_presentation::AuthOutcome;
+use orbit_common_presentation::RawIdPath;
+use serde::Deserialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct UpdateProductDetailsCommand {
+    pub product_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub weight_grams: i32,
+}
+
+pub struct UpdateProductDetailsHandler;
+
+impl UpdateProductDetailsHandler {
+    pub async fn handle(
+        db: &CatalogDb,
+        clock: &dyn DateTimeProvider,
+        cmd: UpdateProductDetailsCommand,
+    ) -> OrbitResult<()> {
+        let mut v = Validator::new();
+        v.not_nil_uuid(cmd.product_id, "ProductId");
+        v.not_empty(&cmd.name, "Name");
+        v.max_len(&cmd.name, 200, "Name");
+        v.max_len(&cmd.description, 2000, "Description");
+        v.check(
+            cmd.weight_grams > 0,
+            "WeightGrams.GreaterThanZero",
+            "'WeightGrams' must be greater than zero.",
+        );
+        v.finish()?;
+
+        let Some(mut product) = db.get_product_by_id(cmd.product_id).await? else {
+            return Err(CatalogErrors::product_not_found(cmd.product_id));
+        };
+        product.update_details(
+            &cmd.name,
+            &cmd.description,
+            cmd.weight_grams,
+            clock.utc_now(),
+        )?;
+        let events = product.take_domain_events();
+        db.update_product(&product, &events).await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateProductDetailsRequest {
+    #[serde(default)]
+    name: String,
+    description: Option<String>,
+    weight_grams: i32,
+}
+
+pub(crate) async fn update_product_details(
+    State(module): State<Arc<CatalogModule>>,
+    auth: Option<Extension<AuthOutcome>>,
+    axum::extract::Path(raw_id): RawIdPath,
+    ApiJson(req): ApiJson<UpdateProductDetailsRequest>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG) {
+        return resp;
+    }
+    let id = match parse_uuid_param(&raw_id, "id") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match UpdateProductDetailsHandler::handle(
+        &module.db,
+        module.clock.as_ref(),
+        UpdateProductDetailsCommand {
+            product_id: id,
+            name: req.name,
+            description: req.description.unwrap_or_default(),
+            weight_grams: req.weight_grams,
+        },
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => api_problem(err),
+    }
+}

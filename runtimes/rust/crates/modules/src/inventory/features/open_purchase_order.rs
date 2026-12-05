@@ -1,0 +1,80 @@
+use crate::inventory::database::InventoryDb;
+use crate::inventory::domain::PurchaseOrder;
+use crate::inventory::features::permissions::PERM_MODIFY_INVENTORY;
+use crate::inventory::InventoryModule;
+use axum::extract::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::Json;
+use orbit_common_application::DateTimeProvider;
+use orbit_common_domain::OrbitResult;
+use orbit_common_presentation::api_problem;
+use orbit_common_presentation::require_permission;
+use orbit_common_presentation::ApiJson;
+use orbit_common_presentation::AuthOutcome;
+use serde::Deserialize;
+use serde::Serialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub struct OpenPurchaseOrderHandler;
+
+impl OpenPurchaseOrderHandler {
+    pub async fn handle(
+        db: &InventoryDb,
+        clock: &dyn DateTimeProvider,
+        product_id: Uuid,
+        supplier: &str,
+        quantity: i32,
+    ) -> OrbitResult<Uuid> {
+        let order = PurchaseOrder::open(product_id, supplier, quantity, clock.utc_now())?;
+        db.insert_order(&order).await?;
+        Ok(order.id)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedOrder {
+    purchase_order_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OpenRequest {
+    product_id: Uuid,
+    supplier: String,
+    quantity: i32,
+}
+
+pub(crate) async fn open_purchase_order(
+    State(module): State<Arc<InventoryModule>>,
+    auth: Option<Extension<AuthOutcome>>,
+
+    ApiJson(req): ApiJson<OpenRequest>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|ext| &ext.0), PERM_MODIFY_INVENTORY) {
+        return resp;
+    }
+
+    match OpenPurchaseOrderHandler::handle(
+        &module.db,
+        module.clock.as_ref(),
+        req.product_id,
+        &req.supplier,
+        req.quantity,
+    )
+    .await
+    {
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(OpenedOrder {
+                purchase_order_id: id,
+            }),
+        )
+            .into_response(),
+        Err(err) => api_problem(err),
+    }
+}

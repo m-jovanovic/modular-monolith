@@ -3,5 +3,4 @@ export type { OrderCancelledDomainEvent } from "./order-cancelled-domain-event.j
 export { OrderErrors } from "./order-errors.js";
 export type { OrderLineSnapshot } from "./order-line-snapshot.js";
 export type { OrderPlacedDomainEvent } from "./order-placed-domain-event.js";
-export type { OrderRepository, OrdersUnitOfWork } from "./order-repository.js";
 export type { OrderStatus } from "./order-status.js";

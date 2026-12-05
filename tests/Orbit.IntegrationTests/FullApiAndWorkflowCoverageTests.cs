@@ -1,48 +1,28 @@
 using System.Data.Common;
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Orbit.Common.Application.Authorization;
-using Orbit.Common.Application.Data;
-using Orbit.Common.Application.Messaging;
-using Orbit.Common.Application.Paging;
+using Npgsql;
+using Orbit.Common;
 using Orbit.Common.Domain;
-using Orbit.Modules.Catalog.Application.Categories.GetCategories;
-using Orbit.Modules.Catalog.Application.Products.GetProductById;
-using Orbit.Modules.Inventory.Application.Movements.GetStockMovements;
-using Orbit.Modules.Inventory.Application.Reservations.CommitDispatchedStock;
-using Orbit.Modules.Inventory.Application.Reservations.ReleaseOrderStock;
-using Orbit.Modules.Inventory.Application.Reservations.ReserveOrderStock;
-using Orbit.Modules.Inventory.Application.Stock.GetStockItems;
-using Orbit.Modules.Inventory.Application.Stock.MarkStockDiscontinued;
-using Orbit.Modules.Inventory.Application.Stock.ProvisionStockItem;
-using Orbit.Modules.Orders.Application.Customers.UpdateCustomerProfile;
-using Orbit.Modules.Orders.Application.Customers.UpsertCustomer;
-using Orbit.Modules.Orders.Application.Orders.ConfirmOrderStock;
-using Orbit.Modules.Orders.Application.Orders.GetOrderById;
-using Orbit.Modules.Orders.Application.Orders.GetOrdersOverview;
-using Orbit.Modules.Orders.Application.Orders.MarkOrderDelivered;
-using Orbit.Modules.Orders.Application.Orders.MarkOrderShipped;
-using Orbit.Modules.Orders.Application.Orders.PlaceOrder;
-using Orbit.Modules.Orders.Application.Orders.RejectOrderStock;
-using Orbit.Modules.Shipments.Application.Shipments.CancelShipmentByOrder;
-using Orbit.Modules.Shipments.Application.Shipments.CreateShipmentForOrder;
-using Orbit.Modules.Shipments.Application.Shipments.GetShipments;
+using Orbit.Modules.Catalog.Features.Categories;
+using Orbit.Modules.Catalog.Features.Products;
+using Orbit.Modules.Inventory.Features.Movements;
+using Orbit.Modules.Inventory.Features.Reservations;
+using Orbit.Modules.Inventory.Features.Stock;
+using Orbit.Modules.Orders.Features.Customers;
+using Orbit.Modules.Orders.Features.Orders;
 using Orbit.Modules.Shipments.Domain.Shipments;
-using Orbit.Modules.Users.Application.Authentication.LoginUser;
-using Orbit.Modules.Users.Application.Authentication.ProvisionExternalUser;
-using Orbit.Modules.Users.Application.Authentication.RegisterUser;
-using Orbit.Modules.Users.Application.Users.GetUser;
-using Orbit.Modules.Users.Application.Users.GetUserPermissions;
-using Orbit.Modules.Users.Application.Users.UpdateUserProfile;
-using Orbit.Modules.Users.Domain.Abstractions;
+using Orbit.Modules.Shipments.Features.Shipments;
+using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
+using Orbit.Modules.Users.Features.Authentication;
+using Orbit.Modules.Users.Features.Users;
 using Xunit;
 
 namespace Orbit.IntegrationTests;
@@ -159,7 +139,7 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
 
         await factory.WaitForAsyncProcessingAsync();
 
-        IDbConnectionFactory dbFactory = factory.Services.GetRequiredService<IDbConnectionFactory>();
+        NpgsqlDataSource dbFactory = factory.Services.GetRequiredService<NpgsqlDataSource>();
         await using (DbConnection conn = await dbFactory.OpenConnectionAsync())
         {
             string? syncedFirstName = await conn.ExecuteScalarAsync<string?>(
@@ -188,23 +168,23 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         // 7. Scoped handler edge cases: invalid role registration, unknown user query, unknown permissions,
         //    external identity linking by existing email, idempotent external identity lookup, deactivated login
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        ICommandHandler<RegisterUserCommand, Guid> registerHandler =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
+        RegisterUserCommandHandler registerHandler =
+            scope.ServiceProvider.GetRequiredService<RegisterUserCommandHandler>();
         Result<Guid> badRoleReg = await registerHandler.Handle(
             new RegisterUserCommand($"badrole-{Guid.NewGuid():N}@orbit.test", "Orbit!Pass123", "A", "B", "InvalidRole"));
         Assert.True(badRoleReg.IsFailure);
 
-        IQueryHandler<GetUserQuery, UserResponse> getUserHandler =
-            scope.ServiceProvider.GetRequiredService<IQueryHandler<GetUserQuery, UserResponse>>();
+        GetUserQueryHandler getUserHandler =
+            scope.ServiceProvider.GetRequiredService<GetUserQueryHandler>();
         Assert.True((await getUserHandler.Handle(new GetUserQuery(Guid.NewGuid()))).IsFailure);
 
-        IQueryHandler<GetUserPermissionsQuery, PermissionsResponse> getPermsHandler =
-            scope.ServiceProvider.GetRequiredService<IQueryHandler<GetUserPermissionsQuery, PermissionsResponse>>();
+        GetUserPermissionsQueryHandler getPermsHandler =
+            scope.ServiceProvider.GetRequiredService<GetUserPermissionsQueryHandler>();
         Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery("missing|sub"))).IsFailure);
 
         // A matching email never transfers an existing local account to a new OIDC subject.
-        ICommandHandler<ProvisionExternalUserCommand, Guid> provisionHandler =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<ProvisionExternalUserCommand, Guid>>();
+        ProvisionExternalUserCommandHandler provisionHandler =
+            scope.ServiceProvider.GetRequiredService<ProvisionExternalUserCommandHandler>();
         string linkedSub = $"auth0|linked-{Guid.NewGuid():N}";
         Result<Guid> linkedRes = await provisionHandler.Handle(
             new ProvisionExternalUserCommand(linkedSub, uniqueEmail, "Updated", "Name"));
@@ -218,23 +198,22 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery(linkedSub))).IsFailure);
 
         // Deactivate user and verify LoginUserCommand returns UserErrors.Deactivated
-        IUserRepository userRepo = scope.ServiceProvider.GetRequiredService<IUserRepository>();
-        IUsersUnitOfWork usersUow = scope.ServiceProvider.GetRequiredService<IUsersUnitOfWork>();
-        User? tracked = await userRepo.GetByIdAsync(createdUser.UserId);
+        UsersDbContext usersDb = scope.ServiceProvider.GetRequiredService<UsersDbContext>();
+        User? tracked = await usersDb.Users.SingleOrDefaultAsync(u => u.Id == createdUser.UserId);
         Assert.NotNull(tracked);
         tracked.Deactivate();
-        await usersUow.SaveChangesAsync();
+        await usersDb.SaveChangesAsync();
 
-        ICommandHandler<LoginUserCommand, AuthTokenResponse> loginHandler =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<LoginUserCommand, AuthTokenResponse>>();
+        LoginUserCommandHandler loginHandler =
+            scope.ServiceProvider.GetRequiredService<LoginUserCommandHandler>();
         Result<AuthTokenResponse> deactivatedLogin = await loginHandler.Handle(
             new LoginUserCommand(uniqueEmail, "Orbit!UserPass123"));
         Assert.True(deactivatedLogin.IsFailure);
         Assert.Equal("Users.Deactivated", deactivatedLogin.Error.Code);
 
         // UpdateProfile on missing user returns NotFound
-        ICommandHandler<UpdateUserProfileCommand> updateProfileHandler =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<UpdateUserProfileCommand>>();
+        UpdateUserProfileCommandHandler updateProfileHandler =
+            scope.ServiceProvider.GetRequiredService<UpdateUserProfileCommandHandler>();
         Assert.True((await updateProfileHandler.Handle(new UpdateUserProfileCommand(Guid.NewGuid(), "X", "Y"))).IsFailure);
     }
 
@@ -460,26 +439,26 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
 
         // 8. Scoped Inventory handler idempotency & edge cases
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        ICommandHandler<ProvisionStockItemCommand> provisionStock =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<ProvisionStockItemCommand>>();
+        ProvisionStockItemCommandHandler provisionStock =
+            scope.ServiceProvider.GetRequiredService<ProvisionStockItemCommandHandler>();
         Assert.True((await provisionStock.Handle(new ProvisionStockItemCommand(product.ProductId, sku, "Dup", 1, 1))).IsSuccess);
 
-        ICommandHandler<MarkStockDiscontinuedCommand> discontinueStock =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<MarkStockDiscontinuedCommand>>();
+        MarkStockDiscontinuedCommandHandler discontinueStock =
+            scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>();
         Assert.True((await discontinueStock.Handle(new MarkStockDiscontinuedCommand(Guid.NewGuid()))).IsSuccess);
 
-        ICommandHandler<ReleaseOrderStockCommand> releaseStock =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<ReleaseOrderStockCommand>>();
+        ReleaseOrderStockCommandHandler releaseStock =
+            scope.ServiceProvider.GetRequiredService<ReleaseOrderStockCommandHandler>();
         Assert.True((await releaseStock.Handle(new ReleaseOrderStockCommand(Guid.NewGuid(), "ORB-NONE"))).IsSuccess);
 
-        ICommandHandler<CommitDispatchedStockCommand> commitStock =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<CommitDispatchedStockCommand>>();
+        CommitDispatchedStockCommandHandler commitStock =
+            scope.ServiceProvider.GetRequiredService<CommitDispatchedStockCommandHandler>();
         Assert.True((await commitStock.Handle(new CommitDispatchedStockCommand(Guid.NewGuid(), "SHP-NONE"))).IsSuccess);
 
         // ReserveOrderStockCommand with an unprovisioned SKU rejects cleanly, and duplicate orderId is idempotent
         Guid unprovisionedOrderId = Guid.NewGuid();
-        ICommandHandler<ReserveOrderStockCommand> reserveStock =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<ReserveOrderStockCommand>>();
+        ReserveOrderStockCommandHandler reserveStock =
+            scope.ServiceProvider.GetRequiredService<ReserveOrderStockCommandHandler>();
         ReserveOrderStockCommand reserveCmd = new(
             unprovisionedOrderId,
             "ORB-UNPROV",
@@ -666,8 +645,8 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         // 5. Scoped handler edge cases for Orders & Shipments
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
 
-        ICommandHandler<PlaceOrderCommand, Guid> placeHandler =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<PlaceOrderCommand, Guid>>();
+        PlaceOrderCommandHandler placeHandler =
+            scope.ServiceProvider.GetRequiredService<PlaceOrderCommandHandler>();
 
         // Missing customer without FallbackEmail -> CustomerNotFound
         Result<Guid> missingCust = await placeHandler.Handle(new PlaceOrderCommand(
@@ -696,34 +675,34 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         Assert.True(adhocOrder.IsSuccess);
 
         // UpsertCustomerCommand updates existing customer
-        ICommandHandler<UpsertCustomerCommand> upsertCustomer =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<UpsertCustomerCommand>>();
+        UpsertCustomerCommandHandler upsertCustomer =
+            scope.ServiceProvider.GetRequiredService<UpsertCustomerCommandHandler>();
         Assert.True((await upsertCustomer.Handle(new UpsertCustomerCommand(adhocCustomerId, "a@b.io", "Adhoc", "Renamed"))).IsSuccess);
 
         // Async order state transition handlers on missing orders are idempotent no-ops
-        Assert.True((await scope.ServiceProvider.GetRequiredService<ICommandHandler<ConfirmOrderStockCommand>>().Handle(new ConfirmOrderStockCommand(Guid.NewGuid()))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<ICommandHandler<RejectOrderStockCommand>>().Handle(new RejectOrderStockCommand(Guid.NewGuid(), "none"))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<ICommandHandler<MarkOrderShippedCommand>>().Handle(new MarkOrderShippedCommand(Guid.NewGuid(), "DHL", "T"))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<ICommandHandler<MarkOrderDeliveredCommand>>().Handle(new MarkOrderDeliveredCommand(Guid.NewGuid()))).IsSuccess);
+        Assert.True((await scope.ServiceProvider.GetRequiredService<ConfirmOrderStockCommandHandler>().Handle(new ConfirmOrderStockCommand(Guid.NewGuid()))).IsSuccess);
+        Assert.True((await scope.ServiceProvider.GetRequiredService<RejectOrderStockCommandHandler>().Handle(new RejectOrderStockCommand(Guid.NewGuid(), "none"))).IsSuccess);
+        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>().Handle(new MarkOrderShippedCommand(Guid.NewGuid(), "DHL", "T"))).IsSuccess);
+        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>().Handle(new MarkOrderDeliveredCommand(Guid.NewGuid()))).IsSuccess);
 
         // UserProfileUpdatedIntegrationEventHandler for unknown customer is a clean no-op
         UserProfileUpdatedIntegrationEventHandler profileHandler =
             scope.ServiceProvider.GetRequiredService<UserProfileUpdatedIntegrationEventHandler>();
-        await profileHandler.Handle(new Orbit.Modules.Users.IntegrationEvents.UserProfileUpdatedIntegrationEvent(
+        await profileHandler.Handle(new Orbit.Modules.Users.Contracts.UserProfileUpdatedIntegrationEvent(
             Guid.NewGuid(), DateTime.UtcNow, Guid.NewGuid(), "Ghost", "User"));
 
         // Shipments idempotency: CreateShipmentForOrderCommand on existing order returns same id;
         // CancelShipmentByOrderCommand on missing order & already-dispatched order return Success cleanly
-        ICommandHandler<CreateShipmentForOrderCommand, Guid> createShipment =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<CreateShipmentForOrderCommand, Guid>>();
+        CreateShipmentForOrderCommandHandler createShipment =
+            scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Result<Guid> existingShipRes = await createShipment.Handle(new CreateShipmentForOrderCommand(
             placed.OrderId, "ORB-X", "R", "S", "C", "CO", "P",
             [new ShipmentItemInput(usdProduct.ProductId, "SKU", "Name", 1)]));
         Assert.True(existingShipRes.IsSuccess);
         Assert.Equal(shipment.Id, existingShipRes.ValueOrThrow);
 
-        ICommandHandler<CancelShipmentByOrderCommand> cancelShipment =
-            scope.ServiceProvider.GetRequiredService<ICommandHandler<CancelShipmentByOrderCommand>>();
+        CancelShipmentByOrderCommandHandler cancelShipment =
+            scope.ServiceProvider.GetRequiredService<CancelShipmentByOrderCommandHandler>();
         Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(Guid.NewGuid()))).IsSuccess);
         Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(placed.OrderId))).IsSuccess);
 
@@ -835,29 +814,27 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         await factory.WaitForAsyncProcessingAsync();
 
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        Orbit.Modules.Users.Domain.Abstractions.IPasswordHasher hasher =
-            scope.ServiceProvider.GetRequiredService<Orbit.Modules.Users.Domain.Abstractions.IPasswordHasher>();
 
         const string canonicalArgon2idVector =
             "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
         const string legacyPbkdf2Vector =
             "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
 
-        Assert.True(hasher.Verify("Orbit!Admin123", canonicalArgon2idVector));
-        Assert.False(hasher.Verify("Wrong!Password", canonicalArgon2idVector));
-        Assert.True(hasher.Verify("Orbit!Admin123", legacyPbkdf2Vector));
-        Assert.False(hasher.Verify("Orbit!Admin123", ""));
-        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
-        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
-        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
-        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
-        Assert.False(hasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
-        Assert.False(hasher.Verify("Orbit!Admin123", "not-valid-hex"));
-        Assert.False(hasher.Verify("Orbit!Admin123", new string('Z', 64) + "-000102030405060708090A0B0C0D0E0F"));
+        Assert.True(PasswordHasher.Verify("Orbit!Admin123", canonicalArgon2idVector));
+        Assert.False(PasswordHasher.Verify("Wrong!Password", canonicalArgon2idVector));
+        Assert.True(PasswordHasher.Verify("Orbit!Admin123", legacyPbkdf2Vector));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", ""));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", "not-valid-hex"));
+        Assert.False(PasswordHasher.Verify("Orbit!Admin123", new string('Z', 64) + "-000102030405060708090A0B0C0D0E0F"));
 
-        string freshHash = hasher.Hash("Orbit!Fresh123");
+        string freshHash = PasswordHasher.Hash("Orbit!Fresh123");
         Assert.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$", freshHash, StringComparison.Ordinal);
-        Assert.True(hasher.Verify("Orbit!Fresh123", freshHash));
+        Assert.True(PasswordHasher.Verify("Orbit!Fresh123", freshHash));
 
         // Login returns an HS512 JWT and transparently upgrades legacy PBKDF2 hashes to Argon2id
         using HttpClient anon = factory.CreateClient();
@@ -872,8 +849,8 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
         Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
 
         // Overwrite DB password_hash with legacy PBKDF2 hash to verify transparent upgrade on login
-        Orbit.Common.Application.Data.IDbConnectionFactory dbFactory =
-            scope.ServiceProvider.GetRequiredService<Orbit.Common.Application.Data.IDbConnectionFactory>();
+        NpgsqlDataSource dbFactory =
+            scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
         await using System.Data.Common.DbConnection conn = await dbFactory.OpenConnectionAsync();
         await Dapper.SqlMapper.ExecuteAsync(
             conn,
@@ -903,7 +880,7 @@ public sealed class FullApiAndWorkflowCoverageTests(OrbitWebAppFactory factory) 
             new { Email = legacyEmail });
         Assert.NotNull(upgradedHash);
         Assert.StartsWith("$argon2id$v=19$", upgradedHash, StringComparison.Ordinal);
-        Assert.True(hasher.Verify("Orbit!Admin123", upgradedHash));
+        Assert.True(PasswordHasher.Verify("Orbit!Admin123", upgradedHash));
     }
 
     private sealed record CreatedUserDto(Guid UserId);

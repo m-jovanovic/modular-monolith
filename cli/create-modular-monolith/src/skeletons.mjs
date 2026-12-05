@@ -57,7 +57,7 @@ export function applySkeletonMode(targetDir, runtime) {
 
 function applyDotnetSkeleton(root) {
   for (const mod of COMMERCE_PASCAL) {
-    rmDirIfExists(path.join(root, "src", "Modules", mod));
+    rmDirIfExists(path.join(root, "src", "Api", "Modules", mod));
   }
   rmDirIfExists(path.join(root, "tests", "Orbit.IntegrationTests"));
   for (const testFile of [
@@ -71,22 +71,9 @@ function applyDotnetSkeleton(root) {
   fs.writeFileSync(
     path.join(root, "Orbit.slnx"),
     `<Solution>
-  <Folder Name="/Api/">
+  <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
-  </Folder>
-  <Folder Name="/Common/">
-    <Project Path="src/Common/Orbit.Common.Domain/Orbit.Common.Domain.csproj" />
-    <Project Path="src/Common/Orbit.Common.Application/Orbit.Common.Application.csproj" />
-    <Project Path="src/Common/Orbit.Common.Presentation/Orbit.Common.Presentation.csproj" />
-    <Project Path="src/Common/Orbit.Common.EventBus/Orbit.Common.EventBus.csproj" />
-    <Project Path="src/Common/Orbit.Common.Infrastructure/Orbit.Common.Infrastructure.csproj" />
-  </Folder>
-  <Folder Name="/Modules/Users/">
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Domain/Orbit.Modules.Users.Domain.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.IntegrationEvents/Orbit.Modules.Users.IntegrationEvents.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Application/Orbit.Modules.Users.Application.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Presentation/Orbit.Modules.Users.Presentation.csproj" />
-    <Project Path="src/Modules/Users/Orbit.Modules.Users.Infrastructure/Orbit.Modules.Users.Infrastructure.csproj" />
+    <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
@@ -116,7 +103,6 @@ function applyDotnetSkeleton(root) {
   sysExt = sysExt
     .split(/\r?\n/)
     .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
-    .filter((line) => !/MigrateContextAsync<(Catalog|Inventory|Orders|Shipments)DbContext>/.test(line))
     .join("\n");
   sysExt = sysExt.replace(
     /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app, bool seedPasswordPersonas\)[\s\S]*?\n    \}\n\}/,
@@ -128,19 +114,8 @@ function applyDotnetSkeleton(root) {
         }
 
         using IServiceScope scope = app.Services.CreateScope();
-        IServiceProvider services = scope.ServiceProvider;
-        ICommandHandler<RegisterUserCommand, Guid> registerUser =
-            services.GetRequiredService<ICommandHandler<RegisterUserCommand, Guid>>();
-
-        foreach (DemoPersonaDescriptor persona in SystemEndpoints.DemoPersonas)
-        {
-            await registerUser.Handle(new RegisterUserCommand(
-                persona.Email,
-                persona.Password,
-                persona.FirstName,
-                persona.LastName,
-                persona.Role));
-        }
+        await scope.ServiceProvider.SeedDemoUsersAsync(SystemEndpoints.DemoPersonas
+            .Select(p => new DemoUser(p.Email, p.Password, p.FirstName, p.LastName, p.Role)));
     }
 }`,
   );
@@ -153,17 +128,10 @@ function applyDotnetSkeleton(root) {
     .filter((line) => !/^using Orbit\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
     .join("\n");
   arch = arch.replace(
-    /public static readonly ModuleAssemblies\[\] All =\s*\[[\s\S]*?\];/,
-    `public static readonly ModuleAssemblies[] All =
+    /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
+    `public static readonly ModuleDescriptor[] All =
     [
-        new(
-            "Users",
-            Orbit.Modules.Users.Infrastructure.Schemas.Users,
-            typeof(User).Assembly,
-            Orbit.Modules.Users.Application.AssemblyReference.Assembly,
-            Orbit.Modules.Users.Presentation.AssemblyReference.Assembly,
-            typeof(UsersModule).Assembly,
-            [typeof(UserRegisteredIntegrationEvent).Assembly])
+        new("Users", Orbit.Modules.Users.Database.Schemas.Users)
     ];`,
   );
   fs.writeFileSync(archPath, arch, "utf8");
@@ -253,23 +221,21 @@ public sealed class DomainInvariantsTests
 }
 
 function applyRustSkeleton(root) {
+  const modulesSrc = path.join(root, "crates", "modules", "src");
   for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "crates", "modules", mod));
+    rmDirIfExists(path.join(modulesSrc, mod));
   }
   rmDirIfExists(path.join(root, "crates", "orbit-api", "tests"));
-
-  const filterCargo = (cargoPath) => {
-    const content = fs.readFileSync(cargoPath, "utf8");
-    const filtered = content
+  const modulesLibPath = path.join(modulesSrc, "lib.rs");
+  fs.writeFileSync(
+    modulesLibPath,
+    fs
+      .readFileSync(modulesLibPath, "utf8")
       .split(/\r?\n/)
-      .filter((line) => !/(catalog|inventory|orders|shipments)/.test(line))
-      .filter((line) => !/^rust_decimal[.\s]/.test(line))
-      .join("\n");
-    fs.writeFileSync(cargoPath, filtered, "utf8");
-  };
-
-  filterCargo(path.join(root, "Cargo.toml"));
-  filterCargo(path.join(root, "crates", "orbit-api", "Cargo.toml"));
+      .filter((line) => !/^pub mod (catalog|inventory|orders|shipments);/.test(line))
+      .join("\n"),
+    "utf8",
+  );
 
   const archPath = path.join(root, "crates", "architecture-tests", "src", "lib.rs");
   const arch = fs
@@ -277,79 +243,31 @@ function applyRustSkeleton(root) {
     .replace(
       'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
       'const MODULES: &[&str] = &["users"];',
-    )
-    .replace("manifests.len() >= 33", "manifests.len() >= 12")
-    .replace("33 Cargo workspace crates (5 common + 26 module", "12 Cargo workspace crates (5 common + 5 Users");
+    );
   fs.writeFileSync(archPath, arch, "utf8");
 
   const libRsPath = path.join(root, "crates", "orbit-api", "src", "lib.rs");
   let libRs = fs.readFileSync(libRsPath, "utf8");
+  libRs = libRs.replace(/^    let (catalog|inventory|orders|shipments) = \w+Module::new\([\s\S]*?\);\n/gm, "");
   libRs = libRs
     .split(/\r?\n/)
-    .filter((line) => !/^use orbit_(catalog|inventory|orders|shipments)_/.test(line))
-    .filter((line) => !/^use rust_decimal::Decimal;/.test(line))
+    .filter((line) => !/^use orbit_modules::(catalog|inventory|orders|shipments)::/.test(line))
     .filter((line) => !/migrate_(catalog|inventory|orders|shipments)_schema/.test(line))
-    .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)_router/.test(line))
-    .filter((line) => !/(catalog_api|catalog_public_api|inventory_api|orders_api|shipments_api)/.test(line))
+    .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)\.router\(\)\)/.test(line))
+    .filter((line) => !/catalog_public_api/.test(line))
+    .filter((line) => !/(Catalog|Inventory|Orders|Shipments)Module::schema_descriptor\(\),/.test(line))
+    .filter((line) => !/pub (catalog|inventory|orders|shipments): Arc</.test(line))
+    .filter((line) => !/(catalog|inventory|orders|shipments)\.(start_outbox|register_subscriptions|seed_demo_catalog)\(/.test(line))
+    .filter((line) => !/^\s+(catalog|inventory|orders|shipments),$/.test(line))
+    .filter((line) => !/^\s+catalog: &CatalogModule,$/.test(line))
     .join("\n");
-
-  libRs = libRs.replace(
-    /let catalog_runtime = build_catalog_module[\s\S]*?let mut modules = vec!\[[\s\S]*?\];/,
-    `let registrar = SubscriptionRegistrar::new(config.channel_capacity);
-    let channel_bus = ChannelEventBus::from_registrar(
-        registrar,
-        EventBusOptions {
-            channel_capacity: config.channel_capacity,
-            max_delivery_attempts: config.max_delivery_attempts,
-            initial_retry_delay_ms: config.initial_retry_delay_ms,
-        },
-        span_sink.clone(),
+  libRs = libRs
+    .replace("let mut registrar = SubscriptionRegistrar::new", "let registrar = SubscriptionRegistrar::new")
+    .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
+    .replace(
+      'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
+      'let schemas = ["users"];',
     );
-    lazy_bus.bind(Arc::clone(&channel_bus));
-    let mut background_handles = channel_bus.start_consumers();
-    background_handles.push(users_runtime.outbox_handle);
-
-    if config.seed_demo_data {
-        seed_demo_workspace(
-            &users_runtime.api,
-            channel_bus.as_ref(),
-            &outbox_tracker,
-        )
-        .await;
-    }
-
-    let mut modules = vec![users_runtime.schema_descriptor];`,
-  );
-
-  libRs = libRs.replace(
-    'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
-    'let schemas = ["users"];',
-  );
-
-  libRs = libRs.replace(
-    /async fn seed_demo_workspace\([\s\S]*?\nasync fn wait_for_seed_drain/,
-    `async fn seed_demo_workspace(
-    users_api: &Arc<UsersModuleApi>,
-    bus_diagnostics: &dyn EventBusDiagnostics,
-    outbox_tracker: &OutboxActivityTracker,
-) {
-    for persona in DEMO_PERSONAS {
-        let _ = users_api
-            .register_user(RegisterUserCommand {
-                email: persona.email.into(),
-                password: persona.password.into(),
-                first_name: persona.first_name.into(),
-                last_name: persona.last_name.into(),
-                role_name: Some(persona.role.into()),
-            })
-            .await;
-    }
-
-    wait_for_seed_drain(bus_diagnostics, outbox_tracker).await;
-}
-
-async fn wait_for_seed_drain`,
-  );
 
   fs.writeFileSync(libRsPath, stripCommerceOpenApiPaths(libRs), "utf8");
 }
@@ -407,17 +325,9 @@ func TestUsersAggregateInvariants(t *testing.T) {
   const mainGoPath = path.join(root, "cmd", "orbit-api", "main.go");
   let mainGo = fs.readFileSync(mainGoPath, "utf8");
   mainGo = mainGo.replace(
-    /if cfg\.SeedDemoData \{[\s\S]*?\n\t\}/,
-    `if cfg.SeedDemoData {
-\t\tif err := seedDemoWorkspace(ctx, usersMod); err != nil {
-\t\t\tlog.Fatalf("demo workspace seed failure: %v", err)
-\t\t}
-\t}`,
-  );
-  mainGo = mainGo.replace(
     /func applyMigrations\(ctx context\.Context, pool \*pgxpool\.Pool\) error \{[\s\S]*?\n\}/,
     `func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-\tif err := usersinfra.Migrate(ctx, pool); err != nil {
+\tif err := users.Migrate(ctx, pool); err != nil {
 \t\treturn err
 \t}
 \treturn infrastructure.VerifyZeroPublicSchemaTables(ctx, pool)
@@ -427,29 +337,29 @@ func TestUsersAggregateInvariants(t *testing.T) {
     /func seedDemoWorkspace\([\s\S]*?\ntype readinessCheck struct/,
     `func seedDemoWorkspace(
 \tctx context.Context,
-\tusersMod *usersinfra.Module,
+\tusersMod *users.Module,
+\tbus *eventbus.ChannelEventBus,
 ) error {
+\tdemoUsers := make([]users.DemoUser, 0, len(demoPersonas))
 \tfor _, p := range demoPersonas {
-\t\t_, err := usersMod.Service.RegisterUser(ctx, usersapp.RegisterUserCommand{
-\t\t\tEmail:     p.Email,
-\t\t\tPassword:  p.Password,
-\t\t\tFirstName: p.FirstName,
-\t\t\tLastName:  p.LastName,
-\t\t\tRoleName:  p.Role,
-\t\t})
-\t\tif err != nil {
-\t\t\treturn err
-\t\t}
+\t\tdemoUsers = append(demoUsers, users.DemoUser{Email: p.Email, Password: p.Password, FirstName: p.FirstName, LastName: p.LastName, Role: p.Role})
 \t}
+\tif err := usersMod.SeedDemoUsers(ctx, demoUsers); err != nil {
+\t\treturn err
+\t}
+\t_ = usersMod.Outbox.ProcessPending(ctx)
+\tbus.WaitForIdle(ctx, 5*time.Second)
 \treturn nil
 }
 
 type readinessCheck struct`,
   );
+  mainGo = mainGo.replace("seedDemoWorkspace(ctx, usersMod, catMod, bus)", "seedDemoWorkspace(ctx, usersMod, bus)");
   mainGo = mainGo
     .split(/\r?\n/)
-    .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
+    .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)(\/|")/.test(line))
     .filter((line) => !/\b(catMod|invMod|ordMod|shpMod|catinfra|invinfra|ordinfra|shpinfra)\b/.test(line))
+    .filter((line) => !/^\t(Catalog|Inventory|Orders|Shipments)\s+\*(catalog|inventory|orders|shipments)\.Module$/.test(line))
     .filter((line) => !/ModuleName: "(Catalog|Inventory|Orders|Shipments)"/.test(line))
     .join("\n");
 
@@ -494,10 +404,7 @@ function applyTypeScriptSkeleton(root) {
 
   const appPath = path.join(root, "src", "api", "app.ts");
   let appTs = fs.readFileSync(appPath, "utf8");
-  appTs = appTs.replace(
-    /import \{\s*type CatalogModuleRegistration,[\s\S]*?from "\.\.\/modules\/shipments\/infrastructure\/index\.js";\n/,
-    "",
-  );
+  appTs = appTs.replace(/^import [^\n]*from "\.\.\/modules\/(?:catalog|inventory|orders|shipments)\/index\.js";\r?\n/gm, "");
   appTs = appTs.replace(
     /const catalogModule = registerCatalogModule[\s\S]*?const outboxProcessors: readonly ModuleOutboxProcessor\[\] = \[[\s\S]*?\];/,
     `const outboxProcessors: readonly ModuleOutboxProcessor[] = [usersModule.outboxProcessor];`,
@@ -532,6 +439,7 @@ function applyTypeScriptSkeleton(root) {
     .join("\n")
     .replaceAll("all 5 ", "all ")
     .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
+    .replace(/^    assert\.ok\(\n      ALL_PARSED\.some\(\(f\) => f\.relPath === "src\/modules\/catalog\/contracts\/catalog-public-api\.ts"\),[\s\S]*?\n    \);\n/m, "")
     .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)");
   fs.writeFileSync(archPath, archTs, "utf8");
 
@@ -577,14 +485,14 @@ function applyPythonSkeleton(root) {
     .replace(/(async def test_integration_and_domain_event_handlers[^\n]*\n)        now = utc_now\(\)\n/, "$1")
     .replace(/^        # Catalog domain event handlers[\s\S]*?(?=^class PasswordConcurrencyTests)/m,
       '        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)\n\n\n')
-    .replace(/^from orbit\.modules\.users\.integration_events import UserRegisteredIntegrationEvent\r?\n/m, "");
+    .replace(/^from orbit\.modules\.users\.contracts import UserRegisteredIntegrationEvent\r?\n/m, "");
   fs.writeFileSync(unitPath, unitPy, "utf8");
 
   const mainPyPath = path.join(root, "orbit", "api", "main.py");
   let mainPy = fs.readFileSync(mainPyPath, "utf8");
   mainPy = mainPy.replace(/^from decimal import Decimal\n/m, "");
   mainPy = mainPy.replace(
-    /from orbit\.modules\.catalog\.application[\s\S]*?from orbit\.modules\.shipments\.presentation import create_shipments_router\n/,
+    /from orbit\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from orbit\.modules\.shipments import [^\n]*\n/,
     "",
   );
   mainPy = mainPy.replace(
@@ -684,8 +592,7 @@ import io.orbit.common.infrastructure.ModuleOutboxWorker;
 import io.orbit.common.infrastructure.ModuleSchemaMigration;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.infrastructure.OutboxActivityTracker;
-import io.orbit.modules.users.application.UsersApplicationFacade;
-import io.orbit.modules.users.application.authentication.registeruser.RegisterUserCommand;
+import io.orbit.modules.users.UsersModule;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -708,7 +615,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private final ChannelEventBus eventBus;
     private final List<ModuleOutboxWorker> outboxWorkers;
     private final OutboxActivityTracker outboxTracker;
-    private final UsersApplicationFacade usersFacade;
+    private final UsersModule usersFacade;
 
     public WorkspaceBootstrap(
             OrbitEnvironmentConfig config,
@@ -717,7 +624,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             ChannelEventBus eventBus,
             List<ModuleOutboxWorker> outboxWorkers,
             OutboxActivityTracker outboxTracker,
-            UsersApplicationFacade usersFacade) {
+            UsersModule usersFacade) {
         this.config = config;
         this.jdbcTemplate = jdbcTemplate;
         this.migrations = migrations;
@@ -749,8 +656,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
 
         if (config.seedDemoData()) {
             for (DemoPersonasCatalog.DemoPersona p : DemoPersonasCatalog.ALL) {
-                usersFacade.register(new RegisterUserCommand(
-                        p.email(), p.password(), p.firstName(), p.lastName(), p.role()));
+                usersFacade.registerDemoUser(p.email(), p.password(), p.firstName(), p.lastName(), p.role());
             }
             awaitInitialOutboxDrain();
         }
@@ -809,8 +715,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     .replaceAll(
       '@ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})',
       '@ValueSource(strings = {"users"})',
-    )
-    .replaceAll("io.orbit.modules.catalog.publicapi..", "io.orbit.modules..publicapi..");
+    );
   fs.writeFileSync(archJavaPath, archJava, "utf8");
 
   const unitJavaPath = path.join(

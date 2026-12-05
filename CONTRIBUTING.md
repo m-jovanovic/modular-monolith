@@ -8,7 +8,7 @@
 
 ## Workflow
 
-1. Read [AGENTS.md](AGENTS.md) and keep every change scoped to its owning module (`src/Modules/<Module>/`).
+1. Read [AGENTS.md](AGENTS.md) and keep every change scoped to its owning module (`src/Api/Modules/<Module>/`).
 2. Run the fast verification gate during inner-loop iteration:
    ```powershell
    ./scripts/verify.ps1 -Fast -SkipWeb

@@ -7,7 +7,6 @@ from orbit.modules.users.domain.users import (
     UserErrors,
     UserProfileUpdatedDomainEvent,
     UserRegisteredDomainEvent,
-    UserRepository,
 )
 
 __all__ = [
@@ -17,5 +16,4 @@ __all__ = [
     "UserErrors",
     "UserProfileUpdatedDomainEvent",
     "UserRegisteredDomainEvent",
-    "UserRepository",
 ]

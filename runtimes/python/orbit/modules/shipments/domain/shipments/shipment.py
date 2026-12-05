@@ -72,10 +72,7 @@ class Shipment(Entity):
         sid = uuid4()
         token = sid.hex[:8].upper()
         shipment_number = f"SHP-{utc_now:%Y%m%d}-{token}"
-        shipment_items = [
-            ShipmentItem.create(sid, i.product_id, i.sku, i.product_name, i.quantity)
-            for i in items
-        ]
+        shipment_items = [ShipmentItem.create(sid, i.product_id, i.sku, i.product_name, i.quantity) for i in items]
         return Shipment(
             shipment_id=sid,
             shipment_number=shipment_number,

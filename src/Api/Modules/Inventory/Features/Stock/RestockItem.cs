@@ -1,0 +1,77 @@
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
+using Orbit.Common.Domain;
+using Orbit.Common.Web;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Inventory.Domain.Stock;
+
+namespace Orbit.Modules.Inventory.Features.Stock;
+
+public sealed record RestockItemCommand(Guid ProductId, int Quantity, string Reference);
+
+internal sealed class RestockItemCommandHandler(
+    TimeProvider timeProvider,
+    IValidator<RestockItemCommand> validator,
+    InventoryDbContext dbContext)
+{
+    public async Task<Result> Handle(RestockItemCommand command, CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        StockItem? item = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
+        if (item is null)
+        {
+            return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
+        }
+
+        Result<StockMovement> result = item.Restock(command.Quantity, command.Reference, timeProvider.GetUtcNow().UtcDateTime);
+        if (result is not StockMovement restockMovement)
+        {
+            return result.Error;
+        }
+
+        dbContext.StockMovements.Add(restockMovement);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+}
+
+internal sealed class RestockItemCommandValidator : AbstractValidator<RestockItemCommand>
+{
+    public RestockItemCommandValidator()
+    {
+        RuleFor(c => c.ProductId).NotEmpty();
+        RuleFor(c => c.Quantity).GreaterThan(0);
+        RuleFor(c => c.Reference).MaximumLength(250);
+    }
+}
+
+internal static class RestockItemEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPost("api/inventory/stock/{productId:guid}/restock", async (
+            Guid productId,
+            Request request,
+            RestockItemCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(
+                new RestockItemCommand(productId, request.Quantity, request.Reference ?? string.Empty),
+                cancellationToken);
+
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.ModifyInventory)
+        .WithTags(Tags.Inventory);
+    }
+
+    internal sealed record Request(int Quantity, string? Reference);
+}

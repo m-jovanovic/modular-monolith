@@ -300,10 +300,7 @@ tokio::task_local! {
 }
 
 pub fn current_trace_parent() -> Option<String> {
-    TASK_TRACE_PARENT
-        .try_with(|tp| tp.clone())
-        .ok()
-        .flatten()
+    TASK_TRACE_PARENT.try_with(|tp| tp.clone()).ok().flatten()
 }
 
 pub async fn with_trace_parent<F, T>(trace_parent: Option<String>, fut: F) -> T
@@ -426,10 +423,22 @@ mod tests {
 
         // Invalid traceparent forms
         assert!(W3cTraceContext::parse_traceparent("invalid").is_none());
-        assert!(W3cTraceContext::parse_traceparent("0-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_none());
-        assert!(W3cTraceContext::parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_none());
-        assert!(W3cTraceContext::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01").is_none());
-        assert!(W3cTraceContext::parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz").is_none());
+        assert!(W3cTraceContext::parse_traceparent(
+            "0-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        )
+        .is_none());
+        assert!(W3cTraceContext::parse_traceparent(
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01"
+        )
+        .is_none());
+        assert!(W3cTraceContext::parse_traceparent(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"
+        )
+        .is_none());
+        assert!(W3cTraceContext::parse_traceparent(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz"
+        )
+        .is_none());
     }
 
     #[test]

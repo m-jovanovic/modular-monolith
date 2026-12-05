@@ -21,10 +21,10 @@ const (
 
 // Error represents an expected domain, application, or validation error.
 type Error struct {
-	Code             string  `json:"code"`
-	Description      string  `json:"description"`
+	Code             string    `json:"code"`
+	Description      string    `json:"description"`
 	Type             ErrorType `json:"type"`
-	ValidationErrors []Error `json:"-"`
+	ValidationErrors []Error   `json:"-"`
 }
 
 func (e Error) Error() string {

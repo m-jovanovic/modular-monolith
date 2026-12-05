@@ -1,4 +1,4 @@
-import { Entity, Result, newUuid, roundMoney } from "../../../../common/domain/index.js";
+import { Entity, newUuid, Result, roundMoney } from "../../../../common/domain/index.js";
 import { CatalogErrors } from "./catalog-errors.js";
 import type { ProductDiscontinuedDomainEvent } from "./product-discontinued-domain-event.js";
 import type { ProductPriceUpdatedDomainEvent } from "./product-price-updated-domain-event.js";

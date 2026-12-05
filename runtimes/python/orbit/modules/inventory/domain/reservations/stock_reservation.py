@@ -5,12 +5,8 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from orbit.common.domain import Entity
-from orbit.modules.inventory.domain.reservations.order_stock_rejected_domain_event import (
-    OrderStockRejectedDomainEvent,
-)
-from orbit.modules.inventory.domain.reservations.order_stock_reserved_domain_event import (
-    OrderStockReservedDomainEvent,
-)
+from orbit.modules.inventory.domain.reservations.order_stock_rejected_domain_event import OrderStockRejectedDomainEvent
+from orbit.modules.inventory.domain.reservations.order_stock_reserved_domain_event import OrderStockReservedDomainEvent
 from orbit.modules.inventory.domain.reservations.reservation_status import ReservationStatus
 from orbit.modules.inventory.domain.reservations.reserved_line_snapshot import ReservedLineSnapshot
 from orbit.modules.inventory.domain.reservations.stock_reservation_line import StockReservationLine
@@ -66,10 +62,7 @@ class StockReservation(Entity):
         customer_id: UUID | None = None,
     ) -> StockReservation:
         res_id = uuid4()
-        lines = [
-            StockReservationLine.create(res_id, i.product_id, i.sku, i.product_name, i.quantity)
-            for i in items
-        ]
+        lines = [StockReservationLine.create(res_id, i.product_id, i.sku, i.product_name, i.quantity) for i in items]
         reservation = StockReservation(
             reservation_id=res_id,
             order_id=order_id,
