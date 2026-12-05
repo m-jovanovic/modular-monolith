@@ -154,14 +154,17 @@ describe("create-modular-monolith CLI", () => {
 
       if (runtime === "rust") {
         const app = fs.readFileSync(path.join(targetDir, "crates/orbit-api/src/lib.rs"), "utf8");
-        assert.match(app, /role_name: Some\(persona\.role/);
+        assert.match(app, /users\.seed_demo_users\(/);
+        assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
         const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
         assert.match(manifest, /^sqlx = /m);
       } else if (runtime === "java") {
         const guards = fs.readFileSync(
           path.join(targetDir, "src/test/java/io/orbit/architecture/ArchitectureAndSchemaTests.java"), "utf8",
         );
-        assert.match(guards, /"io\.orbit\.modules\.\.integrationevents\.\.",\s*"io\.orbit\.modules\.\.publicapi\.\."\)/);
+        assert.match(guards, /resideInAPackage\("io\.orbit\.modules\.\.contracts\.\."\)/);
+        assert.match(guards, /@ValueSource\(strings = \{"users"\}\)/);
+        assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/orbit/modules/catalog")), false);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);

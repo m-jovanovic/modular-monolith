@@ -3,14 +3,12 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Orbit.Common.Application.Authorization;
+using Orbit.Common;
+using Orbit.Common.Auth;
 using Orbit.Common.Domain;
-using Orbit.Common.Infrastructure;
-using Orbit.Common.Infrastructure.Authentication;
-using Orbit.Common.Infrastructure.Data;
-using Orbit.Common.Infrastructure.Outbox;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
 using Orbit.Modules.Users.Domain.Users;
-using Orbit.Common.Presentation.Results;
 using Xunit;
 
 namespace Orbit.UnitTests.Common;

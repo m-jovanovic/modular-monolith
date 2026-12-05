@@ -538,15 +538,15 @@ export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi 
     mode === "skeleton"
       ? `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
-| *(Your Domain Modules)* | \`<module_schema>\` | Define your Bounded Contexts in \`DOMAIN_BRIEF.md\` and scaffold via \`.agents/skills/domain-adaptation/SKILL.md\`. | \`<Module>.IntegrationEvents\` | — |`
+| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
+| *(Your Domain Modules)* | \`<module_schema>\` | Define your Bounded Contexts in \`DOMAIN_BRIEF.md\` and scaffold via \`.agents/skills/domain-adaptation/SKILL.md\`. | \`<Module>.Contracts\` | — |`
       : `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.IntegrationEvents\` | — |
-| **Catalog** | \`catalog\` | Categories, SKUs, pricing, lifecycle (\`Draft\` -> \`Active\` -> \`Discontinued\`). | \`Catalog.IntegrationEvents\`, \`Catalog.PublicApi\` | — |
-| **Inventory** | \`inventory\` | Warehouse stock, \`FOR UPDATE\` order stock reservations, movements, low-stock alerts. | \`Inventory.IntegrationEvents\` | \`product-published\`, \`product-discontinued\`, \`order-placed\`, \`order-cancelled\`, \`shipment-dispatched\` |
-| **Orders** | \`orders\` | Local customer projection, purchase orders, stock confirmation / \`StockRejected\` saga compensation. | \`Orders.IntegrationEvents\` | \`user-registered\`, \`user-profile-updated\`, \`order-stock-reserved\`, \`order-stock-rejected\`, \`shipment-dispatched\`, \`shipment-delivered\` |
-| **Shipments** | \`shipments\` | Warehouse fulfillment (\`Pending\` -> \`Picking\` -> \`Packed\` -> \`Dispatched\` -> \`Delivered\`). | \`Shipments.IntegrationEvents\` | \`order-stock-reserved\`, \`order-cancelled\` |`;
+| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
+| **Catalog** | \`catalog\` | Categories, SKUs, pricing, lifecycle (\`Draft\` -> \`Active\` -> \`Discontinued\`). | \`Catalog.Contracts\` (events + \`ICatalogPublicApi\`) | — |
+| **Inventory** | \`inventory\` | Warehouse stock, \`FOR UPDATE\` order stock reservations, movements, low-stock alerts. | \`Inventory.Contracts\` | \`product-published\`, \`product-discontinued\`, \`order-placed\`, \`order-cancelled\`, \`shipment-dispatched\` |
+| **Orders** | \`orders\` | Local customer projection, purchase orders, stock confirmation / \`StockRejected\` saga compensation. | \`Orders.Contracts\` | \`user-registered\`, \`user-profile-updated\`, \`order-stock-reserved\`, \`order-stock-rejected\`, \`shipment-dispatched\`, \`shipment-delivered\` |
+| **Shipments** | \`shipments\` | Warehouse fulfillment (\`Pending\` -> \`Picking\` -> \`Packed\` -> \`Dispatched\` -> \`Delivered\`). | \`Shipments.Contracts\` | \`order-stock-reserved\`, \`order-cancelled\` |`;
 
   const polyglotNote =
     runtimeDescriptor.id !== "dotnet"
@@ -559,7 +559,7 @@ This repository is an **Agentic Modular Monolith Software Factory** scaffolded w
 
 ## 1. Golden Architectural Rules (Non-Negotiable)
 
-1. **Strict Module Isolation**: Every Bounded Context owns independent \`Domain\`, \`Application\`, \`Presentation\`, \`Infrastructure\`, and \`IntegrationEvents\` layers (plus optional narrow \`PublicApi\`). **Never** import another module's \`Domain\`, \`Application\`, \`Presentation\`, or \`Infrastructure\`. Only the \`Api\` composition root wires module \`Infrastructure\`.
+1. **Strict Module Isolation**: Every Bounded Context has a public \`Contracts\` surface (integration events + optional narrow read-only public API) and private \`Domain\`, \`Features\` (one file per use case), and \`Database\` parts. **Never** use another module's \`Domain\`, \`Features\`, or \`Database\`. Keep it simple: no handler, repository, or unit-of-work interfaces.
 2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (\`snake_case\`). **Zero tables are permitted in \`public\`.** Every SQL query MUST qualify \`<module_schema>.<table>\` and NEVER join or read another module's schema.
 3. **CQRS & Deterministic Concurrency**: Rich DDD aggregates on writes (with \`SELECT *, xmin ... ORDER BY <id> FOR UPDATE\` on contended resources) and fast read-only SQL projections strictly inside the owning schema.
 4. **Bounded-Channel Topic Pub/Sub + Outbox/Inbox**: Domain events persist atomically to \`<schema>.outbox_messages\` (with W3C \`trace_parent\`), route in \`O(1)\` to per-subscriber bounded queues (\`${runtimeDescriptor.channel}\`), and execute idempotently via \`<schema>.inbox_message_consumers\`.
@@ -577,7 +577,7 @@ ${polyglotNote}
 | Adapt this repo to your **business domain** (\`DOMAIN_BRIEF.md\`) | \`.agents/skills/domain-adaptation/SKILL.md\` |
 | Scaffold a **new Bounded Context module** end-to-end | \`.agents/skills/scaffold-module/SKILL.md\` |
 | Implement a **Command, Query, Aggregate behavior, or HTTP Endpoint** | \`.agents/skills/add-vertical-slice/SKILL.md\` |
-| Wire **Integration Events** over Bounded Channels or expose a \`PublicApi\` | \`.agents/skills/cross-module-messaging/SKILL.md\` |
+| Wire **Integration Events** over Bounded Channels or expose a \`Contracts\` public API | \`.agents/skills/cross-module-messaging/SKILL.md\` |
 | Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | \`.agents/skills/configure-auth-idp/SKILL.md\` |
 | Add/modify **PostgreSQL schemas, migrations, \`FOR UPDATE\` locks, or SQL queries** | \`.agents/skills/database-migrations/SKILL.md\` |
 | Run quality gates & diagnose boundary/SQL guardrail violations | \`.agents/skills/verify-architecture/SKILL.md\` |

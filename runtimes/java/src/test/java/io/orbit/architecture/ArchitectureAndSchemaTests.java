@@ -1,10 +1,5 @@
 package io.orbit.architecture;
 
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -23,6 +18,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ArchitectureAndSchemaTests {
     private static final Map<String, String> MODULE_SCHEMAS = Map.of(
@@ -50,16 +49,16 @@ class ArchitectureAndSchemaTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
-    void moduleShouldNeverDependOnAnotherModulesInternalLayers(String module) {
+    void moduleShouldOnlyDependOnOtherModulesContracts(String module) {
         List<String> forbidden = new ArrayList<>();
         for (String other : MODULE_SCHEMAS.keySet()) {
             if (other.equals(module)) {
                 continue;
             }
+            forbidden.add("io.orbit.modules." + other);
             forbidden.add("io.orbit.modules." + other + ".domain..");
-            forbidden.add("io.orbit.modules." + other + ".application..");
-            forbidden.add("io.orbit.modules." + other + ".presentation..");
-            forbidden.add("io.orbit.modules." + other + ".infrastructure..");
+            forbidden.add("io.orbit.modules." + other + ".features..");
+            forbidden.add("io.orbit.modules." + other + ".database..");
         }
 
         if (forbidden.isEmpty()) {
@@ -72,22 +71,56 @@ class ArchitectureAndSchemaTests {
                 .check(importedClasses);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
+    void moduleHasOnlyRootContractsDomainFeaturesAndDatabasePackages(String module) throws IOException {
+        Path moduleDir = Path.of("src", "main", "java", "io", "orbit", "modules", module);
+        List<String> allowed = List.of("contracts", "domain", "features", "database");
+        for (String folder : allowed) {
+            assertTrue(Files.isDirectory(moduleDir.resolve(folder)), "Missing " + folder + "/ in module " + module);
+        }
+        try (Stream<Path> children = Files.list(moduleDir)) {
+            List<String> unexpected = children
+                    .filter(Files::isDirectory)
+                    .map(p -> p.getFileName().toString())
+                    .filter(name -> !allowed.contains(name))
+                    .toList();
+            assertTrue(unexpected.isEmpty(), "Unexpected packages in module " + module + ": " + unexpected);
+        }
+    }
+
     @Test
-    void contractSeamsShouldNeverDependOnInternalModuleLayers() {
+    void hostOnlyUsesModuleRootsAndContracts() {
         noClasses()
-                .that().resideInAnyPackage(
-                        "io.orbit.modules..integrationevents..",
-                        "io.orbit.modules.catalog.publicapi..")
+                .that().resideInAPackage("io.orbit.api..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "io.orbit.modules..domain..",
-                        "io.orbit.modules..application..",
-                        "io.orbit.modules..presentation..",
-                        "io.orbit.modules..infrastructure..")
+                        "io.orbit.modules..features..",
+                        "io.orbit.modules..database..")
+                .check(importedClasses);
+        noClasses()
+                .that().resideInAPackage("io.orbit.common..")
+                .should().dependOnClassesThat().resideInAnyPackage("io.orbit.modules..", "io.orbit.api..")
                 .check(importedClasses);
     }
 
     @Test
-    void domainLayerShouldBePureJavaWithZeroFrameworkOrSqlDependencies() {
+    void contractsShouldNeverDependOnModuleInternals() {
+        noClasses()
+                .that().resideInAPackage("io.orbit.modules..contracts..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "io.orbit.modules.*",
+                        "io.orbit.modules..domain..",
+                        "io.orbit.modules..features..",
+                        "io.orbit.modules..database..",
+                        "org.springframework..",
+                        "java.sql..",
+                        "javax.sql..")
+                .check(importedClasses);
+    }
+
+    @Test
+    void domainShouldBePureJavaWithZeroFrameworkOrSqlDependencies() {
         noClasses()
                 .that().resideInAnyPackage("io.orbit.common.domain..", "io.orbit.modules..domain..")
                 .should().dependOnClassesThat().resideInAnyPackage(
@@ -95,11 +128,10 @@ class ArchitectureAndSchemaTests {
                         "io.orbit.common.eventbus..",
                         "io.orbit.common.presentation..",
                         "io.orbit.common.infrastructure..",
-                        "io.orbit.modules..application..",
-                        "io.orbit.modules..presentation..",
-                        "io.orbit.modules..infrastructure..",
-                        "io.orbit.modules..integrationevents..",
-                        "io.orbit.modules.catalog.publicapi..",
+                        "io.orbit.modules.*",
+                        "io.orbit.modules..features..",
+                        "io.orbit.modules..database..",
+                        "io.orbit.modules..contracts..",
                         "org.springframework..",
                         "jakarta..",
                         "java.sql..",
@@ -108,45 +140,67 @@ class ArchitectureAndSchemaTests {
     }
 
     @Test
-    void applicationLayerShouldNotDependOnPresentationInfrastructureWebOrSql() {
+    void featuresShouldNotDependOnModuleRootsHostOrSqlDrivers() {
         noClasses()
-                .that().resideInAnyPackage("io.orbit.common.application..", "io.orbit.modules..application..")
+                .that().resideInAPackage("io.orbit.modules..features..")
                 .should().dependOnClassesThat().resideInAnyPackage(
-                        "io.orbit.common.presentation..",
-                        "io.orbit.common.infrastructure..",
+                        "io.orbit.modules.*",
+                        "io.orbit.api..",
                         "io.orbit.common.eventbus..",
-                        "io.orbit.modules..presentation..",
-                        "io.orbit.modules..infrastructure..",
-                        "org.springframework.web..",
                         "org.springframework.jdbc..",
-                        "jakarta.servlet..",
                         "java.sql..",
                         "javax.sql..")
                 .check(importedClasses);
     }
 
     @Test
-    void presentationLayerShouldNotDependOnInfrastructureOrSql() {
+    void databaseShouldNotDependOnFeaturesModuleRootsHttpOrHost() {
         noClasses()
-                .that().resideInAnyPackage("io.orbit.common.presentation..", "io.orbit.modules..presentation..")
+                .that().resideInAPackage("io.orbit.modules..database..")
                 .should().dependOnClassesThat().resideInAnyPackage(
-                        "io.orbit.common.infrastructure..",
-                        "io.orbit.common.eventbus..",
-                        "io.orbit.modules..infrastructure..",
-                        "org.springframework.jdbc..",
-                        "java.sql..",
-                        "javax.sql..")
+                        "io.orbit.modules.*",
+                        "io.orbit.modules..features..",
+                        "io.orbit.api..",
+                        "io.orbit.common.presentation..",
+                        "org.springframework.web..",
+                        "jakarta.servlet..")
+                .check(importedClasses);
+    }
+
+    @Test
+    void featuresAndDatabaseDeclareNoServiceInterfaces() {
+        noClasses()
+                .that().resideInAnyPackage("io.orbit.modules..features..", "io.orbit.modules..database..")
+                .should().beInterfaces()
+                .because("handlers, repositories and the module database are concrete classes")
+                .check(importedClasses);
+    }
+
+    @Test
+    void onlyFeaturesDefineHttpEndpoints() {
+        noClasses()
+                .that().resideInAPackage("io.orbit.modules..")
+                .and().resideOutsideOfPackage("io.orbit.modules..features..")
+                .should().dependOnClassesThat().resideInAnyPackage("org.springframework.web..", "jakarta.servlet..")
                 .check(importedClasses);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
-    void onlyApiCompositionRootMayDependOnModuleInfrastructure(String module) {
-        String infraPkg = "io.orbit.modules." + module + ".infrastructure..";
-        noClasses()
-                .that().resideOutsideOfPackages("io.orbit.api..", infraPkg)
-                .should().dependOnClassesThat().resideInAPackage(infraPkg)
-                .check(importedClasses);
+    void sqlLivesOnlyInTheModuleDatabasePackage(String module) throws IOException {
+        Path moduleDir = Path.of("src", "main", "java", "io", "orbit", "modules", module);
+        Path databaseDir = moduleDir.resolve("database");
+        try (Stream<Path> files = Files.walk(moduleDir)) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".java") && !p.startsWith(databaseDir)).toList()) {
+                Matcher litMatcher = STRING_LITERAL_PATTERN.matcher(Files.readString(file));
+                while (litMatcher.find()) {
+                    String literal = litMatcher.group();
+                    assertFalse(
+                            looksLikeSqlFragment(literal) && SQL_TABLE_CLAUSE_PATTERN.matcher(literal).find(),
+                            "SQL found in " + file + ". Move it to the module's database package.");
+                }
+            }
+        }
     }
 
     @Test

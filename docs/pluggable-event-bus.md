@@ -1,6 +1,6 @@
 # Pluggable Event Bus — From In-Memory Bounded Channels to External Message Brokers
 
-Orbit's modules **never** depend on a transport technology. Every bounded context publishes integration events exclusively through `Orbit.Common.Application.EventBus.IEventBus` (persisted atomically via `<schema>.outbox_messages`) and consumes events idempotently via `<schema>.inbox_message_consumers`.
+Orbit's modules **never** depend on a transport technology. Every bounded context publishes integration events exclusively through `Orbit.Common.EventBus.IEventBus` (persisted atomically via `<schema>.outbox_messages`) and consumes events idempotently via `<schema>.inbox_message_consumers`.
 
 Underneath `IEventBus`, **`Orbit.Common.EventBus` exposes a pluggable `IEventBusTransport` seam**:
 

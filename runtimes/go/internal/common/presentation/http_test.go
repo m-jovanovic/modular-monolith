@@ -43,17 +43,6 @@ func (s *stubPermSvc) GetOrProvisionExternalUser(_ context.Context, _ applicatio
 	return s.provRes, s.provErr
 }
 
-type stubCache struct {
-	items map[string]any
-}
-
-func (c *stubCache) Get(key string) (any, bool) {
-	v, ok := c.items[key]
-	return v, ok
-}
-func (c *stubCache) Set(key string, val any, _ time.Duration) { c.items[key] = val }
-func (c *stubCache) Remove(key string)                        { delete(c.items, key) }
-
 type stubTracer struct {
 	calls int
 	last  string
@@ -184,7 +173,7 @@ func TestDecodeJSONAndParsePathUUID(t *testing.T) {
 
 func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	uid := uuid.New()
-	cache := &stubCache{items: make(map[string]any)}
+	cache := application.NewCache()
 	perms := application.UserPermissions{
 		UserID:      uid,
 		Permissions: map[string]struct{}{"orders:read": {}},
@@ -220,7 +209,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	g500 := presentation.NewGuard(
 		stubVerifier{claims: application.TokenClaims{IdentityID: "id-500"}},
 		&stubPermSvc{getErr: errors.New("db down")},
-		&stubCache{items: map[string]any{}},
+		application.NewCache(),
 		true,
 	)
 	w = httptest.NewRecorder()
@@ -233,7 +222,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	g403 := presentation.NewGuard(
 		stubVerifier{claims: application.TokenClaims{IdentityID: "id-missing"}},
 		&stubPermSvc{getRes: domain.Failure[application.UserPermissions](domain.NewNotFound("NF", "nf"))},
-		&stubCache{items: map[string]any{}},
+		application.NewCache(),
 		false,
 	)
 	w = httptest.NewRecorder()
@@ -249,7 +238,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 			getRes:  domain.Failure[application.UserPermissions](domain.NewNotFound("NF", "nf")),
 			provErr: errors.New("jit db error"),
 		},
-		&stubCache{items: map[string]any{}},
+		application.NewCache(),
 		true,
 	)
 	w = httptest.NewRecorder()
@@ -263,7 +252,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 		getRes:  domain.Failure[application.UserPermissions](domain.NewNotFound("NF", "nf")),
 		provRes: domain.Success(perms),
 	}
-	oidcCache := &stubCache{items: map[string]any{}}
+	oidcCache := application.NewCache()
 	gOidc := presentation.NewGuard(
 		stubVerifier{claims: application.TokenClaims{IdentityID: "oidc-1", Email: "oidc@orbit.io", IsOIDC: true, FirstName: "O", LastName: "U"}},
 		permSvc,

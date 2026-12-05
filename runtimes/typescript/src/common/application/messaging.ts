@@ -1,4 +1,4 @@
-import { type DomainError, Errors, type IDomainEvent, Result } from "../domain/index.js";
+import { type DomainError, type IDomainEvent } from "../domain/index.js";
 
 export interface Clock {
   utcNow(): Date;
@@ -42,36 +42,12 @@ export function createPagedList<T>(
   };
 }
 
-export interface CommandHandler<TCommand, TResult = void> {
-  handle(command: TCommand): Promise<Result<TResult>>;
-}
-
-export interface QueryHandler<TQuery, TResponse> {
-  handle(query: TQuery): Promise<Result<TResponse>>;
-}
-
 export interface DomainEventHandler<TEvent extends IDomainEvent = IDomainEvent> {
   readonly handlerName: string;
   readonly eventType: string;
   handle(domainEvent: TEvent): Promise<void>;
 }
 
-export type Validator<T> = (value: T) => readonly DomainError[];
-
-export function withValidation<TCommand, TResult = void>(
-  validator: Validator<TCommand>,
-  inner: CommandHandler<TCommand, TResult>,
-): CommandHandler<TCommand, TResult> {
-  return {
-    async handle(command: TCommand): Promise<Result<TResult>> {
-      const failures = validator(command);
-      if (failures.length > 0) {
-        return Result.fail<TResult>(Errors.validation(failures));
-      }
-      return inner.handle(command);
-    },
-  };
-}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

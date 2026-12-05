@@ -6,7 +6,6 @@ from orbit.modules.shipments.domain.shipments.shipment_dispatched_domain_event i
 from orbit.modules.shipments.domain.shipments.shipment_errors import ShipmentErrors
 from orbit.modules.shipments.domain.shipments.shipment_item import ShipmentItem
 from orbit.modules.shipments.domain.shipments.shipment_item_input import ShipmentItemInput
-from orbit.modules.shipments.domain.shipments.shipment_repository import ShipmentRepository
 from orbit.modules.shipments.domain.shipments.shipment_status import ShipmentStatus
 
 __all__ = [
@@ -16,6 +15,5 @@ __all__ = [
     "ShipmentErrors",
     "ShipmentItem",
     "ShipmentItemInput",
-    "ShipmentRepository",
     "ShipmentStatus",
 ]

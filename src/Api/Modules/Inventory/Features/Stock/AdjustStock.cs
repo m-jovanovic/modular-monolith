@@ -1,0 +1,108 @@
+using FluentValidation;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
+using Orbit.Common.Domain;
+using Orbit.Common.EventBus;
+using Orbit.Common.Outbox;
+using Orbit.Common.Web;
+using Orbit.Modules.Inventory.Contracts;
+using Orbit.Modules.Inventory.Database;
+using Orbit.Modules.Inventory.Domain.Stock;
+
+namespace Orbit.Modules.Inventory.Features.Stock;
+
+public sealed record AdjustStockCommand(
+    Guid ProductId,
+    int QuantityDelta,
+    int? ReorderThreshold,
+    string Reason);
+
+internal sealed class AdjustStockCommandHandler(
+    TimeProvider timeProvider,
+    IValidator<AdjustStockCommand> validator,
+    InventoryDbContext dbContext)
+{
+    public async Task<Result> Handle(AdjustStockCommand command, CancellationToken cancellationToken = default)
+    {
+        if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
+        {
+            return validationError;
+        }
+
+        StockItem? item = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
+        if (item is null)
+        {
+            return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
+        }
+
+        Result<StockMovement> result = item.Adjust(
+            command.QuantityDelta,
+            command.ReorderThreshold,
+            command.Reason,
+            timeProvider.GetUtcNow().UtcDateTime);
+
+        if (result is not StockMovement adjustMovement)
+        {
+            return result.Error;
+        }
+
+        dbContext.StockMovements.Add(adjustMovement);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+}
+
+internal sealed class AdjustStockCommandValidator : AbstractValidator<AdjustStockCommand>
+{
+    public AdjustStockCommandValidator()
+    {
+        RuleFor(c => c.ProductId).NotEmpty();
+        RuleFor(c => c.Reason).NotEmpty().MaximumLength(250);
+    }
+}
+
+internal static class AdjustStockEndpoint
+{
+    public static void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPut("api/inventory/stock/{productId:guid}/adjust", async (
+            Guid productId,
+            Request request,
+            AdjustStockCommandHandler handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(
+                new AdjustStockCommand(productId, request.QuantityDelta, request.ReorderThreshold, request.Reason),
+                cancellationToken);
+
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(Permissions.ModifyInventory)
+        .WithTags(Tags.Inventory);
+    }
+
+    internal sealed record Request(int QuantityDelta, int? ReorderThreshold, string Reason);
+}
+
+internal sealed class LowStockDetectedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<LowStockDetectedDomainEvent>
+{
+    public override async Task Handle(
+        LowStockDetectedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new LowStockDetectedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ProductId,
+                domainEvent.Sku,
+                domainEvent.ProductName,
+                domainEvent.AvailableQuantity,
+                domainEvent.ReorderThreshold),
+            cancellationToken);
+    }
+}

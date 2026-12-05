@@ -42,9 +42,11 @@ Additionally runs:
 
 | Failing Test | Root Cause & Correct Fix |
 | :--- | :--- |
-| `Module_ShouldNotDependOn_AnyOtherModulesInternalLayers` | A module referenced another module's `Domain`, `Application`, `Presentation`, or `Infrastructure`. Move shared DTOs/events into `<Producer>.IntegrationEvents` or `<Producer>.PublicApi`. |
-| `DomainEntities_ShouldBeSealed_AndHavePrivateParameterlessConstructor` | An `Entity` subclass is missing `sealed` or `private MyEntity() { }`. Add both in `*.Domain`. |
-| `ApplicationHandlersAndValidators_ShouldBeInternalAndSealed` | A `*CommandHandler` or `*QueryHandler` was declared `public` or non-sealed, or its class name does not end with `CommandHandler` / `QueryHandler`. |
+| `Module_ShouldOnlyUseOtherModules_ThroughTheirContracts` | A module used another module's `Domain`, `Features`, `Database`, or root types. Move the shared events/DTOs into `Orbit.Modules.<Producer>.Contracts` (or add a read-only public API interface there). |
+| `Contracts_ShouldNotDependOn_AnyModuleInternals` | A `Contracts` type references module internals or EF Core/Npgsql/Dapper/ASP.NET Core. Keep contracts to plain records and interfaces; put implementations in `Features/`. |
+| `DomainEntities_ShouldBeSealed_AndHavePrivateParameterlessConstructor` | An `Entity` subclass is missing `sealed` or `private MyEntity() { }`. Add both in `<Module>/Domain/`. |
+| `Handlers_And_Validators_ShouldBeInternalAndSealed` | A `*Handler` or `*Validator` in `Features/` was declared `public` or non-sealed. |
+| `Endpoints_ShouldBeInternalStaticClasses_InFeatures` | A `*Endpoint` is not an `internal static class` in `Features/` with a `public static void MapEndpoint(IEndpointRouteBuilder app)`. |
 | `EveryModuleDbContext_MustMapAllEntitiesAndOutboxInboxToItsOwnedSchemaInSnakeCase` | `modelBuilder.HasDefaultSchema(Schemas.<Module>)` or Outbox/Inbox `ApplyConfiguration` is missing on `<Module>DbContext`, or a table name contains uppercase characters. |
-| `ModuleSqlQueries_MustExplicitlyTargetOnlyOwnedSchema...` | A Dapper query omitted `<schema>.` (`FROM products` instead of `FROM catalog.products`) or queried a foreign schema. Rewrite using an integration-event local projection or `PublicApi`. |
+| `ModuleSqlQueries_MustExplicitlyTargetOnlyOwnedSchema...` | A Dapper query omitted `<schema>.` (`FROM products` instead of `FROM catalog.products`) or queried a foreign schema. Rewrite using an integration-event local projection or a `Contracts` public API. |
 | `EventBus recorded unexpected dead-letter(s)` | An `IntegrationEventHandler` threw during async processing. Read the exception message included in the failure output and fix the consumer command/query. |

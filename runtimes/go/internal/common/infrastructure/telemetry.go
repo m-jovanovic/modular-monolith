@@ -98,11 +98,11 @@ type otlpScope struct {
 
 // OTLPTracer implements application.SpanRecorder and asynchronously ships spans to OTLP HTTP (/v1/traces).
 type OTLPTracer struct {
-	serviceName    string
-	tracesEndpoint string
+	serviceName     string
+	tracesEndpoint  string
 	displayEndpoint string
-	ch             chan otlpSpan
-	client         *http.Client
+	ch              chan otlpSpan
+	client          *http.Client
 }
 
 func NewOTLPTracer(cfg Config) *OTLPTracer {

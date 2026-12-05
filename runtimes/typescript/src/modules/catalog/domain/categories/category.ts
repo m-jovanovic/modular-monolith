@@ -1,4 +1,4 @@
-import { Entity, Errors, Result, newUuid } from "../../../../common/domain/index.js";
+import { Entity, Errors, newUuid, Result } from "../../../../common/domain/index.js";
 
 export interface CategoryProps {
   readonly id: string;

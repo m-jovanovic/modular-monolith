@@ -1,6 +1,6 @@
 # Orbit — Agentic Modular Monolith Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, Clean Architecture module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
+Orbit is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
 ## Parallel Development & Git Worktrees (Mandatory)
 
@@ -35,14 +35,14 @@ git worktree prune
 
 ## 1. Golden Architectural Rules (Non-Negotiable Across All 6 Languages)
 
-1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`, and optional `PublicApi`). Never reference another module's `Domain`, `Application`, `Presentation`, or `Infrastructure` packages/crates/projects. Only the `Api` composition root may depend on module `Infrastructure`.
+1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context with four parts: `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case), and `Database`. Other modules may only use a module's `Contracts`. In .NET the solution is two projects, `Orbit.Api` and `Orbit.Common`: every module is a folder under `src/Api/Modules/` with its own namespace, and these boundaries (plus "host code only uses a module's root and `Contracts`") are enforced by `Orbit.ArchitectureTests`; other runtimes mirror the same four parts per module. Keep it simple: no handler/repository/unit-of-work interfaces and no interface for a service with a single implementation; use cases are plain classes injected directly.
 2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`). **Zero tables are permitted in `public`.** Every SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
 3. **CQRS & Deterministic Concurrency**:
    - **Commands (Writes)**: Rich DDD aggregates persisted inside explicit schema transactions (`snake_case`, `xmin` optimistic concurrency, and sorted `SELECT *, xmin ... ORDER BY product_id FOR UPDATE` row locks on contended inventory).
    - **Queries (Reads)**: Fast read-only SQL projections strictly against the module's own schema.
 4. **In-Process Topic Pub/Sub + Outbox/Inbox**:
    - Modules communicate asynchronously by raising `DomainEvent`s on aggregates -> persisted atomically to `<schema>.outbox_messages` (carrying W3C `trace_parent`) -> pulsed via per-module wakeup signal -> routed in `O(1)` to per-subscriber bounded queues (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, TS `BoundedAsyncChannel`, Python `asyncio.Queue`, Java `LinkedBlockingQueue` — **never broadcast fan-out**) -> consumed idempotently via `<schema>.inbox_message_consumers`.
-   - Synchronous cross-module calls (`PublicApi`) are reserved strictly for immediate read-only validation/snapshotting (`CatalogPublicApi` during order placement).
+   - Synchronous cross-module calls (a `Contracts` public API interface) are reserved strictly for immediate read-only validation/snapshotting (`CatalogPublicApi` during order placement).
 5. **Result Pattern Over Exceptions**: Expected domain and validation failures return typed `Result` / `Result<T>` mapped to RFC 7231/9457 `ProblemDetails` (`400`/`404`/`409` + `errors[]` array). Reserve exceptions/panics for unexpected infrastructure faults.
 6. **Zero-Warning Build, Native Guardrails & Conformance Harness**: Every language enforces a zero-warning build (`TreatWarningsAsErrors` + `SonarAnalyzer`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`), native module/layer/SQL architecture tests, and passes `tests/Orbit.ConformanceTests` against PostgreSQL 18. Never weaken guardrail tests to make a failing change pass.
 
@@ -50,18 +50,18 @@ git worktree prune
 
 | Module | Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
-| **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.IntegrationEvents` | — |
-| **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.IntegrationEvents`, `Catalog.PublicApi` | — |
-| **Inventory** | `inventory` | Supplier purchase orders and idempotent partial receipts, warehouse stock, `FOR UPDATE` sales order reservations, movements and low-stock alerts. | `Inventory.IntegrationEvents` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
-| **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.IntegrationEvents` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
-| **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.IntegrationEvents` | `order-stock-reserved`, `order-cancelled` |
+| **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.Contracts` | — |
+| **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.Contracts` (events + `ICatalogPublicApi`) | — |
+| **Inventory** | `inventory` | Supplier purchase orders and idempotent partial receipts, warehouse stock, `FOR UPDATE` sales order reservations, movements and low-stock alerts. | `Inventory.Contracts` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
+| **Orders** | `orders` | Local customer projection, purchase orders, stock confirmation / `StockRejected` saga compensation. | `Orders.Contracts` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-dispatched`, `shipment-delivered` |
+| **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.Contracts` | `order-stock-reserved`, `order-cancelled` |
 
 ## 3. Polyglot Runtime Implementations
 
 | Runtime ID | Location | Stack & Bounded-Channel Primitive | Architecture & SQL Guardrails |
 | :--- | :--- | :--- | :--- |
 | **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `Orbit.ArchitectureTests` (`NetArchTest` + SQL scanner) |
-| **`rust`** | `runtimes/rust/` | Multi-crate Cargo workspace, `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
+| **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `orbit-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
 | **`go`** | `runtimes/go/` | Go 1.27 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
 | **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
 | **`python`** | `runtimes/python/` | Python 3.15, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |

@@ -13,16 +13,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
-	catapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/application"
-	catinfra "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/infrastructure"
-	invinfra "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/infrastructure"
-	ordinfra "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/infrastructure"
-	shpinfra "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/infrastructure"
-	usersapp "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/application"
-	usersinfra "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users"
 )
 
 type demoPersona struct {
@@ -79,23 +78,23 @@ type App struct {
 	Pool      *pgxpool.Pool
 	Config    infrastructure.Config
 	Clock     infrastructure.SystemClock
-	Cache     *infrastructure.InMemoryCache
+	Cache     *application.Cache
 	Hasher    *infrastructure.Argon2idPasswordHasher
 	JWTMgr    *infrastructure.JWTManager
 	Tracer    *infrastructure.OTLPTracer
 	Registry  *eventbus.TopicSubscriptionRegistry
 	Bus       *eventbus.ChannelEventBus
 	Guard     *presentation.Guard
-	Users     *usersinfra.Module
-	Catalog   *catinfra.Module
-	Inventory *invinfra.Module
-	Orders    *ordinfra.Module
-	Shipments *shpinfra.Module
+	Users     *users.Module
+	Catalog   *catalog.Module
+	Inventory *inventory.Module
+	Orders    *orders.Module
+	Shipments *shipments.Module
 }
 
 func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) (*App, error) {
 	clock := infrastructure.NewSystemClock()
-	cache := infrastructure.NewInMemoryCache()
+	cache := application.NewCache()
 	hasher := infrastructure.NewArgon2idPasswordHasher()
 	jwtMgr := infrastructure.NewJWTManager(cfg)
 	tracer := infrastructure.NewOTLPTracer(cfg)
@@ -108,11 +107,12 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) 
 		InitialRetryDelayMs: cfg.EventBusInitialRetryDelayMs,
 	}, tracer)
 
-	usersMod, guard := usersinfra.NewModule(pool, cfg, hasher, jwtMgr, clock, cache, bus, tracer)
-	catMod := catinfra.NewModule(pool, clock, bus, guard, tracer)
-	invMod := invinfra.NewModule(pool, clock, bus, registry, guard, tracer)
-	ordMod := ordinfra.NewModule(pool, catMod.PublicAPI, clock, bus, registry, guard, tracer)
-	shpMod := shpinfra.NewModule(pool, clock, bus, registry, guard, tracer)
+	usersMod := users.New(pool, cfg.AuthMode, hasher, jwtMgr, clock, cache, bus, tracer)
+	catMod := catalog.New(pool, clock, bus, tracer)
+	invMod := inventory.New(pool, clock, bus, registry, tracer)
+	ordMod := orders.New(pool, catMod.PublicAPI, clock, bus, registry, tracer)
+	shpMod := shipments.New(pool, clock, bus, registry, tracer)
+	guard := presentation.NewGuard(jwtMgr, usersMod.PermissionService, cache, cfg.OidcAutoProvisionUsers)
 
 	if cfg.ApplyMigrationsOnStartup {
 		log.Println("Applying module schema migrations...")
@@ -138,11 +138,11 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) 
 
 	mux := http.NewServeMux()
 	mapSystemEndpoints(mux, pool, cfg, tracer, bus, guard)
-	usersMod.Endpoints.MapRoutes(mux)
-	catMod.Endpoints.MapRoutes(mux)
-	invMod.Endpoints.MapRoutes(mux)
-	ordMod.Endpoints.MapRoutes(mux)
-	shpMod.Endpoints.MapRoutes(mux)
+	usersMod.MapEndpoints(mux, guard)
+	catMod.MapEndpoints(mux, guard)
+	invMod.MapEndpoints(mux, guard)
+	ordMod.MapEndpoints(mux, guard)
+	shpMod.MapEndpoints(mux, guard)
 
 	handler := presentation.CORSMiddleware(
 		cfg.CorsAllowedOrigins,
@@ -229,19 +229,19 @@ func connectPoolWithRetry(ctx context.Context, dbURL string, maxWait time.Durati
 }
 
 func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := usersinfra.Migrate(ctx, pool); err != nil {
+	if err := users.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if err := catinfra.Migrate(ctx, pool); err != nil {
+	if err := catalog.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if err := invinfra.Migrate(ctx, pool); err != nil {
+	if err := inventory.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if err := ordinfra.Migrate(ctx, pool); err != nil {
+	if err := orders.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if err := shpinfra.Migrate(ctx, pool); err != nil {
+	if err := shipments.Migrate(ctx, pool); err != nil {
 		return err
 	}
 	return infrastructure.VerifyZeroPublicSchemaTables(ctx, pool)
@@ -249,137 +249,19 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 
 func seedDemoWorkspace(
 	ctx context.Context,
-	usersMod *usersinfra.Module,
-	catMod *catinfra.Module,
+	usersMod *users.Module,
+	catMod *catalog.Module,
 	bus *eventbus.ChannelEventBus,
 ) error {
+	demoUsers := make([]users.DemoUser, 0, len(demoPersonas))
 	for _, p := range demoPersonas {
-		_, err := usersMod.Service.RegisterUser(ctx, usersapp.RegisterUserCommand{
-			Email:     p.Email,
-			Password:  p.Password,
-			FirstName: p.FirstName,
-			LastName:  p.LastName,
-			RoleName:  p.Role,
-		})
-		if err != nil {
-			return err
-		}
+		demoUsers = append(demoUsers, users.DemoUser{Email: p.Email, Password: p.Password, FirstName: p.FirstName, LastName: p.LastName, Role: p.Role})
 	}
-
-	catsRes, err := catMod.Service.GetCategories(ctx)
-	if err != nil {
+	if err := usersMod.SeedDemoUsers(ctx, demoUsers); err != nil {
 		return err
 	}
-	if catsRes.IsSuccess() && len(catsRes.Value()) == 0 {
-		log.Println("Seeding initial Orbit B2B catalog and warehouse stock...")
-
-		computeCat, err := catMod.Service.CreateCategory(ctx, catapp.CreateCategoryCommand{
-			Slug:        "compute-nodes",
-			Name:        "Compute & Rack Nodes",
-			Description: "High-density rack servers and AI inference blade units.",
-		})
-		if err != nil {
-			return err
-		}
-
-		networkCat, err := catMod.Service.CreateCategory(ctx, catapp.CreateCategoryCommand{
-			Slug:        "optical-networking",
-			Name:        "Optical Networking",
-			Description: "Top-of-rack switches, transceivers, and low-latency interconnects.",
-		})
-		if err != nil {
-			return err
-		}
-
-		edgeCat, err := catMod.Service.CreateCategory(ctx, catapp.CreateCategoryCommand{
-			Slug:        "industrial-edge",
-			Name:        "Industrial Edge Gateways",
-			Description: "Ruggedized telemetry gateways and DIN-rail sensor controllers.",
-		})
-		if err != nil {
-			return err
-		}
-
-		if computeCat.IsSuccess() {
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           computeCat.Value(),
-				SKU:                  "SRV-BLADE-X2",
-				Name:                 "Orbit Blade Server X2 (64-Core)",
-				Description:          "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-				UnitPrice:            4250.00,
-				Currency:             "USD",
-				WeightGrams:          14800,
-				InitialStockQuantity: 18,
-				ReorderThreshold:     5,
-				PublishImmediately:   true,
-			})
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           computeCat.Value(),
-				SKU:                  "GPU-MOD-H200",
-				Name:                 "Tensor Accelerator Module 141GB",
-				Description:          "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
-				UnitPrice:            8900.00,
-				Currency:             "USD",
-				WeightGrams:          3200,
-				InitialStockQuantity: 2,
-				ReorderThreshold:     3,
-				PublishImmediately:   true,
-			})
-		}
-
-		if networkCat.IsSuccess() {
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           networkCat.Value(),
-				SKU:                  "SW-TOR-400G",
-				Name:                 "32-Port 400GbE Top-of-Rack Switch",
-				Description:          "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-				UnitPrice:            6100.00,
-				Currency:             "USD",
-				WeightGrams:          9400,
-				InitialStockQuantity: 12,
-				ReorderThreshold:     4,
-				PublishImmediately:   true,
-			})
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           networkCat.Value(),
-				SKU:                  "OPT-QSFP-DD",
-				Name:                 "400G QSFP-DD Optical Transceiver",
-				Description:          "Single-mode 2km optical transceiver module for data center fabrics.",
-				UnitPrice:            390.00,
-				Currency:             "USD",
-				WeightGrams:          180,
-				InitialStockQuantity: 60,
-				ReorderThreshold:     15,
-				PublishImmediately:   true,
-			})
-		}
-
-		if edgeCat.IsSuccess() {
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           edgeCat.Value(),
-				SKU:                  "EDG-GW-PRO",
-				Name:                 "Rugged Industrial Telemetry Gateway",
-				Description:          "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-				UnitPrice:            1150.00,
-				Currency:             "USD",
-				WeightGrams:          2100,
-				InitialStockQuantity: 24,
-				ReorderThreshold:     6,
-				PublishImmediately:   true,
-			})
-			_, _ = catMod.Service.CreateProduct(ctx, catapp.CreateProductCommand{
-				CategoryID:           edgeCat.Value(),
-				SKU:                  "EDG-NPU-MINI",
-				Name:                 "Compact Vision Edge Unit (Draft)",
-				Description:          "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-				UnitPrice:            780.00,
-				Currency:             "USD",
-				WeightGrams:          950,
-				InitialStockQuantity: 15,
-				ReorderThreshold:     5,
-				PublishImmediately:   false,
-			})
-		}
+	if err := catMod.SeedDemoCatalog(ctx); err != nil {
+		return err
 	}
 
 	// Converge initial outbox -> eventbus -> inbox projections before opening HTTP traffic.

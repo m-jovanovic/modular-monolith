@@ -1,0 +1,44 @@
+import { InventoryDb } from "../database/inventory-db.js";
+import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { Result } from "../../../common/domain/index.js";
+import type { ProductDiscontinuedIntegrationEvent } from "../../catalog/contracts/index.js";
+
+export interface MarkStockDiscontinuedCommand {
+  readonly productId: string;
+}
+
+export class MarkStockDiscontinuedCommandHandler {
+  public constructor(
+    private readonly deps: {
+  db: InventoryDb;
+  clock: Clock;
+},
+  ) {}
+
+  public async handle(command: MarkStockDiscontinuedCommand): Promise<Result<void>> {
+    return this.deps.db.runInTransaction(async (repo) => {
+      const locked = await repo.getByProductIdsForUpdate([command.productId]);
+      const item = locked.get(command.productId.toLowerCase());
+      if (!item) {
+        return Result.ok();
+      }
+      item.markDiscontinued(this.deps.clock.utcNow());
+      await repo.updateStockItem(item);
+      return Result.ok();
+    });
+  }
+}
+
+export function createProductDiscontinuedIntegrationEventHandler(
+  handler: MarkStockDiscontinuedCommandHandler,
+): IIntegrationEventHandler<ProductDiscontinuedIntegrationEvent> {
+  return {
+    handlerTypeName: "ProductDiscontinuedIntegrationEventHandler",
+    async handle(integrationEvent: ProductDiscontinuedIntegrationEvent): Promise<void> {
+      const res = await handler.handle({ productId: integrationEvent.productId });
+      if (res.isFailure) {
+        throw new OrbitApplicationError("MarkStockDiscontinuedCommand", res.error);
+      }
+    },
+  };
+}

@@ -83,104 +83,177 @@ func loadAllProductionPackages(t *testing.T, root string) map[string]*parsedPkg 
 	return pkgs
 }
 
-func TestStrictModuleIsolation(t *testing.T) {
+// modulePackageKinds are the only packages a module may contain. Boundaries are package-based:
+//
+//	internal/modules/<module>             module.go: wiring, endpoint mapping, migrations (only cmd/orbit-api imports it)
+//	internal/modules/<module>/contracts   integration events and public read-only APIs (the only package other modules may import)
+//	internal/modules/<module>/domain      aggregates, value objects, domain errors and domain events
+//	internal/modules/<module>/features    one file per use case: command/query, handler, endpoint, event handlers
+//	internal/modules/<module>/database    aggregate persistence, locks, migrations and outbox/inbox SQL
+var modulePackageKinds = map[string]bool{"": true, "contracts": true, "domain": true, "features": true, "database": true}
+
+// modulePackage splits "internal/modules/orders/features" into ("orders", "features").
+func modulePackage(relPkg string) (module, kind string, ok bool) {
+	rest, found := strings.CutPrefix(relPkg, "internal/modules/")
+	if !found {
+		return "", "", false
+	}
+	module, kind, _ = strings.Cut(rest, "/")
+	return module, kind, true
+}
+
+func TestModulesOnlyContainTheirFixedPackages(t *testing.T) {
+	root := goRuntimeRoot(t)
+	pkgs := loadAllProductionPackages(t, root)
+
+	found := map[string]bool{}
+	for relPkg := range pkgs {
+		module, kind, ok := modulePackage(relPkg)
+		if !ok {
+			continue
+		}
+		found[module] = true
+		if !modulePackageKinds[kind] {
+			t.Errorf("package '%s' is not allowed: a module only has its root, contracts, domain, features and database packages", relPkg)
+		}
+	}
+	for _, m := range allModules {
+		if !found[m] {
+			t.Errorf("expected module '%s' under internal/modules", m)
+		}
+	}
+}
+
+func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
 	root := goRuntimeRoot(t)
 	pkgs := loadAllProductionPackages(t, root)
 
 	for relPkg, pkg := range pkgs {
-		if !strings.HasPrefix(relPkg, "internal/modules/") {
-			continue
-		}
-		parts := strings.Split(relPkg, "/")
-		if len(parts) < 4 {
-			continue
-		}
-		sourceMod := parts[2]
-
+		sourceModule, _, isModule := modulePackage(relPkg)
 		for _, imp := range pkg.imports {
-			if !strings.HasPrefix(imp, modulePrefix+"/internal/modules/") {
+			targetModule, targetKind, ok := modulePackage(strings.TrimPrefix(imp, modulePrefix+"/"))
+			if !ok || !strings.HasPrefix(imp, modulePrefix+"/") {
 				continue
 			}
-			targetRel := strings.TrimPrefix(imp, modulePrefix+"/internal/modules/")
-			targetParts := strings.Split(targetRel, "/")
-			if len(targetParts) < 2 {
-				continue
+			if targetKind == "" && relPkg != "cmd/orbit-api" {
+				t.Errorf("composition root violation: '%s' imports module root '%s' (only cmd/orbit-api may)", relPkg, imp)
 			}
-			targetMod := targetParts[0]
-			targetLayer := targetParts[1]
-
-			if targetMod == sourceMod {
-				continue
-			}
-
-			// Cross-module imports are restricted strictly to <module>/integrationevents and catalog/publicapi!
-			allowed := targetLayer == "integrationevents" || (targetMod == "catalog" && targetLayer == "publicapi")
-			if !allowed {
-				t.Errorf(
-					"module isolation violation: package '%s' (module '%s') imports forbidden internal package '%s' of module '%s'",
-					relPkg, sourceMod, imp, targetMod,
-				)
+			if isModule && targetModule != sourceModule && targetKind != "contracts" {
+				t.Errorf("module isolation violation: '%s' imports '%s'; other modules may only be used through their contracts package", relPkg, imp)
 			}
 		}
 	}
 }
 
-func TestCleanArchitectureLayerPurityAndCompositionRootExclusivity(t *testing.T) {
+func TestLayerDependencies(t *testing.T) {
 	root := goRuntimeRoot(t)
 	pkgs := loadAllProductionPackages(t, root)
 
-	expectedMin := 6 + len(allModules)*5
-	if len(pkgs) < expectedMin {
-		t.Fatalf("expected at least %d production packages across cmd + common + %d module(s), found %d", expectedMin, len(allModules), len(pkgs))
+	isModuleKind := func(imp, kind string) bool {
+		_, k, ok := modulePackage(strings.TrimPrefix(imp, modulePrefix+"/"))
+		return ok && strings.HasPrefix(imp, modulePrefix+"/") && k == kind
+	}
+	isFrameworkOrIO := func(imp string) bool {
+		return strings.Contains(imp, "jackc/pgx") || imp == "net/http" ||
+			strings.HasSuffix(imp, "/common/infrastructure") || strings.HasSuffix(imp, "/common/presentation") ||
+			strings.HasSuffix(imp, "/common/eventbus")
 	}
 
 	for relPkg, pkg := range pkgs {
+		_, kind, ok := modulePackage(relPkg)
+		if !ok {
+			continue
+		}
 		for _, imp := range pkg.imports {
-			// Rule 1: Only cmd/orbit-api may import internal/modules/*/infrastructure!
-			if strings.HasPrefix(imp, modulePrefix+"/internal/modules/") && strings.HasSuffix(imp, "/infrastructure") {
-				if relPkg != "cmd/orbit-api" {
-					t.Errorf("composition root violation: '%s' imports module infrastructure '%s' (only cmd/orbit-api is allowed)", relPkg, imp)
+			switch kind {
+			case "domain":
+				if isFrameworkOrIO(imp) || isModuleKind(imp, "features") || isModuleKind(imp, "database") ||
+					isModuleKind(imp, "contracts") || strings.HasSuffix(imp, "/common/application") {
+					t.Errorf("domain purity violation: '%s' imports '%s'", relPkg, imp)
+				}
+			case "contracts":
+				if isFrameworkOrIO(imp) || isModuleKind(imp, "domain") || isModuleKind(imp, "features") || isModuleKind(imp, "database") {
+					t.Errorf("contract purity violation: '%s' imports '%s'", relPkg, imp)
+				}
+			case "database":
+				if isModuleKind(imp, "features") || imp == "net/http" || strings.HasSuffix(imp, "/common/presentation") {
+					t.Errorf("database layer violation: '%s' imports '%s' (it must not depend on features or HTTP)", relPkg, imp)
 				}
 			}
+		}
+	}
+}
 
-			// Rule 2: Domain packages must be 100% pure (no application, presentation, infrastructure, eventbus, pgx, net/http).
-			if strings.HasSuffix(relPkg, "/domain") {
-				if strings.Contains(imp, "/application") ||
-					strings.Contains(imp, "/presentation") ||
-					strings.Contains(imp, "/infrastructure") ||
-					strings.Contains(imp, "/eventbus") ||
-					strings.Contains(imp, "jackc/pgx") ||
-					imp == "net/http" {
-					t.Errorf("domain purity violation: '%s' imports forbidden dependency '%s'", relPkg, imp)
+// Handlers use concrete types: the module DB, the pool for read queries, and other handlers.
+// Interfaces belong in contracts (public module APIs) or in common, never in features or database.
+func TestFeaturesAndDatabaseDeclareNoInterfaces(t *testing.T) {
+	root := goRuntimeRoot(t)
+	fset := token.NewFileSet()
+	for _, mod := range allModules {
+		for _, kind := range []string{"features", "database"} {
+			dir := filepath.Join(root, "internal", "modules", mod, kind)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("read %s: %v", dir, err)
+			}
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+					continue
+				}
+				file, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+				if err != nil {
+					t.Fatalf("parse %s: %v", e.Name(), err)
+				}
+				ast.Inspect(file, func(n ast.Node) bool {
+					if ts, ok := n.(*ast.TypeSpec); ok {
+						if _, isInterface := ts.Type.(*ast.InterfaceType); isInterface {
+							t.Errorf("%s/%s/%s declares interface %s; use the concrete type instead", mod, kind, e.Name(), ts.Name.Name)
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+}
+
+// Every HTTP endpoint and handler lives next to its use case in features, one file per use case.
+func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
+	root := goRuntimeRoot(t)
+	fset := token.NewFileSet()
+	for _, mod := range allModules {
+		dir := filepath.Join(root, "internal", "modules", mod, "features")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read %s: %v", dir, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", e.Name(), err)
+			}
+			handlers := map[string]bool{}
+			for _, d := range file.Decls {
+				if gd, ok := d.(*ast.GenDecl); ok {
+					for _, spec := range gd.Specs {
+						if ts, ok := spec.(*ast.TypeSpec); ok && strings.HasSuffix(ts.Name.Name, "Handler") &&
+							!strings.HasSuffix(ts.Name.Name, "EventHandler") {
+							handlers[strings.TrimSuffix(ts.Name.Name, "Handler")] = true
+						}
+					}
 				}
 			}
-
-			// Rule 3: IntegrationEvents and PublicApi contracts must have zero internal layer/framework dependencies.
-			if strings.HasSuffix(relPkg, "/integrationevents") || strings.HasSuffix(relPkg, "/publicapi") {
-				if strings.Contains(imp, "/domain") ||
-					strings.Contains(imp, "/application") ||
-					strings.Contains(imp, "/presentation") ||
-					strings.Contains(imp, "/infrastructure") ||
-					strings.Contains(imp, "jackc/pgx") ||
-					imp == "net/http" {
-					t.Errorf("contract purity violation: '%s' imports forbidden dependency '%s'", relPkg, imp)
+			for _, d := range file.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Recv != nil || !strings.HasSuffix(fd.Name.Name, "Endpoint") {
+					continue
 				}
-			}
-
-			// Rule 4: Application packages must never import presentation, infrastructure, pgx, or net/http.
-			if strings.HasSuffix(relPkg, "/application") {
-				if strings.Contains(imp, "/presentation") ||
-					strings.Contains(imp, "/infrastructure") ||
-					strings.Contains(imp, "jackc/pgx") ||
-					imp == "net/http" {
-					t.Errorf("application layer violation: '%s' imports forbidden dependency '%s'", relPkg, imp)
-				}
-			}
-
-			// Rule 5: Presentation packages must never import infrastructure or pgx.
-			if strings.HasSuffix(relPkg, "/presentation") {
-				if strings.Contains(imp, "/infrastructure") || strings.Contains(imp, "jackc/pgx") {
-					t.Errorf("presentation layer violation: '%s' imports forbidden dependency '%s'", relPkg, imp)
+				useCase := strings.TrimSuffix(fd.Name.Name, "Endpoint")
+				if !handlers[useCase] && !handlers[strings.Replace(useCase, "Current", "", 1)] {
+					t.Errorf("%s/features/%s: endpoint %s has no %sHandler in the same file", mod, e.Name(), fd.Name.Name, useCase)
 				}
 			}
 		}
@@ -275,9 +348,9 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 					return true
 				}
 
-				// No SQL is allowed outside infrastructure!
-				if !strings.Contains(relFile, "/infrastructure/") {
-					t.Errorf("SQL statement found outside infrastructure layer in %s: %q", relFile, val)
+				// SQL lives in database (writes, locks, migrations) and in features (read queries), never in domain or contracts.
+				if !strings.Contains(relFile, "/database/") && !strings.Contains(relFile, "/features/") {
+					t.Errorf("SQL statement found outside the database and features packages in %s: %q", relFile, val)
 				}
 
 				sqlStatementCount++
@@ -316,7 +389,7 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 			t.Fatalf("scanning module %s failed: %v", mod, err)
 		}
 		if sqlStatementCount == 0 {
-			t.Fatalf("expected SQL statements in module %s infrastructure, found 0", mod)
+			t.Fatalf("expected SQL statements in module %s, found 0", mod)
 		}
 	}
 
@@ -327,7 +400,7 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 		}
 	}
 	if hasInventory && !foundInventoryForUpdate {
-		t.Errorf("expected inventory infrastructure to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
+		t.Errorf("expected inventory database to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
 	}
 }
 

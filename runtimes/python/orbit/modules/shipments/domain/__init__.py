@@ -7,7 +7,6 @@ from orbit.modules.shipments.domain.shipments import (
     ShipmentErrors,
     ShipmentItem,
     ShipmentItemInput,
-    ShipmentRepository,
     ShipmentStatus,
 )
 
@@ -18,6 +17,5 @@ __all__ = [
     "ShipmentErrors",
     "ShipmentItem",
     "ShipmentItemInput",
-    "ShipmentRepository",
     "ShipmentStatus",
 ]

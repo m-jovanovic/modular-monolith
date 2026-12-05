@@ -59,7 +59,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     };
 
     // Dynamically include any scaffolded module directories too
-    string dotnetModulesDir = Path.Combine(root, "src", "Modules");
+    string dotnetModulesDir = Path.Combine(root, "src", "Api", "Modules");
     if (Directory.Exists(dotnetModulesDir))
     {
         foreach (string dir in Directory.GetDirectories(dotnetModulesDir))
@@ -82,8 +82,8 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
         }
     }
 
-    AddTarget("dotnet", "src/Modules", "*.cs");
-    AddTarget("rust", "runtimes/rust/crates/modules", "*.rs");
+    AddTarget("dotnet", "src/Api/Modules", "*.cs");
+    AddTarget("rust", "runtimes/rust/crates/modules/src", "*.rs");
     AddTarget("go", "runtimes/go/internal/modules", "*.go");
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
     AddTarget("python", "runtimes/python/orbit/modules", "*.py");
@@ -192,39 +192,58 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
     {
         case "rust":
         {
-            string modDir = Path.Combine(root, "runtimes", "rust", "crates", "modules", schemaName);
-            foreach (string layer in new[] { "domain", "integration-events", "application", "presentation", "infrastructure" })
+            // One orbit-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
+            string modulesSrc = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src");
+            string modDir = Path.Combine(modulesSrc, schemaName);
+            foreach (string part in new[] { "contracts", "domain", "features", "database" })
             {
-                string crateDir = Path.Combine(modDir, layer);
-                Directory.CreateDirectory(Path.Combine(crateDir, "src"));
-                string crateName = $"orbit-{schemaName.Replace('_', '-')}-{layer}";
-                File.WriteAllText(Path.Combine(crateDir, "Cargo.toml"), $"[package]\nname = \"{crateName}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n", utf8);
-                File.WriteAllText(Path.Combine(crateDir, "src", "lib.rs"), $"//! {moduleName} ({schemaName}) — {layer} layer.\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n", utf8);
+                Directory.CreateDirectory(Path.Combine(modDir, part));
+                File.WriteAllText(Path.Combine(modDir, part, "mod.rs"), $"//! {moduleName} {part}.\n", utf8);
+            }
+            File.WriteAllText(
+                Path.Combine(modDir, "mod.rs"),
+                $"//! {moduleName} module root. Other modules may only use `contracts`.\n\npub mod contracts;\npub mod database;\npub mod domain;\npub mod features;\n\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n",
+                utf8);
+            string libRs = Path.Combine(modulesSrc, "lib.rs");
+            if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
+            {
+                File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
             }
             Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }
         case "go":
         {
+            // A module is contracts/domain/features/database packages plus module.go at the module root.
             string modDir = Path.Combine(root, "runtimes", "go", "internal", "modules", schemaName);
-            foreach (string layer in new[] { "domain", "integrationevents", "application", "presentation", "infrastructure" })
+            string pkg = schemaName.Replace("_", "");
+            foreach (string part in new[] { "contracts", "domain", "features", "database" })
             {
-                string pkgDir = Path.Combine(modDir, layer);
+                string pkgDir = Path.Combine(modDir, part);
                 Directory.CreateDirectory(pkgDir);
-                File.WriteAllText(Path.Combine(pkgDir, $"{layer}.go"), $"package {layer}\n\nconst SchemaName = \"{schemaName}\"\n", utf8);
+                File.WriteAllText(Path.Combine(pkgDir, $"{part}.go"), $"// Package {part} holds the {moduleName} module's {part}.\npackage {part}\n", utf8);
             }
+            File.WriteAllText(
+                Path.Combine(modDir, "module.go"),
+                $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
+                utf8);
             Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }
         case "typescript":
         {
             string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
-            foreach (string layer in new[] { "domain", "integration-events", "application", "presentation", "infrastructure" })
+            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                string layerDir = Path.Combine(modDir, layer);
-                Directory.CreateDirectory(layerDir);
-                File.WriteAllText(Path.Combine(layerDir, "index.ts"), $"export const SCHEMA_NAME = '{schemaName}' as const;\n", utf8);
+                Directory.CreateDirectory(Path.Combine(modDir, folder));
             }
+            File.WriteAllText(Path.Combine(modDir, "contracts", "index.ts"), "// Integration events and read-only APIs other modules may import.\nexport {};\n", utf8);
+            File.WriteAllText(Path.Combine(modDir, "domain", "index.ts"), "// Aggregates, value objects, domain events and errors. No SQL, HTTP or framework imports.\nexport {};\n", utf8);
+            File.WriteAllText(Path.Combine(modDir, "database", "schema.ts"), $"export const SCHEMA_NAME = \"{schemaName}\" as const;\n", utf8);
+            File.WriteAllText(
+                Path.Combine(modDir, "index.ts"),
+                $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
+                utf8);
             Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }
@@ -232,11 +251,16 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         {
             string modDir = Path.Combine(root, "runtimes", "python", "orbit", "modules", schemaName);
             Directory.CreateDirectory(modDir);
-            File.WriteAllText(Path.Combine(modDir, "__init__.py"), "", utf8);
-            foreach (string layer in new[] { "domain", "integration_events", "application", "presentation", "infrastructure" })
+            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                File.WriteAllText(Path.Combine(modDir, $"{layer}.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+                Directory.CreateDirectory(Path.Combine(modDir, folder));
+                File.WriteAllText(Path.Combine(modDir, folder, "__init__.py"), "", utf8);
             }
+            File.WriteAllText(Path.Combine(modDir, "database", "schema.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+            File.WriteAllText(
+                Path.Combine(modDir, "__init__.py"),
+                $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom orbit.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
+                utf8);
             Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }
@@ -244,15 +268,26 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         {
             string pkgSlug = schemaName.Replace("_", "");
             string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "orbit", "modules", pkgSlug);
-            foreach (string layer in new[] { "domain", "integrationevents", "application", "presentation", "infrastructure" })
+            var folders = new (string Name, string Purpose)[]
             {
-                string layerDir = Path.Combine(modDir, layer);
-                Directory.CreateDirectory(layerDir);
+                ("contracts", "Integration events and read-only APIs other modules may depend on."),
+                ("domain", "Aggregates, value objects, domain events and errors. No Spring, SQL or HTTP."),
+                ("features", "One class per use case holding its command, handler, endpoint and event handlers."),
+                ("database", "Concrete repositories, the module database (transactions) and schema migrations."),
+            };
+            foreach (var (name, purpose) in folders)
+            {
+                string folderDir = Path.Combine(modDir, name);
+                Directory.CreateDirectory(folderDir);
                 File.WriteAllText(
-                    Path.Combine(layerDir, $"{moduleName}{ char.ToUpperInvariant(layer[0]) + layer[1..] }Marker.java"),
-                    $"package io.orbit.modules.{pkgSlug}.{layer};\n\npublic final class {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker {{\n    public static final String SCHEMA = \"{schemaName}\";\n    private {moduleName}{char.ToUpperInvariant(layer[0]) + layer[1..]}Marker() {{}}\n}}\n",
+                    Path.Combine(folderDir, "package-info.java"),
+                    $"/** {moduleName} {name}: {purpose} */\npackage io.orbit.modules.{pkgSlug}.{name};\n",
                     utf8);
             }
+            File.WriteAllText(
+                Path.Combine(modDir, $"{moduleName}Module.java"),
+                $"package io.orbit.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
+                utf8);
             Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
         }

@@ -1,5 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <InternalsVisibleTo Include="Orbit.UnitTests" />
+    <InternalsVisibleTo Include="Orbit.IntegrationTests" />
+    <InternalsVisibleTo Include="Orbit.ArchitectureTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <PrivateAssets>all</PrivateAssets>
@@ -9,11 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Common\Orbit.Common.Infrastructure\Orbit.Common.Infrastructure.csproj" />
-    <ProjectReference Include="..\Modules\Catalog\Orbit.Modules.Catalog.Infrastructure\Orbit.Modules.Catalog.Infrastructure.csproj" />
-    <ProjectReference Include="..\Modules\Inventory\Orbit.Modules.Inventory.Infrastructure\Orbit.Modules.Inventory.Infrastructure.csproj" />
-    <ProjectReference Include="..\Modules\Orders\Orbit.Modules.Orders.Infrastructure\Orbit.Modules.Orders.Infrastructure.csproj" />
-    <ProjectReference Include="..\Modules\Shipments\Orbit.Modules.Shipments.Infrastructure\Orbit.Modules.Shipments.Infrastructure.csproj" />
-    <ProjectReference Include="..\Modules\Users\Orbit.Modules.Users.Infrastructure\Orbit.Modules.Users.Infrastructure.csproj" />
+    <ProjectReference Include="..\Common\Orbit.Common\Orbit.Common.csproj" />
   </ItemGroup>
 </Project>

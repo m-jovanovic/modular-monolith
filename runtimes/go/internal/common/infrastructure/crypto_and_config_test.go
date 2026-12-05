@@ -351,7 +351,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 		t.Fatal("SystemClock returned zero time")
 	}
 
-	cache := infrastructure.NewInMemoryCache()
+	cache := application.NewCache()
 	if _, ok := cache.Get("missing"); ok {
 		t.Fatal("expected cache miss")
 	}
