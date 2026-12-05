@@ -14,7 +14,6 @@ from orbit.modules.inventory.domain.stock import (
     StockItem,
     StockMovement,
     StockMovementType,
-    StockRepository,
 )
 
 __all__ = [
@@ -27,7 +26,6 @@ __all__ = [
     "StockItem",
     "StockMovement",
     "StockMovementType",
-    "StockRepository",
     "StockReservation",
     "StockReservationLine",
 ]

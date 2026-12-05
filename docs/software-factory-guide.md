@@ -7,11 +7,11 @@ Orbit is designed so AI coding agents (Google Antigravity, Claude Code, Cursor, 
 Instead of dumping thousands of lines into a single prompt file:
 1. **Always-On Guardrails (`AGENTS.md`)**:
    - Root [AGENTS.md](../AGENTS.md) defines the 6 Golden Rules, the Module/Schema Ownership table, and the **Skills Routing Table**.
-   - Directory-scoped rules ([src/Modules/AGENTS.md](../src/Modules/AGENTS.md), [tests/AGENTS.md](../tests/AGENTS.md), [src/Web/AGENTS.md](../src/Web/AGENTS.md)) inject concise layer-specific constraints only when an agent works in those paths.
+   - Directory-scoped rules ([src/Api/Modules/AGENTS.md](../src/Api/Modules/AGENTS.md), [tests/AGENTS.md](../tests/AGENTS.md), [src/Web/AGENTS.md](../src/Web/AGENTS.md)) inject concise layer-specific constraints only when an agent works in those paths.
 2. **On-Demand Procedural Skills (`.agents/skills/*/SKILL.md`)**:
    - Agents load only the specific runbook and C# templates needed for the current task (`domain-adaptation`, `scaffold-module`, `add-vertical-slice`, `cross-module-messaging`, `database-migrations`, `verify-architecture`, `frontend-feature`).
 3. **Executable Automation (`scripts/`)**:
-   - `scripts/new-module.ps1` & `scripts/new-module.sh` deterministically scaffold all 5 Clean Architecture projects for a new module.
+   - `scripts/new-module.ps1` & `scripts/new-module.sh` deterministically scaffold a new module folder (`Contracts`, `Domain`, `Features`, `Database`) under `src/Api/Modules/` in the `Orbit.Api` project.
    - `scripts/verify.ps1` & `scripts/verify.sh` give agents a single command to validate compilation (`TreatWarningsAsErrors`), `SonarAnalyzer.CSharp`, 49+ architecture & schema checks, unit tests, PostgreSQL integration tests, and Vite production bundling.
 
 ## 2. Example Agent Prompts

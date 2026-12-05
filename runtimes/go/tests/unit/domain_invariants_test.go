@@ -6,16 +6,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
-	catie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/integrationevents"
+	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
-	invie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/integrationevents"
+	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
-	ordie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/integrationevents"
+	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
-	shpie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/integrationevents"
+	userscontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
-	usersie "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/integrationevents"
 )
 
 func TestUsersAggregateInvariants(t *testing.T) {
@@ -447,76 +447,76 @@ func TestIntegrationEventContractAccessors(t *testing.T) {
 		wantName string
 	}{
 		{
-			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			usersie.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			usersie.EventNameUserRegistered,
+			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			userscontracts.EventNameUserRegistered,
 		},
 		{
-			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			usersie.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			usersie.EventNameUserProfileUpdated,
+			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			userscontracts.EventNameUserProfileUpdated,
 		},
 		{
-			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catie.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catie.EventNameProductPublished,
+			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catcontracts.EventNameProductPublished,
 		},
 		{
-			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catie.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catie.EventNameProductPriceUpdated,
+			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catcontracts.EventNameProductPriceUpdated,
 		},
 		{
-			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catie.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catie.EventNameProductDiscontinued,
+			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			catcontracts.EventNameProductDiscontinued,
 		},
 		{
-			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invie.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invie.EventNameOrderStockReserved,
+			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invcontracts.EventNameOrderStockReserved,
 		},
 		{
-			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invie.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invie.EventNameOrderStockRejected,
+			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invcontracts.EventNameOrderStockRejected,
 		},
 		{
-			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invie.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invie.EventNameLowStockDetected,
+			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			invcontracts.EventNameLowStockDetected,
 		},
 		{
-			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			ordie.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			ordie.EventNameOrderPlaced,
+			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			ordcontracts.EventNameOrderPlaced,
 		},
 		{
-			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			ordie.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			ordie.EventNameOrderCancelled,
+			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			ordcontracts.EventNameOrderCancelled,
 		},
 		{
-			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			shpie.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			shpie.EventNameShipmentDispatched,
+			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			shpcontracts.EventNameShipmentDispatched,
 		},
 		{
-			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			shpie.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			shpie.EventNameShipmentDelivered,
+			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
+			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
+			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
+			shpcontracts.EventNameShipmentDelivered,
 		},
 	}
 

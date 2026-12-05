@@ -1,10 +1,4 @@
-import {
-  Entity,
-  Result,
-  compactUuidPrefixUpper,
-  formatDateStampUtc,
-  newUuid,
-} from "../../../../common/domain/index.js";
+import { compactUuidPrefixUpper, Entity, formatDateStampUtc, newUuid, Result } from "../../../../common/domain/index.js";
 import type { ShipmentDeliveredDomainEvent } from "./shipment-delivered-domain-event.js";
 import type { ShipmentDispatchedDomainEvent } from "./shipment-dispatched-domain-event.js";
 import { ShipmentErrors } from "./shipment-errors.js";

@@ -6,7 +6,7 @@ Naive in-memory buses either:
 1. Push every event into a **single shared channel** (causing head-of-line blocking where one slow consumer stalls unrelated modules, and coupling retry loops across subscribers), or
 2. **Broadcast fan-out** every event to every module queue (wasting allocations, wakeups, and inbox checks on events a module never subscribed to).
 
-`Orbit.Common.EventBus` (`src/Common/Orbit.Common.EventBus`) is abstracted into its own dedicated infrastructure component behind `IEventBus` and implements **true broker-grade Topic -> Subscription routing**:
+`Orbit.Common.EventBus` (`src/Common/Orbit.Common/EventBus`) is kept in its own namespace behind `IEventBus` and implements **true broker-grade Topic -> Subscription routing**:
 
 ```mermaid
 sequenceDiagram
@@ -38,4 +38,4 @@ sequenceDiagram
 - **Isolated Retries & Dead-Letter Replay**: If one subscriber fails, exponential backoff retries (`MaxDeliveryAttempts`) and dead-lettering (`ReplayDeadLetterAsync`) apply **only** to that failing subscription—sibling subscribers on the same topic are never re-invoked or delayed.
 - **Transactional Outbox + Instant Signal Wakeup**: `InsertOutboxMessagesInterceptor` persists domain events in the same PostgreSQL transaction as aggregate mutations and pulses `OutboxWakeupSignal<TDbContext>` on commit, giving sub-10ms happy-path latency while retaining periodic fallback polling for crash recovery.
 - **Transactional Idempotent Inbox**: `IdempotentIntegrationEventHandler` records `(InboxMessageId, ConsumerName)` inside `<consumer_schema>.inbox_message_consumers` in the same database transaction as the handler's side effects.
-- **Broker Replaceability**: Because modules depend only on `IEventBus` and `IntegrationEventHandler<T>` in `Orbit.Common.Application`, replacing `Orbit.Common.EventBus` with RabbitMQ, Azure Service Bus, or Kafka when extracting a microservice is a single composition-root change.
+- **Broker Replaceability**: Because modules depend only on `IEventBus` and `IntegrationEventHandler<T>` in the `Orbit.Common.EventBus` namespace, replacing the channel broker with RabbitMQ, Azure Service Bus, or Kafka when extracting a microservice is a single composition-root change.

@@ -1,86 +1,21 @@
 import assert from "node:assert/strict";
-import { passwordRequestLimit } from "../src/modules/users/presentation/index.js";
-import { createSign, generateKeyPairSync } from "node:crypto";
 import http from "node:http";
+import { passwordRequestLimit } from "../src/modules/users/index.js";
+import { createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import {
-  type IIntegrationEvent,
-  OrbitApplicationError,
-  type RecordedSpan,
-  type SpanExporter,
-  createChildTraceContext,
-  createPagedList,
-  createTraceContext,
-  getCurrentTraceContext,
-  getCurrentTraceParent,
-  getSpanExporter,
-  isValidEmail,
-  isValidUuid,
-  parseTraceParent,
-  outboxDelivery,
-  runWithSpan,
-  setSpanExporter,
-  withValidation,
-} from "../src/common/application/index.js";
-import {
-  ErrorType,
-  Errors,
-  Result,
-  compactUuidPrefixUpper,
-  formatDateStampUtc,
-  isValidationError,
-  newUuid,
-  roundMoney,
-} from "../src/common/domain/index.js";
-import {
-  BoundedAsyncChannel,
-  ChannelEventBus,
-  TopicSubscriptionRegistry,
-  buildTopicName,
-} from "../src/common/event-bus/index.js";
-import {
-  Argon2idPasswordHasher,
-  HmacJwtProvider,
-  InMemoryCacheService,
-  ModuleOutboxProcessor,
-  ModuleSchemaRegistry,
-  OidcJwtVerifier,
-  OtlpHttpSpanExporter,
-  OutboxActivityTracker,
-  OutboxSerializerRegistry,
-  OutboxWakeupSignal,
-  SystemClock,
-  applyModuleSchemaMigration,
-  buildCommonSchemaDdl,
-  createIdempotentIntegrationEventHandler,
-  extractExternalIdentity,
-  insertOutboxMessages,
-  isKnownInsecureJwtSecret,
-  loadOrbitConfig,
-  parseDatabaseConnection,
-  readClaimString,
-} from "../src/common/infrastructure/index.js";
-import {
-  type OrbitHttpEnv,
-  parseJsonBody,
-  problemResponse,
-  requirePermission,
-  resultProblemResponse,
-  toProblemDetails,
-} from "../src/common/presentation/index.js";
+import { createChildTraceContext, createPagedList, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, type IIntegrationEvent, isValidEmail, isValidUuid, OrbitApplicationError, outboxDelivery, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/application/index.js";
+import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, newUuid, Result, roundMoney } from "../src/common/domain/index.js";
+import { BoundedAsyncChannel, buildTopicName, ChannelEventBus, TopicSubscriptionRegistry } from "../src/common/event-bus/index.js";
+import { applyModuleSchemaMigration, Argon2idPasswordHasher, buildCommonSchemaDdl, createIdempotentIntegrationEventHandler, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, insertOutboxMessages, isKnownInsecureJwtSecret, loadOrbitConfig, ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, OtlpHttpSpanExporter, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, parseDatabaseConnection, readClaimString, SystemClock } from "../src/common/infrastructure/index.js";
+import { type OrbitHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/presentation/index.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
-import {
-  InventoryErrors,
-  StockItem,
-  StockReservation,
-} from "../src/modules/inventory/domain/index.js";
+import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
 import { Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
-
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
 describe("Cryptography, JWT, OIDC, and Configuration", () => {
@@ -553,22 +488,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     const appErr = new OrbitApplicationError("TestOp", Errors.problem("X.Err", "Boom"));
     assert.equal(appErr.operationName, "TestOp");
     assert.match(appErr.message, /TestOp/);
-
-    const wrapped = withValidation(
-      (cmd: { x: number }) => (cmd.x <= 0 ? [Errors.validationItem("X", "Must be > 0")] : []),
-      {
-        async handle(cmd: { x: number }) {
-          return Result.ok(cmd.x * 2);
-        },
-      },
-    );
-    const bad = await wrapped.handle({ x: 0 });
-    assert.equal(bad.isFailure, true);
-    const good = await wrapped.handle({ x: 3 });
-    assert.equal(good.isSuccess, true);
-    if (good.isSuccess) {
-      assert.equal(good.value, 6);
-    }
   });
 
   it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpSpanExporter flush", async () => {

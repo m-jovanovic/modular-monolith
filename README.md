@@ -22,7 +22,7 @@
 **Orbit** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
 - **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
-- **`Rust`** — `runtimes/rust/` *(Multi-crate Cargo workspace · Axum · SQLx · `tokio::sync::mpsc`)*
+- **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `orbit-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
 - **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
 - **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
 - **`Python 3.15`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
@@ -187,7 +187,7 @@ On Linux/macOS:
 
 Orbit works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
 
-- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `src/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) define non-negotiable architectural invariants.
+- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) define non-negotiable architectural invariants.
 - **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.
 - **[.agents/skills/](.agents/skills/)**:
   - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.

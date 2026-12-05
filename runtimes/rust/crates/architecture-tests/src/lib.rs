@@ -1,5 +1,6 @@
-//! Automated Clean Architecture, Bounded Context Isolation, Acyclic Dependency,
-//! and PostgreSQL Schema-per-Module SQL Guardrail Tests for the Orbit Rust Runtime.
+//! Architecture guardrails for the Orbit Rust runtime: one `orbit-modules` crate where each module is a
+//! folder (`contracts`, `domain`, `features`, `database` + `mod.rs` root), module boundaries checked by path,
+//! an acyclic crate graph, and schema-per-module SQL checks.
 
 #[cfg(test)]
 mod tests {
@@ -30,8 +31,7 @@ mod tests {
         let root = workspace_root();
         let root_toml_str =
             fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
-        let root_val: toml::Value =
-            toml::from_str(&root_toml_str).expect("parse root Cargo.toml");
+        let root_val: toml::Value = toml::from_str(&root_toml_str).expect("parse root Cargo.toml");
 
         let members = root_val["workspace"]["members"]
             .as_array()
@@ -86,42 +86,124 @@ mod tests {
         }
     }
 
-    #[test]
-    fn module_isolation_forbids_cross_module_internal_crate_dependencies() {
-        let manifests = load_all_crate_manifests();
+    const PARTS: &[&str] = &["contracts", "domain", "features", "database"];
+
+    fn modules_src() -> PathBuf {
+        workspace_root().join("crates/modules/src")
+    }
+
+    /// Every `.rs` file of a module, with its path relative to the workspace root.
+    fn module_files(module: &str) -> Vec<(String, String)> {
+        let root = workspace_root();
+        let mut files = Vec::new();
+        collect_rs_files(&modules_src().join(module), &mut files);
         assert!(
-            manifests.len() >= 33,
-            "Expected at least 33 Cargo workspace crates (5 common + 26 module + api + arch-tests)"
+            !files.is_empty(),
+            "No .rs files found for module '{module}'"
         );
+        files
+            .into_iter()
+            .map(|p| {
+                let rel = p
+                    .strip_prefix(&root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, fs::read_to_string(&p).expect("read .rs file"))
+            })
+            .collect()
+    }
 
+    /// `contracts`, `domain`, `features`, `database`, or `root` (mod.rs and other root files).
+    fn part_of(rel: &str, module: &str) -> String {
+        let prefix = format!("crates/modules/src/{module}/");
+        let rest = rel.strip_prefix(&prefix).expect("module file");
+        match rest.split_once('/') {
+            Some((dir, _)) => dir.to_string(),
+            None => "root".to_string(),
+        }
+    }
+
+    /// Source without line comments, so doc text never trips a rule.
+    fn code_only(source: &str) -> String {
+        source
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn workspace_has_one_modules_crate_next_to_common_and_api() {
+        let manifests = load_all_crate_manifests();
+        let names: Vec<&str> = manifests.iter().map(|m| m.name.as_str()).collect();
+        assert!(
+            names.contains(&"orbit-modules"),
+            "Expected the single orbit-modules crate"
+        );
+        assert!(
+            !manifests
+                .iter()
+                .any(|m| m.rel_dir.starts_with("crates/modules/") && m.rel_dir != "crates/modules"),
+            "Modules are folders in crates/modules/src, not separate crates: {names:?}"
+        );
         for manifest in &manifests {
-            let Some(rest) = manifest.rel_dir.strip_prefix("crates/modules/") else {
-                continue;
-            };
-            let owning_module = rest.split('/').next().expect("owning module");
-            assert!(
-                MODULES.contains(&owning_module),
-                "Unknown module '{owning_module}'"
-            );
+            if manifest.name != "orbit-api" && manifest.name != "orbit-architecture-tests" {
+                assert!(
+                    !manifest.deps.contains(&"orbit-modules".to_string())
+                        || manifest.name == "orbit-modules",
+                    "Only orbit-api may depend on orbit-modules, but '{}' does",
+                    manifest.name
+                );
+            }
+        }
+    }
 
-            for dep in &manifest.deps {
-                for &other_mod in MODULES {
-                    if other_mod == owning_module {
+    #[test]
+    fn every_module_has_only_contracts_domain_features_database_and_a_root() {
+        for &module in MODULES {
+            let dir = modules_src().join(module);
+            assert!(
+                dir.join("mod.rs").exists(),
+                "Module '{module}' needs a mod.rs root"
+            );
+            for entry in fs::read_dir(&dir).expect("module dir").flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_dir() {
+                    assert!(
+                        PARTS.contains(&name.as_str()),
+                        "Unexpected folder '{module}/{name}': a module holds only contracts/, domain/, features/, database/"
+                    );
+                }
+            }
+            for part in PARTS {
+                assert!(
+                    dir.join(part).join("mod.rs").exists(),
+                    "Module '{module}' is missing {part}/"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modules_only_use_other_modules_through_their_contracts() {
+        let path_re = Regex::new(r"crate::(\w+)::(\w+)").expect("path regex");
+        for &module in MODULES {
+            for (rel, source) in module_files(module) {
+                let code = code_only(&source);
+                assert!(
+                    !code.contains("orbit_modules::"),
+                    "{rel} must use crate:: paths, not orbit_modules::"
+                );
+                for cap in path_re.captures_iter(&code) {
+                    let (target, part) = (&cap[1], &cap[2]);
+                    if target == module || !MODULES.contains(&target) {
                         continue;
                     }
-                    let forbidden = [
-                        format!("orbit-{other_mod}-domain"),
-                        format!("orbit-{other_mod}-application"),
-                        format!("orbit-{other_mod}-presentation"),
-                        format!("orbit-{other_mod}-infrastructure"),
-                    ];
-                    assert!(
-                        !forbidden.contains(dep),
-                        "Module isolation violation: '{}' ({}) depends on internal crate '{}' of module '{}'! Only *-integration-events and orbit-catalog-public-api are permitted across modules.",
-                        manifest.name,
-                        manifest.rel_dir,
-                        dep,
-                        other_mod
+                    assert_eq!(
+                        part, "contracts",
+                        "Module isolation violation in {rel}: uses crate::{target}::{part} (only crate::{target}::contracts is allowed)"
                     );
                 }
             }
@@ -129,97 +211,133 @@ mod tests {
     }
 
     #[test]
-    fn clean_architecture_layer_purity_is_strictly_enforced() {
-        let manifests = load_all_crate_manifests();
+    fn api_crate_only_uses_module_roots_and_contracts() {
+        let root = workspace_root();
+        let mut files = Vec::new();
+        collect_rs_files(&root.join("crates/orbit-api/src"), &mut files);
+        let path_re = Regex::new(r"orbit_modules::(\w+)::(\w+)").expect("path regex");
+        for file in files {
+            let code = code_only(&fs::read_to_string(&file).expect("read"));
+            for cap in path_re.captures_iter(&code) {
+                let part = &cap[2];
+                assert!(
+                    !["domain", "features", "database"].contains(&part),
+                    "Composition root {} reaches into orbit_modules::{}::{part}; use the module root or contracts",
+                    file.display(),
+                    &cap[1]
+                );
+            }
+        }
+    }
 
-        for manifest in &manifests {
-            // Rule 1: Only orbit-api may depend on any module infrastructure crate
-            if manifest.name != "orbit-api" {
-                for &m in MODULES {
-                    let infra_crate = format!("orbit-{m}-infrastructure");
-                    assert!(
-                        !manifest.deps.contains(&infra_crate),
-                        "Layer violation: crate '{}' must NEVER depend on '{}' (only orbit-api composition root may wire module infrastructure).",
-                        manifest.name,
-                        infra_crate
+    #[test]
+    fn layers_inside_a_module_keep_their_dependency_direction() {
+        for &module in MODULES {
+            for (rel, source) in module_files(module) {
+                let code = code_only(&source);
+                let part = part_of(&rel, module);
+                let own = |p: &str| code.contains(&format!("crate::{module}::{p}"));
+                let forbidden: Vec<&str> = match part.as_str() {
+                    "domain" => {
+                        let mut bad = Vec::new();
+                        for token in [
+                            "sqlx::",
+                            "axum::",
+                            "tokio::",
+                            "orbit_common_infrastructure",
+                            "orbit_common_presentation",
+                            "orbit_common_event_bus",
+                            "orbit_common_application",
+                        ] {
+                            if code.contains(token) {
+                                bad.push(token);
+                            }
+                        }
+                        if own("features") || own("database") || own("contracts") {
+                            bad.push("module features/database/contracts");
+                        }
+                        if MODULES
+                            .iter()
+                            .any(|m| *m != module && code.contains(&format!("crate::{m}::")))
+                        {
+                            bad.push("another module");
+                        }
+                        bad
+                    }
+                    "contracts" => {
+                        let mut bad = Vec::new();
+                        for token in [
+                            "sqlx::",
+                            "axum::",
+                            "orbit_common_infrastructure",
+                            "orbit_common_presentation",
+                        ] {
+                            if code.contains(token) {
+                                bad.push(token);
+                            }
+                        }
+                        if own("domain") || own("features") || own("database") {
+                            bad.push("module internals");
+                        }
+                        bad
+                    }
+                    "database" => {
+                        let mut bad = Vec::new();
+                        if code.contains("axum::") || code.contains("orbit_common_presentation") {
+                            bad.push("HTTP");
+                        }
+                        if own("features") {
+                            bad.push("features");
+                        }
+                        bad
+                    }
+                    _ => Vec::new(),
+                };
+                assert!(
+                    forbidden.is_empty(),
+                    "Layer violation in {rel} ({part}/): depends on {forbidden:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn features_and_database_declare_no_traits() {
+        let trait_re =
+            Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)").expect("trait regex");
+        for &module in MODULES {
+            for (rel, source) in module_files(module) {
+                let part = part_of(&rel, module);
+                if part != "features" && part != "database" {
+                    continue;
+                }
+                if let Some(cap) = trait_re.captures(&code_only(&source)) {
+                    panic!(
+                        "{rel} declares trait '{}': use cases and the module database are concrete types (only contracts may define a trait)",
+                        &cap[1]
                     );
                 }
             }
+        }
+    }
 
-            let Some(rest) = manifest.rel_dir.strip_prefix("crates/modules/") else {
-                continue;
-            };
-            let parts: Vec<&str> = rest.split('/').collect();
-            assert_eq!(parts.len(), 2, "Expected crates/modules/<mod>/<layer>");
-            let (module_name, layer) = (parts[0], parts[1]);
-
-            match layer {
-                "domain" => {
-                    for dep in &manifest.deps {
-                        let bad = dep == "sqlx"
-                            || dep == "axum"
-                            || dep == "reqwest"
-                            || dep == "tokio"
-                            || dep.ends_with("-application")
-                            || dep.ends_with("-presentation")
-                            || dep.ends_with("-infrastructure")
-                            || dep.ends_with("-integration-events")
-                            || dep.ends_with("-public-api");
-                        assert!(
-                            !bad,
-                            "Domain purity violation: '{}' depends on forbidden outward/framework crate '{}'",
-                            manifest.name, dep
-                        );
-                    }
+    #[test]
+    fn every_endpoint_lives_next_to_its_handler() {
+        let endpoint_re = Regex::new(r"(?s)pub\(crate\) async fn (\w+)\(\s*State\(module\)")
+            .expect("endpoint regex");
+        let handler_re = Regex::new(r"pub struct \w+Handler\b").expect("handler regex");
+        for &module in MODULES {
+            for (rel, source) in module_files(module) {
+                if part_of(&rel, module) != "features" {
+                    continue;
                 }
-                "integration-events" | "public-api" => {
-                    for dep in &manifest.deps {
-                        let is_module_app =
-                            dep != "orbit-common-application" && dep.ends_with("-application");
-                        let bad = dep == "sqlx"
-                            || dep == "axum"
-                            || dep == &format!("orbit-{module_name}-domain")
-                            || is_module_app
-                            || dep.ends_with("-presentation")
-                            || dep.ends_with("-infrastructure");
-                        assert!(
-                            !bad,
-                            "Contract seam purity violation: '{}' depends on internal/framework crate '{}'",
-                            manifest.name, dep
-                        );
-                    }
+                if let Some(cap) = endpoint_re.captures(&source) {
+                    assert!(
+                        handler_re.is_match(&source),
+                        "{rel}: endpoint '{}' must sit in the same use-case file as its handler",
+                        &cap[1]
+                    );
                 }
-                "application" => {
-                    for dep in &manifest.deps {
-                        let bad = dep == "sqlx"
-                            || dep == "axum"
-                            || dep == "orbit-common-infrastructure"
-                            || dep == "orbit-common-presentation"
-                            || dep == "orbit-common-event-bus"
-                            || dep.ends_with("-presentation")
-                            || dep.ends_with("-infrastructure");
-                        assert!(
-                            !bad,
-                            "Application layer purity violation: '{}' depends on forbidden presentation/infra/driver crate '{}'",
-                            manifest.name, dep
-                        );
-                    }
-                }
-                "presentation" => {
-                    for dep in &manifest.deps {
-                        let bad = dep == "sqlx"
-                            || dep == "orbit-common-infrastructure"
-                            || dep == "orbit-common-event-bus"
-                            || dep.ends_with("-infrastructure");
-                        assert!(
-                            !bad,
-                            "Presentation layer purity violation: '{}' depends on forbidden infrastructure/SQL crate '{}'",
-                            manifest.name, dep
-                        );
-                    }
-                }
-                "infrastructure" => {}
-                other => panic!("Unexpected module layer '{other}'"),
             }
         }
     }
@@ -298,10 +416,13 @@ mod tests {
             Regex::new(r#"define_module_messaging_sql!\(\s*"([^"]+)""#).expect("macro regex");
 
         for &module in MODULES {
-            let mod_dir = root.join("crates/modules").join(module);
+            let mod_dir = modules_src().join(module);
             let mut rs_files = Vec::new();
             collect_rs_files(&mod_dir, &mut rs_files);
-            assert!(!rs_files.is_empty(), "No .rs files found for module '{module}'");
+            assert!(
+                !rs_files.is_empty(),
+                "No .rs files found for module '{module}'"
+            );
 
             let mut qualified_sql_count = 0usize;
 
@@ -337,8 +458,8 @@ mod tests {
                     }
 
                     assert!(
-                        !rel.contains("/domain/") && !rel.contains("/presentation/"),
-                        "Layer SQL leak: SQL statement found outside infrastructure in '{rel}': {literal}"
+                        rel.contains("/database/") || rel.contains("/features/"),
+                        "Layer SQL leak: SQL belongs in database/ or features/, found in '{rel}': {literal}"
                     );
 
                     assert!(
@@ -349,8 +470,7 @@ mod tests {
                     for cap in sql_table_re.captures_iter(&literal) {
                         let target = &cap[1];
                         // Ignore PostgreSQL ON CONFLICT DO UPDATE SET / FROM ONLY keywords
-                        if target.eq_ignore_ascii_case("ONLY")
-                            || target.eq_ignore_ascii_case("SET")
+                        if target.eq_ignore_ascii_case("ONLY") || target.eq_ignore_ascii_case("SET")
                         {
                             continue;
                         }
@@ -390,7 +510,9 @@ mod tests {
                 continue;
             }
             // Raw string r#"..."# or r"..."
-            if bytes[i] == b'r' && i + 1 < bytes.len() && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"')
+            if bytes[i] == b'r'
+                && i + 1 < bytes.len()
+                && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"')
             {
                 let mut hashes = 0usize;
                 let mut j = i + 1;

@@ -3,9 +3,9 @@
 ## Test Suites
 
 1. **`Orbit.ArchitectureTests`** (Sub-second, zero Docker required):
-   - `ModuleIsolationTests`: Verifies IL + assembly metadata + `.csproj` graph isolation, composition-root exclusivity, and acyclic DAG structure.
-   - `LayerDependencyTests`: Verifies `Domain`, `Application`, and `Presentation` purity across every module.
-   - `CodingConventionsAndDddTests`: Enforces `sealed` entities with `private` parameterless constructors, `*DomainEvent` / `*IntegrationEvent` naming, and `internal sealed` handlers/endpoints.
+   - `ModuleIsolationTests`: Verifies every type in the `Orbit.Api` assembly belongs to a module namespace (`Orbit.Modules.<Module>`) or the host (`Orbit.Api.*`, `Program`), host code only uses a module's root and `Contracts`, modules only use each other through `Orbit.Modules.<Module>.Contracts`, `Contracts` stay free of module internals and frameworks, and the `.csproj` graph is acyclic with no production project referencing `Orbit.Api` (the composition root).
+   - `LayerDependencyTests`: Verifies `Domain` purity (no `Features`, `Database`, `Contracts`, EF Core, Dapper, Npgsql, FluentValidation, or ASP.NET Core) and that `Database` never depends on `Features` or HTTP.
+   - `CodingConventionsAndDddTests`: Enforces `sealed` entities with `private` parameterless constructors, `*DomainEvent` in `Domain` / `*IntegrationEvent` in `Contracts`, `internal sealed` handlers and validators, and `internal static` `*Endpoint` classes in `Features`.
    - `SchemaPerModuleTests`: Inspects every `DbContext` model offline to prove 100% of entities (including Outbox/Inbox/join tables) map to the module's owned `snake_case` schema (never `public`), and scans all SQL string literals for cross-schema or unqualified table references.
 2. **`Orbit.UnitTests`**:
    - Fast tests for domain aggregate state machines and `Orbit.Common.EventBus` (`ChannelEventBusPubSubTests` verifying topic-only routing, subscriber failure isolation, retry backoff, and dead-letter replay).

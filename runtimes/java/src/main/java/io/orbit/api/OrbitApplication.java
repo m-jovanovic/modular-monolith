@@ -4,11 +4,11 @@ import io.orbit.common.application.IRequestAuthenticator;
 import io.orbit.common.infrastructure.CommonInfrastructureConfiguration;
 import io.orbit.common.infrastructure.OrbitEnvironmentConfig;
 import io.orbit.common.presentation.AuthAndTraceInterceptor;
-import io.orbit.modules.catalog.infrastructure.CatalogModuleConfiguration;
-import io.orbit.modules.inventory.infrastructure.InventoryModuleConfiguration;
-import io.orbit.modules.orders.infrastructure.OrdersModuleConfiguration;
-import io.orbit.modules.shipments.infrastructure.ShipmentsModuleConfiguration;
-import io.orbit.modules.users.infrastructure.UsersModuleConfiguration;
+import io.orbit.modules.catalog.CatalogModuleConfiguration;
+import io.orbit.modules.inventory.InventoryModuleConfiguration;
+import io.orbit.modules.orders.OrdersModuleConfiguration;
+import io.orbit.modules.shipments.ShipmentsModuleConfiguration;
+import io.orbit.modules.users.UsersModuleConfiguration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
@@ -20,11 +20,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @SpringBootApplication(scanBasePackages = {
     "io.orbit.api",
     "io.orbit.common.presentation",
-    "io.orbit.modules.users.presentation",
-    "io.orbit.modules.catalog.presentation",
-    "io.orbit.modules.inventory.presentation",
-    "io.orbit.modules.orders.presentation",
-    "io.orbit.modules.shipments.presentation"
+    "io.orbit.modules.users.features",
+    "io.orbit.modules.catalog.features",
+    "io.orbit.modules.inventory.features",
+    "io.orbit.modules.orders.features",
+    "io.orbit.modules.shipments.features"
 })
 @Import({
     CommonInfrastructureConfiguration.class,

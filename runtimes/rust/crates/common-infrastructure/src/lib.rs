@@ -1030,7 +1030,8 @@ async fn process_outbox_batch(
             if failure.is_some() {
                 deferred.push(id);
             }
-            let truncated_err = failure.map(|message| message.chars().take(1950).collect::<String>());
+            let truncated_err =
+                failure.map(|message| message.chars().take(1950).collect::<String>());
 
             sqlx::query(sql.mark_outbox_processed)
                 .bind(id)
@@ -1353,8 +1354,14 @@ mod tests {
     #[test]
     fn external_identity_keys_bind_the_verified_issuer_to_the_subject() {
         let key = super::external_identity_key("https://identity.example", "subject");
-        assert_eq!(key, "oidc:4df92be163a5ed55425716fd4944d9a75cf3a401f9205417738c0fbb9b59e95b");
-        assert_ne!(key, super::external_identity_key("https://other.example", "subject"));
+        assert_eq!(
+            key,
+            "oidc:4df92be163a5ed55425716fd4944d9a75cf3a401f9205417738c0fbb9b59e95b"
+        );
+        assert_ne!(
+            key,
+            super::external_identity_key("https://other.example", "subject")
+        );
     }
 
     use super::*;
@@ -1411,8 +1418,8 @@ mod tests {
             oidc_auto_provision_users: true,
             jwt_issuer: "orbit-api".into(),
             jwt_audience: "orbit-web".into(),
-            jwt_secret_key:
-                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test".into(),
+            jwt_secret_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
+                .into(),
             jwt_expiration_minutes: 60,
         };
         let uid = Uuid::new_v4();
@@ -1453,7 +1460,11 @@ mod tests {
         let cache = InMemoryCacheService::default();
         assert!(cache.get_json("missing").await.is_none());
         cache
-            .set_json("k1", serde_json::json!({"ok": true}), Duration::from_secs(10))
+            .set_json(
+                "k1",
+                serde_json::json!({"ok": true}),
+                Duration::from_secs(10),
+            )
             .await;
         assert_eq!(cache.get_json("k1").await.unwrap()["ok"], true);
         cache.remove("k1").await;
@@ -1530,7 +1541,14 @@ mod tests {
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
         assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
 
-        for ssl in ["disable", "prefer", "require", "verify-ca", "verify-full", "other"] {
+        for ssl in [
+            "disable",
+            "prefer",
+            "require",
+            "verify-ca",
+            "verify-full",
+            "other",
+        ] {
             let conn = format!(
                 "Server=db.local;Initial Catalog=orbit;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
             );
@@ -1539,4 +1557,3 @@ mod tests {
         }
     }
 }
-

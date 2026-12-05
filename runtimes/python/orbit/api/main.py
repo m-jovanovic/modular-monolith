@@ -41,32 +41,25 @@ from orbit.common.presentation import (
     register_exception_handlers,
     require_permission,
 )
-from orbit.modules.catalog.application import (
+from orbit.modules.catalog import (
     CatalogApplication,
     CreateCategoryCommand,
     CreateProductCommand,
+    apply_catalog_migrations,
+    build_catalog_module,
+    create_catalog_router,
 )
-from orbit.modules.catalog.infrastructure import apply_catalog_migrations, build_catalog_module
-from orbit.modules.catalog.presentation import create_catalog_router
-from orbit.modules.inventory.infrastructure import (
-    apply_inventory_migrations,
-    build_inventory_module,
-)
-from orbit.modules.inventory.presentation import create_inventory_router
-from orbit.modules.orders.infrastructure import apply_orders_migrations, build_orders_module
-from orbit.modules.orders.presentation import create_orders_router
-from orbit.modules.shipments.infrastructure import (
-    apply_shipments_migrations,
-    build_shipments_module,
-)
-from orbit.modules.shipments.presentation import create_shipments_router
-from orbit.modules.users.application import RegisterUserCommand, UsersApplication
-from orbit.modules.users.infrastructure import (
+from orbit.modules.inventory import apply_inventory_migrations, build_inventory_module, create_inventory_router
+from orbit.modules.orders import apply_orders_migrations, build_orders_module, create_orders_router
+from orbit.modules.shipments import apply_shipments_migrations, build_shipments_module, create_shipments_router
+from orbit.modules.users import (
+    RegisterUserCommand,
+    UsersApplication,
     UsersPermissionService,
     apply_users_migrations,
     build_users_module,
+    create_users_router,
 )
-from orbit.modules.users.presentation import create_users_router
 
 REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")
 OTEL_SIGNALS: list[str] = ["Traces", "Metrics", "Logs"]

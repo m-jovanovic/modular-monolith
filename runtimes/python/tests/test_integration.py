@@ -226,9 +226,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
 
         stock = _poll_until(
             lambda: (
-                r.json()
-                if (r := self.client.get(f"/api/inventory/stock/{product_id}")).status_code == 200
-                else None
+                r.json() if (r := self.client.get(f"/api/inventory/stock/{product_id}")).status_code == 200 else None
             )
         )
         self.assertIsNotNone(stock, f"Stock item for {product_id} was not provisioned in time.")
@@ -425,9 +423,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
             403,
             self.client.put(f"/api/users/{user_id}/role", headers=user_headers, json={"roleName": "Admin"}).status_code,
         )
-        r_role_empty = self.client.put(
-            f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""}
-        )
+        r_role_empty = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""})
         self.assertEqual(400, r_role_empty.status_code)
         self.assertEqual(
             400,
@@ -632,11 +628,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         )
 
         stock = _poll_until(
-            lambda: (
-                r.json()
-                if (r := self.client.get(f"/api/inventory/stock/{prod_id}")).status_code == 200
-                else None
-            )
+            lambda: r.json() if (r := self.client.get(f"/api/inventory/stock/{prod_id}")).status_code == 200 else None
         )
         self.assertIsNotNone(stock)
         self.assertEqual(8, stock["quantityOnHand"])
@@ -671,21 +663,15 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         # Discontinue active product -> Inventory marks stock discontinued -> restock rejected
         self.assertEqual(
             404,
-            self.client.post(
-                f"/api/catalog/products/{uuid4()}/discontinue", headers=self.catalog_headers
-            ).status_code,
+            self.client.post(f"/api/catalog/products/{uuid4()}/discontinue", headers=self.catalog_headers).status_code,
         )
         self.assertEqual(
             204,
-            self.client.post(
-                f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers
-            ).status_code,
+            self.client.post(f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers).status_code,
         )
         self.assertEqual(
             400,
-            self.client.post(
-                f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers
-            ).status_code,
+            self.client.post(f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers).status_code,
         )
         self.assertEqual(
             400,
@@ -706,9 +692,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
 
         discontinued_stock = _poll_until(
             lambda: (
-                s
-                if (s := self.client.get(f"/api/inventory/stock/{prod_id}").json()).get("isDiscontinued")
-                else None
+                s if (s := self.client.get(f"/api/inventory/stock/{prod_id}").json()).get("isDiscontinued") else None
             )
         )
         self.assertIsNotNone(discontinued_stock)
@@ -883,9 +867,10 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
 
         other_email = f"other-{uuid4().hex}@orbit.test"
         password = "Orbit!SeparateCustomer123"
-        created = self.client.post("/api/users/register", json={
-            "email": other_email, "password": password, "firstName": "Another", "lastName": "Buyer"
-        })
+        created = self.client.post(
+            "/api/users/register",
+            json={"email": other_email, "password": password, "firstName": "Another", "lastName": "Buyer"},
+        )
         self.assertEqual(201, created.status_code)
         other_headers = self._login(other_email, password)
         self.assertEqual(404, self.client.get(f"/api/orders/{order_id}", headers=other_headers).status_code)
@@ -918,15 +903,11 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(
             204,
-            self.client.post(
-                f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers
-            ).status_code,
+            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers).status_code,
         )
         self.assertEqual(
             409,
-            self.client.post(
-                f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers
-            ).status_code,
+            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers).status_code,
         )
 
         # Pack (404, 204)
@@ -1200,8 +1181,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
 
         def _fetch_all_settled() -> list[str] | None:
             statuses = [
-                self.client.get(f"/api/orders/{oid}", headers=self.buyer_headers).json()["status"]
-                for oid in order_ids
+                self.client.get(f"/api/orders/{oid}", headers=self.buyer_headers).json()["status"] for oid in order_ids
             ]
             return statuses if all(st in ("Confirmed", "StockRejected") for st in statuses) else None
 
@@ -1372,65 +1352,63 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             create_async_pool,
             verify_zero_public_schema_tables,
         )
-        from orbit.modules.catalog.infrastructure import apply_catalog_migrations, build_catalog_module
-        from orbit.modules.inventory.application import (
+        from orbit.modules.catalog import build_catalog_module
+        from orbit.modules.catalog.database.migrations import apply_catalog_migrations
+        from orbit.modules.inventory import build_inventory_module
+        from orbit.modules.inventory.database.migrations import apply_inventory_migrations
+        from orbit.modules.inventory.database.stock_repository import StockRepository
+        from orbit.modules.inventory.domain import StockItem
+        from orbit.modules.inventory.features.commit_dispatched_stock import (
             CommitDispatchedStockCommand,
             CommitDispatchedStockCommandHandler,
+        )
+        from orbit.modules.inventory.features.mark_stock_discontinued import (
             MarkStockDiscontinuedCommand,
             MarkStockDiscontinuedCommandHandler,
+        )
+        from orbit.modules.inventory.features.provision_stock_item import (
             ProvisionStockItemCommand,
             ProvisionStockItemCommandHandler,
+        )
+        from orbit.modules.inventory.features.release_order_stock import (
             ReleaseOrderStockCommand,
             ReleaseOrderStockCommandHandler,
+        )
+        from orbit.modules.inventory.features.reserve_order_stock import (
             ReserveOrderStockCommand,
             ReserveOrderStockCommandHandler,
             ReserveOrderStockLine,
         )
-        from orbit.modules.inventory.domain import StockItem
-        from orbit.modules.inventory.infrastructure import (
-            PostgresStockRepository,
-            apply_inventory_migrations,
-            build_inventory_module,
-        )
-        from orbit.modules.orders.application import (
-            ConfirmOrderStockCommandHandler,
-            MarkOrderDeliveredCommandHandler,
-            MarkOrderShippedCommandHandler,
+        from orbit.modules.orders import build_orders_module
+        from orbit.modules.orders.database.customer_repository import CustomerRepository
+        from orbit.modules.orders.database.migrations import apply_orders_migrations
+        from orbit.modules.orders.database.order_repository import OrderRepository
+        from orbit.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
+        from orbit.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
+        from orbit.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
+        from orbit.modules.orders.features.place_order import (
             PlaceOrderCommand,
             PlaceOrderCommandHandler,
             PlaceOrderLineRequest,
-            RejectOrderStockCommandHandler,
-            UpsertCustomerCommand,
-            UpsertCustomerCommandHandler,
-            UserProfileUpdatedIntegrationEventHandler,
         )
-        from orbit.modules.orders.infrastructure import (
-            PostgresCustomerRepository,
-            PostgresOrderRepository,
-            apply_orders_migrations,
-            build_orders_module,
-        )
-        from orbit.modules.shipments.application import (
-            CancelShipmentByOrderCommandHandler,
+        from orbit.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
+        from orbit.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
+        from orbit.modules.orders.features.upsert_customer import UpsertCustomerCommand, UpsertCustomerCommandHandler
+        from orbit.modules.shipments import build_shipments_module
+        from orbit.modules.shipments.database.migrations import apply_shipments_migrations
+        from orbit.modules.shipments.database.shipment_repository import ShipmentRepository
+        from orbit.modules.shipments.domain import ShipmentItemInput
+        from orbit.modules.shipments.features.cancel_shipment_by_order import CancelShipmentByOrderCommandHandler
+        from orbit.modules.shipments.features.create_shipment_for_order import (
             CreateShipmentForOrderCommand,
             CreateShipmentForOrderCommandHandler,
         )
-        from orbit.modules.shipments.domain import ShipmentItemInput
-        from orbit.modules.shipments.infrastructure import (
-            PostgresShipmentRepository,
-            apply_shipments_migrations,
-            build_shipments_module,
-        )
-        from orbit.modules.users.application import (
-            LoginUserCommand,
-            ProvisionExternalUserCommand,
-            RegisterUserCommand,
-        )
-        from orbit.modules.users.infrastructure import (
-            apply_users_migrations,
-            build_users_module,
-        )
-        from orbit.modules.users.integration_events import UserProfileUpdatedIntegrationEvent
+        from orbit.modules.users import build_users_module
+        from orbit.modules.users.contracts import UserProfileUpdatedIntegrationEvent
+        from orbit.modules.users.database.migrations import apply_users_migrations
+        from orbit.modules.users.features.login_user import LoginUserCommand
+        from orbit.modules.users.features.provision_external_user import ProvisionExternalUserCommand
+        from orbit.modules.users.features.register_user import RegisterUserCommand
 
         @dataclass(frozen=True)
         class _UnregisteredEvent(DomainEvent):
@@ -1533,7 +1511,10 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             order_id = uuid4()
             legacy_event_id = uuid4()
             await pool_stage_event(
-                pool, "orders", "Orders.OrderCancelledDomainEvent", legacy_event_id,
+                pool,
+                "orders",
+                "Orders.OrderCancelledDomainEvent",
+                legacy_event_id,
                 {"OrderId": str(order_id), "OrderNumber": "TEST-ORDER", "Reason": "Early cancel"},
             )
             poison_ids = [uuid4() for _ in range(orders_db.BATCH_SIZE + 1)]
@@ -1541,7 +1522,8 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 await conn.execute(
                     "INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error) "
                     "SELECT id,'UnknownDomainEvent','{}'::jsonb,'2000-01-01',now(),'legacy failure' "
-                    "FROM unnest(%s::uuid[]) AS id", (poison_ids,),
+                    "FROM unnest(%s::uuid[]) AS id",
+                    (poison_ids,),
                 )
                 await conn.execute(
                     "UPDATE orders.outbox_messages SET processed_on_utc=now(),error='legacy failure' WHERE id=%s",
@@ -1551,18 +1533,28 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 await orders_db._process_pending()
             async with pool.connection() as conn:
                 await conn.execute("DELETE FROM orders.outbox_messages WHERE id=ANY(%s::uuid[])", (poison_ids,))
-            self.assertIsNotNone(await qe.fetch_one(
-                "SELECT order_id FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,)
-            ))
-            self.assertIsNotNone(await qe.fetch_one(
-                "SELECT order_id FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,)
-            ))
+            self.assertIsNotNone(
+                await qe.fetch_one("SELECT order_id FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
+            )
+            self.assertIsNotNone(
+                await qe.fetch_one("SELECT order_id FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,))
+            )
             owner = uuid4()
             await pool_stage_event(
-                pool, "inventory", "OrderStockReservedDomainEvent.v1", uuid4(), {
-                    "orderId": str(order_id), "customerId": str(owner), "orderNumber": "TEST-ORDER",
-                    "recipientName": "Sam", "shippingStreet": "10 Main", "shippingCity": "Leeds",
-                    "shippingCountry": "UK", "shippingPostalCode": "LS1", "reservedItems": [],
+                pool,
+                "inventory",
+                "OrderStockReservedDomainEvent.v1",
+                uuid4(),
+                {
+                    "orderId": str(order_id),
+                    "customerId": str(owner),
+                    "orderNumber": "TEST-ORDER",
+                    "recipientName": "Sam",
+                    "shippingStreet": "10 Main",
+                    "shippingCity": "Leeds",
+                    "shippingCountry": "UK",
+                    "shippingPostalCode": "LS1",
+                    "reservedItems": [],
                 },
             )
             await inv_db._process_outbox_batch()
@@ -1652,7 +1644,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             self.assertTrue(bad_ext_perms.is_failure)
 
             # Inventory repository & handler edge cases
-            stock_repo = PostgresStockRepository(inv_db)
+            stock_repo = StockRepository(inv_db)
             prov_h = ProvisionStockItemCommandHandler(stock_repo, clock, inv_db)
             resv_h = ReserveOrderStockCommandHandler(stock_repo, clock, inv_db)
             rel_h = ReleaseOrderStockCommandHandler(stock_repo, clock, inv_db)
@@ -1716,8 +1708,8 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
 
             # Orders handler edge cases
-            cust_repo = PostgresCustomerRepository(orders_db)
-            ord_repo = PostgresOrderRepository(orders_db)
+            cust_repo = CustomerRepository(orders_db)
+            ord_repo = OrderRepository(orders_db)
             upsert_cust = UpsertCustomerCommandHandler(cust_repo, clock, orders_db)
             place_ord = PlaceOrderCommandHandler(cust_repo, ord_repo, catalog_api, clock, orders_db)
             missing_cust = uuid4()
@@ -1767,7 +1759,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 )
 
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
-            ship_repo = PostgresShipmentRepository(ship_db)
+            ship_repo = ShipmentRepository(ship_db)
             create_ship_h = CreateShipmentForOrderCommandHandler(ship_repo, clock, ship_db)
             cancel_ship_h = CancelShipmentByOrderCommandHandler(ship_repo, clock, ship_db)
             so_id = uuid4()

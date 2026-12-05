@@ -1,4 +1,4 @@
-import { Errors, Result, newUuid } from "../../../../common/domain/index.js";
+import { Errors, newUuid, Result } from "../../../../common/domain/index.js";
 
 export type PurchaseOrderStatus = "Open" | "PartiallyReceived" | "Received" | "Cancelled";
 

@@ -1,0 +1,91 @@
+package features
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
+	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
+)
+
+type PublishProductCommand struct {
+	ProductID uuid.UUID
+}
+
+type PublishProductHandler struct {
+	db    *database.DB
+	clock application.Clock
+}
+
+func NewPublishProductHandler(db *database.DB, clock application.Clock) *PublishProductHandler {
+	return &PublishProductHandler{db: db, clock: clock}
+}
+
+func (h *PublishProductHandler) Handle(ctx context.Context, cmd PublishProductCommand) (domain.Result[struct{}], error) {
+	if cmd.ProductID == uuid.Nil {
+		return domain.FailureUnit(domain.NewValidation(
+			domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."),
+		)), nil
+	}
+	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)
+	if err != nil {
+		return domain.Result[struct{}]{}, err
+	}
+	if prod == nil {
+		return domain.FailureUnit(catdomain.ErrProductNotFound(cmd.ProductID)), nil
+	}
+	res := prod.Publish(h.clock.NowUTC())
+	if res.IsFailure() {
+		return res, nil
+	}
+	if err := h.db.SaveProduct(ctx, prod); err != nil {
+		return domain.Result[struct{}]{}, err
+	}
+	return domain.SuccessUnit(), nil
+}
+
+type ProductPublishedDomainEventHandler struct {
+	eventBus application.EventBus
+}
+
+func NewProductPublishedDomainEventHandler(eventBus application.EventBus) *ProductPublishedDomainEventHandler {
+	return &ProductPublishedDomainEventHandler{eventBus: eventBus}
+}
+
+func (h *ProductPublishedDomainEventHandler) Handle(ctx context.Context, evt catdomain.ProductPublishedDomainEvent) error {
+	return h.eventBus.Publish(ctx, contracts.ProductPublishedIntegrationEvent{
+		ID:                   evt.ID,
+		OccurredAtUTC:        evt.OccurredAtUTC,
+		ProductID:            evt.ProductID,
+		SKU:                  evt.SKU,
+		Name:                 evt.Name,
+		UnitPrice:            evt.UnitPrice,
+		Currency:             evt.Currency,
+		InitialStockQuantity: evt.InitialStockQuantity,
+		ReorderThreshold:     evt.ReorderThreshold,
+	})
+}
+
+func PublishProductEndpoint(h *PublishProductHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := presentation.ParsePathUUID(w, r, "id")
+		if !ok {
+			return
+		}
+		res, err := h.Handle(r.Context(), PublishProductCommand{ProductID: id})
+		if err != nil {
+			presentation.WriteUnexpectedError(w, err)
+			return
+		}
+		if res.IsFailure() {
+			presentation.WriteProblem(w, res.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

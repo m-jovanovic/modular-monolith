@@ -1,4 +1,4 @@
-import { Entity, Errors, Result, newUuid } from "../../../../common/domain/index.js";
+import { Entity, Errors, newUuid, Result } from "../../../../common/domain/index.js";
 import type { Role } from "./role.js";
 import type { UserProfileUpdatedDomainEvent } from "./user-profile-updated-domain-event.js";
 import type { UserRegisteredDomainEvent } from "./user-registered-domain-event.js";

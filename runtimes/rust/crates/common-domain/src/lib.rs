@@ -129,7 +129,11 @@ pub struct DomainEventEnvelope {
 }
 
 impl DomainEventEnvelope {
-    pub fn new<T: Serialize>(event_type: &str, occurred_on_utc: DateTime<Utc>, payload: &T) -> Self {
+    pub fn new<T: Serialize>(
+        event_type: &str,
+        occurred_on_utc: DateTime<Utc>,
+        payload: &T,
+    ) -> Self {
         let id = Uuid::new_v4();
         let mut content = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
         if let serde_json::Value::Object(ref mut map) = content {
@@ -180,7 +184,9 @@ pub mod iso_utc_opt {
         S: Serializer,
     {
         match date {
-            Some(dt) => serializer.serialize_some(&dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
+            Some(dt) => {
+                serializer.serialize_some(&dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+            }
             None => serializer.serialize_none(),
         }
     }
@@ -251,17 +257,20 @@ mod tests {
     #[test]
     fn domain_event_envelope_stamps_metadata_and_timestamp_helpers_roundtrip() {
         let ts = Utc.with_ymd_and_hms(2026, 12, 3, 10, 20, 30).unwrap();
-        let env = DomainEventEnvelope::new(
-            "SampleEvent",
-            ts,
-            &serde_json::json!({ "sku": "SRV-1" }),
-        );
+        let env =
+            DomainEventEnvelope::new("SampleEvent", ts, &serde_json::json!({ "sku": "SRV-1" }));
         assert_eq!(env.event_type, "SampleEvent");
-        assert_eq!(env.content["id"].as_str(), Some(env.id.to_string().as_str()));
+        assert_eq!(
+            env.content["id"].as_str(),
+            Some(env.id.to_string().as_str())
+        );
         assert!(env.content["occurredOnUtc"].is_string());
 
         let scalar_env = DomainEventEnvelope::new("ScalarEvent", ts, &"plain");
-        assert_eq!(scalar_env.content, serde_json::Value::String("plain".into()));
+        assert_eq!(
+            scalar_env.content,
+            serde_json::Value::String("plain".into())
+        );
 
         assert!(format_utc_rfc3339(&ts).ends_with("Z"));
 

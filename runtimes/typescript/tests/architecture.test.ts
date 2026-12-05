@@ -3,13 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-
-import { CATALOG_SCHEMA } from "../src/modules/catalog/infrastructure/index.js";
-import { INVENTORY_SCHEMA } from "../src/modules/inventory/infrastructure/index.js";
-import { ORDERS_SCHEMA } from "../src/modules/orders/infrastructure/index.js";
-import { SHIPMENTS_SCHEMA } from "../src/modules/shipments/infrastructure/index.js";
-import { USERS_SCHEMA } from "../src/modules/users/infrastructure/index.js";
-
+import { CATALOG_SCHEMA } from "../src/modules/catalog/database/schema.js";
+import { INVENTORY_SCHEMA } from "../src/modules/inventory/database/schema.js";
+import { ORDERS_SCHEMA } from "../src/modules/orders/database/schema.js";
+import { SHIPMENTS_SCHEMA } from "../src/modules/shipments/database/schema.js";
+import { USERS_SCHEMA } from "../src/modules/users/database/schema.js";
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
 const SRC_ROOT = path.join(PROJECT_ROOT, "src");
@@ -222,191 +220,212 @@ function parseAllSrcFiles(): readonly ParsedSource[] {
 const ALL_PARSED = parseAllSrcFiles();
 
 describe("Orbit TypeScript Architecture & Schema-per-Module Guardrails", () => {
-  it("discovers all 5 bounded context modules with required Clean Architecture folders", () => {
+  const FRAMEWORK_PACKAGES = ["hono", "@hono/node-server", "pg", "postgres"];
+  const SQL_DRIVERS = ["pg", "postgres"];
+  const importsPackage = (raw: string, pkgs: readonly string[]): boolean =>
+    pkgs.some((pkg) => raw === pkg || raw.startsWith(`${pkg}/`));
+  const moduleOf = (relPath: string): { module: string; area: string } | null => {
+    const parts = relPath.split("/");
+    if (parts[0] !== "src" || parts[1] !== "modules" || parts.length < 4) {
+      return null;
+    }
+    return { module: parts[2]!, area: parts.length === 4 ? "root" : parts[3]! };
+  };
+  const SQL_STATEMENT =
+    /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|INSERT\s+INTO\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
+
+  it("discovers all 5 modules, each with a root plus contracts, domain, features and database folders", () => {
     assert.ok(ALL_PARSED.length >= 25, "Expected all production TypeScript source files in src/");
 
     for (const mod of MODULES) {
-      for (const layer of [
-        "domain",
-        "integration-events",
-        "application",
-        "presentation",
-        "infrastructure",
-      ]) {
-        const expected = `src/modules/${mod.folder}/${layer}/index.ts`;
+      for (const required of ["index.ts", "contracts/index.ts", "domain/index.ts"]) {
+        const expected = `src/modules/${mod.folder}/${required}`;
+        assert.ok(ALL_PARSED.some((f) => f.relPath === expected), `Missing module file: ${expected}`);
+      }
+      for (const folder of ["features", "database"]) {
         assert.ok(
-          ALL_PARSED.some((f) => f.relPath === expected),
-          `Missing required Clean Architecture layer file: ${expected}`,
+          ALL_PARSED.some((f) => f.relPath.startsWith(`src/modules/${mod.folder}/${folder}/`)),
+          `Module '${mod.folder}' must have a ${folder}/ folder`,
         );
       }
     }
 
-    if (MODULES.some((m) => m.folder === "catalog")) {
-      assert.ok(
-        ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/public-api/index.ts"),
-        "Catalog module must expose synchronous read-only PublicApi contract",
-      );
+    const allowedAreas = new Set(["root", "contracts", "domain", "features", "database"]);
+    for (const file of ALL_PARSED) {
+      const owner = moduleOf(file.relPath);
+      if (owner) {
+        assert.ok(
+          allowedAreas.has(owner.area),
+          `Unexpected module folder in ${file.relPath}. Modules contain only index.ts, contracts/, domain/, features/ and database/.`,
+        );
+      }
     }
+
+    assert.ok(
+      ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/contracts/catalog-public-api.ts"),
+      "Catalog module must expose its synchronous read-only public API in contracts/",
+    );
   });
 
   for (const mod of MODULES) {
-    it(`Module Isolation: '${mod.folder}' never imports another module's internal layers`, () => {
-      const moduleFiles = ALL_PARSED.filter((f) =>
-        f.relPath.startsWith(`src/modules/${mod.folder}/`),
-      );
+    it(`Module Isolation: '${mod.folder}' only imports other modules' contracts`, () => {
+      const moduleFiles = ALL_PARSED.filter((f) => f.relPath.startsWith(`src/modules/${mod.folder}/`));
       assert.ok(moduleFiles.length > 0);
 
       for (const file of moduleFiles) {
         for (const target of file.resolvedInternalImports) {
-          if (!target.startsWith("src/modules/")) {
+          const owner = moduleOf(target);
+          if (!owner || owner.module === mod.folder) {
             continue;
           }
-          const parts = target.split("/");
-          const targetModule = parts[2];
-          const targetLayer = parts[3];
-
-          if (targetModule === mod.folder) {
-            continue;
-          }
-
-          const allowedCrossModule =
-            targetLayer === "integration-events" ||
-            (targetModule === "catalog" && targetLayer === "public-api");
-
-          assert.ok(
-            allowedCrossModule,
-            `Illegal cross-module import in ${file.relPath} -> ${target}. Only integration-events and catalog/public-api are permitted.`,
+          assert.equal(
+            owner.area,
+            "contracts",
+            `Illegal cross-module import in ${file.relPath} -> ${target}. Only another module's contracts/ is permitted.`,
           );
         }
       }
     });
   }
 
-  it("Public Contracts: integration-events and public-api have zero dependencies on internal module layers or drivers", () => {
-    const contractFiles = ALL_PARSED.filter(
-      (f) =>
-        f.relPath.startsWith("src/modules/") &&
-        (f.relPath.includes("/integration-events/") || f.relPath.includes("/public-api/")),
-    );
+  it("Host Boundary: src/api and src/common only use a module's root index.ts or its contracts", () => {
+    for (const file of ALL_PARSED) {
+      if (moduleOf(file.relPath)) {
+        continue;
+      }
+      for (const target of file.resolvedInternalImports) {
+        const owner = moduleOf(target);
+        if (!owner) {
+          continue;
+        }
+        assert.ok(
+          owner.area === "root" || owner.area === "contracts",
+          `Host boundary violation: ${file.relPath} imports ${target}. Use the module's index.ts or contracts/.`,
+        );
+        assert.ok(
+          !file.relPath.startsWith("src/common/"),
+          `src/common must not depend on modules: ${file.relPath} -> ${target}`,
+        );
+      }
+    }
+  });
+
+  it("Contracts: contracts/ has zero dependencies on module internals, frameworks or drivers", () => {
+    const contractFiles = ALL_PARSED.filter((f) => moduleOf(f.relPath)?.area === "contracts");
     assert.ok(contractFiles.length >= 6);
 
     for (const file of contractFiles) {
       for (const raw of file.rawImports) {
-        assert.ok(
-          !["hono", "pg", "postgres"].some((pkg) => raw === pkg || raw.startsWith(`${pkg}/`)),
-          `Contract file ${file.relPath} must not import framework/driver '${raw}'`,
-        );
+        assert.ok(!importsPackage(raw, FRAMEWORK_PACKAGES), `Contract file ${file.relPath} must not import '${raw}'`);
       }
       for (const resolved of file.resolvedInternalImports) {
+        const owner = moduleOf(resolved);
         assert.ok(
-          !resolved.startsWith("src/modules/") ||
-            resolved.includes("/integration-events/") ||
-            resolved.includes("/public-api/"),
-          `Contract file ${file.relPath} must not depend on internal module layer '${resolved}'`,
+          owner === null ? resolved.startsWith("src/common/domain/") || resolved.startsWith("src/common/application/") : owner.area === "contracts",
+          `Contract file ${file.relPath} must not depend on '${resolved}'`,
         );
       }
     }
   });
 
   for (const mod of MODULES) {
-    it(`Layer Purity: '${mod.folder}/domain' is pure with zero outward or framework/SQL/HTTP imports`, () => {
-      const domainFiles = ALL_PARSED.filter((f) =>
-        f.relPath.startsWith(`src/modules/${mod.folder}/domain/`),
-      );
+    it(`Domain Purity: '${mod.folder}/domain' has zero outward or framework/SQL/HTTP imports`, () => {
+      const domainFiles = ALL_PARSED.filter((f) => f.relPath.startsWith(`src/modules/${mod.folder}/domain/`));
       assert.ok(domainFiles.length > 0);
 
       for (const file of domainFiles) {
         for (const raw of file.rawImports) {
-          assert.ok(
-            !["hono", "@hono/node-server", "pg", "postgres"].some(
-              (pkg) => raw === pkg || raw.startsWith(`${pkg}/`),
-            ),
-            `Domain file ${file.relPath} illegally imports external package '${raw}'`,
-          );
+          assert.ok(!importsPackage(raw, FRAMEWORK_PACKAGES), `Domain file ${file.relPath} illegally imports '${raw}'`);
         }
         for (const target of file.resolvedInternalImports) {
-          const allowed =
-            target.startsWith(`src/modules/${mod.folder}/domain/`) ||
-            target.startsWith("src/common/domain/");
           assert.ok(
-            allowed,
+            target.startsWith(`src/modules/${mod.folder}/domain/`) || target.startsWith("src/common/domain/"),
             `Domain purity violation in ${file.relPath} -> ${target}`,
           );
         }
       }
     });
 
-    it(`Layer Purity: '${mod.folder}/application' never imports presentation, infrastructure, hono, or pg`, () => {
-      const appFiles = ALL_PARSED.filter((f) =>
-        f.relPath.startsWith(`src/modules/${mod.folder}/application/`),
-      );
-      assert.ok(appFiles.length > 0);
+    it(`Features: '${mod.folder}/features' never imports the module root, the host, or the SQL driver`, () => {
+      const featureFiles = ALL_PARSED.filter((f) => f.relPath.startsWith(`src/modules/${mod.folder}/features/`));
+      assert.ok(featureFiles.length > 0);
 
-      for (const file of appFiles) {
+      for (const file of featureFiles) {
         for (const raw of file.rawImports) {
-          assert.ok(
-            !["hono", "@hono/node-server", "pg", "postgres"].some(
-              (pkg) => raw === pkg || raw.startsWith(`${pkg}/`),
-            ),
-            `Application file ${file.relPath} illegally imports framework/driver '${raw}'`,
-          );
+          assert.ok(!importsPackage(raw, SQL_DRIVERS), `Feature file ${file.relPath} illegally imports SQL driver '${raw}'`);
         }
         for (const target of file.resolvedInternalImports) {
-          const forbidden =
-            target.includes("/presentation/") ||
-            target.includes("/infrastructure/") ||
-            target.startsWith("src/common/event-bus/") ||
-            target.startsWith("src/api/");
           assert.ok(
-            !forbidden,
-            `Application layer violation in ${file.relPath} -> ${target}`,
+            target !== `src/modules/${mod.folder}/index.ts` && !target.startsWith("src/api/") && !target.startsWith("src/common/event-bus/"),
+            `Feature layer violation in ${file.relPath} -> ${target}`,
           );
         }
       }
     });
 
-    it(`Layer Purity: '${mod.folder}/presentation' never imports infrastructure or SQL drivers`, () => {
-      const presFiles = ALL_PARSED.filter((f) =>
-        f.relPath.startsWith(`src/modules/${mod.folder}/presentation/`),
-      );
-      assert.ok(presFiles.length > 0);
+    it(`Database: '${mod.folder}/database' never imports features, the module root, HTTP or the host`, () => {
+      const dbFiles = ALL_PARSED.filter((f) => f.relPath.startsWith(`src/modules/${mod.folder}/database/`));
+      assert.ok(dbFiles.length > 0);
 
-      for (const file of presFiles) {
+      for (const file of dbFiles) {
         for (const raw of file.rawImports) {
-          assert.ok(
-            !["pg", "postgres"].some((pkg) => raw === pkg || raw.startsWith(`${pkg}/`)),
-            `Presentation file ${file.relPath} illegally imports SQL driver '${raw}'`,
-          );
+          assert.ok(!importsPackage(raw, ["hono", "@hono/node-server"]), `Database file ${file.relPath} illegally imports '${raw}'`);
         }
         for (const target of file.resolvedInternalImports) {
-          const forbidden =
-            target.includes("/infrastructure/") ||
-            target.startsWith("src/common/event-bus/") ||
-            target.startsWith("src/api/");
+          const owner = moduleOf(target);
           assert.ok(
-            !forbidden,
-            `Presentation layer violation in ${file.relPath} -> ${target}`,
+            !target.startsWith("src/api/") && !target.startsWith("src/common/presentation/") && (owner === null || (owner.area !== "features" && owner.area !== "root")),
+            `Database layer violation in ${file.relPath} -> ${target}`,
           );
         }
       }
     });
   }
 
-  it("Composition Root: ONLY src/api/* imports src/modules/*/infrastructure", () => {
+  it("No Service Interfaces: features/ and database/ declare no interfaces that their own classes implement", () => {
     for (const file of ALL_PARSED) {
-      if (file.relPath.startsWith("src/api/")) {
+      const area = moduleOf(file.relPath)?.area;
+      if (area !== "features" && area !== "database") {
         continue;
       }
-
-      for (const target of file.resolvedInternalImports) {
-        const isModuleInfra = /^src\/modules\/[^/]+\/infrastructure\//.test(target);
-        if (isModuleInfra) {
-          const ownModuleInfra = file.relPath.slice(0, file.relPath.lastIndexOf("/"));
-          assert.ok(
-            target.startsWith(ownModuleInfra),
-            `Composition root violation: ${file.relPath} imports module infrastructure ${target}. Only src/api may wire module infrastructure.`,
+      const content = fs.readFileSync(file.absPath, "utf8");
+      for (const match of content.matchAll(/\bimplements\s+(\w+)/g)) {
+        const name = match[1]!;
+        const declaredLocally = ALL_PARSED.some((other) => {
+          const otherArea = moduleOf(other.relPath)?.area;
+          return (
+            (otherArea === "features" || otherArea === "database") &&
+            new RegExp(`\\binterface\\s+${name}\\b`).test(fs.readFileSync(other.absPath, "utf8"))
           );
-        }
+        });
+        assert.ok(
+          !declaredLocally,
+          `${file.relPath} implements '${name}', an interface declared in features/ or database/. Use the concrete class instead.`,
+        );
+      }
+    }
+  });
+
+  it("Endpoints live next to their handlers: only features/ registers HTTP routes", () => {
+    const routeRegistration = /\brouter\.(?:get|post|put|patch|delete)\(/;
+    for (const file of ALL_PARSED) {
+      const owner = moduleOf(file.relPath);
+      if (!owner || owner.area === "features") {
+        continue;
+      }
+      const content = fs.readFileSync(file.absPath, "utf8");
+      assert.ok(!routeRegistration.test(content), `${file.relPath} registers HTTP routes. Endpoints belong in features/.`);
+    }
+  });
+
+  it("SQL lives only in a module's database/ or features/ folders", () => {
+    for (const file of ALL_PARSED) {
+      const owner = moduleOf(file.relPath);
+      if (!owner || owner.area === "database" || owner.area === "features") {
+        continue;
+      }
+      for (const literal of file.stringLiterals) {
+        assert.ok(!SQL_STATEMENT.test(literal), `SQL found in ${file.relPath}. Move it to database/ or features/.`);
       }
     }
   });

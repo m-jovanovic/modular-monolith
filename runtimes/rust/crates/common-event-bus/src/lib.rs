@@ -103,7 +103,14 @@ impl SubscriptionChannel {
     async fn enqueue(&self, event: RawIntegrationEvent) -> OrbitResult<oneshot::Receiver<bool>> {
         let (acknowledged, receipt) = oneshot::channel();
         self.pending_count.fetch_add(1, Ordering::SeqCst);
-        if let Err(err) = self.sender.send(Delivery { event, acknowledged }).await {
+        if let Err(err) = self
+            .sender
+            .send(Delivery {
+                event,
+                acknowledged,
+            })
+            .await
+        {
             self.pending_count.fetch_sub(1, Ordering::SeqCst);
             return Err(AppError::failure(
                 "EventBus.ChannelClosed",
@@ -244,7 +251,11 @@ impl ChannelEventBus {
         handles
     }
 
-    async fn deliver_with_retry(&self, sub: &Arc<SubscriptionChannel>, envelope: RawIntegrationEvent) -> bool {
+    async fn deliver_with_retry(
+        &self,
+        sub: &Arc<SubscriptionChannel>,
+        envelope: RawIntegrationEvent,
+    ) -> bool {
         let max_attempts = self.options.max_delivery_attempts.max(1);
 
         for attempt in 1..=max_attempts {
@@ -257,11 +268,8 @@ impl ChannelEventBus {
             let consumer_tp = consumer_ctx.to_traceparent();
             let start_ns = unix_time_nanos();
 
-            let result = with_trace_parent(
-                Some(consumer_tp),
-                sub.handler.handle_raw(&envelope),
-            )
-            .await;
+            let result =
+                with_trace_parent(Some(consumer_tp), sub.handler.handle_raw(&envelope)).await;
 
             let end_ns = unix_time_nanos();
             match result {
@@ -345,7 +353,9 @@ impl ChannelEventBus {
                         );
                         if let Ok(mut letters) = self.dead_letters.write() {
                             let key = (envelope.id, sub.subscription_name.clone());
-                            let id = letters.get(&key).map_or_else(Uuid::new_v4, |entry| entry.item.id);
+                            let id = letters
+                                .get(&key)
+                                .map_or_else(Uuid::new_v4, |entry| entry.item.id);
                             let item = DeadLetterItem {
                                 id,
                                 event_id: envelope.id,
@@ -355,11 +365,14 @@ impl ChannelEventBus {
                                 attempts: attempt,
                                 failed_at_utc: Utc::now(),
                             };
-                            letters.insert(key, StoredDeadLetter {
-                                item,
-                                channel: Arc::clone(sub),
-                                envelope: envelope.clone(),
-                            });
+                            letters.insert(
+                                key,
+                                StoredDeadLetter {
+                                    item,
+                                    channel: Arc::clone(sub),
+                                    envelope: envelope.clone(),
+                                },
+                            );
                         }
                     }
                 }
@@ -427,7 +440,10 @@ impl EventBus for ChannelEventBus {
 
         for receipt in receipts {
             if !receipt.await.unwrap_or(false) {
-                return Err(AppError::failure("EventBus.Unacknowledged", "Subscriber did not commit delivery"));
+                return Err(AppError::failure(
+                    "EventBus.Unacknowledged",
+                    "Subscriber did not commit delivery",
+                ));
             }
         }
         Ok(())
@@ -481,14 +497,14 @@ impl EventBusDiagnostics for ChannelEventBus {
     }
 
     async fn replay_dead_letter(&self, dead_letter_id: Uuid) -> bool {
-        let stored = self
-            .dead_letters
-            .write()
-            .ok()
-            .and_then(|mut letters| {
-                let key = letters.iter().find(|(_, entry)| entry.item.id == dead_letter_id)?.0.clone();
-                letters.remove(&key)
-            });
+        let stored = self.dead_letters.write().ok().and_then(|mut letters| {
+            let key = letters
+                .iter()
+                .find(|(_, entry)| entry.item.id == dead_letter_id)?
+                .0
+                .clone();
+            letters.remove(&key)
+        });
         if let Some(entry) = stored {
             entry.channel.enqueue(entry.envelope).await.is_ok()
         } else {
@@ -818,8 +834,12 @@ mod tests {
         {
             let spans = sink.0.lock().unwrap();
             assert!(spans.iter().any(|s| s.kind == SpanKind::Producer));
-            assert!(spans.iter().any(|s| s.kind == SpanKind::Consumer && s.status_error.is_none()));
-            assert!(spans.iter().any(|s| s.kind == SpanKind::Consumer && s.status_error.is_some()));
+            assert!(spans
+                .iter()
+                .any(|s| s.kind == SpanKind::Consumer && s.status_error.is_none()));
+            assert!(spans
+                .iter()
+                .any(|s| s.kind == SpanKind::Consumer && s.status_error.is_some()));
         }
 
         // Abort consumers so channel receiver closes -> enqueue returns ChannelClosed error
@@ -852,20 +872,27 @@ mod tests {
         }
 
         let mut registrar = SubscriptionRegistrar::new(16);
-        registrar.subscribe_raw("SlowIntegrationEvent", "slow.sub", "SlowHandler", Arc::new(SlowHandler));
+        registrar.subscribe_raw(
+            "SlowIntegrationEvent",
+            "slow.sub",
+            "SlowHandler",
+            Arc::new(SlowHandler),
+        );
         let bus = ChannelEventBus::from_registrar(registrar, EventBusOptions::default(), None);
         let handles = bus.start_consumers();
 
         let publisher = Arc::clone(&bus);
-        let pending = tokio::spawn(async move { publisher.publish_raw(RawIntegrationEvent {
-            id: Uuid::new_v4(),
-            event_type_name: "SlowIntegrationEvent".into(),
-            topic_name: "slow".into(),
-            occurred_on_utc: Utc::now(),
-            payload: serde_json::json!({}),
-            trace_parent: None,
-        })
-        .await
+        let pending = tokio::spawn(async move {
+            publisher
+                .publish_raw(RawIntegrationEvent {
+                    id: Uuid::new_v4(),
+                    event_type_name: "SlowIntegrationEvent".into(),
+                    topic_name: "slow".into(),
+                    occurred_on_utc: Utc::now(),
+                    payload: serde_json::json!({}),
+                    trace_parent: None,
+                })
+                .await
         });
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(!pending.is_finished());

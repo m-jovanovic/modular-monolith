@@ -3,7 +3,7 @@ name: cross-module-messaging
 description: >-
   Wires asynchronous Integration Events across modules using the Transactional Outbox,
   the System.Threading.Channels topic-based publish-subscribe service bus (Orbit.Common.EventBus),
-  and idempotent Transactional Inbox handlers—or exposes a synchronous PublicApi when strictly
+  and idempotent Transactional Inbox handlers—or exposes a synchronous public API in Contracts when strictly
   required. Use this skill whenever two or more modules need to collaborate.
 ---
 
@@ -17,18 +17,18 @@ description: >-
 
 ## Procedure A: Publish & Subscribe an Asynchronous Integration Event (Default)
 
-1. **Define the Contract (`Orbit.Modules.<Producer>.IntegrationEvents`)**:
+1. **Define the Contract (`src/Api/Modules/<Producer>/Contracts/`, namespace `Orbit.Modules.<Producer>.Contracts`)**:
    - Create an immutable `public sealed record <Fact>IntegrationEvent(Guid Id, DateTime OccurredOnUtc, ...) : IntegrationEvent(Id, OccurredOnUtc);` (must end with `IntegrationEvent`).
    - Include sufficient immutable snapshot data (Event-Carried State Transfer) so consumers do not need synchronous callbacks.
 
-2. **Publish from Producer's Outbox (`Orbit.Modules.<Producer>.Application`)**:
+2. **Publish from Producer's Outbox (`src/Api/Modules/<Producer>/Features/<Area>/<UseCase>.cs`)**:
    - Raise `<Fact>DomainEvent` inside the producer aggregate before `SaveChangesAsync`. (`InsertOutboxMessagesInterceptor` atomically writes `<producer_schema>.outbox_messages` and pulses `OutboxWakeupSignal`.)
-   - Implement `internal sealed class <Fact>DomainEventHandler(IEventBus eventBus) : DomainEventHandler<<Fact>DomainEvent>` calling `await eventBus.PublishAsync(new <Fact>IntegrationEvent(domainEvent.Id, domainEvent.OccurredOnUtc, ...), cancellationToken);`.
+   - Implement `internal sealed class <Fact>DomainEventHandler(IEventBus eventBus) : DomainEventHandler<<Fact>DomainEvent>` calling `await eventBus.PublishAsync(new <Fact>IntegrationEvent(domainEvent.Id, domainEvent.OccurredOnUtc, ...), cancellationToken);`, and register it in `<Producer>Module.cs` with `services.AddScoped<IDomainEventHandler<<Fact>DomainEvent>, <Fact>DomainEventHandler>();`.
 
 3. **Subscribe in Consumer Module(s)**:
-   - Add a `ProjectReference` from `Orbit.Modules.<Consumer>.Application` (and `.Infrastructure` if needed for registration) **only** to `Orbit.Modules.<Producer>.IntegrationEvents`.
-   - In `Orbit.Modules.<Consumer>.Application`, create `public sealed class <Fact>IntegrationEventHandler(ICommandHandler<...> handler) : IntegrationEventHandler<<Fact>IntegrationEvent>` delegating to an internal command. Throw `OrbitException` if `result.IsFailure` so the EventBus retry/dead-letter policy engages.
-   - In `Orbit.Modules.<Consumer>.Infrastructure/<Consumer>Module.cs`, register the idempotent Inbox subscription:
+   - The consumer may use **only** `Orbit.Modules.<Producer>.Contracts` from the producer (enforced by `Module_ShouldOnlyUseOtherModules_ThroughTheirContracts`).
+   - In the consumer's use case file (`src/Api/Modules/<Consumer>/Features/<Area>/<UseCase>.cs`), create `internal sealed class <Fact>IntegrationEventHandler(<UseCase>CommandHandler handler) : IntegrationEventHandler<<Fact>IntegrationEvent>` that maps the event to the command and calls the handler directly. Throw `OrbitException` if `result.IsFailure` so the EventBus retry/dead-letter policy engages.
+   - In `src/Api/Modules/<Consumer>/<Consumer>Module.cs`, register the idempotent Inbox subscription:
      ```csharp
      services.AddIdempotentIntegrationEventHandler<
          <Fact>IntegrationEvent,
@@ -37,15 +37,15 @@ description: >-
      ```
    - `IdempotentIntegrationEventHandler` wraps execution in a transaction recording `(<consumer_schema>.inbox_messages, <consumer_schema>.inbox_message_consumers)` so retries never double-apply side effects.
 
-## Procedure B: Expose a Synchronous `PublicApi` (Exception Only)
+## Procedure B: Expose a Synchronous Public API (Exception Only)
 
 Use **only** when a caller must synchronously validate or snapshot read-only state during an HTTP request (e.g., `Orders` checking active SKU prices via `ICatalogPublicApi`):
 
-1. Define `I<Producer>PublicApi` and immutable snapshot records in `Orbit.Modules.<Producer>.PublicApi`.
-2. Implement `internal sealed class <Producer>PublicApi` inside `Orbit.Modules.<Producer>.Infrastructure` using `.AsNoTracking()` queries and register it in `Add<Producer>Module`.
-3. Reference `Orbit.Modules.<Producer>.PublicApi` from `Orbit.Modules.<Consumer>.Application`. Never expose domain entities or mutation methods on `PublicApi`.
+1. Define `I<Producer>PublicApi` and immutable snapshot records in `src/Api/Modules/<Producer>/Contracts/`. This is the one place an interface is expected: the consumer must not see the producer's internals, so it depends on the contract instead of the implementation.
+2. Implement `internal sealed class <Producer>PublicApi` in `src/Api/Modules/<Producer>/Features/` using `.AsNoTracking()` queries and register it in `Add<Producer>Module`.
+3. Inject `I<Producer>PublicApi` into the consumer's handler. Never expose domain entities or mutation methods on the public API.
 
 ## Validation
 
-1. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj` to confirm contract-only dependencies and acyclic project graph.
+1. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj` to confirm modules only depend on each other's `Contracts`.
 2. Add an end-to-end test in `tests/Orbit.IntegrationTests` calling `await factory.WaitForAsyncProcessingAsync()` (which automatically verifies 0 unprocessed outbox rows and 0 EventBus dead-letters).
