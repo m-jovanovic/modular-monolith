@@ -6,13 +6,21 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 using Orbit.Modules.Users.Domain.Users;
 
 namespace Orbit.Modules.Users.Features.Users;
 
 public sealed record GetUserQuery(Guid UserId);
+
+public sealed record UserResponse(
+    Guid Id,
+    string Email,
+    string FirstName,
+    string LastName,
+    bool IsActive,
+    DateTime CreatedAtUtc,
+    IReadOnlyCollection<string> Roles);
 
 internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -72,15 +80,6 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
         public string? RoleName { get; init; }
     }
 }
-
-public sealed record UserResponse(
-    Guid Id,
-    string Email,
-    string FirstName,
-    string LastName,
-    bool IsActive,
-    DateTime CreatedAtUtc,
-    IReadOnlyCollection<string> Roles);
 
 internal static class GetCurrentUserEndpoint
 {

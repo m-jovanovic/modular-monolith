@@ -5,12 +5,24 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 
 namespace Orbit.Modules.Inventory.Features.Stock;
 
 public sealed record GetStockItemsQuery(bool LowStockOnly = false);
+
+public sealed record StockItemResponse(
+    Guid Id,
+    Guid ProductId,
+    string Sku,
+    string ProductName,
+    int QuantityOnHand,
+    int QuantityReserved,
+    int AvailableQuantity,
+    int ReorderThreshold,
+    bool IsLowStock,
+    bool IsDiscontinued,
+    DateTime UpdatedAtUtc);
 
 internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -43,19 +55,6 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
         return Result.Success<IReadOnlyCollection<StockItemResponse>>(items);
     }
 }
-
-public sealed record StockItemResponse(
-    Guid Id,
-    Guid ProductId,
-    string Sku,
-    string ProductName,
-    int QuantityOnHand,
-    int QuantityReserved,
-    int AvailableQuantity,
-    int ReorderThreshold,
-    bool IsLowStock,
-    bool IsDiscontinued,
-    DateTime UpdatedAtUtc);
 
 internal static class GetStockItemsEndpoint
 {

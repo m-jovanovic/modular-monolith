@@ -1,6 +1,5 @@
 using Orbit.Common.Auth;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Modules.Users.Features.Authentication;
 using Orbit.Modules.Users.Features.Users;
 

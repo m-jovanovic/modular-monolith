@@ -6,12 +6,20 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 
 namespace Orbit.Modules.Orders.Features.Orders;
 
 public sealed record GetOrdersOverviewQuery(Guid? CustomerId = null);
+
+public sealed record OrdersOverviewResponse(
+    int TotalOrders,
+    int PendingStockCount,
+    int ConfirmedCount,
+    int ShippedCount,
+    int DeliveredCount,
+    int RejectedOrCancelledCount,
+    decimal ConfirmedRevenue);
 
 internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -39,15 +47,6 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
         return summary;
     }
 }
-
-public sealed record OrdersOverviewResponse(
-    int TotalOrders,
-    int PendingStockCount,
-    int ConfirmedCount,
-    int ShippedCount,
-    int DeliveredCount,
-    int RejectedOrCancelledCount,
-    decimal ConfirmedRevenue);
 
 internal static class GetOrdersOverviewEndpoint
 {

@@ -3,10 +3,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
-using Orbit.Common.Web;
 using Orbit.Common;
+using Orbit.Common.Domain;
+using Orbit.Common.Web;
 using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Shipments.Domain.Shipments;
 

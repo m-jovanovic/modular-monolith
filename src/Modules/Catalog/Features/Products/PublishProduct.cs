@@ -3,38 +3,16 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Catalog.Contracts;
 using Orbit.Modules.Catalog.Database;
 using Orbit.Modules.Catalog.Domain.Products;
 
 namespace Orbit.Modules.Catalog.Features.Products;
-
-internal sealed class ProductPublishedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<ProductPublishedDomainEvent>
-{
-    public override async Task Handle(
-        ProductPublishedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new ProductPublishedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.ProductId,
-                domainEvent.Sku,
-                domainEvent.Name,
-                domainEvent.UnitPrice,
-                domainEvent.Currency,
-                domainEvent.InitialStockQuantity,
-                domainEvent.ReorderThreshold),
-            cancellationToken);
-    }
-}
 
 public sealed record PublishProductCommand(Guid ProductId);
 
@@ -86,5 +64,27 @@ internal static class PublishProductEndpoint
         })
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
+    }
+}
+
+internal sealed class ProductPublishedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<ProductPublishedDomainEvent>
+{
+    public override async Task Handle(
+        ProductPublishedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new ProductPublishedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ProductId,
+                domainEvent.Sku,
+                domainEvent.Name,
+                domainEvent.UnitPrice,
+                domainEvent.Currency,
+                domainEvent.InitialStockQuantity,
+                domainEvent.ReorderThreshold),
+            cancellationToken);
     }
 }

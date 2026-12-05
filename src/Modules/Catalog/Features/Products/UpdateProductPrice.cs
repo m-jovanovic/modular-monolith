@@ -3,36 +3,16 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Catalog.Contracts;
 using Orbit.Modules.Catalog.Database;
 using Orbit.Modules.Catalog.Domain.Products;
 
 namespace Orbit.Modules.Catalog.Features.Products;
-
-internal sealed class ProductPriceUpdatedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<ProductPriceUpdatedDomainEvent>
-{
-    public override async Task Handle(
-        ProductPriceUpdatedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new ProductPriceUpdatedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.ProductId,
-                domainEvent.Sku,
-                domainEvent.PreviousUnitPrice,
-                domainEvent.NewUnitPrice,
-                domainEvent.Currency),
-            cancellationToken);
-    }
-}
 
 public sealed record UpdateProductPriceCommand(Guid ProductId, decimal UnitPrice);
 
@@ -95,4 +75,24 @@ internal static class UpdateProductPriceEndpoint
     }
 
     internal sealed record Request(decimal UnitPrice);
+}
+
+internal sealed class ProductPriceUpdatedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<ProductPriceUpdatedDomainEvent>
+{
+    public override async Task Handle(
+        ProductPriceUpdatedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new ProductPriceUpdatedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ProductId,
+                domainEvent.Sku,
+                domainEvent.PreviousUnitPrice,
+                domainEvent.NewUnitPrice,
+                domainEvent.Currency),
+            cancellationToken);
+    }
 }

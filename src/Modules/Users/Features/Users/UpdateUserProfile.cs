@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Orbit.Common;
 using Orbit.Common.Domain;
 using Orbit.Common.EventBus;
 using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Users.Contracts;
 using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
@@ -55,24 +55,6 @@ internal sealed class UpdateUserProfileCommandValidator : AbstractValidator<Upda
     }
 }
 
-internal sealed class UserProfileUpdatedDomainEventHandler(IEventBus eventBus)
-    : DomainEventHandler<UserProfileUpdatedDomainEvent>
-{
-    public override async Task Handle(
-        UserProfileUpdatedDomainEvent domainEvent,
-        CancellationToken cancellationToken = default)
-    {
-        await eventBus.PublishAsync(
-            new UserProfileUpdatedIntegrationEvent(
-                domainEvent.Id,
-                domainEvent.OccurredOnUtc,
-                domainEvent.UserId,
-                domainEvent.FirstName,
-                domainEvent.LastName),
-            cancellationToken);
-    }
-}
-
 internal static class UpdateUserProfileEndpoint
 {
     public static void MapEndpoint(IEndpointRouteBuilder app)
@@ -102,4 +84,22 @@ internal static class UpdateUserProfileEndpoint
     }
 
     internal sealed record Request(string FirstName, string LastName);
+}
+
+internal sealed class UserProfileUpdatedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<UserProfileUpdatedDomainEvent>
+{
+    public override async Task Handle(
+        UserProfileUpdatedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new UserProfileUpdatedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.UserId,
+                domainEvent.FirstName,
+                domainEvent.LastName),
+            cancellationToken);
+    }
 }

@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Orbit.Common.Inbox;
 using Orbit.Common.Outbox;
-using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
 
 namespace Orbit.Modules.Users.Database;

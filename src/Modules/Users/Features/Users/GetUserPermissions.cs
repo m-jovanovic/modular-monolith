@@ -3,7 +3,6 @@ using Dapper;
 using Npgsql;
 using Orbit.Common.Auth;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 
 namespace Orbit.Modules.Users.Features.Users;
 

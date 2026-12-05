@@ -5,10 +5,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 
 namespace Orbit.Modules.Catalog.Features.Categories;
+
+public sealed record GetCategoriesQuery;
 
 public sealed record CategoryResponse(
     Guid Id,
@@ -17,8 +18,6 @@ public sealed record CategoryResponse(
     string Description,
     int ProductCount,
     DateTime CreatedAtUtc);
-
-public sealed record GetCategoriesQuery;
 
 internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
 {

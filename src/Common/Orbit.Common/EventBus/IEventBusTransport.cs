@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
-using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
@@ -153,7 +152,8 @@ public abstract class WireBrokerEventBusTransportBase : IEventBusTransport
                     InMemoryEvent: null,
                     WireEnvelope: wireEnvelope,
                     ProducerContext: parentContext,
-                    PublishedAtUtc: wireEnvelope.PublishedAtUtc) { Receipt = wireEnvelope.Receipt };
+                    PublishedAtUtc: wireEnvelope.PublishedAtUtc)
+                { Receipt = wireEnvelope.Receipt };
 
                 await deliverAsync(descriptor, packet, ct);
             },

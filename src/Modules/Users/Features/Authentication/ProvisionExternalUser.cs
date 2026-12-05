@@ -1,8 +1,7 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common;
+using Orbit.Common.Domain;
 using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
 

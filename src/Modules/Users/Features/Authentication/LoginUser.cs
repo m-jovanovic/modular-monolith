@@ -4,16 +4,17 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Orbit.Common;
 using Orbit.Common.Auth;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
-using Orbit.Common;
 using Orbit.Modules.Users.Database;
 using Orbit.Modules.Users.Domain.Users;
 using Orbit.Modules.Users.Features.Users;
 
 namespace Orbit.Modules.Users.Features.Authentication;
+
+public sealed record LoginUserCommand(string Email, string Password);
 
 public sealed record AuthTokenResponse(
     string AccessToken,
@@ -23,8 +24,6 @@ public sealed record AuthTokenResponse(
     string LastName,
     IReadOnlyCollection<string> Roles,
     IReadOnlyCollection<string> Permissions);
-
-public sealed record LoginUserCommand(string Email, string Password);
 
 internal sealed class LoginUserCommandHandler(
     JwtProvider jwtProvider,

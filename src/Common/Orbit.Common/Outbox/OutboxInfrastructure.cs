@@ -12,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 
 namespace Orbit.Common.Outbox;
 
@@ -147,7 +146,7 @@ public sealed class OutboxSerializerRegistry
             _domainEventTypes[type.Name] = type;
             _domainEventTypes[WireName(type)] = type;
             _domainEventTypes[type.FullName ?? type.Name] = type;
-            if (type.Namespace?.Split('.') is [ "Orbit", "Modules", var module, .. ])
+            if (type.Namespace?.Split('.') is ["Orbit", "Modules", var module, ..])
             {
                 _domainEventTypes[$"{module}.{type.Name}"] = type;
                 _domainEventTypes[$"io.{type.Namespace.ToLowerInvariant()}.{type.Name}"] = type;

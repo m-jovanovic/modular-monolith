@@ -5,12 +5,20 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
 using Orbit.Common.Web;
 
 namespace Orbit.Modules.Inventory.Features.Movements;
 
 public sealed record GetStockMovementsQuery(Guid? ProductId = null, int Limit = 50);
+
+public sealed record StockMovementResponse(
+    Guid Id,
+    Guid ProductId,
+    string Sku,
+    string MovementType,
+    int QuantityDelta,
+    string Reference,
+    DateTime OccurredAtUtc);
 
 internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -44,15 +52,6 @@ internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
         return Result.Success<IReadOnlyCollection<StockMovementResponse>>(movements);
     }
 }
-
-public sealed record StockMovementResponse(
-    Guid Id,
-    Guid ProductId,
-    string Sku,
-    string MovementType,
-    int QuantityDelta,
-    string Reference,
-    DateTime OccurredAtUtc);
 
 internal static class GetStockMovementsEndpoint
 {
