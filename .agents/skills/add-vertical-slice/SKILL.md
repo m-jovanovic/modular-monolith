@@ -1,49 +1,42 @@
 ---
 name: add-vertical-slice
 description: >-
-  Implements a complete feature vertical slice (DDD Aggregate behavior, EF Core Command +
-  FluentValidation, Dapper Query scoped to the module schema, and Minimal API IEndpoint)
-  following Evently coding conventions. Use this skill when adding or modifying business
-  features, commands, queries, or HTTP endpoints inside an existing module.
+  Implements a complete feature vertical slice (DDD aggregate behavior, an EF Core command
+  handler with FluentValidation, a Dapper query scoped to the module schema, and a Minimal API
+  endpoint) in one Features file. Use this skill when adding or modifying business features,
+  commands, queries, or HTTP endpoints inside an existing module.
 ---
 
 # Implement a Feature Vertical Slice
 
-Read [slice-templates.md](./references/slice-templates.md) for exact C# templates matching all `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests` rules, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
+Read [slice-templates.md](./references/slice-templates.md) for C# templates that satisfy `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests`, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
+
+All modules live in `src/Modules/Orbit.Modules.csproj`; a module is the folder `src/Modules/<Module>/` with `Contracts/`, `Domain/`, `Features/`, `Database/`, and `<Module>Module.cs`.
 
 ## Steps
 
-1. **Domain Layer (`Orbit.Modules.<Module>.Domain`)**:
+1. **Domain (`src/Modules/<Module>/Domain/<Aggregate>/`)**:
    - Keep entities `public sealed class <Aggregate> : Entity` with a `private` parameterless constructor.
-   - Add domain behavior methods returning `Result` or `Result<T>` using typed static errors on `<Module>Errors` (`Error.Problem`, `Error.NotFound`, `Error.Conflict`).
-   - Record state changes for downstream workflows via `Raise(new <Fact>DomainEvent(...))` (`public sealed record *DomainEvent : DomainEvent`).
-   - Add repository methods to `I<Aggregate>Repository` only when needed for aggregate hydration/persistence.
+   - Add behavior methods returning `Result` or `Result<T>` with typed static errors on `<Aggregate>Errors` (`Error.Problem`, `Error.NotFound`, `Error.Conflict`).
+   - Record facts for downstream workflows via `Raise(new <Fact>DomainEvent(...))` (`public sealed record *DomainEvent : DomainEvent`).
 
-2. **Application Layer — Commands (`Orbit.Modules.<Module>.Application/<FeatureGroup>/<Action>/`)**:
-   - Place every use case in its own folder grouped under a higher-level feature folder (e.g., `Categories/CreateCategory/`, `Products/PublishProduct/`, `Authentication/RegisterUser/`), with separate files per type. Never dump multiple use cases into a single monolithic file.
-   - Define `public sealed record <Action>Command(...) : ICommand` (or `ICommand<TResponse>`) in `<Action>Command.cs`.
-   - Define `internal sealed class <Action>CommandValidator : AbstractValidator<<Action>Command>` in `<Action>CommandValidator.cs`. (`AddModuleApplication` registers and runs validators automatically before handlers.)
-   - Define `internal sealed class <Action>CommandHandler(...) : ICommandHandler<<Action>Command, TResponse>` in `<Action>CommandHandler.cs` using repositories + `I<Module>UnitOfWork.SaveChangesAsync(cancellationToken)`.
-   - Co-locate any related `<Fact>DomainEventHandler.cs` or inbound `<Fact>IntegrationEventHandler.cs` in the same use-case folder.
+2. **Use case file (`src/Modules/<Module>/Features/<Area>/<UseCase>.cs`)**: one file per use case, in this order:
+   - `public sealed record <UseCase>Command(...)` or `Get<Resource>Query(...)` plus any response records. Plain records, no marker interfaces.
+   - `internal sealed class <UseCase>CommandHandler(...)` / `Get<Resource>QueryHandler(...)` with `public async Task<Result>` / `Task<Result<T>> Handle(...)`. Commands take the module `DbContext` directly and call `dbContext.SaveChangesAsync`. Queries take `NpgsqlDataSource` and run Dapper SQL prefixed with `<module_schema>.<table>`; **never** omit the schema prefix, reference `public.`, or another module's schema. Use `TimeProvider` for the current time.
+   - `internal sealed class <UseCase>CommandValidator : AbstractValidator<<UseCase>Command>` when input needs validation. Inject `IValidator<<UseCase>Command>` into the handler and call `ValidateToErrorAsync` first (see template).
+   - `internal static class <UseCase>Endpoint` with `public static void MapEndpoint(IEndpointRouteBuilder app)`. Inject the handler class itself into the route delegate, apply `.RequirePermission(Permissions.<Code>)` (or `.AllowAnonymous()`) and `.WithTags(Tags.<Module>)`, and map results with `result.Match(Results.Ok, ApiResults.Problem)` or `Results.NoContent`.
+   - Any `<Fact>DomainEventHandler : DomainEventHandler<T>` or inbound `<Fact>IntegrationEventHandler : IntegrationEventHandler<T>` that belongs to this use case.
 
-3. **Application Layer — Queries (`Orbit.Modules.<Module>.Application/<FeatureGroup>/<QueryName>/`)**:
-   - Place the query, handler, and response DTO in their own folder under the feature group (e.g., `Products/GetProductById/GetProductByIdQuery.cs`, `GetProductByIdQueryHandler.cs`, `ProductResponse.cs`).
-   - Define `public sealed record Get<Resource>Query(...) : IQuery<<Resource>Response>`.
-   - Define `internal sealed class Get<Resource>QueryHandler(IDbConnectionFactory dbConnectionFactory) : IQueryHandler<...>`.
-   - Write Dapper SQL explicitly prefixed with `<module_schema>.<table>` (`SELECT ... FROM catalog.products p`). **Never** omit the schema prefix and **never** reference `public.` or another module's schema.
+3. **Register it in `<Module>Module.cs`** (everything is explicit, no assembly scanning):
+   - `services.AddScoped<<UseCase>CommandHandler>();`
+   - `services.AddSingleton<IValidator<<UseCase>Command>, <UseCase>CommandValidator>();`
+   - `services.AddScoped<IDomainEventHandler<<Fact>DomainEvent>, <Fact>DomainEventHandler>();`
+   - `<UseCase>Endpoint.MapEndpoint(app);` inside `Map<Module>Endpoints`.
 
-4. **Presentation Layer (`Orbit.Modules.<Module>.Presentation/<FeatureGroup>/<Action>Endpoint.cs`)**:
-   - Mirror the Application feature-group folders (`Categories/`, `Products/`, `Authentication/`, etc.) with one endpoint file per use case.
-   - Define `internal sealed class <Action>Endpoint : IEndpoint`.
-   - Inject `ICommandHandler<...>` or `IQueryHandler<...>` directly into the Minimal API route delegate.
-   - Apply `.RequirePermission(Permissions.<Code>)` (or `.AllowAnonymous()` for public endpoints) and `.WithTags(Tags.<Module>)`.
-   - Map results uniformly using `result.Match(Results.Ok, ApiResults.Problem)` or `Results.NoContent`.
-
-5. **Infrastructure Layer (`Orbit.Modules.<Module>.Infrastructure`)**:
-   - If new entities or properties were added, update `IEntityTypeConfiguration<T>` (`snake_case` is applied automatically; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, and `builder.Property<uint>("xmin").IsRowVersion()` on contended aggregates) and run `../database-migrations/SKILL.md`.
+4. **Database (`src/Modules/<Module>/Database/`)**: if entities or properties changed, update `IEntityTypeConfiguration<T>` (`snake_case` is automatic; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, and `builder.Property<uint>("xmin").IsRowVersion()` on contended aggregates), add a `DbSet` on the `DbContext` if needed, and run `../database-migrations/SKILL.md`. Put reusable lock SQL (`FOR UPDATE`, advisory locks) on the `DbContext` as `internal` methods.
 
 ## Validation
 
 1. Run `dotnet build Orbit.slnx --no-restore` (must finish with **0 warnings**).
-2. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build` to confirm handler/endpoint/entity visibility, naming, and SQL schema rules pass.
-3. Add a unit test in `tests/Orbit.UnitTests` (for domain rules) or an HTTP integration test in `tests/Orbit.IntegrationTests`.
+2. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build` to confirm module boundaries, handler/endpoint visibility, naming, and SQL schema rules.
+3. Add a unit test in `tests/Orbit.UnitTests` (domain rules) or an HTTP integration test in `tests/Orbit.IntegrationTests`.

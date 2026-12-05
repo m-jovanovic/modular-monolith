@@ -35,7 +35,7 @@ flowchart TB
 ```
 
 ### What Never Changes (The 80% Invariant Core)
-- **Bounded Contexts & Clean Architecture Layers**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each split into `Domain`, `IntegrationEvents` (+ `Catalog.PublicApi`), `Application`, `Presentation`, and `Infrastructure`.
+- **Bounded Contexts**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each with a public `Contracts` surface (integration events + `Catalog`'s read-only public API) and private `Domain`, `Features`, and `Database` parts. (.NET has moved to this shape; the other runtimes still use the older `Domain`/`IntegrationEvents`/`Application`/`Presentation`/`Infrastructure` layering until they are ported.)
 - **PostgreSQL 18 Schema-per-Module**: Every module owns an exclusive schema (`users`, `catalog`, `inventory`, `orders`, `shipments`) with its own `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers`, and migration history. **`public` contains zero base tables.**
 - **Cross-Runtime Cryptography & Auth**: `PBKDF2-HMAC-SHA512` (`100,000` iterations, 16-byte salt, 32-byte key, `<HEX_HASH>-<HEX_SALT>`) and `HS256` JWTs / external OIDC JIT provisioning work identically across all 6 runtimes—you can register a user or place an order in `.NET 11` and hot-swap `ORBIT_RUNTIME=rust` against the same PostgreSQL volume without re-seeding.
 - **Deterministic `FOR UPDATE` Stock Locking**: Contended multi-line reservations sort `product_id` ascending and lock `inventory.stock_items` with `FOR UPDATE` inside an all-or-nothing transaction, guaranteeing zero deadlocks and zero overselling under concurrent checkout bursts.
@@ -47,11 +47,11 @@ flowchart TB
 
 | Capability | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go 1.24` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.13` (`runtimes/python/`) | `Java 21` (`runtimes/java/`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Module Boundary Unit** | `.csproj` Assemblies (32) | Cargo Workspace Crates | `internal/modules/<m>/<layer>` | Strict TS Directories | `orbit.modules.<m>.<layer>` | `io.orbit.modules.<m>.<layer>` |
+| **Module Boundary Unit** | Namespaces in one `Orbit.Modules` project | Cargo Workspace Crates | `internal/modules/<m>/<layer>` | Strict TS Directories | `orbit.modules.<m>.<layer>` | `io.orbit.modules.<m>.<layer>` |
 | **HTTP Host** | ASP.NET Core Minimal API | `axum` 0.8 + `tower-http` | `net/http` (`ServeMux`) | `Hono` (`@hono/node-server`) | `FastAPI` + `uvicorn` | Spring Boot 3.4 MVC |
 | **PostgreSQL Driver** | EF Core 11 + Dapper + `Npgsql` | `sqlx` (`postgres`) | `jackc/pgx/v5` (`pgxpool`) | `pg` / `postgres` | `psycopg` v3 `AsyncConnectionPool` | `JdbcTemplate` + `postgresql` |
 | **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads |
-| **Architecture Guardrail** | `NetArchTest.Rules` + `.csproj` DAG | Cargo Crate Graph + `architecture-tests` | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) |
+| **Architecture Guardrail** | `NetArchTest.Rules` (namespace rules) + `.csproj` DAG | Cargo Crate Graph + `architecture-tests` | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) |
 | **Static SQL Guardrail** | `SchemaPerModuleTests` + `PolyglotCli.cs` | Rust SQL Literal Scanner + `PolyglotCli.cs` | Go AST SQL Scanner + `PolyglotCli.cs` | TS Template/Literal SQL Scanner + `PolyglotCli.cs` | Python AST SQL Scanner + `PolyglotCli.cs` | Java Source SQL Scanner + `PolyglotCli.cs` |
 | **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` + `compileall` | `javac -Xlint:all -Werror` |
 

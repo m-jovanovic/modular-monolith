@@ -33,119 +33,28 @@ if [ -d "$MODULE_ROOT" ]; then
   exit 1
 fi
 
-DOMAIN_PROJ="$PREFIX.Modules.$MODULE_NAME.Domain"
-EVENTS_PROJ="$PREFIX.Modules.$MODULE_NAME.IntegrationEvents"
-APP_PROJ="$PREFIX.Modules.$MODULE_NAME.Application"
-PRES_PROJ="$PREFIX.Modules.$MODULE_NAME.Presentation"
-INFRA_PROJ="$PREFIX.Modules.$MODULE_NAME.Infrastructure"
+NS="$PREFIX.Modules.$MODULE_NAME"
+PERMISSION_PREFIX="$(echo "$SCHEMA_NAME" | tr '_' '-')"
 
-mkdir -p "$MODULE_ROOT/$DOMAIN_PROJ" \
-         "$MODULE_ROOT/$EVENTS_PROJ" \
-         "$MODULE_ROOT/$APP_PROJ" \
-         "$MODULE_ROOT/$PRES_PROJ" \
-         "$MODULE_ROOT/$INFRA_PROJ"
+mkdir -p "$MODULE_ROOT/Contracts" "$MODULE_ROOT/Domain" "$MODULE_ROOT/Features" "$MODULE_ROOT/Database"
 
-cat > "$MODULE_ROOT/$DOMAIN_PROJ/$DOMAIN_PROJ.csproj" <<EOF
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\\$PREFIX.Common.Domain\\$PREFIX.Common.Domain.csproj" />
-  </ItemGroup>
-</Project>
-EOF
-
-cat > "$MODULE_ROOT/$DOMAIN_PROJ/I${MODULE_NAME}UnitOfWork.cs" <<EOF
-namespace $DOMAIN_PROJ;
-
-public interface I${MODULE_NAME}UnitOfWork
-{
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
-}
-EOF
-
-cat > "$MODULE_ROOT/$EVENTS_PROJ/$EVENTS_PROJ.csproj" <<EOF
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\\$PREFIX.Common.Application\\$PREFIX.Common.Application.csproj" />
-  </ItemGroup>
-</Project>
-EOF
-
-cat > "$MODULE_ROOT/$APP_PROJ/$APP_PROJ.csproj" <<EOF
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\\$PREFIX.Common.Application\\$PREFIX.Common.Application.csproj" />
-    <ProjectReference Include="..\\$DOMAIN_PROJ\\$DOMAIN_PROJ.csproj" />
-    <ProjectReference Include="..\\$EVENTS_PROJ\\$EVENTS_PROJ.csproj" />
-  </ItemGroup>
-</Project>
-EOF
-
-cat > "$MODULE_ROOT/$APP_PROJ/AssemblyReference.cs" <<EOF
-using System.Reflection;
-
-namespace $APP_PROJ;
-
-public static class AssemblyReference
-{
-    public static readonly Assembly Assembly = typeof(AssemblyReference).Assembly;
-}
-EOF
-
-cat > "$MODULE_ROOT/$PRES_PROJ/$PRES_PROJ.csproj" <<EOF
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\\$PREFIX.Common.Presentation\\$PREFIX.Common.Presentation.csproj" />
-    <ProjectReference Include="..\\$APP_PROJ\\$APP_PROJ.csproj" />
-  </ItemGroup>
-</Project>
-EOF
-
-cat > "$MODULE_ROOT/$PRES_PROJ/AssemblyReference.cs" <<EOF
-using System.Reflection;
-
-namespace $PRES_PROJ;
-
-public static class AssemblyReference
-{
-    public static readonly Assembly Assembly = typeof(AssemblyReference).Assembly;
-}
-
-internal static class Tags
-{
-    internal const string $MODULE_NAME = "$MODULE_NAME";
-}
-EOF
-
-cat > "$MODULE_ROOT/$INFRA_PROJ/$INFRA_PROJ.csproj" <<EOF
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="..\..\..\Common\\$PREFIX.Common.Infrastructure\\$PREFIX.Common.Infrastructure.csproj" />
-    <ProjectReference Include="..\\$APP_PROJ\\$APP_PROJ.csproj" />
-    <ProjectReference Include="..\\$PRES_PROJ\\$PRES_PROJ.csproj" />
-  </ItemGroup>
-</Project>
-EOF
-
-cat > "$MODULE_ROOT/$INFRA_PROJ/${MODULE_NAME}Module.cs" <<EOF
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using $PREFIX.Common.Infrastructure;
-using $PREFIX.Common.Infrastructure.Inbox;
-using $PREFIX.Common.Infrastructure.Outbox;
-using $PREFIX.Common.Infrastructure.Pipeline;
-using $PREFIX.Common.Presentation.Endpoints;
-using $DOMAIN_PROJ;
-
-namespace $INFRA_PROJ;
+cat > "$MODULE_ROOT/Database/Schemas.cs" <<EOF
+namespace $NS.Database;
 
 public static class Schemas
 {
     public const string $MODULE_NAME = "$SCHEMA_NAME";
 }
+EOF
 
-public sealed class ${MODULE_NAME}DbContext(DbContextOptions<${MODULE_NAME}DbContext> options)
-    : DbContext(options), I${MODULE_NAME}UnitOfWork
+cat > "$MODULE_ROOT/Database/${MODULE_NAME}DbContext.cs" <<EOF
+using Microsoft.EntityFrameworkCore;
+using $PREFIX.Common.Inbox;
+using $PREFIX.Common.Outbox;
+
+namespace $NS.Database;
+
+public sealed class ${MODULE_NAME}DbContext(DbContextOptions<${MODULE_NAME}DbContext> options) : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -157,6 +66,35 @@ public sealed class ${MODULE_NAME}DbContext(DbContextOptions<${MODULE_NAME}DbCon
         modelBuilder.ApplyConfiguration(new InboxMessageConsumerConfiguration());
     }
 }
+EOF
+
+cat > "$MODULE_ROOT/Tags.cs" <<EOF
+namespace $NS;
+
+internal static class Tags
+{
+    internal const string $MODULE_NAME = "$MODULE_NAME";
+}
+EOF
+
+cat > "$MODULE_ROOT/Permissions.cs" <<EOF
+namespace $NS;
+
+internal static class Permissions
+{
+    internal const string Read$MODULE_NAME = "$PERMISSION_PREFIX:read";
+    internal const string Modify$MODULE_NAME = "$PERMISSION_PREFIX:modify";
+}
+EOF
+
+cat > "$MODULE_ROOT/${MODULE_NAME}Module.cs" <<EOF
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using $PREFIX.Common;
+using $NS.Database;
+
+namespace $NS;
 
 public static class ${MODULE_NAME}Module
 {
@@ -164,21 +102,25 @@ public static class ${MODULE_NAME}Module
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        services.AddModuleApplication(Application.AssemblyReference.Assembly);
-        services.AddEndpoints(Presentation.AssemblyReference.Assembly);
+        // Register every use case handler, validator, and domain event handler here (see the add-vertical-slice skill).
 
         services.AddModuleDatabase<${MODULE_NAME}DbContext>(
             configuration,
             moduleName: "$MODULE_NAME",
             schemaName: Schemas.$MODULE_NAME,
-            domainAssembly: typeof(I${MODULE_NAME}UnitOfWork).Assembly);
-
-        services.AddScoped<I${MODULE_NAME}UnitOfWork>(sp => sp.GetRequiredService<${MODULE_NAME}DbContext>());
+            domainAssembly: typeof(${MODULE_NAME}DbContext).Assembly);
 
         return services;
+    }
+
+    public static IEndpointRouteBuilder Map${MODULE_NAME}Endpoints(this IEndpointRouteBuilder app)
+    {
+        // Map every use case endpoint here by calling its static MapEndpoint method.
+
+        return app;
     }
 }
 EOF
 
 echo "Scaffolded module '$MODULE_NAME' with schema '$SCHEMA_NAME' at $MODULE_ROOT"
-echo "Next steps: see .agents/skills/scaffold-module/SKILL.md to register in Orbit.slnx, Orbit.Api, Migrations, and ArchitectureTests."
+echo "Next steps: see .agents/skills/scaffold-module/SKILL.md to wire Program.cs, migrations, permissions, and ArchitectureTests."
