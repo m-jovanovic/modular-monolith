@@ -71,7 +71,6 @@ function buildDotnetReferenceSlnx() {
   <Folder Name="/src/">
     <Project Path="src/Api/Orbit.Api.csproj" />
     <Project Path="src/Common/Orbit.Common/Orbit.Common.csproj" />
-    <Project Path="src/Modules/Orbit.Modules.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj" />
@@ -223,7 +222,6 @@ export async function scaffoldProject({
       }
       copyCleanDirectory(path.join(sourceRoot, "src", "Api"), path.join(absTarget, "src", "Api"));
       copyCleanDirectory(path.join(sourceRoot, "src", "Common"), path.join(absTarget, "src", "Common"));
-      copyCleanDirectory(path.join(sourceRoot, "src", "Modules"), path.join(absTarget, "src", "Modules"));
       copyCleanDirectory(
         path.join(sourceRoot, "tests", "Orbit.ArchitectureTests"),
         path.join(absTarget, "tests", "Orbit.ArchitectureTests"),

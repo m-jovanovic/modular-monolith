@@ -8,12 +8,7 @@ using Orbit.Common;
 using Orbit.Common.EventBus;
 using Orbit.Common.Web;
 using Orbit.Modules.Catalog;
-using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Shipments.Database;
 using Orbit.Modules.Users;
-using Orbit.Modules.Users.Database;
 
 namespace Orbit.Api.Extensions;
 
@@ -24,23 +19,16 @@ internal static class MigrationAndSeedExtensions
         using IServiceScope scope = app.Services.CreateScope();
         ILogger logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Orbit.Database");
 
-        await MigrateContextAsync<UsersDbContext>(scope.ServiceProvider, logger);
-        await MigrateContextAsync<CatalogDbContext>(scope.ServiceProvider, logger);
-        await MigrateContextAsync<InventoryDbContext>(scope.ServiceProvider, logger);
-        await MigrateContextAsync<OrdersDbContext>(scope.ServiceProvider, logger);
-        await MigrateContextAsync<ShipmentsDbContext>(scope.ServiceProvider, logger);
+        // Every module registers its schema and DbContext, so the host never names module internals.
+        ModuleSchemaRegistry registry = scope.ServiceProvider.GetRequiredService<ModuleSchemaRegistry>();
+        foreach (RegisteredModuleSchema module in registry.Modules)
+        {
+            DbContext context = (DbContext)scope.ServiceProvider.GetRequiredService(module.DbContextType);
+            logger.LogInformation("Applying migrations for {DbContextName}...", module.DbContextType.Name);
+            await context.Database.MigrateAsync();
+        }
 
         await VerifyZeroPublicSchemaTablesAsync(scope.ServiceProvider, logger);
-    }
-
-    private static async Task MigrateContextAsync<TDbContext>(
-        IServiceProvider serviceProvider,
-        ILogger logger)
-        where TDbContext : DbContext
-    {
-        TDbContext context = serviceProvider.GetRequiredService<TDbContext>();
-        logger.LogInformation("Applying migrations for {DbContextName}...", typeof(TDbContext).Name);
-        await context.Database.MigrateAsync();
     }
 
     private static async Task VerifyZeroPublicSchemaTablesAsync(

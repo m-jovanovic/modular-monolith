@@ -26,7 +26,7 @@ if [ "$RUNTIME" != "dotnet" ]; then
   cd "$REPO_ROOT"
   exec dotnet run scripts/PolyglotCli.cs -- scaffold "$MODULE_NAME" "$SCHEMA_NAME" --runtime "$RUNTIME"
 fi
-MODULE_ROOT="$REPO_ROOT/src/Modules/$MODULE_NAME"
+MODULE_ROOT="$REPO_ROOT/src/Api/Modules/$MODULE_NAME"
 
 if [ -d "$MODULE_ROOT" ]; then
   echo "Error: Module directory already exists at $MODULE_ROOT" >&2

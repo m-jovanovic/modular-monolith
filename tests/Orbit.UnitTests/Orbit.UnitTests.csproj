@@ -18,6 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Common\Orbit.Common\Orbit.Common.csproj" />
-    <ProjectReference Include="..\..\src\Modules\Orbit.Modules.csproj" />
+    <ProjectReference Include="..\..\src\Api\Orbit.Api.csproj" />
   </ItemGroup>
 </Project>

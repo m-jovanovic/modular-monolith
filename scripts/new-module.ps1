@@ -32,7 +32,7 @@ if ($Runtime -ne "dotnet") {
     }
 }
 
-$ModuleRoot = Join-Path $RepoRoot "src/Modules/$ModuleName"
+$ModuleRoot = Join-Path $RepoRoot "src/Api/Modules/$ModuleName"
 if (Test-Path $ModuleRoot) {
     throw "Module directory already exists at $ModuleRoot"
 }

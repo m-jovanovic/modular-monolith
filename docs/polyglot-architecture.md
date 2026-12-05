@@ -47,7 +47,7 @@ flowchart TB
 
 | Capability | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go 1.24` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.13` (`runtimes/python/`) | `Java 21` (`runtimes/java/`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Module Boundary Unit** | Namespaces in one `Orbit.Modules` project | Cargo Workspace Crates | `internal/modules/<m>/{contracts,domain,features,database}` packages | Strict TS Directories | `orbit.modules.<m>.<layer>` | `io.orbit.modules.<m>.<layer>` |
+| **Module Boundary Unit** | Namespaces in folders of the `Orbit.Api` project (`src/Api/Modules/<M>`) | Cargo Workspace Crates | `internal/modules/<m>/{contracts,domain,features,database}` packages | Strict TS Directories | `orbit.modules.<m>.<layer>` | `io.orbit.modules.<m>.<layer>` |
 | **HTTP Host** | ASP.NET Core Minimal API | `axum` 0.8 + `tower-http` | `net/http` (`ServeMux`) | `Hono` (`@hono/node-server`) | `FastAPI` + `uvicorn` | Spring Boot 3.4 MVC |
 | **PostgreSQL Driver** | EF Core 11 + Dapper + `Npgsql` | `sqlx` (`postgres`) | `jackc/pgx/v5` (`pgxpool`) | `pg` / `postgres` | `psycopg` v3 `AsyncConnectionPool` | `JdbcTemplate` + `postgresql` |
 | **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads |
