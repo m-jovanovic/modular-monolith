@@ -48,12 +48,7 @@ from orbit.common.infrastructure import (
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
-from orbit.modules.catalog.application import (
-    CatalogPublicApiService,
-    ProductDiscontinuedDomainEventHandler,
-    ProductPriceUpdatedDomainEventHandler,
-    ProductPublishedDomainEventHandler,
-)
+from orbit.modules.catalog.contracts import ProductDiscontinuedIntegrationEvent, ProductPublishedIntegrationEvent
 from orbit.modules.catalog.domain import (
     CatalogErrors,
     Category,
@@ -63,25 +58,11 @@ from orbit.modules.catalog.domain import (
     ProductPublishedDomainEvent,
     ProductStatus,
 )
-from orbit.modules.catalog.integration_events import (
-    ProductDiscontinuedIntegrationEvent,
-    ProductPublishedIntegrationEvent,
-)
-from orbit.modules.inventory.application import (
-    OrderCancelledIntegrationEventHandler as InvOrderCancelledHandler,
-)
-from orbit.modules.inventory.application import (
-    OrderPlacedIntegrationEventHandler as InvOrderPlacedHandler,
-)
-from orbit.modules.inventory.application import (
-    ProductDiscontinuedIntegrationEventHandler as InvProductDiscontinuedHandler,
-)
-from orbit.modules.inventory.application import (
-    ProductPublishedIntegrationEventHandler as InvProductPublishedHandler,
-)
-from orbit.modules.inventory.application import (
-    ShipmentDispatchedIntegrationEventHandler as InvShipmentDispatchedHandler,
-)
+from orbit.modules.catalog.features.catalog_public_api_service import CatalogPublicApiService
+from orbit.modules.catalog.features.discontinue_product import ProductDiscontinuedDomainEventHandler
+from orbit.modules.catalog.features.publish_product import ProductPublishedDomainEventHandler
+from orbit.modules.catalog.features.update_product_price import ProductPriceUpdatedDomainEventHandler
+from orbit.modules.inventory.contracts import OrderStockRejectedIntegrationEvent, OrderStockReservedIntegrationEvent
 from orbit.modules.inventory.domain import (
     InventoryErrors,
     ReservationStatus,
@@ -89,49 +70,44 @@ from orbit.modules.inventory.domain import (
     StockItem,
     StockReservation,
 )
-from orbit.modules.inventory.integration_events import (
-    OrderStockRejectedIntegrationEvent,
-    OrderStockReservedIntegrationEvent,
+from orbit.modules.inventory.features.commit_dispatched_stock import (
+    ShipmentDispatchedIntegrationEventHandler as InvShipmentDispatchedHandler,
 )
-from orbit.modules.orders.application import (
-    GetOrdersOverviewQueryHandler,
-    OrderStockRejectedIntegrationEventHandler,
-    OrderStockReservedIntegrationEventHandler,
-    ShipmentDeliveredIntegrationEventHandler,
-    ShipmentDispatchedIntegrationEventHandler,
-    UserRegisteredIntegrationEventHandler,
+from orbit.modules.inventory.features.mark_stock_discontinued import (
+    ProductDiscontinuedIntegrationEventHandler as InvProductDiscontinuedHandler,
 )
-from orbit.modules.orders.domain import (
-    Customer,
-    Order,
-    OrderErrors,
-    OrderLineSnapshot,
-    OrderStatus,
+from orbit.modules.inventory.features.provision_stock_item import (
+    ProductPublishedIntegrationEventHandler as InvProductPublishedHandler,
 )
-from orbit.modules.orders.integration_events import (
+from orbit.modules.inventory.features.release_order_stock import (
+    OrderCancelledIntegrationEventHandler as InvOrderCancelledHandler,
+)
+from orbit.modules.inventory.features.reserve_order_stock import (
+    OrderPlacedIntegrationEventHandler as InvOrderPlacedHandler,
+)
+from orbit.modules.orders.contracts import (
     OrderCancelledIntegrationEvent,
     OrderLineItemContract,
     OrderPlacedIntegrationEvent,
 )
-from orbit.modules.shipments.application import (
+from orbit.modules.orders.domain import Customer, Order, OrderErrors, OrderLineSnapshot, OrderStatus
+from orbit.modules.orders.features.confirm_order_stock import OrderStockReservedIntegrationEventHandler
+from orbit.modules.orders.features.get_orders_overview import GetOrdersOverviewQueryHandler
+from orbit.modules.orders.features.mark_order_delivered import ShipmentDeliveredIntegrationEventHandler
+from orbit.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
+from orbit.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
+from orbit.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
+from orbit.modules.shipments.contracts import ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent
+from orbit.modules.shipments.domain import Shipment, ShipmentErrors, ShipmentItemInput, ShipmentStatus
+from orbit.modules.shipments.features.cancel_shipment_by_order import (
     OrderCancelledIntegrationEventHandler as ShipOrderCancelledHandler,
 )
-from orbit.modules.shipments.application import (
+from orbit.modules.shipments.features.create_shipment_for_order import (
     OrderStockReservedIntegrationEventHandler as ShipOrderStockReservedHandler,
 )
-from orbit.modules.shipments.domain import (
-    Shipment,
-    ShipmentErrors,
-    ShipmentItemInput,
-    ShipmentStatus,
-)
-from orbit.modules.shipments.integration_events import (
-    ShipmentDeliveredIntegrationEvent,
-    ShipmentDispatchedIntegrationEvent,
-)
-from orbit.modules.users.application import UserRegisteredDomainEventHandler
+from orbit.modules.users.contracts import UserRegisteredIntegrationEvent
 from orbit.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
-from orbit.modules.users.integration_events import UserRegisteredIntegrationEvent
+from orbit.modules.users.features.register_user import UserRegisteredDomainEventHandler
 
 
 @dataclass(frozen=True)
@@ -285,12 +261,10 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
         encoded = hasher.hash_password("Orbit!Admin123", salt=salt)
         expected_argon2 = (
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$"
-            "ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
         )
         legacy_pbkdf2 = (
-            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-"
-            "000102030405060708090A0B0C0D0E0F"
+            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
         )
         self.assertEqual(expected_argon2, encoded)
         self.assertTrue(hasher.verify_password("Orbit!Admin123", expected_argon2))
@@ -803,9 +777,7 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertFalse(resv.mark_released(now))
         self.assertFalse(resv.mark_committed(now))
 
-        resv2 = StockReservation.create_reserved(
-            uuid4(), "ORB-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now
-        )
+        resv2 = StockReservation.create_reserved(uuid4(), "ORB-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now)
         self.assertTrue(resv2.mark_committed(now))
         self.assertFalse(resv2.mark_committed(now))
 
@@ -857,8 +829,16 @@ class DomainInvariantsTests(unittest.TestCase):
 
         # Separate rejected order checks
         order_rej = Order.create(
-            uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD",
-            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))], now,
+            uuid4(),
+            "A",
+            "a@b.io",
+            "S",
+            "C",
+            "US",
+            "1",
+            "USD",
+            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))],
+            now,
         ).value
         order_rej.reject_no_stock("No stock", now)
         self.assertEqual(OrderStatus.STOCK_REJECTED, order_rej.status)
@@ -867,8 +847,16 @@ class DomainInvariantsTests(unittest.TestCase):
 
         # Cancel with empty reason defaults cleanly
         order_can = Order.create(
-            uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD",
-            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))], now,
+            uuid4(),
+            "A",
+            "a@b.io",
+            "S",
+            "C",
+            "US",
+            "1",
+            "USD",
+            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))],
+            now,
         ).value
         self.assertTrue(order_can.cancel("", now).is_success)
         self.assertEqual("Customer requested cancellation", order_can.cancellation_reason)
@@ -929,14 +917,22 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         # Catalog domain event handlers publish to bus
         await ProductPublishedDomainEventHandler(bus).handle(
             ProductPublishedDomainEvent(
-                product_id=uuid4(), sku="S1", name="N1", unit_price=Decimal("10"),
-                currency="USD", initial_stock_quantity=5, reorder_threshold=1,
+                product_id=uuid4(),
+                sku="S1",
+                name="N1",
+                unit_price=Decimal("10"),
+                currency="USD",
+                initial_stock_quantity=5,
+                reorder_threshold=1,
             )
         )
         await ProductPriceUpdatedDomainEventHandler(bus).handle(
             ProductPriceUpdatedDomainEvent(
-                product_id=uuid4(), sku="S1", previous_unit_price=Decimal("10"),
-                new_unit_price=Decimal("12"), currency="USD",
+                product_id=uuid4(),
+                sku="S1",
+                previous_unit_price=Decimal("10"),
+                new_unit_price=Decimal("12"),
+                currency="USD",
             )
         )
         await ProductDiscontinuedDomainEventHandler(bus).handle(
@@ -962,7 +958,17 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OrbitException):
             await InvOrderPlacedHandler(stub).handle(  # type: ignore[arg-type]
                 OrderPlacedIntegrationEvent(
-                    uuid4(), now, uuid4(), "O1", uuid4(), "C", "c@b.io", "S", "C", "US", "1",
+                    uuid4(),
+                    now,
+                    uuid4(),
+                    "O1",
+                    uuid4(),
+                    "C",
+                    "c@b.io",
+                    "S",
+                    "C",
+                    "US",
+                    "1",
                     (OrderLineItemContract(uuid4(), "S", "N", 1, Decimal("1")),),
                 )
             )
@@ -1016,7 +1022,7 @@ class PasswordConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_password_work_rejects_over_capacity_and_releases_slots(self) -> None:
         from fastapi import HTTPException
 
-        from orbit.modules.users.presentation import password_request_limit
+        from orbit.modules.users import password_request_limit
 
         limit = password_request_limit(1)
         first = limit()

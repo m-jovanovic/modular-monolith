@@ -485,14 +485,14 @@ function applyPythonSkeleton(root) {
     .replace(/(async def test_integration_and_domain_event_handlers[^\n]*\n)        now = utc_now\(\)\n/, "$1")
     .replace(/^        # Catalog domain event handlers[\s\S]*?(?=^class PasswordConcurrencyTests)/m,
       '        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)\n\n\n')
-    .replace(/^from orbit\.modules\.users\.integration_events import UserRegisteredIntegrationEvent\r?\n/m, "");
+    .replace(/^from orbit\.modules\.users\.contracts import UserRegisteredIntegrationEvent\r?\n/m, "");
   fs.writeFileSync(unitPath, unitPy, "utf8");
 
   const mainPyPath = path.join(root, "orbit", "api", "main.py");
   let mainPy = fs.readFileSync(mainPyPath, "utf8");
   mainPy = mainPy.replace(/^from decimal import Decimal\n/m, "");
   mainPy = mainPy.replace(
-    /from orbit\.modules\.catalog\.application[\s\S]*?from orbit\.modules\.shipments\.presentation import create_shipments_router\n/,
+    /from orbit\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from orbit\.modules\.shipments import [^\n]*\n/,
     "",
   );
   mainPy = mainPy.replace(
