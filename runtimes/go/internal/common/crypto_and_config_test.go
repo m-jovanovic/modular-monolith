@@ -1,4 +1,4 @@
-package infrastructure_test
+package common_test
 
 import (
 	"context"
@@ -20,12 +20,13 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 )
 
-func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *testing.T) {
-	hasher := infrastructure.NewArgon2idPasswordHasher()
+func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
+	hasher := auth.NewArgon2idPasswordHasher()
 
 	salt, err := hex.DecodeString("000102030405060708090A0B0C0D0E0F")
 	if err != nil {
@@ -45,13 +46,10 @@ func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *te
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
 
-	// Legacy PBKDF2-HMAC-SHA512 vector remains verifiable for transparent login migration
-	const legacyPbkdf2 = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-	if !hasher.Verify("Demo!Admin123", legacyPbkdf2) {
-		t.Fatalf("expected Verify to succeed for legacy PBKDF2 hash")
-	}
-	if hasher.Verify("Demo!Wrong123", legacyPbkdf2) {
-		t.Fatalf("expected Verify to fail for wrong legacy PBKDF2 password")
+	// Argon2id is the only accepted format: a PBKDF2-shaped hash never verifies.
+	const pbkdf2Shaped = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
+	if hasher.Verify("Demo!Admin123", pbkdf2Shaped) {
+		t.Fatalf("expected Verify to reject a non-Argon2id hash")
 	}
 
 	malformed := []string{
@@ -86,17 +84,17 @@ func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *te
 
 func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	directURL := "postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith"
-	parsedDirect, err := infrastructure.ParseDatabaseURL(directURL)
+	parsedDirect, err := common.ParseDatabaseURL(directURL)
 	if err != nil || parsedDirect != directURL {
 		t.Fatalf("expected direct URL unchanged, got %q (err=%v)", parsedDirect, err)
 	}
 
-	if _, err := infrastructure.ParseDatabaseURL("   "); err == nil {
+	if _, err := common.ParseDatabaseURL("   "); err == nil {
 		t.Fatal("expected error for empty DB URL")
 	}
 
 	ado := "Host=postgres;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password;Include Error Detail=true;;invalidsegment"
-	parsedADO, err := infrastructure.ParseDatabaseURL(ado)
+	parsedADO, err := common.ParseDatabaseURL(ado)
 	if err != nil {
 		t.Fatalf("unexpected error parsing ADO.NET string: %v", err)
 	}
@@ -105,7 +103,7 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 
 	// ADO.NET defaults + username without password
-	minimalADO, err := infrastructure.ParseDatabaseURL("User=readonly;SSL Mode=require")
+	minimalADO, err := common.ParseDatabaseURL("User=readonly;SSL Mode=require")
 	if err != nil {
 		t.Fatalf("unexpected error parsing minimal ADO.NET string: %v", err)
 	}
@@ -126,7 +124,7 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("EVENTBUS_CHANNEL_CAPACITY", "256")
 	t.Setenv("Cors__AllowedOrigins__0", "https://ops.example.com")
 
-	cfg, err := infrastructure.LoadConfigFromEnv()
+	cfg, err := common.LoadConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadConfigFromEnv failed: %v", err)
 	}
@@ -139,40 +137,40 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 
 	// Placeholder secret outside Development should fail fast
 	t.Setenv("Jwt__SecretKey", "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!")
-	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for placeholder Jwt__SecretKey outside Development")
 	}
 
 	// Short JWT secret in LocalJwt mode should fail
 	t.Setenv("Jwt__SecretKey", "too-short")
-	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for short Jwt__SecretKey in LocalJwt mode")
 	}
 
 	// Development allows unset secret fallback
 	t.Setenv("ASPNETCORE_ENVIRONMENT", "Development")
 	t.Setenv("Jwt__SecretKey", "")
-	if devCfg, err := infrastructure.LoadConfigFromEnv(); err != nil || len(devCfg.JwtSecretKey) < 64 {
+	if devCfg, err := common.LoadConfigFromEnv(); err != nil || len(devCfg.JwtSecretKey) < 64 {
 		t.Fatalf("expected Development fallback secret >= 64 bytes, got err=%v len=%d", err, len(devCfg.JwtSecretKey))
 	}
 
 	t.Setenv("Authentication__Mode", "invalid")
-	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("invalid authentication mode must fail")
 	}
 	// Default CORS origins when none configured + Oidc mode requires authority
 	t.Setenv("Cors__AllowedOrigins__0", "")
 	t.Setenv("Authentication__Mode", "Oidc")
 	t.Setenv("Authentication__Oidc__Authority", "")
-	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for missing OidcAuthority in Oidc mode")
 	}
 	t.Setenv("Authentication__Oidc__Authority", "https://idp.example.com")
-	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
+	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("missing OIDC audience must fail")
 	}
 	t.Setenv("Authentication__Oidc__Audience", "modular-monolith-api")
-	cfgOidc, err := infrastructure.LoadConfigFromEnv()
+	cfgOidc, err := common.LoadConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadConfigFromEnv in Oidc mode failed: %v", err)
 	}
@@ -225,7 +223,7 @@ func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, s
 
 func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	secret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
-	mgr := infrastructure.NewJWTManager(infrastructure.Config{
+	mgr := auth.NewJWTManager(common.Config{
 		AuthMode:               "LocalJwt",
 		JwtIssuer:              "modular-monolith-api",
 		JwtAudience:            "modular-monolith-web",
@@ -281,7 +279,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	idp, privKey, kid := startMockOidcProvider(t)
 
 	// RequireHttpsMetadata=true rejects http:// authority
-	strictHttpsMgr := infrastructure.NewJWTManager(infrastructure.Config{
+	strictHttpsMgr := auth.NewJWTManager(common.Config{
 		AuthMode:                 "Oidc",
 		OidcAuthority:            idp.URL,
 		OidcAudience:             "modular-monolith-api-oidc",
@@ -291,7 +289,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		t.Fatal("expected RequireHttpsMetadata=true to reject http:// authority")
 	}
 
-	oidcMgr := infrastructure.NewJWTManager(infrastructure.Config{
+	oidcMgr := auth.NewJWTManager(common.Config{
 		AuthMode:                 "Oidc",
 		JwtSecretKey:             secret,
 		OidcAuthority:            idp.URL,
@@ -346,12 +344,12 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 }
 
 func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
-	clk := infrastructure.NewSystemClock()
+	clk := common.Clock(common.SystemClock)
 	if clk.NowUTC().IsZero() {
 		t.Fatal("SystemClock returned zero time")
 	}
 
-	cache := application.NewCache()
+	cache := auth.NewCache()
 	if _, ok := cache.Get("missing"); ok {
 		t.Fatal("expected cache miss")
 	}
@@ -368,16 +366,10 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 		t.Fatal("expected removed key to miss")
 	}
 
-	sig := infrastructure.NewOutboxSignal()
+	sig := outbox.NewSignal()
 	sig.Notify()
-	sig.Notify() // second notify hits non-blocking default branch
-	select {
-	case <-sig.Chan():
-	default:
-		t.Fatal("expected signal on channel")
-	}
-
-	if _, _, ok := infrastructure.AmbientTx(context.Background()); ok {
+	sig.Notify() // a second notify must not block
+	if _, _, ok := common.AmbientTx(context.Background()); ok {
 		t.Fatal("expected no ambient tx on background context")
 	}
 
@@ -391,34 +383,34 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 		"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
 	}
 	for _, tp := range badTPs {
-		if _, _, ok := infrastructure.ParseW3CTraceParent(tp); ok {
+		if _, _, ok := common.ParseW3CTraceParent(tp); ok {
 			t.Fatalf("expected ParseW3CTraceParent(%q) to fail", tp)
 		}
 	}
 
-	tid, pid, sid, rootTP := infrastructure.GenerateChildOrRootTraceParent("invalid")
+	tid, pid, sid, rootTP := common.GenerateChildOrRootTraceParent("invalid")
 	if len(tid) != 32 || pid != "" || len(sid) != 16 || !strings.HasPrefix(rootTP, "00-"+tid+"-"+sid) {
 		t.Fatalf("unexpected root traceparent: tid=%s pid=%s sid=%s tp=%s", tid, pid, sid, rootTP)
 	}
 
 	incoming := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	tid, pid, sid, child := infrastructure.GenerateChildOrRootTraceParent(incoming)
+	tid, pid, sid, child := common.GenerateChildOrRootTraceParent(incoming)
 	if tid != "4bf92f3577b34da6a3ce929d0e0e4736" || pid != "00f067aa0ba902b7" || len(sid) != 16 || !strings.HasPrefix(child, "00-4bf92f3577b34da6a3ce929d0e0e4736-") {
 		t.Fatalf("unexpected child trace components: tid=%s pid=%s sid=%s child=%s", tid, pid, sid, child)
 	}
 
 	// Disabled tracer
-	disabled := infrastructure.NewOTLPTracer(infrastructure.Config{OtelServiceName: "ModularMonolith.Test"})
+	disabled := common.NewOTLPTracer(common.Config{OtelServiceName: "ModularMonolith.Test"})
 	if disabled.Enabled() || disabled.DisplayEndpoint() != nil {
 		t.Fatal("expected tracer without endpoint to be disabled")
 	}
 	disabled.Start(context.Background())
-	if tp := disabled.RecordSpan("noop", application.SpanKindInternal, "", time.Now().UTC(), time.Now().UTC(), nil, ""); !strings.HasPrefix(tp, "00-") {
+	if tp := disabled.RecordSpan("noop", common.SpanKindInternal, "", time.Now().UTC(), time.Now().UTC(), nil, ""); !strings.HasPrefix(tp, "00-") {
 		t.Fatalf("expected valid traceparent from disabled tracer, got %s", tp)
 	}
 
 	// gRPC-only endpoint sets display endpoint without HTTP export
-	grpcOnly := infrastructure.NewOTLPTracer(infrastructure.Config{
+	grpcOnly := common.NewOTLPTracer(common.Config{
 		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    "http://otel:4317",
 		OtelProtocol:    "grpc",
@@ -437,7 +429,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tracer := infrastructure.NewOTLPTracer(infrastructure.Config{
+	tracer := common.NewOTLPTracer(common.Config{
 		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    srv.URL + "/",
 	})
@@ -455,10 +447,10 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 			errMsg = "simulated span error"
 			end = now.Add(-time.Second)
 		}
-		tracer.RecordSpan("test.span", application.SpanKindInternal, incoming, now, end, map[string]string{"k": "v"}, errMsg)
+		tracer.RecordSpan("test.span", common.SpanKindInternal, incoming, now, end, map[string]string{"k": "v"}, errMsg)
 	}
 	// Also verify explicit /v1/traces suffix config
-	tracerSuffix := infrastructure.NewOTLPTracer(infrastructure.Config{
+	tracerSuffix := common.NewOTLPTracer(common.Config{
 		OtelServiceName:  "ModularMonolith.Test",
 		OtelHttpEndpoint: srv.URL + "/v1/traces",
 	})

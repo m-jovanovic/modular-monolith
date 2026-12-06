@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type GetUsersQuery struct{}
@@ -37,14 +37,14 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res, err := h.Handle(r.Context(), GetUsersQuery{})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }
 

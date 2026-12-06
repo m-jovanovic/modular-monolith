@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
@@ -23,10 +24,10 @@ type AdjustStockCommand struct {
 
 type AdjustStockHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewAdjustStockHandler(db *database.DB, clock application.Clock) *AdjustStockHandler {
+func NewAdjustStockHandler(db *database.DB, clock common.Clock) *AdjustStockHandler {
 	return &AdjustStockHandler{db: db, clock: clock}
 }
 
@@ -70,10 +71,10 @@ func (h *AdjustStockHandler) Handle(ctx context.Context, cmd AdjustStockCommand)
 }
 
 type LowStockDetectedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewLowStockDetectedDomainEventHandler(eventBus application.EventBus) *LowStockDetectedDomainEventHandler {
+func NewLowStockDetectedDomainEventHandler(eventBus eventbus.Bus) *LowStockDetectedDomainEventHandler {
 	return &LowStockDetectedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -97,22 +98,22 @@ type adjustRequest struct {
 
 func AdjustStockEndpoint(h *AdjustStockHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		productID, ok := presentation.ParsePathUUID(w, r, "productId")
+		productID, ok := web.ParsePathUUID(w, r, "productId")
 		if !ok {
 			return
 		}
 		var req adjustRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		res, err := h.Handle(r.Context(), AdjustStockCommand{ProductID: productID, QuantityDelta: req.QuantityDelta, ReorderThreshold: req.ReorderThreshold, Reason: req.Reason})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

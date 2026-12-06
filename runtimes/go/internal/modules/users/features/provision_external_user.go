@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
@@ -20,10 +20,10 @@ type ProvisionExternalUserCommand struct {
 
 type ProvisionExternalUserHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewProvisionExternalUserHandler(db *database.DB, clock application.Clock) *ProvisionExternalUserHandler {
+func NewProvisionExternalUserHandler(db *database.DB, clock common.Clock) *ProvisionExternalUserHandler {
 	return &ProvisionExternalUserHandler{db: db, clock: clock}
 }
 

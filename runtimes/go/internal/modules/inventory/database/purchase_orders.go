@@ -6,12 +6,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 )
 
 func purchaseOrderTx(ctx context.Context) (pgx.Tx, error) {
-	tx, _, ok := infrastructure.AmbientTx(ctx)
+	tx, _, ok := common.AmbientTx(ctx)
 	if !ok {
 		return nil, errors.New("purchase order writes require an active transaction")
 	}

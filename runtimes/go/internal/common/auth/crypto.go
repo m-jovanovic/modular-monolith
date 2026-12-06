@@ -1,25 +1,23 @@
-package infrastructure
+package auth
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
 	"golang.org/x/crypto/argon2"
-	"golang.org/x/crypto/pbkdf2"
 )
 
 const (
@@ -28,12 +26,9 @@ const (
 	argon2MemoryKiB   = 19_456
 	argon2Iterations  = 2
 	argon2Parallelism = 1
-
-	legacyPbkdf2KeySize    = 32
-	legacyPbkdf2Iterations = 100_000
 )
 
-// Argon2idPasswordHasher implements cross-runtime Argon2id PHC hashing with legacy PBKDF2-HMAC-SHA512 fallback.
+// Argon2idPasswordHasher implements cross-runtime Argon2id PHC hashing (the only supported password hash format).
 type Argon2idPasswordHasher struct{}
 
 func NewArgon2idPasswordHasher() *Argon2idPasswordHasher {
@@ -62,10 +57,7 @@ func (h *Argon2idPasswordHasher) HashWithSalt(password string, salt []byte) stri
 }
 
 func (h *Argon2idPasswordHasher) Verify(password, encodedHash string) bool {
-	if strings.HasPrefix(encodedHash, "$argon2id$") {
-		return verifyArgon2idPHC(password, encodedHash)
-	}
-	return verifyLegacyPBKDF2(password, encodedHash)
+	return verifyArgon2idPHC(password, encodedHash)
 }
 
 func verifyArgon2idPHC(password, encodedHash string) bool {
@@ -115,20 +107,6 @@ func verifyArgon2idPHC(password, encodedHash string) bool {
 	return subtle.ConstantTimeCompare(expectedHash, candidate) == 1
 }
 
-func verifyLegacyPBKDF2(password, encodedHash string) bool {
-	parts := strings.Split(encodedHash, "-")
-	if len(parts) != 2 {
-		return false
-	}
-	expectedHash, err1 := hex.DecodeString(parts[0])
-	salt, err2 := hex.DecodeString(parts[1])
-	if err1 != nil || err2 != nil || len(expectedHash) != legacyPbkdf2KeySize || len(salt) == 0 {
-		return false
-	}
-	candidate := pbkdf2.Key([]byte(password), salt, legacyPbkdf2Iterations, legacyPbkdf2KeySize, sha512.New)
-	return subtle.ConstantTimeCompare(expectedHash, candidate) == 1
-}
-
 // JWTManager issues and validates HS512 JWTs for LocalJwt mode and verifies asymmetric JWKS JWTs in Oidc mode.
 type JWTManager struct {
 	authMode            string
@@ -145,7 +123,7 @@ type JWTManager struct {
 	oidcVerifier *oidc.IDTokenVerifier
 }
 
-func NewJWTManager(cfg Config) *JWTManager {
+func NewJWTManager(cfg common.Config) *JWTManager {
 	return &JWTManager{
 		authMode:            cfg.AuthMode,
 		issuer:              cfg.JwtIssuer,
@@ -189,10 +167,10 @@ func (m *JWTManager) CreateToken(userID uuid.UUID, identityID, email string, rol
 	return tok.SignedString(m.secretKey)
 }
 
-func (m *JWTManager) VerifyToken(tokenString string) (application.TokenClaims, error) {
+func (m *JWTManager) VerifyToken(tokenString string) (TokenClaims, error) {
 	tokenString = strings.TrimSpace(tokenString)
 	if tokenString == "" {
-		return application.TokenClaims{}, fmt.Errorf("missing bearer token")
+		return TokenClaims{}, fmt.Errorf("missing bearer token")
 	}
 
 	if strings.EqualFold(m.authMode, "Oidc") {
@@ -212,12 +190,12 @@ func (m *JWTManager) VerifyToken(tokenString string) (application.TokenClaims, e
 		return m.secretKey, nil
 	}, opts...)
 	if err != nil || !parsed.Valid {
-		return application.TokenClaims{}, fmt.Errorf("invalid bearer token: %w", err)
+		return TokenClaims{}, fmt.Errorf("invalid bearer token: %w", err)
 	}
 
 	sub := strings.TrimSpace(claims.Subject)
 	if sub == "" {
-		return application.TokenClaims{}, fmt.Errorf("missing sub claim")
+		return TokenClaims{}, fmt.Errorf("missing sub claim")
 	}
 
 	identityID := strings.TrimSpace(claims.IdentityID)
@@ -234,7 +212,7 @@ func (m *JWTManager) VerifyToken(tokenString string) (application.TokenClaims, e
 		lastName = "User"
 	}
 
-	return application.TokenClaims{
+	return TokenClaims{
 		Subject:    sub,
 		IdentityID: identityID,
 		Email:      strings.TrimSpace(claims.Email),
@@ -290,18 +268,18 @@ func (m *JWTManager) getOIDCVerifier(ctx context.Context) (*oidc.IDTokenVerifier
 	return verifier, nil
 }
 
-func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaims, error) {
+func (m *JWTManager) verifyOIDCToken(tokenString string) (TokenClaims, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	verifier, err := m.getOIDCVerifier(ctx)
 	if err != nil {
-		return application.TokenClaims{}, err
+		return TokenClaims{}, err
 	}
 
 	idToken, err := verifier.Verify(ctx, tokenString)
 	if err != nil {
-		return application.TokenClaims{}, fmt.Errorf("invalid oidc bearer token: %w", err)
+		return TokenClaims{}, fmt.Errorf("invalid oidc bearer token: %w", err)
 	}
 
 	var raw struct {
@@ -315,7 +293,7 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaim
 		Name              string `json:"name"`
 	}
 	if err := idToken.Claims(&raw); err != nil {
-		return application.TokenClaims{}, fmt.Errorf("failed parsing oidc claims: %w", err)
+		return TokenClaims{}, fmt.Errorf("failed parsing oidc claims: %w", err)
 	}
 
 	sub := strings.TrimSpace(raw.Subject)
@@ -323,11 +301,11 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaim
 		sub = strings.TrimSpace(raw.OID)
 	}
 	if sub == "" {
-		return application.TokenClaims{}, fmt.Errorf("missing sub claim in oidc token")
+		return TokenClaims{}, fmt.Errorf("missing sub claim in oidc token")
 	}
 
 	identityDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(idToken.Issuer+"\x00"+sub)))
-	email := strings.ToLower(firstNonEmpty(raw.Email, raw.PreferredUsername, raw.UPN))
+	email := strings.ToLower(common.FirstNonEmpty(raw.Email, raw.PreferredUsername, raw.UPN))
 	if email == "" {
 		email = identityDigest + "@external.idp.local"
 	}
@@ -350,7 +328,7 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (application.TokenClaim
 		lastName = "User"
 	}
 
-	return application.TokenClaims{
+	return TokenClaims{
 		Subject:    sub,
 		IdentityID: "oidc:" + identityDigest,
 		Email:      email,

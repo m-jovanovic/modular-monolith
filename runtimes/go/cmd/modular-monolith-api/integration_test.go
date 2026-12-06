@@ -22,9 +22,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	catfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	invfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/features"
@@ -43,8 +44,8 @@ func resetAllSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 }
 
-func baseTestConfig(dbURL string) infrastructure.Config {
-	return infrastructure.Config{
+func baseTestConfig(dbURL string) common.Config {
+	return common.Config{
 		Port:                        "8080",
 		DatabaseURL:                 dbURL,
 		ApplyMigrationsOnStartup:    true,
@@ -57,6 +58,14 @@ func baseTestConfig(dbURL string) infrastructure.Config {
 		EventBusChannelCapacity:     256,
 		EventBusMaxDeliveryAttempts: 2,
 		EventBusInitialRetryDelayMs: 5,
+		EventBusTransport:           common.FirstNonEmpty(os.Getenv("APP_TEST_EVENT_BUS"), "InMemory"),
+		RabbitMQURL:                 common.FirstNonEmpty(os.Getenv("APP_TEST_RABBITMQ_URL"), "amqp://guest:guest@localhost:5672/"),
+		RabbitMQExchange:            "integration-events",
+		RabbitMQPrefetchCount:       1,
+		OutboxMaxAttempts:           10,
+		OutboxRetryDelaySeconds:     0,
+		AuthRateLimitPermits:        10000,
+		AuthRateLimitWindowSeconds:  60,
 		CorsAllowedOrigins:          []string{"http://localhost:3000"},
 		OtelServiceName:             "ModularMonolith.Go.Test",
 	}
@@ -70,7 +79,7 @@ func flushAllOutboxesAndBus(t *testing.T, ctx context.Context, app *App) {
 		_ = app.Inventory.Outbox.ProcessPending(ctx)
 		_ = app.Orders.Outbox.ProcessPending(ctx)
 		_ = app.Shipments.Outbox.ProcessPending(ctx)
-		if !app.Bus.WaitForIdle(ctx, 3*time.Second) {
+		if !app.Diagnostics.WaitForIdle(ctx, 3*time.Second) {
 			t.Fatal("timed out waiting for event bus idle")
 		}
 	}
@@ -182,7 +191,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 	if err := applyMigrations(ctx, pool); err != nil {
 		t.Fatalf("idempotent applyMigrations failed: %v", err)
 	}
-	if err := seedDemoWorkspace(ctx, app.Users, app.Catalog, app.Bus); err != nil {
+	if err := seedDemoWorkspace(ctx, app.Users, app.Catalog, app.Diagnostics); err != nil {
 		t.Fatalf("idempotent seedDemoWorkspace failed: %v", err)
 	}
 	flushAllOutboxesAndBus(t, ctx, app)
@@ -246,29 +255,37 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		// Create an isolated bus with a dead-lettered event and test 204 replay through mapSystemEndpoints
 		dlCtx, dlCancel := context.WithCancel(ctx)
 		defer dlCancel()
-		dlReg := eventbus.NewRegistry()
+		dlSubs := eventbus.NewSubscriptions()
 		var failOnce atomic.Bool
 		failOnce.Store(true)
-		dlReg.Subscribe("CustomDlIntegrationEvent", "test.dl", "H", func(_ context.Context, _ application.IntegrationEvent) error {
+		eventbus.Subscribe(dlSubs, "test.dl", "H", func(_ context.Context, _ stubEvt) error {
 			if failOnce.Load() {
 				return errors.New("boom")
 			}
 			return nil
 		})
-		dlBus := eventbus.NewChannelEventBus(dlReg, eventbus.Options{ChannelCapacity: 16, MaxDeliveryAttempts: 1, InitialRetryDelayMs: 1}, nil)
+		dlDispatcher := eventbus.NewDispatcher(eventbus.Options{ChannelCapacity: 16, MaxDeliveryAttempts: 1, InitialRetryDelayMs: 1}, nil)
+		dlBus := eventbus.NewInMemoryBus(dlSubs, dlDispatcher, nil)
+		dlDiagnostics := eventbus.NewDiagnostics(dlBus, dlSubs, dlDispatcher)
 		dlBus.Start(dlCtx)
-		_ = dlBus.Publish(dlCtx, stubEvt{id: uuid.New(), ts: time.Now().UTC(), name: "CustomDlIntegrationEvent"})
-		dlBus.WaitForIdle(dlCtx, 2*time.Second)
+		_ = dlBus.Publish(dlCtx, stubEvt{id: uuid.New(), ts: time.Now().UTC()})
+		dlDiagnostics.WaitForIdle(dlCtx, 2*time.Second)
 
-		dlSnap := dlBus.GetSnapshot()
-		if len(dlSnap.DeadLetters) != 1 {
-			t.Fatalf("expected 1 dead letter, got %d", len(dlSnap.DeadLetters))
+		deadLetters := dlDiagnostics.DeadLetters()
+		if len(deadLetters) != 1 {
+			t.Fatalf("expected 1 dead letter, got %d", len(deadLetters))
 		}
 		failOnce.Store(false)
 
-		dlMux := http.NewServeMux()
-		mapSystemEndpoints(dlMux, pool, cfg, app.Tracer, dlBus, app.Guard)
-		rec := doJSON(t, dlMux, http.MethodPost, "/api/system/event-bus/dead-letters/"+dlSnap.DeadLetters[0].ID+"/replay", adminAuth.AccessToken, nil)
+		dlRouter := web.NewRouter()
+		mapSystemEndpoints(dlRouter, pool, cfg, app.Tracer, dlBus, dlDiagnostics, app.Guard)
+		if rec := doJSON(t, dlRouter, http.MethodGet, "/api/system/event-bus/dead-letters", adminAuth.AccessToken, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "boom") {
+			t.Fatalf("expected the dead-letter list, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", warehouseAuth.AccessToken, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("replay needs system:manage, got %d", rec.Code)
+		}
+		rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil)
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 dead-letter replay, got %d: %s", rec.Code, rec.Body.String())
 		}
@@ -474,7 +491,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if srchRec.Code != http.StatusOK {
 			t.Fatalf("search products failed: %d", srchRec.Code)
 		}
-		var pagedProds application.PagedList[catfeatures.ProductResponse]
+		var pagedProds domain.PagedList[catfeatures.ProductResponse]
 		_ = json.Unmarshal(srchRec.Body.Bytes(), &pagedProds)
 		if pagedProds.TotalCount != 1 {
 			t.Fatalf("expected 1 draft PDU product, got %d", pagedProds.TotalCount)
@@ -642,15 +659,28 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("LegacyOutboxAndEarlyCancellation", func(t *testing.T) {
+	t.Run("FailedOutboxRowIsRetriedAndEarlyCancellation", func(t *testing.T) {
 		eventID, orderID := uuid.New(), uuid.New()
 		_, err := pool.Exec(ctx, `
-            INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
-            VALUES ($1,'io.modularmonolith.modules.orders.domain.orders.OrderCancelledDomainEvent',
-                    jsonb_build_object('orderId',$2::uuid,'orderNumber','RECOVERY','reason','Cancelled'),now(),now(),'Failed dispatch')
+            INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,error,attempt_count,next_attempt_on_utc)
+            VALUES ($1,'OrderCancelledDomainEvent.v1',
+                    jsonb_build_object('id',$1::uuid,'occurredOnUtc',now(),'orderId',$2::uuid,'orderNumber','RECOVERY','reason','Cancelled'),
+                    now(),'Failed dispatch',1,now() - interval '1 second')
             `, eventID, orderID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Only "<Name>.v1" types are dispatched: an old namespaced type is a failure, not an alias.
+		legacyID := uuid.New()
+		if _, err := pool.Exec(ctx, `
+            INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc)
+            VALUES ($1,'io.modularmonolith.modules.orders.domain.orders.OrderCancelledDomainEvent','{}',now())`, legacyID); err != nil {
+			t.Fatal(err)
+		}
+		_ = app.Orders.Outbox.ProcessPending(ctx)
+		var legacyError string
+		if err := pool.QueryRow(ctx, `SELECT coalesce(error,'') FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NULL`, legacyID).Scan(&legacyError); err != nil || !strings.Contains(legacyError, "unsupported outbox event type") {
+			t.Fatalf("expected the namespaced type to stay unprocessed, got %q (%v)", legacyError, err)
 		}
 		waitUntil(t, 10*time.Second, func() bool {
 			var delivered bool
@@ -661,11 +691,10 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
                FROM orders.outbox_messages WHERE id=$1 `, eventID).Scan(&delivered)
 			return err == nil && delivered
 		}, "consumer commits before outbox completion")
-		confirmed := application.WithConfirmedDelivery(ctx)
-		if err = app.Bus.Publish(confirmed, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
-		if err = app.Bus.Publish(confirmed, invcontracts.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(ctx, invcontracts.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
 		var count int
@@ -1158,7 +1187,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		defer func() {
 			_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS public._modular_monolith_leak_check")
 		}()
-		if err := infrastructure.VerifyZeroPublicSchemaTables(ctx, pool); err == nil {
+		if err := common.VerifyZeroPublicSchemaTables(ctx, pool); err == nil {
 			t.Fatal("expected VerifyZeroPublicSchemaTables to fail when table exists in public")
 		}
 		if _, err := pool.Exec(ctx, "DROP TABLE IF EXISTS public._modular_monolith_leak_check"); err != nil {
@@ -1168,14 +1197,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 }
 
 type stubEvt struct {
-	id   uuid.UUID
-	ts   time.Time
-	name string
+	id uuid.UUID
+	ts time.Time
 }
 
 func (e stubEvt) EventID() uuid.UUID       { return e.id }
 func (e stubEvt) OccurredOnUTC() time.Time { return e.ts }
-func (e stubEvt) EventTypeName() string    { return e.name }
+func (stubEvt) EventTypeName() string      { return "CustomDlIntegrationEvent" }
 
 func testSupplierReceiving(t *testing.T, handler http.Handler, token, buyerToken, productID string) {
 	t.Helper()

@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
@@ -21,10 +21,10 @@ type ProvisionStockItemCommand struct {
 
 type ProvisionStockItemHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewProvisionStockItemHandler(db *database.DB, clock application.Clock) *ProvisionStockItemHandler {
+func NewProvisionStockItemHandler(db *database.DB, clock common.Clock) *ProvisionStockItemHandler {
 	return &ProvisionStockItemHandler{db: db, clock: clock}
 }
 

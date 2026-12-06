@@ -93,8 +93,12 @@ CREATE TABLE IF NOT EXISTS orders.order_items (
 );
 CREATE INDEX IF NOT EXISTS ix_order_items_order_id ON orders.order_items (order_id);
 
+-- 20261206083828_OutboxRetries: bounded outbox retries with a backoff timestamp.
+ALTER TABLE orders.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE orders.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+
 INSERT INTO orders.schema_migrations (version)
-VALUES ('20261202105303_InitialCreate')
+VALUES ('20261202105303_InitialCreate'), ('20261206083828_OutboxRetries')
 ON CONFLICT DO NOTHING;
 `
 

@@ -3,7 +3,7 @@ package features
 import (
 	"context"
 
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
@@ -18,11 +18,11 @@ func NewPermissionService(getUserPermissions *GetUserPermissionsHandler, provisi
 	return &PermissionService{getUserPermissions: getUserPermissions, provisionExternalUser: provisionExternalUser}
 }
 
-func (s *PermissionService) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[application.UserPermissions], error) {
+func (s *PermissionService) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[auth.UserPermissions], error) {
 	return s.getUserPermissions.Handle(ctx, GetUserPermissionsQuery{IdentityID: identityID})
 }
 
-func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext application.ExternalIdentity) (domain.Result[application.UserPermissions], error) {
+func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext auth.ExternalIdentity) (domain.Result[auth.UserPermissions], error) {
 	provisioned, err := s.provisionExternalUser.Handle(ctx, ProvisionExternalUserCommand{
 		IdentityID: ext.IdentityID,
 		Email:      ext.Email,
@@ -30,10 +30,10 @@ func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext 
 		LastName:   ext.LastName,
 	})
 	if err != nil {
-		return domain.Result[application.UserPermissions]{}, err
+		return domain.Result[auth.UserPermissions]{}, err
 	}
 	if provisioned.IsFailure() {
-		return domain.Failure[application.UserPermissions](provisioned.Error()), nil
+		return domain.Failure[auth.UserPermissions](provisioned.Error()), nil
 	}
 	return s.GetUserPermissions(ctx, ext.IdentityID)
 }

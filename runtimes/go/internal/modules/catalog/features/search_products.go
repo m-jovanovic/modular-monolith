@@ -9,9 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type SearchProductsQuery struct {
@@ -30,7 +29,7 @@ func NewSearchProductsHandler(pool *pgxpool.Pool) *SearchProductsHandler {
 	return &SearchProductsHandler{pool: pool}
 }
 
-func (h *SearchProductsHandler) Handle(ctx context.Context, query SearchProductsQuery) (domain.Result[application.PagedList[ProductResponse]], error) {
+func (h *SearchProductsHandler) Handle(ctx context.Context, query SearchProductsQuery) (domain.Result[domain.PagedList[ProductResponse]], error) {
 	page := query.Page
 	if page < 1 {
 		page = 1
@@ -44,7 +43,7 @@ func (h *SearchProductsHandler) Handle(ctx context.Context, query SearchProducts
 	}
 	paged, err := searchProducts(ctx, h.pool, query.Search, query.CategoryID, query.Status, page, pageSize)
 	if err != nil {
-		return domain.Result[application.PagedList[ProductResponse]]{}, err
+		return domain.Result[domain.PagedList[ProductResponse]]{}, err
 	}
 	return domain.Success(paged), nil
 }
@@ -74,14 +73,14 @@ func SearchProductsEndpoint(h *SearchProductsHandler) http.HandlerFunc {
 
 		res, err := h.Handle(r.Context(), SearchProductsQuery{Search: search, CategoryID: categoryID, Status: status, Page: page, PageSize: pageSize})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }
 
@@ -92,7 +91,7 @@ func searchProducts(
 	categoryID *uuid.UUID,
 	status string,
 	page, pageSize int,
-) (application.PagedList[ProductResponse], error) {
+) (domain.PagedList[ProductResponse], error) {
 	var searchPtr *string
 	if strings.TrimSpace(search) != "" {
 		pat := "%" + strings.TrimSpace(search) + "%"
@@ -113,7 +112,7 @@ func searchProducts(
 		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)`
 	var totalCount int
 	if err := pool.QueryRow(ctx, countSQL, categoryID, statusPtr, searchPtr).Scan(&totalCount); err != nil {
-		return application.PagedList[ProductResponse]{}, err
+		return domain.PagedList[ProductResponse]{}, err
 	}
 
 	const itemsSQL = `
@@ -130,7 +129,7 @@ func searchProducts(
 
 	rows, err := pool.Query(ctx, itemsSQL, categoryID, statusPtr, searchPtr, pageSize, offset)
 	if err != nil {
-		return application.PagedList[ProductResponse]{}, err
+		return domain.PagedList[ProductResponse]{}, err
 	}
 	defer rows.Close()
 
@@ -155,7 +154,7 @@ func searchProducts(
 			&createdAt,
 			&updatedAt,
 		); err != nil {
-			return application.PagedList[ProductResponse]{}, err
+			return domain.PagedList[ProductResponse]{}, err
 		}
 		r.ID = pid.String()
 		r.CategoryID = cid.String()
@@ -165,7 +164,7 @@ func searchProducts(
 		items = append(items, r)
 	}
 	if err := rows.Err(); err != nil {
-		return application.PagedList[ProductResponse]{}, err
+		return domain.PagedList[ProductResponse]{}, err
 	}
-	return application.NewPagedList(items, page, pageSize, totalCount), nil
+	return domain.NewPagedList(items, page, pageSize, totalCount), nil
 }

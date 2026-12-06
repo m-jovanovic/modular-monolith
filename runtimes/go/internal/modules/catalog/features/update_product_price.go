@@ -5,9 +5,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
@@ -20,10 +21,10 @@ type UpdateProductPriceCommand struct {
 
 type UpdateProductPriceHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewUpdateProductPriceHandler(db *database.DB, clock application.Clock) *UpdateProductPriceHandler {
+func NewUpdateProductPriceHandler(db *database.DB, clock common.Clock) *UpdateProductPriceHandler {
 	return &UpdateProductPriceHandler{db: db, clock: clock}
 }
 
@@ -58,10 +59,10 @@ func (h *UpdateProductPriceHandler) Handle(ctx context.Context, cmd UpdateProduc
 }
 
 type ProductPriceUpdatedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewProductPriceUpdatedDomainEventHandler(eventBus application.EventBus) *ProductPriceUpdatedDomainEventHandler {
+func NewProductPriceUpdatedDomainEventHandler(eventBus eventbus.Bus) *ProductPriceUpdatedDomainEventHandler {
 	return &ProductPriceUpdatedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -83,22 +84,22 @@ type updateProductPriceRequest struct {
 
 func UpdateProductPriceEndpoint(h *UpdateProductPriceHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		var req updateProductPriceRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		res, err := h.Handle(r.Context(), UpdateProductPriceCommand{ProductID: id, UnitPrice: req.UnitPrice})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

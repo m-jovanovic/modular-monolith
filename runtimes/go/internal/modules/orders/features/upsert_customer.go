@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
 	userscontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
@@ -20,10 +20,10 @@ type UpsertCustomerCommand struct {
 
 type UpsertCustomerHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewUpsertCustomerHandler(db *database.DB, clock application.Clock) *UpsertCustomerHandler {
+func NewUpsertCustomerHandler(db *database.DB, clock common.Clock) *UpsertCustomerHandler {
 	return &UpsertCustomerHandler{db: db, clock: clock}
 }
 

@@ -1,19 +1,20 @@
-package presentation
+package web
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
@@ -97,7 +98,8 @@ func WriteProblem(w http.ResponseWriter, err domain.Error) {
 }
 
 // WriteUnexpectedError writes a 500 ProblemDetails response for unexpected infrastructure errors.
-func WriteUnexpectedError(w http.ResponseWriter, _ error) {
+func WriteUnexpectedError(w http.ResponseWriter, err error) {
+	slog.Error("unexpected error while handling a request", "error", err)
 	WriteProblem(w, domain.NewFailure("Server.Failure", "An unexpected error occurred."))
 }
 
@@ -148,120 +150,6 @@ func ParsePathUUID(w http.ResponseWriter, r *http.Request, paramName string) (uu
 	return id, true
 }
 
-// AuthPrincipal holds the authenticated caller's user ID, email, identity ID, and RBAC permissions.
-type AuthPrincipal struct {
-	UserID      uuid.UUID
-	IdentityID  string
-	Email       string
-	Permissions map[string]struct{}
-}
-
-func (p AuthPrincipal) HasPermission(code string) bool {
-	_, ok := p.Permissions[code]
-	return ok
-}
-
-type principalCtxKey struct{}
-
-func PrincipalFromContext(ctx context.Context) (AuthPrincipal, bool) {
-	p, ok := ctx.Value(principalCtxKey{}).(AuthPrincipal)
-	return p, ok
-}
-
-// Guard enforces Bearer authentication and RBAC permission checks for module endpoints.
-type Guard struct {
-	verifier          application.TokenVerifier
-	permissionService application.PermissionService
-	cache             *application.Cache
-	autoProvisionOIDC bool
-}
-
-func NewGuard(
-	verifier application.TokenVerifier,
-	permissionService application.PermissionService,
-	cache *application.Cache,
-	autoProvisionOIDC bool,
-) *Guard {
-	return &Guard{
-		verifier:          verifier,
-		permissionService: permissionService,
-		cache:             cache,
-		autoProvisionOIDC: autoProvisionOIDC,
-	}
-}
-
-// RequirePermission wraps an http.HandlerFunc, returning 401 on missing/invalid Bearer token and 403 on missing RBAC permission.
-func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		rawToken := strings.TrimSpace(authHeader[7:])
-		claims, err := g.verifier.VerifyToken(rawToken)
-		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-
-		perms, ok, err := g.resolvePermissions(r.Context(), claims)
-		if err != nil {
-			WriteUnexpectedError(w, err)
-			return
-		}
-		if !ok {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-
-		if permission != "" && !perms.Has(permission) {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-
-		principal := AuthPrincipal{
-			UserID:      perms.UserID,
-			IdentityID:  claims.IdentityID,
-			Email:       claims.Email,
-			Permissions: perms.Permissions,
-		}
-		ctx := context.WithValue(r.Context(), principalCtxKey{}, principal)
-		next(w, r.WithContext(ctx))
-	}
-}
-
-func (g *Guard) resolvePermissions(ctx context.Context, claims application.TokenClaims) (application.UserPermissions, bool, error) {
-	cacheKey := "auth:permissions:" + claims.IdentityID
-	if cached, found := g.cache.Get(cacheKey); found {
-		if up, ok := cached.(application.UserPermissions); ok {
-			return up, true, nil
-		}
-	}
-
-	res, err := g.permissionService.GetUserPermissions(ctx, claims.IdentityID)
-	if err != nil {
-		return application.UserPermissions{}, false, err
-	}
-	if res.IsFailure() && claims.IsOIDC && g.autoProvisionOIDC && claims.Email != "" {
-		res, err = g.permissionService.GetOrProvisionExternalUser(ctx, application.ExternalIdentity{
-			IdentityID: claims.IdentityID,
-			Email:      claims.Email,
-			FirstName:  claims.FirstName,
-			LastName:   claims.LastName,
-		})
-		if err != nil {
-			return application.UserPermissions{}, false, err
-		}
-	}
-	if res.IsFailure() {
-		return application.UserPermissions{}, false, nil
-	}
-
-	g.cache.Set(cacheKey, res.Value(), 5*time.Minute)
-	return res.Value(), true, nil
-}
-
 // CORSMiddleware applies allowed-origin CORS headers and handles OPTIONS preflight requests.
 func CORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	originSet := make(map[string]struct{}, len(allowedOrigins))
@@ -304,13 +192,13 @@ func (sr *statusRecorder) WriteHeader(code int) {
 }
 
 // TraceAndRecoveryMiddleware extracts or generates W3C traceparent, recovers panics as 500 ProblemDetails, and records HTTP server spans.
-func TraceAndRecoveryMiddleware(tracer application.SpanRecorder, next http.Handler) http.Handler {
+func TraceAndRecoveryMiddleware(tracer *common.OTLPTracer, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		incomingTP := strings.TrimSpace(r.Header.Get("traceparent"))
 		activeTP := ensureValidTraceParent(incomingTP)
 		w.Header().Set("traceparent", activeTP)
 
-		ctx := application.WithTraceParent(r.Context(), activeTP)
+		ctx := common.WithTraceParent(r.Context(), activeTP)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		startUTC := time.Now().UTC()
 
@@ -320,7 +208,7 @@ func TraceAndRecoveryMiddleware(tracer application.SpanRecorder, next http.Handl
 				if tracer != nil {
 					tracer.RecordSpan(
 						fmt.Sprintf("%s %s", r.Method, r.URL.Path),
-						application.SpanKindServer,
+						common.SpanKindServer,
 						incomingTP,
 						startUTC,
 						time.Now().UTC(),
@@ -344,7 +232,7 @@ func TraceAndRecoveryMiddleware(tracer application.SpanRecorder, next http.Handl
 			}
 			tracer.RecordSpan(
 				fmt.Sprintf("%s %s", r.Method, r.URL.Path),
-				application.SpanKindServer,
+				common.SpanKindServer,
 				incomingTP,
 				startUTC,
 				time.Now().UTC(),
@@ -373,16 +261,4 @@ func ensureValidTraceParent(tp string) string {
 	_, _ = rand.Read(tb)
 	_, _ = rand.Read(sb)
 	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(tb), hex.EncodeToString(sb))
-}
-
-func CustomerScope(w http.ResponseWriter, r *http.Request, managePermission string) (*uuid.UUID, bool) {
-	principal, ok := PrincipalFromContext(r.Context())
-	if !ok {
-		w.WriteHeader(http.StatusUnauthorized)
-		return nil, false
-	}
-	if principal.HasPermission(managePermission) {
-		return nil, true
-	}
-	return &principal.UserID, true
 }

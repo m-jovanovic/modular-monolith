@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type PurchaseOrderResponse struct {
@@ -40,11 +40,11 @@ func GetPurchaseOrdersEndpoint(h *GetPurchaseOrdersHandler) http.HandlerFunc {
 
 		result, err := h.Handle(r.Context())
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 
-		presentation.WriteJSON(w, http.StatusOK, result)
+		web.WriteJSON(w, http.StatusOK, result)
 	}
 }
 

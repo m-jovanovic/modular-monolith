@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
 )
@@ -21,10 +21,10 @@ type CreateCategoryCommand struct {
 
 type CreateCategoryHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewCreateCategoryHandler(db *database.DB, clock application.Clock) *CreateCategoryHandler {
+func NewCreateCategoryHandler(db *database.DB, clock common.Clock) *CreateCategoryHandler {
 	return &CreateCategoryHandler{db: db, clock: clock}
 }
 
@@ -72,8 +72,8 @@ type createCategoryRequest struct {
 func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req createCategoryRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		desc := ""
@@ -87,16 +87,16 @@ func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
 			Description: desc,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/catalog/categories/"+idStr)
-		presentation.WriteJSON(w, http.StatusCreated, map[string]string{"categoryId": idStr})
+		web.WriteJSON(w, http.StatusCreated, map[string]string{"categoryId": idStr})
 	}
 }

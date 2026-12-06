@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
@@ -21,16 +22,15 @@ type RegisterUserCommand struct {
 	Password  string
 	FirstName string
 	LastName  string
-	RoleName  string
 }
 
 type RegisterUserHandler struct {
 	db             *database.DB
-	passwordHasher *infrastructure.Argon2idPasswordHasher
-	clock          application.Clock
+	passwordHasher *auth.Argon2idPasswordHasher
+	clock          common.Clock
 }
 
-func NewRegisterUserHandler(db *database.DB, passwordHasher *infrastructure.Argon2idPasswordHasher, clock application.Clock) *RegisterUserHandler {
+func NewRegisterUserHandler(db *database.DB, passwordHasher *auth.Argon2idPasswordHasher, clock common.Clock) *RegisterUserHandler {
 	return &RegisterUserHandler{
 		db:             db,
 		passwordHasher: passwordHasher,
@@ -38,7 +38,13 @@ func NewRegisterUserHandler(db *database.DB, passwordHasher *infrastructure.Argo
 	}
 }
 
+// Handle registers a self-service account, which is always a Customer.
 func (h *RegisterUserHandler) Handle(ctx context.Context, cmd RegisterUserCommand) (domain.Result[uuid.UUID], error) {
+	return h.HandleWithRole(ctx, cmd, usersdomain.RoleCustomer)
+}
+
+// HandleWithRole registers an account with a chosen role. Only the demo seeder calls it.
+func (h *RegisterUserHandler) HandleWithRole(ctx context.Context, cmd RegisterUserCommand, role usersdomain.Role) (domain.Result[uuid.UUID], error) {
 	var verrs []domain.Error
 	if !validateEmailBasic(cmd.Email) || len(strings.TrimSpace(cmd.Email)) > 256 {
 		verrs = append(verrs, domain.NewValidationFieldError("Email.Invalid", "A valid email address up to 256 characters is required."))
@@ -65,21 +71,12 @@ func (h *RegisterUserHandler) Handle(ctx context.Context, cmd RegisterUserComman
 		return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
 	}
 
-	targetRole := usersdomain.RoleCustomer
-	if strings.TrimSpace(cmd.RoleName) != "" {
-		r, ok := usersdomain.RoleFromName(cmd.RoleName)
-		if !ok {
-			return domain.Failure[uuid.UUID](usersdomain.ErrInvalidRole(cmd.RoleName)), nil
-		}
-		targetRole = r
-	}
-
 	hash, err := h.passwordHasher.Hash(cmd.Password)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}
 
-	created := usersdomain.CreateUser(normalizedEmail, cmd.FirstName, cmd.LastName, hash, targetRole, h.clock.NowUTC())
+	created := usersdomain.CreateUser(normalizedEmail, cmd.FirstName, cmd.LastName, hash, role, h.clock.NowUTC())
 	if created.IsFailure() {
 		return domain.Failure[uuid.UUID](created.Error()), nil
 	}
@@ -93,10 +90,10 @@ func (h *RegisterUserHandler) Handle(ctx context.Context, cmd RegisterUserComman
 
 type UserRegisteredDomainEventHandler struct {
 	getUser  *GetUserHandler
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewUserRegisteredDomainEventHandler(getUser *GetUserHandler, eventBus application.EventBus) *UserRegisteredDomainEventHandler {
+func NewUserRegisteredDomainEventHandler(getUser *GetUserHandler, eventBus eventbus.Bus) *UserRegisteredDomainEventHandler {
 	return &UserRegisteredDomainEventHandler{getUser: getUser, eventBus: eventBus}
 }
 
@@ -133,7 +130,7 @@ type registerRequest struct {
 func RegisterUserEndpoint(h *RegisterUserHandler, authMode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(authMode, "Oidc") {
-			presentation.WriteProblem(w, domain.NewProblem(
+			web.WriteProblem(w, domain.NewProblem(
 				"Users.LocalAuthDisabled",
 				"Local password registration is disabled when Authentication:Mode is set to 'Oidc'. Authenticate via your configured Identity Provider.",
 			))
@@ -141,8 +138,8 @@ func RegisterUserEndpoint(h *RegisterUserHandler, authMode string) http.HandlerF
 		}
 
 		var req registerRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -153,16 +150,16 @@ func RegisterUserEndpoint(h *RegisterUserHandler, authMode string) http.HandlerF
 			LastName:  req.LastName,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/users/"+idStr)
-		presentation.WriteJSON(w, http.StatusCreated, map[string]string{"userId": idStr})
+		web.WriteJSON(w, http.StatusCreated, map[string]string{"userId": idStr})
 	}
 }

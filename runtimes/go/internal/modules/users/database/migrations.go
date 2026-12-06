@@ -140,8 +140,14 @@ INSERT INTO users.role_permissions (role_name, permission_code) VALUES
     ('Customer', 'shipments:read')
 ON CONFLICT DO NOTHING;
 
+-- 20261206083815_OutboxRetries: bounded outbox retries with a backoff timestamp.
+ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+INSERT INTO users.permissions (code) VALUES ('system:manage') ON CONFLICT DO NOTHING;
+INSERT INTO users.role_permissions (role_name, permission_code) VALUES ('Admin', 'system:manage') ON CONFLICT DO NOTHING;
+
 INSERT INTO users.schema_migrations (version)
-VALUES ('20261202105234_InitialCreate')
+VALUES ('20261202105234_InitialCreate'), ('20261206083815_OutboxRetries')
 ON CONFLICT DO NOTHING;
 `
 
