@@ -22,7 +22,7 @@ ModularMonolith.slnx
 └── tests/
     ├── ModularMonolith.ArchitectureTests           # Namespace boundaries, DDD conventions, DbContext & SQL schema checks
     ├── ModularMonolith.UnitTests                   # Domain state machines & Channels Topic Pub/Sub isolation tests
-    └── ModularMonolith.IntegrationTests            # Testcontainers PostgreSQL 17 sagas, readiness & race proofs
+    └── ModularMonolith.IntegrationTests            # Testcontainers PostgreSQL 18 sagas, readiness & race proofs
 ```
 
 ## 2. Dependency Direction Inside Every Module

@@ -192,7 +192,7 @@ jobs:
           echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, cli=$RUN_CLI, polyglot=$MATRIX_JSON, conformance=$CONF_JSON"
 
   # ---------------------------------------------------------------------------
-  # 2. .NET 11 Flagship Baseline (NuGet cached, parallel Arch/Unit/Integration/SQL)
+  # 2. .NET 11 Default Runtime (NuGet cached, parallel Arch/Unit/Integration/SQL)
   #    Note: .NET Black-Box Conformance & Runtime-Switch runs in parallel in job 5b!
   # ---------------------------------------------------------------------------
   verify-dotnet:

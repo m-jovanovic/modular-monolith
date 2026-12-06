@@ -29,7 +29,7 @@ static int ListRuntimes(string root)
         ("dotnet", ".NET 11 (C# 15)", "System.Threading.Channels", "runtimes/dotnet/Dockerfile"),
         ("rust", "Rust (Cargo Workspace)", "tokio::sync::mpsc::channel", "runtimes/rust/Dockerfile"),
         ("go", "Go 1.27", "Buffered chan Envelope", "runtimes/go/Dockerfile"),
-        ("typescript", "TypeScript 5.8 (Node 26 LTS)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
+        ("typescript", "TypeScript 7 (Node 26 LTS)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
         ("python", "Python 3.15", "asyncio.Queue(maxsize)", "runtimes/python/Dockerfile"),
         ("java", "Java 27 (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
     ];

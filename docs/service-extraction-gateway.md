@@ -13,13 +13,13 @@ All external clients and the React 19 operations UI (`src/Web`) talk exclusively
 | Traefik Router | Route Rule | Header Emitted | Upstream Env Var | Day-1 Target |
 | :--- | :--- | :--- | :--- | :--- |
 | `users-router` | `/api/users`, `/api/users/*` | `X-ModularMonolith-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
-| `catalog-router` | `/api/categories*`, `/api/products*` | `X-ModularMonolith-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
+| `catalog-router` | `/api/catalog`, `/api/catalog/*` | `X-ModularMonolith-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
 | `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-ModularMonolith-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
 | `orders-router` | `/api/orders`, `/api/orders/*` | `X-ModularMonolith-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
 | `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-ModularMonolith-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
-| `system-router` | `/health`, `/ready`, `/api/system/*` | `X-ModularMonolith-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
+| `system-router` | Everything else (`PathPrefix(/)`, priority 1): `/health`, `/ready`, `/openapi/*`, `/api/system/*` | `X-ModularMonolith-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
 
-Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: ModularMonolith.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, Outbox, bounded channel, Inbox, and PostgreSQL 18.
+Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: ModularMonolith.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, outbox, event bus, inbox, and PostgreSQL 18.
 
 ---
 
@@ -28,13 +28,13 @@ Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and ex
 Because the app already enforces:
 1. **Zero cross-module internal project/package references**,
 2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
-3. **Pluggable Event Bus Transport + Transactional Outbox/Inbox**, and
+3. **An event bus with an in-memory and a RabbitMQ transport, fed by a transactional outbox and consumed through an inbox**, and
 4. **6 wire-compatible runtime implementations (`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, `Java 27`)**,
 
 extracting a hot module like `Inventory`—even from a `.NET 11` monolith into a standalone `Rust` service—requires **zero client URL changes**:
 
-### Step 1 — Switch Async Topics to an External Broker
-Plug in a wire broker transport (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancelled`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow over RabbitMQ, Kafka, or NATS while keeping `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` unchanged.
+### Step 1 — Switch Async Topics to RabbitMQ
+Start every process with `EVENTBUS_TRANSPORT=RabbitMq` (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancelled`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow through durable queues between processes, while `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` stay unchanged. The RabbitMQ topology is the same in all six runtimes. Kafka or NATS would need their own `IEventBus` implementation.
 
 ### Step 2 — Move the Module's PostgreSQL Schema
 Because `inventory.*` has zero foreign keys or SQL joins to `users`, `catalog`, `orders`, or `shipments`, replicate or dump `inventory` cleanly into its own PostgreSQL instance:

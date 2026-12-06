@@ -31,7 +31,7 @@ export const RUNTIMES = [
   {
     id: "typescript",
     label: "TypeScript",
-    stack: "Node 26 LTS · TypeScript 5.8 · Hono · pg Pool",
+    stack: "Node 26 LTS · TypeScript 7 · Hono · pg Pool",
     channel: "BoundedAsyncChannel<Envelope>",
     guardrail: "ts.createSourceFile AST/SQL scanner + tsc --strict",
     verifyCmd: "./verify.ps1",
