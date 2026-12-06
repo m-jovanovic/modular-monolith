@@ -30,6 +30,7 @@ npx create-modular-monolith@latest my-app --runtime rust
 npx create-modular-monolith@latest my-app --runtime dotnet --mode skeleton
 npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider keycloak
 npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider clerk --no-ui
+npx create-modular-monolith@latest my-app --runtime java --event-bus rabbitmq
 ```
 
 Also works with `npm create modular-monolith@latest`, `pnpm create modular-monolith`, and `bun create modular-monolith`.
@@ -43,6 +44,7 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 | `--skeleton` | — | Shorthand for `--mode skeleton`. |
 | `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `Argon2id` + `HS512` JWT or external OIDC IdP. |
 | `--oidc-provider <idp>` | `keycloak` *(local Docker)*, `clerk`, `auth0`, `entra`, `cognito`, `workos`, `supabase`, `zitadel` | When using `--auth oidc`: `keycloak` wires a ready-to-run local Docker Keycloak container + `modular-monolith` realm; all other providers generate pre-filled manual `.env.example` templates. |
+| `--event-bus <bus>` | `in-memory` *(default)*, `rabbitmq` | `in-memory` routes integration events through bounded in-process channels. `rabbitmq` adds a RabbitMQ 4.2 container and uses a durable topic exchange with one queue and dead-letter queue per subscription. Either way the outbox (`FOR UPDATE SKIP LOCKED`) and the inbox guarantee at-least-once, idempotent delivery. Switch later with `EVENTBUS_TRANSPORT`. |
 | `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
 | `-y, --yes` | — | Skip interactive prompts and accept defaults. |
 

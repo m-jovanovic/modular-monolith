@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 )
@@ -16,10 +16,10 @@ type MarkStockDiscontinuedCommand struct {
 
 type MarkStockDiscontinuedHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewMarkStockDiscontinuedHandler(db *database.DB, clock application.Clock) *MarkStockDiscontinuedHandler {
+func NewMarkStockDiscontinuedHandler(db *database.DB, clock common.Clock) *MarkStockDiscontinuedHandler {
 	return &MarkStockDiscontinuedHandler{db: db, clock: clock}
 }
 

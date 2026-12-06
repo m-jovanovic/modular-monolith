@@ -1,75 +1,70 @@
-import fs from "node:fs";
-import path from "node:path";
+import {
+  COMMERCE_MODULES,
+  COMMERCE_PERMISSION_RE,
+  COMMERCE_RBAC_RE,
+  COMMERCE_ROLE_RE,
+  commerceReferences,
+  createEditor,
+  dropCommerceImports,
+  dropEmptyPythonClasses,
+  dropUnusedGoImports,
+  dropUnusedPythonImports,
+  dropUnusedTsImports,
+} from "./skeleton-edits.mjs";
 
-const COMMERCE_PASCAL = ["Catalog", "Inventory", "Orders", "Shipments"];
-const COMMERCE_LOWER = ["catalog", "inventory", "orders", "shipments"];
+export { SkeletonRewriteError } from "./skeleton-edits.mjs";
 
-function rmDirIfExists(p) {
-  if (fs.existsSync(p)) {
-    fs.rmSync(p, { recursive: true, force: true });
-  }
-}
+// Skeleton mode keeps the Users module, the shared kernel and the guardrails, and removes the four
+// commerce modules together with their roles (CatalogManager, WarehouseOperator), permissions
+// (catalog:*, inventory:*, orders:*, shipments:*), demo personas and tests. Every edit is checked:
+// if the template changes so that an edit no longer matches, scaffolding fails loudly.
 
-// The Go, Rust and TypeScript specs store each path as an object entry. If an
-// entry spans lines, its closing brace has the same indentation as its key.
-function stripCommerceOpenApiPaths(source) {
-  const kept = [];
-  let closingEntry = null;
-  for (const line of source.split(/\r?\n/)) {
-    if (closingEntry !== null) {
-      if (line.trimEnd().replace(/,$/, "") === closingEntry) closingEntry = null;
-      continue;
-    }
-    const entry = /^([ \t]*)"\/api\/(?:catalog|inventory|orders|shipments)(?=\/|")/.exec(line);
-    if (entry) {
-      if (line.trimEnd().endsWith("{")) closingEntry = entry[1] + "}";
-    } else {
-      kept.push(line);
-    }
-  }
-  return kept.join("\n");
-}
+const PASCAL = ["Catalog", "Inventory", "Orders", "Shipments"];
+const MOD_ALT = COMMERCE_MODULES.join("|");
+const PASCAL_ALT = PASCAL.join("|");
+
+const isCommercePersona = (block) => COMMERCE_ROLE_RE.test(block);
+const noTrailingCommaBefore = (closer) => (t) => t.replace(new RegExp(`,(\\s*\\n\\s*${closer})`, "g"), "$1");
 
 export function applySkeletonMode(targetDir, runtime) {
+  const editor = createEditor(targetDir);
   switch (runtime) {
     case "dotnet":
-      applyDotnetSkeleton(targetDir);
-      break;
+      return applyDotnetSkeleton(editor);
     case "rust":
-      applyRustSkeleton(targetDir);
-      break;
+      return applyRustSkeleton(editor);
     case "go":
-      applyGoSkeleton(targetDir);
-      break;
+      return applyGoSkeleton(editor);
     case "typescript":
-      applyTypeScriptSkeleton(targetDir);
-      break;
+      return applyTypeScriptSkeleton(editor);
     case "python":
-      applyPythonSkeleton(targetDir);
-      break;
+      return applyPythonSkeleton(editor);
     case "java":
-      applyJavaSkeleton(targetDir);
-      break;
+      return applyJavaSkeleton(editor);
     default:
       throw new Error(`Unsupported skeleton runtime: ${runtime}`);
   }
 }
 
-function applyDotnetSkeleton(root) {
-  for (const mod of COMMERCE_PASCAL) {
-    rmDirIfExists(path.join(root, "src", "Api", "Modules", mod));
-  }
-  rmDirIfExists(path.join(root, "tests", "ModularMonolith.IntegrationTests"));
-  for (const testFile of [
-    "CatalogDomainTests.cs",
-    "InventoryDomainTests.cs",
-    "OrdersAndShipmentsDomainTests.cs",
-  ]) {
-    rmDirIfExists(path.join(root, "tests", "ModularMonolith.UnitTests", "Domain", testFile));
+/** Removes test blocks that use a commerce module, then the commerce imports themselves. */
+function pruneCommerceTests(source, startRe, { python = false } = {}) {
+  const refs = commerceReferences(source.text);
+  source.dropBlocks(startRe, { when: refs.mentions, python, what: "a test that uses a commerce module", min: 0 });
+  dropCommerceImports(source);
+  return source;
+}
+
+// ---------------------------------------------------------------------------------------------- .NET
+
+function applyDotnetSkeleton(e) {
+  for (const mod of PASCAL) e.remove(`src/Api/Modules/${mod}`);
+  e.remove("tests/ModularMonolith.IntegrationTests");
+  for (const file of ["CatalogDomainTests.cs", "InventoryDomainTests.cs", "OrdersAndShipmentsDomainTests.cs"]) {
+    e.remove(`tests/ModularMonolith.UnitTests/Domain/${file}`);
   }
 
-  fs.writeFileSync(
-    path.join(root, "ModularMonolith.slnx"),
+  e.write(
+    "ModularMonolith.slnx",
     `<Solution>
   <Folder Name="/src/">
     <Project Path="src/Api/ModularMonolith.Api.csproj" />
@@ -81,668 +76,385 @@ function applyDotnetSkeleton(root) {
   </Folder>
 </Solution>
 `,
-    "utf8",
   );
 
-  const filterCommerceLines = (filePath) => {
-    const content = fs.readFileSync(filePath, "utf8");
-    const filtered = content
-      .split(/\r?\n/)
-      .filter((line) => !/(Catalog|Inventory|Orders|Shipments)/.test(line))
-      .join("\n");
-    fs.writeFileSync(filePath, filtered, "utf8");
-  };
-
-  filterCommerceLines(path.join(root, "Dockerfile"));
-  filterCommerceLines(path.join(root, "src", "Api", "ModularMonolith.Api.csproj"));
-  filterCommerceLines(path.join(root, "src", "Api", "Program.cs"));
-  filterCommerceLines(path.join(root, "tests", "ModularMonolith.UnitTests", "ModularMonolith.UnitTests.csproj"));
-
-  const sysExtPath = path.join(root, "src", "Api", "Extensions", "SystemAndMigrationExtensions.cs");
-  let sysExt = fs.readFileSync(sysExtPath, "utf8");
-  sysExt = sysExt
-    .split(/\r?\n/)
-    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
-    .join("\n");
-  sysExt = sysExt.replace(
-    /public static async Task SeedDemoWorkspaceAsync\(this WebApplication app, bool seedPasswordPersonas\)[\s\S]*?\n    \}\n\}/,
-    `public static async Task SeedDemoWorkspaceAsync(this WebApplication app, bool seedPasswordPersonas)
-    {
-        if (!seedPasswordPersonas)
-        {
-            return;
-        }
-
-        using IServiceScope scope = app.Services.CreateScope();
-        await scope.ServiceProvider.SeedDemoUsersAsync(SystemEndpoints.DemoPersonas
-            .Select(p => new DemoUser(p.Email, p.Password, p.FirstName, p.LastName, p.Role)));
-    }
-}`,
+  e.edit("src/Api/Program.cs", (s) =>
+    s.dropLines(new RegExp(`Modules\\.(?:${PASCAL_ALT})\\b|\\.Add(?:${PASCAL_ALT})Module\\(|\\.Map(?:${PASCAL_ALT})Endpoints\\(`), "commerce module wiring", 12),
   );
-  fs.writeFileSync(sysExtPath, sysExt, "utf8");
 
-  const archPath = path.join(root, "tests", "ModularMonolith.ArchitectureTests", "ArchitectureAndBoundaryTests.cs");
-  let arch = fs.readFileSync(archPath, "utf8");
-  arch = arch
-    .split(/\r?\n/)
-    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
-    .join("\n");
-  arch = arch.replace(
-    /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
-    `public static readonly ModuleDescriptor[] All =
+  e.edit("src/Api/Extensions/SystemAndMigrationExtensions.cs", (s) =>
+    s
+      .dropLines(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})`), "commerce usings")
+      .replace(/\n\s*await services\.SeedDemoCatalogAsync\(logger\);/, "", "the demo catalog seed")
+      .replace(/\n\s*ILogger logger = services\.GetRequiredService<ILoggerFactory>\(\)\.CreateLogger\("ModularMonolith\.DemoSeed"\);/, "", "the demo seed logger")
+      .dropBlocks(/^\s*new\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
+  );
+
+  e.edit("tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs", (s) =>
+    s
+      .dropLines(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})`), "commerce usings", 0)
+      .replace(
+        /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
+        `public static readonly ModuleDescriptor[] All =
     [
         new("Users", ModularMonolith.Modules.Users.Database.Schemas.Users)
     ];`,
+        "the module descriptor list",
+      ),
   );
-  fs.writeFileSync(archPath, arch, "utf8");
 
-  const schemaTestPath = path.join(root, "tests", "ModularMonolith.ArchitectureTests", "SchemaPerModuleTests.cs");
-  let schemaTest = fs.readFileSync(schemaTestPath, "utf8");
-  schemaTest = schemaTest
-    .split(/\r?\n/)
-    .filter((line) => !/^using ModularMonolith\.Modules\.(Catalog|Inventory|Orders|Shipments)/.test(line))
-    .filter((line) => !/BuildContext<(Catalog|Inventory|Orders|Shipments)DbContext>/.test(line))
-    .join("\n");
-  schemaTest = schemaTest.replace(/,\s*\n(\s*\];)/, "\n$1");
-  fs.writeFileSync(schemaTestPath, schemaTest, "utf8");
-
-  fs.writeFileSync(
-    path.join(root, "tests", "ModularMonolith.UnitTests", "Domain", "DomainInvariantsTests.cs"),
-    `using ModularMonolith.Common.Domain;
-using ModularMonolith.Modules.Users.Domain.Users;
-using Xunit;
-
-namespace ModularMonolith.UnitTests.Domain;
-
-public sealed class DomainInvariantsTests
-{
-    private static readonly DateTime Now = new(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
-
-    [Fact]
-    public void User_CreateAndUpdateProfile_NormalizesEmailAndEmitsDomainEvents()
-    {
-        Result<User> created = User.Create(
-            "  Admin@Example.COM ",
-            " Elena ",
-            " Vance ",
-            "HASH-SALT",
-            Role.Admin,
-            Now);
-
-        Assert.True(created.IsSuccess);
-        User user = created.ValueOrThrow;
-        Assert.Equal("admin@example.com", user.Email);
-        Assert.Equal("Elena", user.FirstName);
-        Assert.Single(user.DomainEvents);
-
-        user.ClearDomainEvents();
-        Assert.True(user.UpdateProfile("Elena", "Vance").IsSuccess);
-        Assert.Empty(user.DomainEvents);
-
-        Assert.True(user.UpdateProfile("Elena", "Kowalski").IsSuccess);
-        Assert.Single(user.DomainEvents);
-    }
-
-    [Fact]
-    public void Result_CSharp15Union_SupportsExhaustiveSwitchAndIUnionContract()
-    {
-        Guid entityId = Guid.NewGuid();
-        Result<Guid> okResult = entityId;
-        Result<Guid> failResult = Error.Conflict("Users.Duplicate", "Duplicate user.");
-
-        Assert.IsAssignableFrom<System.Runtime.CompilerServices.IUnion>(okResult);
-
-        string matchedOk = okResult switch
-        {
-            Guid id => $"ok:{id}",
-            Error err => $"err:{err.Code}"
-        };
-        string matchedErr = failResult switch
-        {
-            Guid id => $"ok:{id}",
-            Error err => $"err:{err.Code}"
-        };
-
-        Assert.Equal($"ok:{entityId}", matchedOk);
-        Assert.Equal("err:Users.Duplicate", matchedErr);
-
-        Result unitFromGeneric = failResult;
-        string matchedUnit = unitFromGeneric switch
-        {
-            Ok => "ok",
-            Error err => err.Code
-        };
-        Assert.Equal("Users.Duplicate", matchedUnit);
-    }
-}
-`,
-    "utf8",
+  e.edit("tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs", (s) =>
+    s.replace(
+      "return implementationsInCommon < 2 && !implementedByModules;",
+      `// Skeleton: no module subscribes to integration events yet, so the subscriber seam has no implementation.
+                bool subscriberSeam = i.Name.StartsWith("IIntegrationEventHandler", StringComparison.Ordinal);
+                return implementationsInCommon < 2 && !implementedByModules && !subscriberSeam;`,
+    ),
   );
-}
 
-function applyRustSkeleton(root) {
-  const modulesSrc = path.join(root, "crates", "modules", "src");
-  for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(modulesSrc, mod));
+  e.edit("tests/ModularMonolith.ArchitectureTests/SchemaPerModuleTests.cs", (s) =>
+    s
+      .dropLines(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})`), "commerce usings")
+      .dropLines(new RegExp(`BuildContext<(?:${PASCAL_ALT})DbContext>`), "commerce DbContexts", 4)
+      .tidy((t) => t.replace(/,(\s*\n\s*\];)/, "$1")),
+  );
+
+  const invariants = e.edit("tests/ModularMonolith.UnitTests/Domain/DomainInvariantsTests.cs", (s) => pruneDotnetTests(s));
+  if (!/\[(?:Fact|Theory)\]/.test(invariants)) e.remove("tests/ModularMonolith.UnitTests/Domain/DomainInvariantsTests.cs");
+
+  // Commerce RBAC: domain constants, EF model seed data, migrations and the model snapshot.
+  e.edit("src/Api/Modules/Users/Domain/Users/Role.cs", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 4));
+  e.edit("src/Api/Modules/Users/Domain/Users/Permission.cs", (s) =>
+    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9).tidy((t) => t.replace(/\n{3,}/g, "\n\n")),
+  );
+  e.edit("src/Api/Modules/Users/Database/PermissionConfiguration.cs", (s) =>
+    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permission seed", 9),
+  );
+  e.edit("src/Api/Modules/Users/Database/RoleConfiguration.cs", (s) =>
+    s
+      // Give the closing parenthesis of the last grant its own line before dropping commerce grants.
+      .replace(/(Grant\([^\n]*\))\);/, "$1\n                    );", "the last role grant")
+      .dropLines(COMMERCE_RBAC_RE, "commerce role grants", 10)
+      .tidy(noTrailingCommaBefore("\\);"))
+      .tidy((t) => t.replace(/\)\n\s*\);/, "));")),
+  );
+  for (const migration of [
+    "20261202105234_InitialCreate.cs",
+    "20261202105234_InitialCreate.Designer.cs",
+    "20261206083815_OutboxRetries.Designer.cs",
+    "UsersDbContextModelSnapshot.cs",
+  ]) {
+    e.edit(`src/Api/Modules/Users/Database/Migrations/${migration}`, (s) =>
+      s
+        .dropBlocks(/^\s*new$/, { when: (b) => COMMERCE_RBAC_RE.test(b), what: "commerce seed rows", min: 0 })
+        .dropLines(COMMERCE_RBAC_RE, "commerce seed rows", 0)
+        .tidy(noTrailingCommaBefore("\\);")),
+    );
   }
-  rmDirIfExists(path.join(root, "crates", "modular-monolith-api", "tests"));
-  const modulesLibPath = path.join(modulesSrc, "lib.rs");
-  fs.writeFileSync(
-    modulesLibPath,
-    fs
-      .readFileSync(modulesLibPath, "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^pub mod (catalog|inventory|orders|shipments);/.test(line))
-      .join("\n"),
-    "utf8",
+  e.edit("tests/ModularMonolith.UnitTests/Domain/UsersDomainTests.cs", (s) =>
+    s
+      .dropLines(/Role\.FromName\("(?:CatalogManager|WarehouseOperator)"\)/, "commerce role lookups")
+      .replace(/Role\.(?:CatalogManager|WarehouseOperator)\b/g, "Role.Admin", "commerce roles"),
   );
+}
 
-  const archPath = path.join(root, "crates", "architecture-tests", "src", "lib.rs");
-  const arch = fs
-    .readFileSync(archPath, "utf8")
-    .replace(
+function pruneDotnetTests(source) {
+  const commerceTypes = /\b(?:Product|Category|StockItem|StockReservation|PurchaseOrder|Order|OrderStatus|Shipment|ShipmentStatus|Catalog|Inventory|Orders|Shipments)\b/;
+  source.dropBlocks(/^\s*public (?:async Task|void) \w+\(\)$/, {
+    when: (b) => commerceTypes.test(b),
+    what: "a commerce domain test",
+    min: 0,
+  });
+  source.tidy((t) => t.replace(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})[^\\n]*\\n`, "gm"), ""));
+  return source;
+}
+
+// ---------------------------------------------------------------------------------------------- Rust
+
+function applyRustSkeleton(e) {
+  for (const mod of COMMERCE_MODULES) e.remove(`crates/modules/src/${mod}`);
+  e.remove("crates/modular-monolith-api/tests");
+
+  e.edit("crates/modules/src/lib.rs", (s) => s.dropLines(new RegExp(`^pub mod (?:${MOD_ALT});`), "commerce modules", 4));
+  e.edit("crates/architecture-tests/src/lib.rs", (s) =>
+    s.replace(
       'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
       'const MODULES: &[&str] = &["users"];',
-    );
-  fs.writeFileSync(archPath, arch, "utf8");
+    ),
+  );
 
-  const libRsPath = path.join(root, "crates", "modular-monolith-api", "src", "lib.rs");
-  let libRs = fs.readFileSync(libRsPath, "utf8");
-  libRs = libRs.replace(/^    let (catalog|inventory|orders|shipments) = \w+Module::new\([\s\S]*?\);\n/gm, "");
-  libRs = libRs
-    .split(/\r?\n/)
-    .filter((line) => !/^use modular_monolith_modules::(catalog|inventory|orders|shipments)::/.test(line))
-    .filter((line) => !/migrate_(catalog|inventory|orders|shipments)_schema/.test(line))
-    .filter((line) => !/\.merge\((catalog|inventory|orders|shipments)\.router\(\)\)/.test(line))
-    .filter((line) => !/catalog_public_api/.test(line))
-    .filter((line) => !/(Catalog|Inventory|Orders|Shipments)Module::schema_descriptor\(\),/.test(line))
-    .filter((line) => !/pub (catalog|inventory|orders|shipments): Arc</.test(line))
-    .filter((line) => !/(catalog|inventory|orders|shipments)\.(start_outbox|register_subscriptions|seed_demo_catalog)\(/.test(line))
-    .filter((line) => !/^\s+(catalog|inventory|orders|shipments),$/.test(line))
-    .filter((line) => !/^\s+catalog: &CatalogModule,$/.test(line))
-    .join("\n");
-  libRs = libRs
-    .replace("let mut registrar = SubscriptionRegistrar::new", "let registrar = SubscriptionRegistrar::new")
-    .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
-    .replace(
-      'let schemas = ["users", "catalog", "inventory", "orders", "shipments"];',
-      'let schemas = ["users"];',
-    );
+  e.edit("crates/modular-monolith-api/src/lib.rs", (s) =>
+    s
+      .dropLines(new RegExp(`^use modular_monolith_modules::(?:${MOD_ALT})::`), "commerce imports", 8)
+      .dropLines(new RegExp(`migrate_(?:${MOD_ALT})_schema\\(`), "commerce migrations", 4)
+      .dropLines(new RegExp(`pub (?:${MOD_ALT}): Arc<`), "commerce app fields", 4)
+      .dropBlocks(new RegExp(`^\\s*let (?:${MOD_ALT}) = \\w+Module::new\\(`), { what: "commerce module construction", min: 4 })
+      .dropLines(new RegExp(`^\\s*(?:${MOD_ALT})\\.outbox\\(\\),$`), "commerce outboxes", 4)
+      .dropLines(new RegExp(`(?:${PASCAL_ALT})Module::schema_descriptor\\(\\),`), "commerce schema descriptors", 4)
+      .replace(/(\.merge\(users\.router\(\)\))(?:\s*\.merge\((?:catalog|inventory|orders|shipments)\.router\(\)\))+;/, "$1;", "commerce routers")
+      .dropLines(new RegExp(`^\\s+(?:${MOD_ALT}),$`), "commerce app fields", 4)
+      .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, "),
+  );
+  e.edit("crates/modular-monolith-api/src/seed.rs", (s) =>
+    s
+      .dropLines(/^use modular_monolith_modules::catalog::/, "the catalog import")
+      .dropLines(/^\s*catalog: &CatalogModule,$|^\s*catalog\.seed_demo_catalog\(\)\.await;$/, "the catalog seed", 2)
+      .dropBlocks(/^\s*DemoPersonaDescriptor \{$/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
+  );
+  e.edit("crates/modular-monolith-api/src/system.rs", (s) =>
+    s.replace('let schemas = ["users", "catalog", "inventory", "orders", "shipments"];', 'let schemas = ["users"];'),
+  );
 
-  fs.writeFileSync(libRsPath, stripCommerceOpenApiPaths(libRs), "utf8");
+  e.edit("crates/modules/src/users/domain/users/role.rs", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 6));
+  e.edit("crates/modules/src/users/domain/users/permissions.rs", (s) => s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9));
+  e.edit("crates/modules/src/users/domain/users/user.rs", (s) =>
+    s
+      .dropLines(/\(Role::(?:CatalogManager|WarehouseOperator), "/, "commerce role names", 2)
+      .replace(/Role::(?:CatalogManager|WarehouseOperator)\b/g, "Role::Admin", "commerce roles"),
+  );
+  e.edit("crates/modules/src/users/database/migrations.rs", (s) =>
+    s
+      .dropBlocks(/^\s*\($/, { when: isCommercePersona, what: "commerce role grants", min: 2 })
+      .dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9)
+      .replace('["Admin", "CatalogManager", "WarehouseOperator", "Customer"]', '["Admin", "Customer"]'),
+  );
 }
 
-function applyGoSkeleton(root) {
-  for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "internal", "modules", mod));
-  }
-  rmDirIfExists(path.join(root, "cmd", "modular-monolith-api", "integration_test.go"));
+// ------------------------------------------------------------------------------------------------ Go
 
-  const archPath = path.join(root, "tests", "architecture", "architecture_test.go");
-  const arch = fs
-    .readFileSync(archPath, "utf8")
-    .replace(
+function applyGoSkeleton(e) {
+  for (const mod of COMMERCE_MODULES) e.remove(`internal/modules/${mod}`);
+  e.remove("cmd/modular-monolith-api/integration_test.go");
+
+  e.edit("tests/architecture/architecture_test.go", (s) =>
+    s.replace(
       'var allModules = []string{"users", "catalog", "inventory", "orders", "shipments"}',
       'var allModules = []string{"users"}',
-    );
-  fs.writeFileSync(archPath, arch, "utf8");
-
-  fs.writeFileSync(
-    path.join(root, "tests", "unit", "domain_invariants_test.go"),
-    `package unit_test
-
-import (
-\t"testing"
-\t"time"
-
-\tusersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
-)
-
-func TestUsersAggregateInvariants(t *testing.T) {
-\tnow := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-\tres := usersdomain.CreateUser("  Admin@Example.COM ", " Elena ", " Vance ", "HASH-SALT", usersdomain.RoleAdmin, now)
-\tif res.IsFailure() {
-\t\tt.Fatalf("unexpected failure creating user: %v", res.Error())
-\t}
-\tu := res.Value()
-\tif u.Email != "admin@example.com" || u.FirstName != "Elena" || len(u.DomainEvents()) != 1 {
-\t\tt.Fatalf("unexpected user state: %+v", u)
-\t}
-\tu.ClearDomainEvents()
-
-\tif r := u.UpdateProfile("Elena", "Vance", now); r.IsFailure() || len(u.DomainEvents()) != 0 {
-\t\tt.Fatal("unchanged profile should not emit UserProfileUpdatedDomainEvent")
-\t}
-
-\tif r := u.UpdateProfile("Elena", "Kowalski", now); r.IsFailure() || len(u.DomainEvents()) != 1 {
-\t\tt.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
-\t}
-}
-`,
-    "utf8",
+    ),
+  );
+  e.edit("tests/unit/domain_invariants_test.go", (s) =>
+    pruneCommerceTests(s, /^func Test\w*\(t \*testing\.T\) \{$/)
+      .replace('"Admin", "CatalogManager", "WarehouseOperator", "Customer"', '"Admin", "Customer"')
+      .tidy((t) => dropUnusedGoImports(new (s.constructor)(t, s.rel)).text)
+      .tidy((t) => t.replace(/\busersdomain\.Role(?:CatalogManager|WarehouseOperator)\b/g, "usersdomain.RoleAdmin")),
   );
 
-  const mainGoPath = path.join(root, "cmd", "modular-monolith-api", "main.go");
-  let mainGo = fs.readFileSync(mainGoPath, "utf8");
-  mainGo = mainGo.replace(
-    /func applyMigrations\(ctx context\.Context, pool \*pgxpool\.Pool\) error \{[\s\S]*?\n\}/,
-    `func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
-\tif err := users.Migrate(ctx, pool); err != nil {
-\t\treturn err
-\t}
-\treturn infrastructure.VerifyZeroPublicSchemaTables(ctx, pool)
-}`,
+  e.edit("cmd/modular-monolith-api/main.go", (s) =>
+    s
+      .replace("seedDemoWorkspace(ctx, usersMod, catMod, diagnostics)", "seedDemoWorkspace(ctx, usersMod, diagnostics)")
+      .dropLines(new RegExp(`internal/modules/(?:${MOD_ALT})"`), "commerce imports", 4)
+      .dropBlocks(/^\s*\{$/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 })
+      .dropBlocks(new RegExp(`^\\s*if err := (?:${MOD_ALT}|catMod)(?:\\.\\w+)+\\(ctx(?:, pool)?\\); err != nil \\{$`), {
+        what: "commerce migrations and seeding",
+        min: 6,
+      })
+      .dropLines(/\b(?:catMod|invMod|ordMod|shpMod)\b(?! \*catalog)/, "commerce module wiring", 8)
+      .dropLines(/^\s*catMod \*catalog\.Module,$/, "the catalog seed parameter")
+      .dropLines(new RegExp(`^\\t(?:${PASCAL_ALT})\\s+\\*(?:${MOD_ALT})\\.Module$`), "commerce app fields", 4)
+      .dropLines(new RegExp(`ModuleName: "(?:${PASCAL_ALT})"`), "commerce schema descriptors", 4)
+      .replace(
+        "schemas := []string{users.SchemaName, catalog.SchemaName, inventory.SchemaName, orders.SchemaName, shipments.SchemaName}",
+        "schemas := []string{users.SchemaName}",
+      ),
   );
-  mainGo = mainGo.replace(
-    /func seedDemoWorkspace\([\s\S]*?\ntype readinessCheck struct/,
-    `func seedDemoWorkspace(
-\tctx context.Context,
-\tusersMod *users.Module,
-\tbus *eventbus.ChannelEventBus,
-) error {
-\tdemoUsers := make([]users.DemoUser, 0, len(demoPersonas))
-\tfor _, p := range demoPersonas {
-\t\tdemoUsers = append(demoUsers, users.DemoUser{Email: p.Email, Password: p.Password, FirstName: p.FirstName, LastName: p.LastName, Role: p.Role})
-\t}
-\tif err := usersMod.SeedDemoUsers(ctx, demoUsers); err != nil {
-\t\treturn err
-\t}
-\t_ = usersMod.Outbox.ProcessPending(ctx)
-\tbus.WaitForIdle(ctx, 5*time.Second)
-\treturn nil
+
+  e.edit("internal/modules/users/domain/role.go", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
+  e.edit("internal/modules/users/domain/permission.go", (s) => s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9));
+  e.edit("internal/modules/users/database/migrations.go", (s) =>
+    s.dropLines(COMMERCE_RBAC_RE, "commerce RBAC seed rows", 20).tidy(noTrailingCommaBefore("ON CONFLICT")),
+  );
 }
 
-type readinessCheck struct`,
-  );
-  mainGo = mainGo.replace("seedDemoWorkspace(ctx, usersMod, catMod, bus)", "seedDemoWorkspace(ctx, usersMod, bus)");
-  mainGo = mainGo
-    .split(/\r?\n/)
-    .filter((line) => !/internal\/modules\/(catalog|inventory|orders|shipments)(\/|")/.test(line))
-    .filter((line) => !/\b(catMod|invMod|ordMod|shpMod|catinfra|invinfra|ordinfra|shpinfra)\b/.test(line))
-    .filter((line) => !/^\t(Catalog|Inventory|Orders|Shipments)\s+\*(catalog|inventory|orders|shipments)\.Module$/.test(line))
-    .filter((line) => !/ModuleName: "(Catalog|Inventory|Orders|Shipments)"/.test(line))
-    .join("\n");
+// ---------------------------------------------------------------------------------------- TypeScript
 
-  mainGo = mainGo.replace(
-    'schemas := []string{"users", "catalog", "inventory", "orders", "shipments"}',
-    'schemas := []string{"users"}',
-  );
-  fs.writeFileSync(mainGoPath, stripCommerceOpenApiPaths(mainGo), "utf8");
-}
+function applyTypeScriptSkeleton(e) {
+  for (const mod of COMMERCE_MODULES) e.remove(`src/modules/${mod}`);
+  e.remove("tests/integration.test.ts");
+  e.edit("package.json", (s) => s.replace(" tests/integration.test.ts", ""));
 
-function applyTypeScriptSkeleton(root) {
-  for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "src", "modules", mod));
-  }
-  rmDirIfExists(path.join(root, "tests", "integration.test.ts"));
-
-  const openApiPath = path.join(root, "src", "api", "openapi.ts");
-  const openApi = stripCommerceOpenApiPaths(fs.readFileSync(openApiPath, "utf8"))
-    .replace(/^      \{ name: "(?:Catalog|Inventory|Orders|Shipments)" \},\r?\n/gm, "");
-  fs.writeFileSync(openApiPath, openApi, "utf8");
-
-  const pkgPath = path.join(root, "package.json");
-  if (fs.existsSync(pkgPath)) {
-    fs.writeFileSync(
-      pkgPath,
-      fs.readFileSync(pkgPath, "utf8").replaceAll(" tests/integration.test.ts", ""),
-      "utf8",
-    );
-  }
-
-  const sysPath = path.join(root, "src", "api", "system.ts");
-  fs.writeFileSync(
-    sysPath,
-    fs
-      .readFileSync(sysPath, "utf8")
+  e.edit("src/api/system.ts", (s) =>
+    s
       .replace(
         'const READINESS_SCHEMAS = ["users", "catalog", "inventory", "orders", "shipments"] as const;',
         'const READINESS_SCHEMAS = ["users"] as const;',
-      ),
-    "utf8",
+      )
+      .dropBlocks(/^\s*\{$/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
   );
 
-  const appPath = path.join(root, "src", "api", "app.ts");
-  let appTs = fs.readFileSync(appPath, "utf8");
-  appTs = appTs.replace(/^import [^\n]*from "\.\.\/modules\/(?:catalog|inventory|orders|shipments)\/index\.js";\r?\n/gm, "");
-  appTs = appTs.replace(
-    /const catalogModule = registerCatalogModule[\s\S]*?const outboxProcessors: readonly ModuleOutboxProcessor\[\] = \[[\s\S]*?\];/,
-    `const outboxProcessors: readonly ModuleOutboxProcessor[] = [usersModule.outboxProcessor];`,
+  e.edit("src/api/app.ts", (s) =>
+    s
+      .dropLines(new RegExp(`from "\\.\\./modules/(?:${MOD_ALT})/index\\.js";$`), "commerce imports", 4)
+      .replace("const { bus: eventBus, subscriptions, diagnostics } =", "const { bus: eventBus, diagnostics } =")
+      .dropBlocks(new RegExp(`^\\s*const (?:${MOD_ALT})Module = register`), { what: "commerce module registration", min: 4 })
+      .dropLines(new RegExp(`^\\s*(?:${MOD_ALT})Module\\.outboxProcessor,$`), "commerce outbox processors", 4)
+      .dropLines(new RegExp(`await migrate(?:${PASCAL_ALT})Module\\(pool\\);`), "commerce migrations", 4)
+      .dropLines(new RegExp(`app\\.route\\("/", (?:${MOD_ALT})Module\\.router\\);`), "commerce routers", 4)
+      .dropLines(/^\s*catalogModule(?:: CatalogModuleRegistration;|,)$/, "the catalog seed parameter", 2)
+      .dropBlocks(/^\s*const existingCats = /, { what: "the demo catalog lookup" })
+      .dropBlocks(/^\s*if \(!existingCats\./, { what: "the demo catalog seed" }),
   );
-  appTs = appTs
-    .split(/\r?\n/)
-    .filter((line) => !/migrate(Catalog|Inventory|Orders|Shipments)Module/.test(line))
-    .filter((line) => !/app\.route\("\/", (catalog|inventory|orders|shipments)Module\.router\);/.test(line))
-    .join("\n");
-  appTs = appTs.replace(
-    /if \(config\.seedDemoData\) \{[\s\S]*?\n  \}/,
-    `if (config.seedDemoData) {
-    await seedDemoWorkspace({
-      usersModule,
-      outboxProcessors,
-      eventBus,
-      outboxActivityTracker,
-    });
-  }`,
+
+  e.edit("tests/architecture.test.ts", (s) =>
+    s
+      .dropLines(new RegExp(`from "\\.\\./src/modules/(?:${MOD_ALT})/`), "commerce schema imports", 4)
+      .dropLines(new RegExp(`folder: "(?:${MOD_ALT})"`), "commerce module descriptors", 4)
+      .dropBlocks(/^\s*assert\.ok\($/, {
+        when: (b) => b.includes("catalog-public-api.ts"),
+        what: "the catalog public API assertion",
+      })
+      .replace(/all 5 /g, "all ", "'all 5' test names")
+      .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
+      .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)"),
   );
-  appTs = appTs
-    .replace("  catalogModule: CatalogModuleRegistration;\n", "")
-    .replace(/  const existingCats = await params\.catalogModule[\s\S]*?(?=  \/\/ Drain initial outbox)/, "");
-  fs.writeFileSync(appPath, appTs, "utf8");
 
-  const archPath = path.join(root, "tests", "architecture.test.ts");
-  let archTs = fs.readFileSync(archPath, "utf8");
-  archTs = archTs
-    .split(/\r?\n/)
-    .filter((line) => !/from "\.\.\/src\/modules\/(catalog|inventory|orders|shipments)\//.test(line))
-    .filter((line) => !/folder: "(catalog|inventory|orders|shipments)"/.test(line))
-    .join("\n")
-    .replaceAll("all 5 ", "all ")
-    .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
-    .replace(/^    assert\.ok\(\n      ALL_PARSED\.some\(\(f\) => f\.relPath === "src\/modules\/catalog\/contracts\/catalog-public-api\.ts"\),[\s\S]*?\n    \);\n/m, "")
-    .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)");
-  fs.writeFileSync(archPath, archTs, "utf8");
+  e.edit("tests/unit.test.ts", (s) =>
+    dropUnusedTsImports(
+      pruneCommerceTests(s, /^\s*(?:it|describe)\(/).dropLines(/CatalogManager|WarehouseOperator/, "commerce role assertions", 0),
+    ),
+  );
 
-  const unitPath = path.join(root, "tests", "unit.test.ts");
-  let unitTs = fs.readFileSync(unitPath, "utf8");
-  unitTs = unitTs
-    .replace(/^import \{[^}]*\} from "\.\.\/src\/modules\/(?:catalog|inventory|orders|shipments)\/[^"]+";\r?\n/gm, "")
-    .replace("Domain Aggregate Invariants (All 5 Modules)", "Domain Aggregate Invariants")
-    .replace(/^  it\("Catalog domain[\s\S]*?(?=^\}\);)/m, "");
-  fs.writeFileSync(unitPath, unitTs, "utf8");
+  e.edit("src/modules/users/domain/users/role.ts", (s) =>
+    s
+      .replace('"Admin" | "CatalogManager" | "WarehouseOperator" | "Customer"', '"Admin" | "Customer"')
+      .dropLines(COMMERCE_ROLE_RE, "commerce roles", 6),
+  );
+  e.edit("src/modules/users/domain/users/permission.ts", (s) =>
+    s
+      .dropBlocks(/^\s*(?:CatalogManager|WarehouseOperator): \[$/, { what: "commerce role grants", min: 2 })
+      .dropLines(COMMERCE_RBAC_RE, "commerce permissions", 9),
+  );
+  e.edit("src/modules/users/database/migrations.ts", (s) =>
+    s.replace('["Admin", "CatalogManager", "WarehouseOperator", "Customer"]', '["Admin", "Customer"]'),
+  );
 }
 
-function applyPythonSkeleton(root) {
-  for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "modular_monolith", "modules", mod));
-  }
-  rmDirIfExists(path.join(root, "tests", "test_integration.py"));
+// -------------------------------------------------------------------------------------------- Python
 
-  const archPath = path.join(root, "tests", "test_architecture.py");
-  fs.writeFileSync(
-    archPath,
-    fs
-      .readFileSync(archPath, "utf8")
+function applyPythonSkeleton(e) {
+  for (const mod of COMMERCE_MODULES) e.remove(`modular_monolith/modules/${mod}`);
+  e.remove("tests/test_integration.py");
+
+  e.edit("tests/test_architecture.py", (s) =>
+    s.replace(
+      'EXPECTED_MODULES: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
+      'EXPECTED_MODULES: tuple[str, ...] = ("users",)',
+    ),
+  );
+  e.edit("tests/test_unit.py", (s) =>
+    dropUnusedPythonImports(dropEmptyPythonClasses(
+      pruneCommerceTests(s, /^ {4}(?:async )?def test_\w+\(/, { python: true }).dropLines(
+        /CatalogManager|WarehouseOperator/,
+        "commerce role assertions",
+        0,
+      ),
+    )),
+  );
+
+  e.edit("modular_monolith/api/main.py", (s) =>
+    s
       .replace(
-        'EXPECTED_MODULES: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
-        'EXPECTED_MODULES: tuple[str, ...] = ("users",)',
-      ),
-    "utf8",
+        /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n(?:from modular_monolith\.modules\.(?:inventory|orders|shipments) import [^\n]+\n)+/,
+        "",
+        "commerce imports",
+      )
+      .replace(
+        'REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
+        'REQUIRED_SCHEMAS: tuple[str, ...] = ("users",)',
+      )
+      .dropBlocks(/^\s*DemoPersonaDescriptor\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 })
+      .replace(
+        "async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -> None:",
+        "async def _seed_demo_workspace(users: UsersModule) -> None:",
+      )
+      .replace(/\n\n {4}existing_cats = await catalog_app\.get_categories\(\)[\s\S]*?(?=\n\n\nasync def _wait_for_seed_drain)/, "", "the demo catalog seed")
+      .dropBlocks(new RegExp(`^\\s*(?:${MOD_ALT}) = build_(?:${MOD_ALT})_module\\(`), { what: "commerce module construction", min: 4 })
+      .replace(
+        "module_dbs: list[ModuleDatabase] = [users.db, catalog.db, inventory.db, orders.db, shipments.db]",
+        "module_dbs: list[ModuleDatabase] = [users.db]",
+      )
+      .replace(/\(users, catalog, inventory, orders, shipments\)/g, "(users,)", "the module tuples")
+      .dropLines(new RegExp(`await apply_(?:${MOD_ALT})_migrations\\(pool\\)`), "commerce migrations", 4)
+      .replace("await _seed_demo_workspace(users, catalog)", "await _seed_demo_workspace(users)")
+      .replace(
+        "event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics",
+        "event_bus, diagnostics = bus_runtime.bus, bus_runtime.diagnostics",
+      )
+      .tidy((t) => dropUnusedPythonImports(new (s.constructor)(t, s.rel)).text),
   );
 
-  const unitPath = path.join(root, "tests", "test_unit.py");
-  let unitPy = fs.readFileSync(unitPath, "utf8");
-  unitPy = unitPy
-    .replace(
-      /^from modular_monolith\.modules\.(?:catalog|inventory|orders|shipments)\.[^\n]*\([\s\S]*?\)\r?\n/gm,
-      "",
-    )
-    .split(/\r?\n/)
-    .filter((line) => !/^from modular_monolith\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
-    .join("\n");
-  unitPy = unitPy
-    .replace(/^    def test_catalog_category_[\s\S]*?(?=^class ApplicationErrorBranchTests)/m, "\n")
-    .replace(/(async def test_integration_and_domain_event_handlers[^\n]*\n)        now = utc_now\(\)\n/, "$1")
-    .replace(/^        # Catalog domain event handlers[\s\S]*?(?=^class PasswordConcurrencyTests)/m,
-      '        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)\n\n\n')
-    .replace(/^from modular_monolith\.modules\.users\.contracts import UserRegisteredIntegrationEvent\r?\n/m, "");
-  fs.writeFileSync(unitPath, unitPy, "utf8");
-
-  const mainPyPath = path.join(root, "modular_monolith", "api", "main.py");
-  let mainPy = fs.readFileSync(mainPyPath, "utf8");
-  mainPy = mainPy.replace(/^from decimal import Decimal\n/m, "");
-  mainPy = mainPy.replace(
-    /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n[\s\S]*?from modular_monolith\.modules\.shipments import (?:\([\s\S]*?\)|[^\n]*)\n/,
-    "",
+  e.edit("modular_monolith/modules/users/domain/users/role.py", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
+  e.edit("modular_monolith/modules/users/domain/users/permission.py", (s) =>
+    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 1),
   );
-  mainPy = mainPy.replace(
-    'REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
-    'REQUIRED_SCHEMAS: tuple[str, ...] = ("users",)',
+  e.edit("modular_monolith/modules/users/database/migrations.py", (s) =>
+    s.dropBlocks(/^\s*"(?:CatalogManager|WarehouseOperator)": [(\[]$/, { what: "commerce role grants", min: 0 })
+      .dropLines(COMMERCE_RBAC_RE, "commerce RBAC seed", 0),
   );
-  mainPy = mainPy.replace(
-    /async def _seed_demo_workspace\([\s\S]*?def _build_auth_resolver/,
-    `async def _seed_demo_workspace(users_app: UsersApplication) -> None:
-    for persona in DEMO_PERSONAS:
-        await users_app.register_user(
-            RegisterUserCommand(
-                email=persona.email,
-                password=persona.password,
-                first_name=persona.first_name,
-                last_name=persona.last_name,
-                role_name=persona.role,
-            )
-        )
-
-
-async def _wait_for_seed_drain(
-    query_executor: PostgresQueryExecutor,
-    module_dbs: list[ModuleDatabase],
-    event_bus: ChannelEventBus,
-    timeout_seconds: float = 5.0,
-) -> None:
-    pending_sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL"
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        pending = int(await query_executor.fetch_val(pending_sql) or 0)
-        bus_idle = await event_bus.wait_for_idle(0.2)
-        if pending == 0 and bus_idle and not any(m.is_outbox_busy for m in module_dbs):
-            return
-        await asyncio.sleep(0.05)
-
-
-def _build_auth_resolver`,
-  );
-  mainPy = mainPy.replace(
-    /catalog_app, catalog_db, catalog_public_api = build_catalog_module[\s\S]*?module_dbs: list\[ModuleDatabase\] = \[[^\]]+\]/,
-    "module_dbs: list[ModuleDatabase] = [users_db]",
-  );
-  mainPy = mainPy
-    .split(/\r?\n/)
-    .filter((line) => !/apply_(catalog|inventory|orders|shipments)_migrations/.test(line))
-    .filter((line) => !/include_router\(create_(catalog|inventory|orders|shipments)_router/.test(line))
-    .join("\n");
-  mainPy = mainPy.replace(
-    "await _seed_demo_workspace(users_app, catalog_app)",
-    "await _seed_demo_workspace(users_app)",
-  );
-  fs.writeFileSync(mainPyPath, mainPy, "utf8");
 }
 
-function applyJavaSkeleton(root) {
-  for (const mod of COMMERCE_LOWER) {
-    rmDirIfExists(path.join(root, "src", "main", "java", "io", "modularmonolith", "modules", mod));
-  }
-  rmDirIfExists(path.join(root, "src", "test", "java", "io", "modularmonolith", "integration"));
-  rmDirIfExists(path.join(root, "src", "test", "java", "io", "modularmonolith", "unit", "DomainAndFacadeUnitTests.java"));
+// ---------------------------------------------------------------------------------------------- Java
 
-  const filterJavaCommerce = (p) => {
-    const content = fs.readFileSync(p, "utf8");
-    fs.writeFileSync(
-      p,
-      content
-        .split(/\r?\n/)
-        .filter((line) => !/\b(catalog|inventory|orders|shipments|Catalog|Inventory|Orders|Shipments)/.test(line))
-        .join("\n")
-        .replace(/,(\s*[\}\)])/g, "$1"),
-      "utf8",
-    );
-  };
+function applyJavaSkeleton(e) {
+  const main = "src/main/java/io/modularmonolith";
+  const test = "src/test/java/io/modularmonolith";
+  for (const mod of COMMERCE_MODULES) e.remove(`${main}/modules/${mod}`);
+  e.remove(`${test}/integration`);
+  e.remove(`${test}/unit/DomainAndFacadeUnitTests.java`);
 
-  filterJavaCommerce(path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "ModularMonolithApplication.java"));
-
-  const routerPath = path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "SystemHttpRouter.java");
-  fs.writeFileSync(
-    routerPath,
-    fs
-      .readFileSync(routerPath, "utf8")
-      .replace(/,\s*"\/api\/(?:catalog|inventory|orders|shipments)(?=\/|")[^"]*"/g, "")
+  e.edit(`${main}/api/ModularMonolithApplication.java`, (s) =>
+    s
+      .dropLines(new RegExp(`modules\\.(?:${MOD_ALT})\\b|\\b(?:${PASCAL_ALT})ModuleConfiguration\\.class`), "commerce configuration", 12)
+      .tidy((t) => t.replace(/,(\s*\n\s*[}\)])/g, "$1")),
+  );
+  e.edit(`${main}/api/SystemEndpoints.java`, (s) =>
+    s.replace(
+      'List.of("users", "catalog", "inventory", "orders", "shipments")',
+      'List.of("users")',
+    ),
+  );
+  e.edit(`${main}/api/DemoPersonasCatalog.java`, (s) =>
+    s.dropBlocks(/^\s*new DemoPersona\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
+  );
+  e.edit(`${main}/api/WorkspaceBootstrap.java`, (s) =>
+    s
       .replace(
         'List.of("users", "catalog", "inventory", "orders", "shipments")',
         'List.of("users")',
+      )
+      .replace(/,\n\s*CatalogModule catalogFacade\) \{/, ") {", "the catalog constructor parameter")
+      .dropLines(/modules\.catalog\.CatalogModule;|CatalogModule catalogFacade;|this\.catalogFacade = catalogFacade;|catalogFacade\.seedDemoCatalog\(\);/, "the catalog seed", 4)
+      .replace(
+        `(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) + "
+                + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL)"`,
+        `(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL)"`,
       ),
-    "utf8",
   );
 
-  fs.writeFileSync(
-    path.join(root, "src", "main", "java", "io", "modularmonolith", "api", "WorkspaceBootstrap.java"),
-    `package io.modularmonolith.api;
-
-import io.modularmonolith.common.eventbus.ChannelEventBus;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.modules.users.UsersModule;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.SmartInitializingSingleton;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Component;
-
-@Component
-public final class WorkspaceBootstrap implements SmartInitializingSingleton {
-    private static final Logger LOG = LoggerFactory.getLogger(WorkspaceBootstrap.class);
-    private static final List<String> MIGRATION_ORDER = List.of("users");
-
-    private final AppEnvironmentConfig config;
-    private final JdbcTemplate jdbcTemplate;
-    private final List<ModuleSchemaMigration> migrations;
-    private final ChannelEventBus eventBus;
-    private final List<ModuleOutboxWorker> outboxWorkers;
-    private final OutboxActivityTracker outboxTracker;
-    private final UsersModule usersFacade;
-
-    public WorkspaceBootstrap(
-            AppEnvironmentConfig config,
-            JdbcTemplate jdbcTemplate,
-            List<ModuleSchemaMigration> migrations,
-            ChannelEventBus eventBus,
-            List<ModuleOutboxWorker> outboxWorkers,
-            OutboxActivityTracker outboxTracker,
-            UsersModule usersFacade) {
-        this.config = config;
-        this.jdbcTemplate = jdbcTemplate;
-        this.migrations = migrations;
-        this.eventBus = eventBus;
-        this.outboxWorkers = outboxWorkers;
-        this.outboxTracker = outboxTracker;
-        this.usersFacade = usersFacade;
-    }
-
-    @Override
-    public void afterSingletonsInstantiated() {
-        if (config.applyMigrationsOnStartup()) {
-            Map<String, ModuleSchemaMigration> bySchema = migrations.stream()
-                    .collect(Collectors.toMap(ModuleSchemaMigration::schemaName, Function.identity()));
-            for (String schema : MIGRATION_ORDER) {
-                ModuleSchemaMigration m = bySchema.get(schema);
-                if (m != null) {
-                    LOG.info("Applying migrations for {} (schema '{}')...", m.moduleName(), m.schemaName());
-                    m.migrate();
-                }
-            }
-            verifyZeroPublicSchemaTables(jdbcTemplate);
-        }
-
-        eventBus.start();
-        for (ModuleOutboxWorker worker : outboxWorkers) {
-            worker.start();
-        }
-
-        if (config.seedDemoData()) {
-            for (DemoPersonasCatalog.DemoPersona p : DemoPersonasCatalog.ALL) {
-                usersFacade.registerDemoUser(p.email(), p.password(), p.firstName(), p.lastName(), p.role());
-            }
-            awaitInitialOutboxDrain();
-        }
-    }
-
-    public static void verifyZeroPublicSchemaTables(JdbcTemplate jdbc) {
-        List<String> leaked = jdbc.queryForList(
-                "SELECT table_name FROM information_schema.tables "
-                        + "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name",
-                String.class);
-        if (!leaked.isEmpty()) {
-            throw new IllegalStateException(
-                    "Schema isolation violation: tables found in 'public' schema: " + String.join(", ", leaked));
-        }
-    }
-
-    private void awaitInitialOutboxDrain() {
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        String sql = "SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL";
-        while (System.nanoTime() < deadline) {
-            Long pending = jdbcTemplate.queryForObject(sql, Long.class);
-            if (pending != null && pending == 0L
-                    && !outboxTracker.isBusy()
-                    && eventBus.waitForIdle(Duration.ofMillis(100))) {
-                return;
-            }
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-    }
-}
-`,
-    "utf8",
+  e.edit(`${test}/architecture/ArchitectureAndSchemaTests.java`, (s) =>
+    s
+      .replace(
+        /private static final Map<String, String> MODULE_SCHEMAS = Map\.of\([\s\S]*?\);/,
+        'private static final Map<String, String> MODULE_SCHEMAS = Map.of("users", "users");',
+        "the module schema map",
+      )
+      .replace(
+        /@ValueSource\(strings = \{"users", "catalog", "inventory", "orders", "shipments"\}\)/g,
+        '@ValueSource(strings = {"users"})',
+        "the per-module test sources",
+      ),
+  );
+  e.edit(`${test}/unit/DomainAndEventBusTests.java`, (s) =>
+    pruneCommerceTests(s, /^ {4}void \w+\(\)(?: throws [\w, ]+)? \{$/),
   );
 
-  const archJavaPath = path.join(
-    root,
-    "src",
-    "test",
-    "java",
-    "io",
-    "modularmonolith",
-    "architecture",
-    "ArchitectureAndSchemaTests.java",
+  const users = `${main}/modules/users`;
+  e.edit(`${users}/domain/users/Role.java`, (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
+  e.edit(`${users}/domain/users/Permission.java`, (s) =>
+    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9).tidy(noTrailingCommaBefore("\\);")),
   );
-  let archJava = fs.readFileSync(archJavaPath, "utf8");
-  archJava = archJava
-    .replace(
-      /private static final Map<String, String> MODULE_SCHEMAS = Map\.of\([\s\S]*?\);/,
-      'private static final Map<String, String> MODULE_SCHEMAS = Map.of("users", "users");',
-    )
-    .replaceAll(
-      '@ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})',
-      '@ValueSource(strings = {"users"})',
-    );
-  fs.writeFileSync(archJavaPath, archJava, "utf8");
-
-  const unitJavaPath = path.join(
-    root,
-    "src",
-    "test",
-    "java",
-    "io",
-    "modularmonolith",
-    "unit",
-    "DomainAndEventBusTests.java",
+  e.edit(`${users}/database/UsersSchemaMigration.java`, (s) =>
+    s
+      .replace(/,\s*"(?:catalog|inventory|orders|shipments):\w+"/g, "", "commerce permissions in the Customer grants")
+      .dropLines(COMMERCE_ROLE_RE, "commerce role grants", 2),
   );
-  let unitJava = fs.readFileSync(unitJavaPath, "utf8");
-  unitJava = unitJava
-    .split(/\r?\n/)
-    .filter((line) => !/^import io\.modularmonolith\.modules\.(catalog|inventory|orders|shipments)\./.test(line))
-    .filter((line) => !/^import io\.modularmonolith\.common\.domain\.(ErrorType|Result);/.test(line))
-    .join("\n");
-  unitJava = unitJava.replace(
-    /ObjectMapper om = OutboxSerializer\.createObjectMapper\(\);[\s\S]*?void channelEventBusIsolatesTopicsRetriesDeadLettersAndReplaysCleanly/,
-    `ObjectMapper om = OutboxSerializer.createObjectMapper();
-        JsonNode numNode = om.readTree(om.writeValueAsString(Map.of("unitPrice", new BigDecimal("1250.50"))));
-        assertTrue(numNode.get("unitPrice").isNumber());
-    }
-
-    @Test
-    void channelEventBusIsolatesTopicsRetriesDeadLettersAndReplaysCleanly`,
-  );
-  fs.writeFileSync(unitJavaPath, unitJava, "utf8");
 }

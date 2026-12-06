@@ -7,12 +7,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, EventBus, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
 from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
-from modular_monolith.modules.users.database.user_repository import UserRepository
+from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import UserErrors, UserProfileUpdatedDomainEvent
 from modular_monolith.modules.users.features.permissions import USERS_READ
 
@@ -25,8 +26,7 @@ class UpdateUserProfileCommand:
 
 
 class UpdateUserProfileCommandHandler:
-    def __init__(self, repo: UserRepository, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, db: UsersDb) -> None:
         self._db = db
 
     async def handle(self, command: UpdateUserProfileCommand) -> Result[None]:
@@ -42,7 +42,7 @@ class UpdateUserProfileCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        user = await self._repo.get_by_id(command.user_id)
+        user = await self._db.get_user(command.user_id)
         if user is None:
             return Result.failure(UserErrors.not_found(command.user_id))
 
@@ -50,7 +50,7 @@ class UpdateUserProfileCommandHandler:
         if res.is_failure:
             return res
 
-        self._repo.update(user)
+        self._db.update_user(user)
         await self._db.save_changes()
         return Result.success()
 

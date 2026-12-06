@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Users.Domain.Users;
@@ -90,7 +91,7 @@ internal static class GetCurrentUserEndpoint
             GetUserQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue("modular_monolith_uid")
+            string? sub = claims.FindFirstValue(CustomClaims.InternalUserId)
                 ?? claims.FindFirstValue("sub")
                 ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
             if (!Guid.TryParse(sub, out Guid userId))

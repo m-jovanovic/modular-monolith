@@ -1,8 +1,7 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IQuery;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.StockItemRow;
 import java.time.Instant;
@@ -18,7 +17,7 @@ public final class GetStockItems {
     private GetStockItems() {
     }
 
-    public static record GetStockItemsQuery(boolean lowStockOnly) implements IQuery<List<StockItemResponse>> {
+    public static record GetStockItemsQuery(boolean lowStockOnly) {
     }
 
     public static final class GetStockItemsQueryHandler {

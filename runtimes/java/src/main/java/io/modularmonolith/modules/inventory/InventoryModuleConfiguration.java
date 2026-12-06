@@ -1,21 +1,20 @@
 package io.modularmonolith.modules.inventory;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.eventbus.TopicSubscriptionRegistry;
-import io.modularmonolith.common.infrastructure.ModuleOutboxSupport;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.RegisteredModuleSchema;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.RegisteredModuleSchema;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.InventorySchemaMigration;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.domain.reservations.OrderStockRejectedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.reservations.OrderStockReservedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
@@ -57,44 +56,43 @@ public class InventoryModuleConfiguration {
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal inventoryOutboxSignal,
-            IDateTimeProvider dateTimeProvider,
-            TopicSubscriptionRegistry subscriptionRegistry) {
+            Clock dateTimeProvider,
+            EventBusSubscriptions subscriptions) {
         outboxSerializer.registerDomainEvent(OrderStockReservedDomainEvent.class);
         outboxSerializer.registerDomainEvent(OrderStockRejectedDomainEvent.class);
         outboxSerializer.registerDomainEvent(LowStockDetectedDomainEvent.class);
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, inventoryOutboxSignal, InventorySchemaMigration.MESSAGING_SQL);
+                jdbcTemplate, outboxSerializer, inventoryOutboxSignal, InventorySchemaMigration.SCHEMA);
         InventoryModule facade = new InventoryModule(
-                new StockRepository(jdbcTemplate, outbox),
-                new StockReservationRepository(jdbcTemplate, outbox),
-                new PurchaseOrderRepository(jdbcTemplate),
                 new InventoryReadQueries(jdbcTemplate),
                 dateTimeProvider,
-                new InventoryDb(transactionTemplate));
+                new InventoryDb(jdbcTemplate, transactionTemplate, outbox));
 
         InventoryInboxRegistrar.registerAll(
-                subscriptionRegistry, facade, jdbcTemplate, transactionTemplate, outboxSerializer);
+                subscriptions, facade, new Inbox(InventorySchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer));
 
         return facade;
     }
 
     @Bean(destroyMethod = "close")
-    public ModuleOutboxWorker inventoryOutboxWorker(
+    public OutboxProcessor inventoryOutboxWorker(
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal inventoryOutboxSignal,
             OutboxSerializer outboxSerializer,
             OutboxActivityTracker activityTracker,
             IEventBus eventBus) {
-        return new ModuleOutboxWorker(
+        return new OutboxProcessor(
+                InventorySchemaMigration.SCHEMA,
                 "InventoryDbContext",
                 jdbcTemplate,
                 transactionTemplate,
                 inventoryOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                InventorySchemaMigration.MESSAGING_SQL,
+                config.outboxOptions(),
                 InventoryModule.domainEventHandlers(eventBus));
     }
 

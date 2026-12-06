@@ -15,6 +15,7 @@ public final class Permission {
     public static final Permission READ_SHIPMENTS = new Permission("shipments:read");
     public static final Permission MANAGE_SHIPMENTS = new Permission("shipments:manage");
     public static final Permission READ_SYSTEM = new Permission("system:read");
+    public static final Permission MANAGE_SYSTEM = new Permission("system:manage");
 
     public static final List<Permission> ALL = List.of(
             GET_USER,
@@ -28,7 +29,8 @@ public final class Permission {
             MANAGE_ORDERS,
             READ_SHIPMENTS,
             MANAGE_SHIPMENTS,
-            READ_SYSTEM);
+            READ_SYSTEM,
+            MANAGE_SYSTEM);
 
     private final String code;
 

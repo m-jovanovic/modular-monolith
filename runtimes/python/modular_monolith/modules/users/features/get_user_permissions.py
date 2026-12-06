@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import DbQueryExecutor, PermissionsResponse
+from modular_monolith.common.auth import PermissionsResponse
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Error, Result
 
 
@@ -23,7 +24,7 @@ class GetUserPermissionsQueryHandler:
         WHERE u.identity_id = %s AND u.is_active = TRUE
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, identity_id: str) -> Result[PermissionsResponse]:

@@ -1,3 +1,5 @@
+export const EVENT_BUS_IDS = ["in-memory", "rabbitmq"];
+
 export const RUNTIMES = [
   {
     id: "dotnet",
@@ -224,19 +226,9 @@ const WORDMARK = [
 
 const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA";
 
-export const PLAIN_ASCII_LINES = [
-  `     ▄▄█▄▄       ${WORDMARK[0]}`,
-  `  ▄▀▀█████▀▀▄    ${WORDMARK[1]}`,
-  `  ███▄▄●▄▄███    ${WORDMARK[2]}`,
-  `  ▀████ ████▀    ${WORDMARK[3]}`,
-  `     ▀▀ ▀▀       ${WORDMARK[4]}`,
-  `                 ${WORDMARK[5]}`,
-  `                 ${TAGLINE}`,
-];
-
-export function renderBanner({ color = supportsColor() } = {}) {
-  const c = createPalette(color);
-  const lines = [
+// One definition of the art: the plain lines are the coloured ones rendered without colour.
+function bannerLines(c) {
+  return [
     `     ${c.cream("▄▄█▄▄")}       ${c.cream(WORDMARK[0])}`,
     `  ${c.sage("▄")}${c.cream("▀▀█████▀▀")}${c.mint("▄")}    ${c.cream(WORDMARK[1])}`,
     `  ${c.sage("███▄▄")}${c.amber("●")}${c.mint("▄▄███")}    ${c.cream(WORDMARK[2])}`,
@@ -245,5 +237,10 @@ export function renderBanner({ color = supportsColor() } = {}) {
     `                 ${c.sage(WORDMARK[5])}`,
     `                 ${c.mint(TAGLINE)}`,
   ];
-  return `\n${lines.join("\n")}\n`;
+}
+
+export const PLAIN_ASCII_LINES = bannerLines(createPalette(false));
+
+export function renderBanner({ color = supportsColor() } = {}) {
+  return `\n${bannerLines(createPalette(color)).join("\n")}\n`;
 }

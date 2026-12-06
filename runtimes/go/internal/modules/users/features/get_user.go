@@ -8,8 +8,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
 
@@ -48,7 +49,7 @@ func (h *GetUserHandler) Handle(ctx context.Context, query GetUserQuery) (domain
 
 func GetCurrentUserEndpoint(h *GetUserHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := presentation.PrincipalFromContext(r.Context())
+		principal, ok := auth.PrincipalFromContext(r.Context())
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -56,14 +57,14 @@ func GetCurrentUserEndpoint(h *GetUserHandler) http.HandlerFunc {
 
 		res, err := h.Handle(r.Context(), GetUserQuery{UserID: principal.UserID})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }
 

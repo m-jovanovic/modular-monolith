@@ -1,9 +1,8 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IQuery;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.StockMovementRow;
 import java.time.Instant;
@@ -19,7 +18,7 @@ public final class GetStockMovements {
     private GetStockMovements() {
     }
 
-    public static record GetStockMovementsQuery(UUID productId, int limit) implements IQuery<List<StockMovementResponse>> {
+    public static record GetStockMovementsQuery(UUID productId, int limit) {
     }
 
     public static final class GetStockMovementsQueryHandler {

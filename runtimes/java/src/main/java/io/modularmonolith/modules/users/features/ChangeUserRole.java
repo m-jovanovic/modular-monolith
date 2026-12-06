@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.ICacheService;
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.InMemoryCache;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
@@ -25,19 +23,14 @@ public final class ChangeUserRole {
     private ChangeUserRole() {
     }
 
-    public static record ChangeUserRoleCommand(UUID userId, String roleName) implements ICommand<Void> {
+    public static record ChangeUserRoleCommand(UUID userId, String roleName) {
     }
 
     public static final class ChangeUserRoleCommandHandler {
-        private final UserRepository userRepo;
-        private final ICacheService cache;
+            private final InMemoryCache cache;
         private final UsersDb uow;
 
-        public ChangeUserRoleCommandHandler(
-                UserRepository userRepo,
-                ICacheService cache,
-                UsersDb uow) {
-            this.userRepo = userRepo;
+        public ChangeUserRoleCommandHandler(InMemoryCache cache, UsersDb uow) {
             this.cache = cache;
             this.uow = uow;
         }
@@ -56,13 +49,13 @@ public final class ChangeUserRole {
             }
 
             return uow.inTransaction(() -> {
-                Optional<User> opt = userRepo.getById(cmd.userId());
+                Optional<User> opt = uow.getById(cmd.userId());
                 if (opt.isEmpty()) {
                     return Result.failure(UserErrors.notFound(cmd.userId()));
                 }
                 User user = opt.get();
                 user.setSingleRole(role);
-                userRepo.update(user);
+                uow.update(user);
                 cache.remove("auth:permissions:" + user.identityId());
                 return Result.success();
             });

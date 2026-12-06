@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Builder;
+using ModularMonolith.Common.Auth;
 
 namespace ModularMonolith.Common.Web;
 
@@ -12,12 +13,12 @@ public static class EndpointExtensions
         bool mineOnly = false)
     {
         customerId = null;
-        if (!mineOnly && principal.HasClaim("permission", managePermission))
+        if (!mineOnly && principal.HasClaim(CustomClaims.Permission, managePermission))
         {
             return true;
         }
 
-        if (!Guid.TryParse(principal.FindFirstValue("modular_monolith_uid"), out Guid owner))
+        if (!Guid.TryParse(principal.FindFirstValue(CustomClaims.InternalUserId), out Guid owner))
         {
             return false;
         }

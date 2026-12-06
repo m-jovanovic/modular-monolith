@@ -1,9 +1,10 @@
-import { createPagedList, type DbQueryExecutor, isValidUuid, type PagedList } from "../../../common/application/index.js";
+import { createPagedList, isValidUuid, type PagedList } from "../../../common/kernel.js";
+import { type DbQueryExecutor } from "../../../common/database.js";
 import { Errors, Result } from "../../../common/domain/index.js";
 import { mapProductRow, type ProductSqlRow } from "./product-row.js";
 import type { ProductResponse } from "./get-product-by-id.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface SearchProductsQuery {
   readonly searchTerm?: string | null;

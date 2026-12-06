@@ -1,9 +1,9 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, isValidUuid } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductDetailsCommand {
@@ -46,8 +46,8 @@ export class UpdateProductDetailsCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async ({ products }) => {
-      const product = await products.getById(command.productId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const product = await tx.getProduct(command.productId);
       if (!product) {
         return Result.fail(CatalogErrors.productNotFound(command.productId));
       }
@@ -56,13 +56,13 @@ export class UpdateProductDetailsCommandHandler {
         command.name,
         command.description,
         command.weightGrams,
-        this.deps.clock.utcNow(),
+        this.deps.clock(),
       );
       if (res.isFailure) {
         return res;
       }
 
-      await products.update(product);
+      await tx.updateProduct(product);
       return Result.ok();
     });
   }

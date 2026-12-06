@@ -1,10 +1,11 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type OrderCancelledDomainEvent, OrderErrors } from "../domain/index.js";
 import { createOrderCancelledIntegrationEvent } from "../contracts/order-cancelled-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { ORDERS_CREATE_PERMISSION, ORDERS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface CancelOrderCommand {
@@ -38,18 +39,18 @@ export class CancelOrderCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async ({ orders }) => {
-      const order = await orders.getById(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const order = await tx.getOrder(command.orderId);
       if (!order || (command.customerId && order.customerId !== command.customerId)) {
         return Result.fail(OrderErrors.notFound(command.orderId));
       }
 
-      const res = order.cancel(command.reason, this.deps.clock.utcNow());
+      const res = order.cancel(command.reason, this.deps.clock());
       if (res.isFailure) {
         return res;
       }
 
-      await orders.update(order);
+      await tx.updateOrder(order);
       return Result.ok();
     });
   }

@@ -39,6 +39,7 @@ fi
 
 RUN_ID="$(date +%s)-$$"
 PG_CONTAINER=""
+RMQ_CONTAINER=""
 DOCKER_NET=""
 COVERAGE_FILE="${GO_ROOT}/coverage.out"
 
@@ -46,6 +47,9 @@ cleanup() {
     rm -f "${COVERAGE_FILE}" || true
     if [[ -n "${PG_CONTAINER}" ]]; then
         docker rm -f "${PG_CONTAINER}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${RMQ_CONTAINER}" ]]; then
+        docker rm -f "${RMQ_CONTAINER}" >/dev/null 2>&1 || true
     fi
     if [[ -n "${DOCKER_NET}" ]]; then
         docker network rm "${DOCKER_NET}" >/dev/null 2>&1 || true
@@ -66,8 +70,31 @@ wait_for_pg() {
     return 1
 }
 
+wait_for_rabbitmq() {
+    local container="$1"
+    echo "==> Waiting for RabbitMQ container '${container}' to become ready..."
+    for _ in $(seq 1 300); do
+        if docker exec "${container}" rabbitmq-diagnostics -q check_port_connectivity >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "ERROR: RabbitMQ container '${container}' did not become ready in time." >&2
+    return 1
+}
+
+# The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
+RMQ_IMAGE="rabbitmq:4.2-alpine"
+
 if command -v go >/dev/null 2>&1; then
     PG_START_PID=""
+    RMQ_START_PID=""
+    if [[ -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
+        RMQ_CONTAINER="modular-monolith-go-rmq-${RUN_ID}"
+        echo "==> Starting ephemeral ${RMQ_IMAGE} container '${RMQ_CONTAINER}' in background..."
+        docker run -d --name "${RMQ_CONTAINER}" -p 127.0.0.1::5672 "${RMQ_IMAGE}" >/dev/null &
+        RMQ_START_PID=$!
+    fi
     if [[ -z "${APP_TEST_DATABASE_URL:-}" ]]; then
         PG_CONTAINER="modular-monolith-go-pg-${RUN_ID}"
         echo "==> Starting ephemeral postgres:18-alpine container '${PG_CONTAINER}' in background..."
@@ -91,8 +118,14 @@ if command -v go >/dev/null 2>&1; then
         HOST_PORT="$(docker port "${PG_CONTAINER}" 5432/tcp | head -n1 | awk -F: '{print $NF}')"
         export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith_test_password@127.0.0.1:${HOST_PORT}/modular_monolith_test?sslmode=disable"
     fi
+    if [[ -n "${RMQ_START_PID}" ]]; then
+        wait "${RMQ_START_PID}"
+        wait_for_rabbitmq "${RMQ_CONTAINER}"
+        RMQ_PORT="$(docker port "${RMQ_CONTAINER}" 5672/tcp | head -n1 | awk -F: '{print $NF}')"
+        export APP_TEST_RABBITMQ_URL="amqp://guest:guest@127.0.0.1:${RMQ_PORT}/"
+    fi
 
-    echo "==> Running local go test with coverage (unit + PostgreSQL integration)..."
+    echo "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
     go test -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
     go tool cover -func="${COVERAGE_FILE}"
 
@@ -105,13 +138,26 @@ if command -v go >/dev/null 2>&1; then
 else
     echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
     CONTAINER_DB_URL="${APP_TEST_DATABASE_URL:-}"
+    CONTAINER_RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
     DOCKER_NET_ARGS=()
 
-    if [[ -z "${CONTAINER_DB_URL}" ]]; then
+    if [[ -z "${CONTAINER_DB_URL}" || -z "${CONTAINER_RMQ_URL}" ]]; then
         DOCKER_NET="modular-monolith-go-net-${RUN_ID}"
-        PG_CONTAINER="modular-monolith-go-pg-${RUN_ID}"
-        echo "==> Creating ephemeral Docker network '${DOCKER_NET}' and postgres:18-alpine '${PG_CONTAINER}'..."
         docker network create "${DOCKER_NET}" >/dev/null
+        DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
+    fi
+
+    if [[ -z "${CONTAINER_RMQ_URL}" ]]; then
+        RMQ_CONTAINER="modular-monolith-go-rmq-${RUN_ID}"
+        echo "==> Starting ephemeral ${RMQ_IMAGE} '${RMQ_CONTAINER}'..."
+        docker run -d --name "${RMQ_CONTAINER}" --network "${DOCKER_NET}" "${RMQ_IMAGE}" >/dev/null
+        wait_for_rabbitmq "${RMQ_CONTAINER}"
+        CONTAINER_RMQ_URL="amqp://guest:guest@${RMQ_CONTAINER}:5672/"
+    fi
+
+    if [[ -z "${CONTAINER_DB_URL}" ]]; then
+        PG_CONTAINER="modular-monolith-go-pg-${RUN_ID}"
+        echo "==> Starting ephemeral postgres:18-alpine '${PG_CONTAINER}'..."
         docker run -d --name "${PG_CONTAINER}" --network "${DOCKER_NET}" \
             -e POSTGRES_USER=modular_monolith \
             -e POSTGRES_PASSWORD=modular_monolith_test_password \
@@ -121,12 +167,12 @@ else
         wait_for_pg "${PG_CONTAINER}"
 
         CONTAINER_DB_URL="postgres://modular_monolith:modular_monolith_test_password@${PG_CONTAINER}:5432/modular_monolith_test?sslmode=disable"
-        DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
     fi
 
     docker run --rm \
         "${DOCKER_NET_ARGS[@]}" \
         -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
+        -e "APP_TEST_RABBITMQ_URL=${CONTAINER_RMQ_URL}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v modular-monolith-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \

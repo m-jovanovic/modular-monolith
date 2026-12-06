@@ -1,5 +1,5 @@
 import { serve } from "@hono/node-server";
-import { loadAppConfig } from "../common/infrastructure/index.js";
+import { loadAppConfig } from "../common/config.js";
 import { bootstrapModularMonolithApp } from "./app.js";
 
 async function main(): Promise<void> {

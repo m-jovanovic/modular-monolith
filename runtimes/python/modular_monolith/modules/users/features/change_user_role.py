@@ -7,11 +7,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, CacheService, Validator
+from modular_monolith.common.auth import AuthContext, InMemoryCacheService
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
-from modular_monolith.modules.users.database.user_repository import UserRepository
+from modular_monolith.common.kernel import Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import Role, UserErrors
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
 
@@ -23,8 +23,7 @@ class ChangeUserRoleCommand:
 
 
 class ChangeUserRoleCommandHandler:
-    def __init__(self, repo: UserRepository, cache: CacheService, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, cache: InMemoryCacheService, db: UsersDb) -> None:
         self._cache = cache
         self._db = db
 
@@ -43,12 +42,12 @@ class ChangeUserRoleCommandHandler:
         if role is None:
             return Result.failure(UserErrors.invalid_role(command.role_name))
 
-        user = await self._repo.get_by_id(command.user_id)
+        user = await self._db.get_user(command.user_id)
         if user is None:
             return Result.failure(UserErrors.not_found(command.user_id))
 
         user.set_single_role(role)
-        self._repo.update(user)
+        self._db.update_user(user)
         await self._db.save_changes()
         await self._cache.remove(f"auth:permissions:{user.identity_id}")
         return Result.success()

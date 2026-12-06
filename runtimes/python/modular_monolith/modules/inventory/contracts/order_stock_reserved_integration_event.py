@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import IntegrationEvent
+from modular_monolith.common.event_bus.events import IntegrationEvent
 from modular_monolith.modules.inventory.contracts.reserved_order_line_contract import ReservedOrderLineContract
 
 

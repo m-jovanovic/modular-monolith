@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
 )
@@ -22,10 +22,10 @@ type UpdateProductDetailsCommand struct {
 
 type UpdateProductDetailsHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewUpdateProductDetailsHandler(db *database.DB, clock application.Clock) *UpdateProductDetailsHandler {
+func NewUpdateProductDetailsHandler(db *database.DB, clock common.Clock) *UpdateProductDetailsHandler {
 	return &UpdateProductDetailsHandler{db: db, clock: clock}
 }
 
@@ -73,13 +73,13 @@ type updateProductDetailsRequest struct {
 
 func UpdateProductDetailsEndpoint(h *UpdateProductDetailsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		var req updateProductDetailsRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		desc := ""
@@ -93,11 +93,11 @@ func UpdateProductDetailsEndpoint(h *UpdateProductDetailsHandler) http.HandlerFu
 			WeightGrams: req.WeightGrams,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -1,8 +1,7 @@
-use modular_monolith_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
 use sqlx::PgPool;
 
-pub(crate) const MESSAGING_SQL: ModuleMessagingSql =
-    define_module_messaging_sql!("catalog", "CatalogDbContext");
+/// The schema this module owns; every table it touches lives here.
+pub(crate) const SCHEMA: &str = "catalog";
 
 const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE SCHEMA IF NOT EXISTS catalog",
@@ -64,6 +63,9 @@ const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_products_sku ON catalog.products (sku)",
     "CREATE INDEX IF NOT EXISTS ix_products_category_id ON catalog.products (category_id)",
     "CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (status, category_id)",
+    // 20261206083820_OutboxRetries: bounded outbox retries with a backoff timestamp.
+    "ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0",
+    "ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL",
 ];
 
 pub async fn migrate_catalog_schema(pool: &PgPool) -> Result<(), String> {
@@ -74,7 +76,7 @@ pub async fn migrate_catalog_schema(pool: &PgPool) -> Result<(), String> {
             .map_err(|e| format!("Catalog DDL failed: {e}"))?;
     }
     sqlx::query(
-        "INSERT INTO catalog.schema_migrations (version) VALUES ('20261202105245_InitialCreate') ON CONFLICT (version) DO NOTHING",
+        "INSERT INTO catalog.schema_migrations (version) VALUES ('20261202105245_InitialCreate'), ('20261206083820_OutboxRetries') ON CONFLICT (version) DO NOTHING",
     )
     .execute(pool)
     .await

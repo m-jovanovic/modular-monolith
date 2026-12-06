@@ -1,16 +1,27 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { passwordRequestLimit } from "../src/modules/users/index.js";
+import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { createChildTraceContext, createPagedList, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, type IIntegrationEvent, isValidEmail, isValidUuid, AppError, outboxDelivery, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/application/index.js";
+import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
+import { createPagedList, isValidEmail, isValidUuid, AppError } from "../src/common/kernel.js";
+import { buildTopicName, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, newUuid, Result, roundMoney } from "../src/common/domain/index.js";
-import { BoundedAsyncChannel, buildTopicName, ChannelEventBus, TopicSubscriptionRegistry } from "../src/common/event-bus/index.js";
-import { applyModuleSchemaMigration, Argon2idPasswordHasher, buildCommonSchemaDdl, createIdempotentIntegrationEventHandler, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, insertOutboxMessages, isKnownInsecureJwtSecret, loadAppConfig, ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, OtlpHttpSpanExporter, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, parseDatabaseConnection, readClaimString, SystemClock } from "../src/common/infrastructure/index.js";
-import { type AppHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/presentation/index.js";
+import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
+import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { applyModuleSchemaMigration, buildCommonSchemaDdl, ModuleSchemaRegistry } from "../src/common/migration.js";
+import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
+import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
+import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
+import { InMemoryCacheService } from "../src/common/auth/cache.js";
+import { systemClock } from "../src/common/kernel.js";
+import { insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
+import { OtlpHttpSpanExporter } from "../src/common/otel.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
@@ -19,28 +30,21 @@ import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
 describe("Cryptography, JWT, OIDC, and Configuration", () => {
-  it("rejects excess password work and admits the next request when a slot is released", async () => {
-    const app = new Hono();
-    let markStarted!: () => void;
-    let release!: () => void;
-    const started = new Promise<void>(resolve => { markStarted = resolve; });
-    const released = new Promise<void>(resolve => { release = resolve; });
-    app.use("*", passwordRequestLimit(1));
-    app.post("/", async (c) => {
-      markStarted();
-      await released;
-      return c.body(null, 204);
-    });
-    const first = app.request("/", { method: "POST" });
-    await started;
-    const busy = await app.request("/", { method: "POST" });
-    assert.equal(busy.status, 429);
-    assert.equal(busy.headers.get("Retry-After"), "1");
-    release();
-    assert.equal((await first).status, 204);
-    assert.equal((await app.request("/", { method: "POST" })).status, 204);
+  it("limits login/register attempts per client in a fixed window with a 429 ProblemDetails", async () => {
+    const app = new Hono<AppHttpEnv>();
+    app.use("*", fixedWindowRateLimit({ permitLimit: 2, windowSeconds: 60, clientKey: (c) => c.req.header("x-test-client") ?? "a" }));
+    app.post("/", (c) => c.body(null, 204));
+    const post = (client: string) => app.request("/", { method: "POST", headers: { "x-test-client": client } });
+    assert.equal((await post("a")).status, 204);
+    assert.equal((await post("a")).status, 204);
+    const limited = await post("a");
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get("Retry-After")) > 0);
+    assert.equal(limited.headers.get("Content-Type"), "application/problem+json; charset=utf-8");
+    assert.equal(((await limited.json()) as { status: number }).status, 429);
+    assert.equal((await post("b")).status, 204);
   });
-  it("Argon2id PHC hashes, matches canonical vector, verifies legacy PBKDF2, and rejects invalid inputs", async () => {
+  it("Argon2id PHC hashes, matches canonical vector, rejects non-Argon2id hashes, and rejects invalid inputs", async () => {
     const hasher = new Argon2idPasswordHasher();
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expectedArgon2 =
@@ -52,8 +56,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(actual, expectedArgon2);
     assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2), true);
     assert.equal(await hasher.verify("WrongPassword123", expectedArgon2), false);
-    assert.equal(await hasher.verify("Demo!Admin123", legacyPbkdf2), true);
-    assert.equal(await hasher.verify("WrongPassword123", legacyPbkdf2), false);
+    assert.equal(await hasher.verify("Demo!Admin123", legacyPbkdf2), false);
     assert.equal(await hasher.verify("Demo!Admin123", "malformed-hash"), false);
     assert.equal(await hasher.verify("Demo!Admin123", "a-b-c"), false);
     assert.equal(await hasher.verify("Demo!Admin123", "ABCD-00010203"), false);
@@ -568,7 +571,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
-  it("InMemoryCacheService TTL, SystemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
+  it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
     const cache = new InMemoryCacheService();
     assert.equal(cache.get("missing"), undefined);
     cache.set("k1", { v: 1 }, 1000);
@@ -580,8 +583,8 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     await delay(25);
     assert.equal(cache.get("expiring"), undefined);
 
-    const clock = new SystemClock();
-    assert.ok(clock.utcNow() instanceof Date);
+    const clock = systemClock;
+    assert.ok(clock() instanceof Date);
 
     const registry = new ModuleSchemaRegistry();
     registry.register({ moduleName: "Users", schemaName: "users", dbContext: "UsersDbContext" });
@@ -616,11 +619,14 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       eventType: "Test.Event",
       occurredOnUtc: FIXED_NOW,
     }));
-    const fromStr = serializer.deserialize("Test.Event", JSON.stringify({ id: "1" }));
+    assert.equal(outboxWireName("Test.Event"), "Event.v1");
+    const fromStr = serializer.deserialize("Event.v1", JSON.stringify({ id: "1" }));
     assert.equal(fromStr.id, "1");
-    const fromObj = serializer.deserialize("Test.Event", { id: "2" });
+    const fromObj = serializer.deserialize("Event.v1", { id: "2" });
     assert.equal(fromObj.id, "2");
-    assert.throws(() => serializer.deserialize("Missing.Event", {}), /Unregistered/);
+    // Only the versioned wire name is accepted: no namespaced or unversioned aliases.
+    assert.throws(() => serializer.deserialize("Test.Event", {}), /Unsupported outbox event type/);
+    assert.throws(() => serializer.deserialize("Event", {}), /Unsupported outbox event type/);
 
     // Invalid schema name guards
     await assert.rejects(
@@ -647,6 +653,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
           serializer,
           activityTracker: tracker,
           handlers: [],
+          options: { maxAttempts: 10, retryDelaySeconds: 30 },
         }),
       /Invalid schema name/,
     );
@@ -655,6 +662,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
         createIdempotentIntegrationEventHandler({
           pool: {} as never,
           schemaName: "BAD SCHEMA",
+          consumerName: "consumer",
           innerHandler: { handlerTypeName: "H", async handle() {} },
         }),
       /Invalid schema name/,
@@ -1193,7 +1201,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
   });
 });
 
-describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
+describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
   it("buildTopicName handles both suffixed and unsuffixed event names", () => {
     assert.equal(buildTopicName("UserRegisteredIntegrationEvent"), "user-registered");
     assert.equal(buildTopicName("OrderStockReservedIntegrationEvent"), "order-stock-reserved");
@@ -1263,7 +1271,7 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
     assert.equal((await closing.read()).done, true);
   });
 
-  it("TopicSubscriptionRegistry validates subscription rules and ChannelEventBus isolates retries and dead-letters", async () => {
+  it("EventBusSubscriptions validates subscriptions and InMemoryEventBus isolates retries and dead-letters", async () => {
     interface AlphaEvent extends IIntegrationEvent {
       readonly eventTypeName: "AlphaTopicIntegrationEvent";
       readonly payload: string;
@@ -1282,106 +1290,88 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
     const flakyRecovered: string[] = [];
     let flakyFailuresRemaining = 2;
 
-    const registry = new TopicSubscriptionRegistry();
+    const { bus, subscriptions, diagnostics } = createEventBus({
+      transport: "InMemory",
+      rabbitMq: { connectionString: "", exchange: "integration-events", prefetchCount: 1 },
+      channelCapacity: 32,
+      maxDeliveryAttempts: 2,
+      initialRetryDelayMs: 10,
+    });
+    assert.equal(bus.transportName, "in-memory");
     assert.throws(
       () =>
-        registry.subscribe<AlphaEvent>({
+        subscriptions.subscribe<AlphaEvent>({
           eventTypeName: "AlphaTopicIntegrationEvent",
-          subscriptionName: "   ",
-          handlerTypeName: "Empty",
-          handlerFactory: () => ({ handlerTypeName: "Empty", async handle() {} }),
+          name: "   ",
+          handler: { handlerTypeName: "Empty", async handle() {} },
         }),
       /Subscription name is required/,
     );
 
-    registry.subscribe<AlphaEvent>({
+    subscriptions.subscribe<AlphaEvent>({
       eventTypeName: "AlphaTopicIntegrationEvent",
-      subscriptionName: "alpha.one",
-      handlerTypeName: "AlphaConsumerOne",
-      handlerFactory: () => ({
-        handlerTypeName: "AlphaConsumerOne",
-        async handle(ev) {
-          alphaOneReceived.push(ev.payload);
-        },
-      }),
+      name: "alpha.one",
+      handler: { handlerTypeName: "AlphaConsumerOne", async handle(ev: AlphaEvent) { alphaOneReceived.push(ev.payload); } },
     });
-    // Duplicate subscription is ignored
-    registry.subscribe<AlphaEvent>({
+    assert.throws(
+      () =>
+        subscriptions.subscribe<AlphaEvent>({
+          eventTypeName: "AlphaTopicIntegrationEvent",
+          name: "ALPHA.ONE",
+          handler: { handlerTypeName: "AlphaConsumerOne", async handle() {} },
+        }),
+      /registered twice/,
+    );
+    subscriptions.subscribe<AlphaEvent>({
       eventTypeName: "AlphaTopicIntegrationEvent",
-      subscriptionName: "ALPHA.ONE",
-      handlerTypeName: "AlphaConsumerOne",
-      handlerFactory: () => ({ handlerTypeName: "AlphaConsumerOne", async handle() {} }),
+      name: "alpha.two",
+      handler: { handlerTypeName: "AlphaConsumerTwo", async handle(ev: AlphaEvent) { alphaTwoReceived.push(ev.payload); } },
     });
-    registry.subscribe<AlphaEvent>({
-      eventTypeName: "AlphaTopicIntegrationEvent",
-      subscriptionName: "alpha.two",
-      handlerTypeName: "AlphaConsumerTwo",
-      handlerFactory: () => ({
-        handlerTypeName: "AlphaConsumerTwo",
-        async handle(ev) {
-          alphaTwoReceived.push(ev.payload);
-        },
-      }),
-    });
-    registry.subscribe<BetaEvent>({
+    subscriptions.subscribe<BetaEvent>({
       eventTypeName: "BetaTopicIntegrationEvent",
-      subscriptionName: "beta.consumer",
-      handlerTypeName: "BetaConsumer",
-      handlerFactory: () => ({
-        handlerTypeName: "BetaConsumer",
-        async handle(ev) {
-          betaReceived.push(ev.amount);
-        },
-      }),
+      name: "beta.consumer",
+      handler: { handlerTypeName: "BetaConsumer", async handle(ev: BetaEvent) { betaReceived.push(ev.amount); } },
     });
-    registry.subscribe<AlphaEvent>({
+    subscriptions.subscribe<AlphaEvent>({
       eventTypeName: "AlphaTopicIntegrationEvent",
-      subscriptionName: "alpha.flaky",
-      handlerTypeName: "FlakyAlphaConsumer",
-      handlerFactory: () => ({
+      name: "alpha.flaky",
+      handler: {
         handlerTypeName: "FlakyAlphaConsumer",
-        async handle(ev) {
+        async handle(ev: AlphaEvent) {
           if (flakyFailuresRemaining > 0) {
             flakyFailuresRemaining -= 1;
             throw new Error("Simulated transient subscriber fault");
           }
           flakyRecovered.push(ev.payload);
         },
-      }),
+      },
     });
 
-    const bus = new ChannelEventBus(registry, {
-      channelCapacity: 32,
-      maxDeliveryAttempts: 2,
-      initialRetryDelayMs: 10,
-    });
+    const unsub: UnsubscribedEvent = {
+      id: newUuid(),
+      eventTypeName: "UnsubscribedTopicIntegrationEvent",
+      occurredOnUtc: FIXED_NOW,
+    };
+    await assert.rejects(() => bus.publish(unsub), /has not started/);
+
     // Stopping before starting is a no-op
     await bus.stop();
-    bus.start();
-    bus.start(); // idempotent
+    await bus.start();
+    await bus.start(); // idempotent
 
-    // Registering after freeze throws
     assert.throws(
       () =>
-        registry.subscribe<BetaEvent>({
+        subscriptions.subscribe<BetaEvent>({
           eventTypeName: "BetaTopicIntegrationEvent",
-          subscriptionName: "late.sub",
-          handlerTypeName: "Late",
-          handlerFactory: () => ({ handlerTypeName: "Late", async handle() {} }),
+          name: "late.sub",
+          handler: { handlerTypeName: "Late", async handle() {} },
         }),
-      /frozen/,
+      /after the event bus started/,
     );
-    assert.equal(registry.getSubscriptionsForTopic("alpha-topic", 32).length, 3);
-    assert.equal(registry.getSubscriptionsForTopic("unknown-topic", 32).length, 0);
+    assert.equal(subscriptions.forTopic("alpha-topic").length, 3);
+    assert.equal(subscriptions.forTopic("unknown-topic").length, 0);
 
     try {
-      await assert.rejects(() => bus.publish(null as never), /must not be null/);
-
-      const unsub: UnsubscribedEvent = {
-        id: newUuid(),
-        eventTypeName: "UnsubscribedTopicIntegrationEvent",
-        occurredOnUtc: FIXED_NOW,
-      };
       await bus.publish(unsub);
 
       const alpha: AlphaEvent = {
@@ -1390,39 +1380,42 @@ describe("BoundedAsyncChannel & Topic-Routed ChannelEventBus", () => {
         occurredOnUtc: FIXED_NOW,
         payload: "order-42",
       };
-      await assert.rejects(outboxDelivery.run(true, () => bus.publish(alpha)), /transient subscriber fault/);
-
-      assert.equal(await bus.waitForIdle(5000), true);
+      // Publish waits for every subscriber and fails when one dead-letters, so the outbox retries the row.
+      await assert.rejects(bus.publish(alpha), /dead-lettered event/);
+      assert.equal(await diagnostics.waitForIdle(5000), true);
 
       assert.deepEqual(alphaOneReceived, ["order-42"]);
       assert.deepEqual(alphaTwoReceived, ["order-42"]);
       assert.deepEqual(betaReceived, []);
       assert.deepEqual(flakyRecovered, []);
 
-      const snap1 = bus.getSnapshot();
+      const snap1 = await diagnostics.getSnapshot();
+      assert.equal(snap1.transport, "in-memory");
       assert.equal(snap1.totalPublished, 2);
       assert.equal(snap1.totalDelivered, 2);
       assert.equal(snap1.totalRetried, 1);
       assert.equal(snap1.totalDeadLettered, 1);
-      assert.equal(snap1.deadLetters.length, 1);
+      assert.equal(snap1.activeInFlight, 0);
+      assert.equal(JSON.stringify(snap1).includes("Simulated"), false);
 
-      const dl = snap1.deadLetters[0]!;
+      const deadLetters = diagnostics.getDeadLetters();
+      assert.equal(deadLetters.length, 1);
+      const dl = deadLetters[0]!;
       assert.equal(dl.subscriptionName, "alpha.flaky");
       assert.equal(dl.attempts, 2);
 
+      // A redelivery that dead-letters again keeps the same stable id.
       flakyFailuresRemaining = 2;
-      await assert.rejects(outboxDelivery.run(true, () => bus.publish(alpha)), /transient subscriber fault/);
-      assert.deepEqual(bus.getSnapshot().deadLetters.map(item => item.id), [dl.id]);
-      assert.equal(bus.getSnapshot().totalDeadLettered, 1);
+      await assert.rejects(bus.publish(alpha), /dead-lettered event/);
+      assert.deepEqual(diagnostics.getDeadLetters().map((item) => item.id), [dl.id]);
 
-      assert.equal(await bus.replayDeadLetter(newUuid()), false);
-      const replayed = await bus.replayDeadLetter(dl.id);
-      assert.equal(replayed, true);
-      assert.equal(await bus.waitForIdle(5000), true);
+      assert.equal(await diagnostics.replayDeadLetter(newUuid()), false);
+      assert.equal(await diagnostics.replayDeadLetter(dl.id), true);
+      assert.equal(await diagnostics.waitForIdle(5000), true);
 
       assert.deepEqual(flakyRecovered, ["order-42"]);
       assert.deepEqual(alphaOneReceived, ["order-42", "order-42"]);
-      assert.equal(bus.getSnapshot().deadLetters.length, 0);
+      assert.equal(diagnostics.getDeadLetters().length, 0);
     } finally {
       await bus.stop();
     }

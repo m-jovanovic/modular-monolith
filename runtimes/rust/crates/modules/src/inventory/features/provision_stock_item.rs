@@ -1,8 +1,8 @@
 use crate::catalog::contracts::ProductPublishedIntegrationEvent;
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::StockItem;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct ProvisionStockItemHandler;
@@ -10,7 +10,7 @@ pub struct ProvisionStockItemHandler;
 impl ProvisionStockItemHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         product_id: Uuid,
         sku: &str,
         product_name: &str,
@@ -37,7 +37,7 @@ pub struct ProductPublishedIntegrationEventHandler;
 impl ProductPublishedIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: ProductPublishedIntegrationEvent,
     ) -> AppResult<()> {
         ProvisionStockItemHandler::handle(

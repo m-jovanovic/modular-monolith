@@ -1,6 +1,6 @@
 # Modular Monolith — Agentic Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-This repository is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, bounded-channel topic pub/sub choreography, OpenTelemetry observability, 41-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
+This repository is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, topic pub/sub choreography (in-memory bounded channels or RabbitMQ), OpenTelemetry observability, 42-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
 
 ## Parallel Development & Git Worktrees (Mandatory)
 
@@ -41,7 +41,7 @@ git worktree prune
    - **Commands (Writes)**: Rich DDD aggregates persisted inside explicit schema transactions (`snake_case`, `xmin` optimistic concurrency, and sorted `SELECT *, xmin ... ORDER BY product_id FOR UPDATE` row locks on contended inventory).
    - **Queries (Reads)**: Fast read-only SQL projections strictly against the module's own schema.
 4. **In-Process Topic Pub/Sub + Outbox/Inbox**:
-   - Modules communicate asynchronously by raising `DomainEvent`s on aggregates -> persisted atomically to `<schema>.outbox_messages` (carrying W3C `trace_parent`) -> pulsed via per-module wakeup signal -> routed in `O(1)` to per-subscriber bounded queues (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, TS `BoundedAsyncChannel`, Python `asyncio.Queue`, Java `LinkedBlockingQueue` — **never broadcast fan-out**) -> consumed idempotently via `<schema>.inbox_message_consumers`.
+   - Modules communicate asynchronously by raising `DomainEvent`s on aggregates -> persisted atomically to `<schema>.outbox_messages` (carrying W3C `trace_parent`) -> pulsed via per-module wakeup signal and claimed with `FOR UPDATE SKIP LOCKED` (retried with backoff, parked after `Outbox__MaxAttempts`) -> routed in `O(1)` to per-subscriber bounded queues (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, TS `BoundedAsyncChannel`, Python `asyncio.Queue`, Java `LinkedBlockingQueue` — **never broadcast fan-out**), or to one durable RabbitMQ queue per subscription when `EventBus__Transport=RabbitMq` -> consumed exactly once per subscription by a claim-first `INSERT ... ON CONFLICT DO NOTHING` into `<schema>.inbox_message_consumers` inside the handler transaction. See `docs/pluggable-event-bus.md`.
    - Synchronous cross-module calls (a `Contracts` public API interface) are reserved strictly for immediate read-only validation/snapshotting (`CatalogPublicApi` during order placement).
 5. **Result Pattern Over Exceptions**: Expected domain and validation failures return typed `Result` / `Result<T>` mapped to RFC 7231/9457 `ProblemDetails` (`400`/`404`/`409` + `errors[]` array). Reserve exceptions/panics for unexpected infrastructure faults.
 6. **Zero-Warning Build, Native Guardrails & Conformance Harness**: Every language enforces a zero-warning build (`TreatWarningsAsErrors` + `SonarAnalyzer`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`), native module/layer/SQL architecture tests, and passes `tests/ModularMonolith.ConformanceTests` against PostgreSQL 18. Never weaken guardrail tests to make a failing change pass.
@@ -62,10 +62,10 @@ git worktree prune
 | :--- | :--- | :--- | :--- |
 | **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `ModularMonolith.ArchitectureTests` (`NetArchTest` + SQL scanner) |
 | **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `modular-monolith-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
-| **`go`** | `runtimes/go/` | Go 1.27 `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
+| **`go`** | `runtimes/go/` | Go 1.27 (module minimum `go 1.26`) `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
 | **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
 | **`python`** | `runtimes/python/` | Python 3.15, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
-| **`java`** | `runtimes/java/` | Java 27 Virtual Threads, Spring Boot 4.2, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
+| **`java`** | `runtimes/java/` | Java 27 runtime (compiled with `--release 25`) Virtual Threads, Spring Boot 4.2, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
 
 ## 4. Software Factory Skills Routing
 
@@ -99,4 +99,7 @@ Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-
 # Boot the complete stack with ANY runtime (dotnet | rust | go | typescript | python | java):
 cp .env.example .env
 APP_RUNTIME=rust docker compose up -d --build
+
+# Same stack on the RabbitMQ event bus:
+EVENTBUS_TRANSPORT=RabbitMq docker compose --profile rabbitmq up -d --build
 ```

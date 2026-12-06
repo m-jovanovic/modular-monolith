@@ -7,17 +7,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
 
 // DB is the shipments module database: aggregate persistence, outbox writes and saga locks.
 type DB struct {
 	pool   *pgxpool.Pool
-	signal *infrastructure.OutboxSignal
+	signal *outbox.Signal
 }
 
-func NewDB(pool *pgxpool.Pool, signal *infrastructure.OutboxSignal) *DB {
+func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
@@ -47,7 +48,7 @@ func (s *DB) loadShipment(ctx context.Context, query string, arg any) (*shpdomai
 	var sh shpdomain.Shipment
 	var statusStr string
 	var err error
-	if tx, _, ok := infrastructure.AmbientTx(ctx); ok {
+	if tx, _, ok := common.AmbientTx(ctx); ok {
 		err = tx.QueryRow(ctx, query+" FOR UPDATE", arg).Scan(
 			&sh.ID, &sh.ShipmentNumber, &sh.OrderID, &sh.OrderNumber, &sh.RecipientName,
 			&sh.ShippingStreet, &sh.ShippingCity, &sh.ShippingCountry, &sh.ShippingPostalCode,
@@ -73,7 +74,7 @@ func (s *DB) loadShipment(ctx context.Context, query string, arg any) (*shpdomai
 }
 
 func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		const sql = `
 			INSERT INTO shipments.shipments (
 				id, shipment_number, order_id, order_number, recipient_name,
@@ -107,7 +108,7 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 		}
 
 		events := sh.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		sh.ClearDomainEvents()
@@ -119,7 +120,7 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 }
 
 func (s *DB) SaveShipment(ctx context.Context, sh *shpdomain.Shipment) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		const sql = `
 			UPDATE shipments.shipments
 			SET status = $2,
@@ -139,7 +140,7 @@ func (s *DB) SaveShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 		}
 
 		events := sh.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		sh.ClearDomainEvents()

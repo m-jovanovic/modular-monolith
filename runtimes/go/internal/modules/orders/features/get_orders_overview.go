@@ -6,8 +6,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type GetOrdersOverviewQuery struct {
@@ -62,15 +63,15 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 // GetOrdersOverviewEndpoint handles GET /api/orders/overview.
 func GetOrdersOverviewEndpoint(h *GetOrdersOverviewHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		customerID, ok := presentation.CustomerScope(w, r, PermOrdersManage)
+		customerID, ok := auth.CustomerScope(w, r, PermOrdersManage)
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetOrdersOverviewQuery{CustomerID: customerID})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }

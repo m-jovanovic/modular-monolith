@@ -7,12 +7,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, EventBus, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
 from modular_monolith.modules.shipments.contracts import ShipmentDispatchedIntegrationEvent
-from modular_monolith.modules.shipments.database.shipment_repository import ShipmentRepository
+from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
 from modular_monolith.modules.shipments.domain import ShipmentDispatchedDomainEvent, ShipmentErrors
 from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MANAGE
 
@@ -25,8 +26,7 @@ class DispatchShipmentCommand:
 
 
 class DispatchShipmentCommandHandler:
-    def __init__(self, repo: ShipmentRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: ShipmentsDb) -> None:
         self._clock = clock
         self._db = db
 
@@ -42,15 +42,15 @@ class DispatchShipmentCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        shipment = await self._repo.get_by_id(command.shipment_id)
+        shipment = await self._db.get_shipment(command.shipment_id)
         if shipment is None:
             return Result.failure(ShipmentErrors.not_found(command.shipment_id))
 
-        res = shipment.dispatch(command.carrier, command.tracking_code, self._clock.now_utc())
+        res = shipment.dispatch(command.carrier, command.tracking_code, self._clock())
         if res.is_failure:
             return res
 
-        self._repo.update(shipment)
+        self._db.update_shipment(shipment)
         await self._db.save_changes()
         return Result.success()
 

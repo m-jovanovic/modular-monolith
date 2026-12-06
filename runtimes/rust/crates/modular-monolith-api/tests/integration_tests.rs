@@ -2,26 +2,35 @@ mod supplier_receiving;
 
 use std::env;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use modular_monolith_api::{build_app, AppConfig, ModularMonolithApp};
-use modular_monolith_common_application::{
-    RawIntegrationEvent, RecordedSpan, SpanSink, W3cTraceContext,
-};
-use modular_monolith_common_domain::{AppError, DomainEventEnvelope};
-use modular_monolith_common_event_bus::TypedIntegrationEventHandler;
-use modular_monolith_common_infrastructure::{
-    check_schema_health, define_module_messaging_sql, insert_outbox_events_in_tx, issue_hs512_jwt,
-    run_in_module_tx, spawn_module_outbox_processor, verify_zero_public_schema_tables, AuthConfig,
-    IdempotentInboxHandler, ModuleMessagingSql, ModuleOutboxDispatcher, OutboxActivityTracker,
-    OutboxWakeupSignal,
-};
+use modular_monolith_common::auth::issue_hs512_jwt;
+use modular_monolith_common::auth::AuthConfig;
+use modular_monolith_common::database::check_schema_health;
+use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
+use modular_monolith_common::database::verify_zero_public_schema_tables;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::DomainEventEnvelope;
+use modular_monolith_common::event_bus::EventBusConfig;
+use modular_monolith_common::event_bus::EventBusOptions;
+use modular_monolith_common::event_bus::EventBusTransport;
+use modular_monolith_common::event_bus::RabbitMqOptions;
+use modular_monolith_common::event_bus::RawIntegrationEvent;
+use modular_monolith_common::inbox::Inbox;
+use modular_monolith_common::outbox::OutboxOptions;
+use modular_monolith_common::outbox::OutboxProcessor;
+use modular_monolith_common::outbox::OutboxRoutes;
+use modular_monolith_common::telemetry::SpanSink;
+use modular_monolith_common::telemetry::W3cTraceContext;
 use modular_monolith_modules::catalog::features::create_category::CreateCategoryCommand;
 use modular_monolith_modules::catalog::features::create_category::CreateCategoryHandler;
 use modular_monolith_modules::catalog::features::create_product::CreateProductCommand;
@@ -72,6 +81,12 @@ fn test_db_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// `APP_TEST_EVENT_BUS=rabbitmq` runs the suite over RabbitMQ (with `APP_TEST_RABBITMQ_URL`).
+fn test_event_bus_transport() -> EventBusTransport {
+    EventBusTransport::parse(&env::var("APP_TEST_EVENT_BUS").unwrap_or_default())
+        .expect("APP_TEST_EVENT_BUS must be in-memory or rabbitmq")
+}
+
 fn default_test_config(database_url: String) -> AppConfig {
     AppConfig {
         port: 0,
@@ -92,9 +107,26 @@ fn default_test_config(database_url: String) -> AppConfig {
                     .into(),
             jwt_expiration_minutes: 60,
         },
-        channel_capacity: 256,
-        max_delivery_attempts: 2,
-        initial_retry_delay_ms: 10,
+        event_bus: EventBusConfig {
+            transport: test_event_bus_transport(),
+            options: EventBusOptions {
+                channel_capacity: 256,
+                max_delivery_attempts: 2,
+                initial_retry_delay_ms: 10,
+            },
+            rabbitmq: RabbitMqOptions {
+                connection_string: env::var("APP_TEST_RABBITMQ_URL")
+                    .unwrap_or_else(|_| RabbitMqOptions::default().connection_string),
+                exchange: RabbitMqOptions::default().exchange,
+                prefetch_count: 1,
+            },
+        },
+        outbox: OutboxOptions {
+            max_attempts: 10,
+            retry_delay_seconds: 0,
+        },
+        auth_rate_limit_permits: 10_000,
+        auth_rate_limit_window_seconds: 60,
         otel_service_name: "ModularMonolith.IntegrationTest".into(),
         otlp_endpoint: None,
         expose_demo_personas: true,
@@ -125,7 +157,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
     let start = Instant::now();
     tokio::time::sleep(Duration::from_millis(60)).await;
     while start.elapsed() < Duration::from_secs(8) {
-        if !app.outbox_tracker.is_busy()
+        if !app.outbox_busy()
             && app
                 .bus_diagnostics
                 .wait_for_idle(Duration::from_millis(150))
@@ -144,7 +176,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
                 pending_total += cnt;
             }
             if pending_total == 0
-                && !app.outbox_tracker.is_busy()
+                && !app.outbox_busy()
                 && app
                     .bus_diagnostics
                     .wait_for_idle(Duration::from_millis(80))
@@ -207,7 +239,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     let _guard = DB_TEST_LOCK.lock().await;
 
     // Reset schemas cleanly before full E2E run
-    let init_pool = modular_monolith_common_infrastructure::create_pg_pool(&db_url)
+    let init_pool = modular_monolith_common::database::create_pg_pool(&db_url)
         .await
         .expect("connect test db");
     reset_all_schemas(&init_pool).await;
@@ -269,7 +301,15 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .expect("openapi");
     assert_eq!(openapi_resp.status(), StatusCode::OK);
     let openapi_json: Value = openapi_resp.json().await.expect("openapi json");
-    assert_eq!(openapi_json["openapi"], "3.1.0");
+    assert_eq!(openapi_json["openapi"], "3.0.3");
+    // The document is generated from the mapped routes, so every endpoint is listed.
+    let documented: usize = openapi_json["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|item| item.as_object().unwrap().len())
+        .sum();
+    assert_eq!(documented, 42);
 
     let arch_resp = client
         .get(format!("{base}/api/system/architecture"))
@@ -280,6 +320,15 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     let arch_json: Value = arch_resp.json().await.expect("arch json");
     assert_eq!(arch_json["modules"].as_array().unwrap().len(), 5);
     assert_eq!(arch_json["openTelemetry"]["otlpExporterEnabled"], true);
+    // Anonymous, so it must not leak the collector address or any dead letters.
+    assert!(arch_json["openTelemetry"].get("otlpEndpoint").is_none());
+    assert!(arch_json["eventBus"].get("deadLetters").is_none());
+    let expected_transport = match test_event_bus_transport() {
+        EventBusTransport::InMemory => "in-memory",
+        EventBusTransport::RabbitMq => "rabbitmq",
+    };
+    assert_eq!(arch_json["eventBus"]["transport"], expected_transport);
+    assert_eq!(arch_json["messagingTransport"], expected_transport);
 
     let personas_resp = client
         .get(format!("{base}/api/system/demo-personas"))
@@ -604,9 +653,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .execute(&app.pool)
         .await
         .expect("deactivate user");
-    app.cache
-        .remove(&format!("auth:permissions:{new_user_id}"))
-        .await;
+    app.cache.remove(&format!("auth:permissions:{new_user_id}"));
     assert_eq!(
         client
             .post(format!("{base}/api/users/login"))
@@ -1180,13 +1227,15 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // CatalogPublicApi empty slice & active filter check
     assert!(app
-        .catalog_public_api
+        .catalog
+        .public_api
         .get_active_products_by_ids(&[])
         .await
         .unwrap()
         .is_empty());
     let snap_map = app
-        .catalog_public_api
+        .catalog
+        .public_api
         .get_active_products_by_ids(&[blade_product_id, nvme_id])
         .await
         .unwrap();
@@ -1763,7 +1812,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     server_handle.abort();
     otlp_handle.abort();
-    app.abort_background_tasks();
+    app.shutdown().await;
 }
 
 async fn spawn_mock_oidc_idp() -> (
@@ -1839,16 +1888,14 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let (base, server_handle) = spawn_http_server(app.router.clone()).await;
     let client = Client::new();
 
-    // Demo personas disabled when expose_demo_personas == false
-    assert_eq!(
-        client
-            .get(format!("{base}/api/system/demo-personas"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    // Demo personas stay mapped but are empty when they are not exposed.
+    let personas = client
+        .get(format!("{base}/api/system/demo-personas"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(personas.status(), StatusCode::OK);
+    assert_eq!(personas.json::<Value>().await.unwrap(), json!([]));
 
     let arch: Value = client
         .get(format!("{base}/api/system/architecture"))
@@ -1918,7 +1965,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         StatusCode::UNAUTHORIZED
     );
 
-    let sign_oidc = |claims: &modular_monolith_common_infrastructure::JwtClaims| {
+    let sign_oidc = |claims: &modular_monolith_common::auth::JwtClaims| {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
         header.kid = Some(idp_kid.clone());
         jsonwebtoken::encode(&header, claims, &idp_key).expect("encode EdDSA oidc jwt")
@@ -1927,9 +1974,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     // JIT auto-provisioning for brand new external identity
     let ext_sub = format!("oidc|{}", Uuid::new_v4());
     let ext_email = format!("jit-{}@example.com", Uuid::new_v4().simple());
-    let oidc_claims = modular_monolith_common_infrastructure::JwtClaims {
+    let oidc_claims = modular_monolith_common::auth::JwtClaims {
         sub: ext_sub.clone(),
-        modular_monolith_uid: None,
+        uid: None,
         nameid: None,
         email: Some(ext_email.clone()),
         given_name: Some("External".into()),
@@ -1955,8 +2002,8 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     assert_eq!(me_jit_json["email"], ext_email);
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
-    let key = modular_monolith_common_infrastructure::external_identity_key(&idp_issuer, &ext_sub);
-    app.cache.remove(&format!("auth:permissions:{key}")).await;
+    let key = modular_monolith_common::auth::external_identity_key(&idp_issuer, &ext_sub);
+    app.cache.remove(&format!("auth:permissions:{key}"));
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
@@ -1970,9 +2017,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     // A new external subject must never inherit an existing account by email.
     let admin_sub = format!("oidc|admin-{}", Uuid::new_v4().simple());
-    let admin_claims = modular_monolith_common_infrastructure::JwtClaims {
+    let admin_claims = modular_monolith_common::auth::JwtClaims {
         sub: admin_sub.clone(),
-        modular_monolith_uid: None,
+        uid: None,
         nameid: None,
         email: Some("admin@example.com".into()),
         given_name: None,
@@ -1996,7 +2043,8 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     assert_eq!(linked_me.status(), StatusCode::UNAUTHORIZED);
 
     // A refused identity cannot replay an administrative dead letter.
-    app.event_bus
+    let _ = app
+        .event_bus
         .publish_raw(RawIntegrationEvent {
             id: Uuid::new_v4(),
             event_type_name: "OrderPlacedIntegrationEvent".into(),
@@ -2005,14 +2053,13 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
             payload: json!({ "corrupted": true }),
             trace_parent: None,
         })
-        .await
-        .expect_err("malformed event cannot be acknowledged");
-    assert!(
-        app.bus_diagnostics
-            .wait_for_idle(Duration::from_secs(5))
-            .await
-    );
-    let dl_id = app.bus_diagnostics.get_snapshot().dead_letters[0].id;
+        .await;
+    // In-memory reports the dead letter to the publisher; RabbitMQ dead-letters it after the confirm.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.bus_diagnostics.dead_letters().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let dl_id = app.bus_diagnostics.dead_letters()[0].id;
     let replay_resp = client
         .post(format!(
             "{base}/api/system/event-bus/dead-letters/{dl_id}/replay"
@@ -2024,7 +2071,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
 
     server_handle.abort();
-    app.abort_background_tasks();
+    app.shutdown().await;
 
     // Test OIDC with auto_provision = false rejects unknown external identity
     let mut no_jit_cfg = default_test_config(test_db_url().unwrap());
@@ -2038,9 +2085,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let no_jit_app = build_app(no_jit_cfg).await.expect("build no-jit app");
     let (no_jit_base, no_jit_handle) = spawn_http_server(no_jit_app.router.clone()).await;
 
-    let unknown_claims = modular_monolith_common_infrastructure::JwtClaims {
+    let unknown_claims = modular_monolith_common::auth::JwtClaims {
         sub: format!("oidc|unknown-{}", Uuid::new_v4()),
-        modular_monolith_uid: None,
+        uid: None,
         nameid: None,
         email: None,
         given_name: None,
@@ -2066,7 +2113,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     );
 
     no_jit_handle.abort();
-    no_jit_app.abort_background_tasks();
+    no_jit_app.shutdown().await;
     idp_handle.abort();
 }
 
@@ -2112,13 +2159,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let tx_user_id = run_in_module_tx(&app.pool, "users", &wakeup, async {
         RegisterUserHandler::handle(
             &app.users.db,
-            app.users.clock.as_ref(),
+            &app.users.clock,
             RegisterUserCommand {
                 email: format!("tx-{}@example.com", Uuid::new_v4().simple()),
                 password: "Password!123".into(),
                 first_name: "Tx".into(),
                 last_name: "User".into(),
-                role_name: Some("Customer".into()),
             },
         )
         .await
@@ -2130,7 +2176,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         run_in_module_tx(&app.pool, "users", &wakeup, async {
             UpdateUserProfileHandler::handle(
                 &app.users.db,
-                app.users.clock.as_ref(),
+                &app.users.clock,
                 UpdateUserProfileCommand {
                     user_id: tx_user_id,
                     first_name: "TxUpdated".into(),
@@ -2157,7 +2203,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     // Catalog inside active tx (insert in tx, then update in tx)
     let tx_cat_id = CreateCategoryHandler::handle(
         &app.catalog.db,
-        app.catalog.clock.as_ref(),
+        &app.catalog.clock,
         CreateCategoryCommand {
             slug: format!("tx-cat-{}", Uuid::new_v4().simple()),
             name: "Tx Cat".into(),
@@ -2169,7 +2215,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let tx_prod_id = run_in_module_tx(&app.pool, "catalog", &wakeup, async {
         CreateProductHandler::handle(
             &app.catalog.db,
-            app.catalog.clock.as_ref(),
+            &app.catalog.clock,
             CreateProductCommand {
                 category_id: tx_cat_id,
                 sku: format!("TX-SKU-{}", &Uuid::new_v4().simple().to_string()[..8]),
@@ -2191,7 +2237,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     run_in_module_tx(&app.pool, "catalog", &wakeup, async {
         UpdateProductDetailsHandler::handle(
             &app.catalog.db,
-            app.catalog.clock.as_ref(),
+            &app.catalog.clock,
             UpdateProductDetailsCommand {
                 product_id: tx_prod_id,
                 name: "Tx Prod Renamed".into(),
@@ -2209,7 +2255,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let direct_prod_id = Uuid::new_v4();
     ProvisionStockItemHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         direct_prod_id,
         "DIRECT-SKU",
         "Direct Item",
@@ -2220,7 +2266,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("provision");
     ProvisionStockItemHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         direct_prod_id,
         "DIRECT-SKU",
         "Direct Item",
@@ -2229,18 +2275,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     )
     .await
     .expect("idempotent provision");
-    MarkStockDiscontinuedHandler::handle(
-        &app.inventory.db,
-        app.inventory.clock.as_ref(),
-        Uuid::new_v4(),
-    )
-    .await
-    .expect("missing discontinue noop");
+    MarkStockDiscontinuedHandler::handle(&app.inventory.db, &app.inventory.clock, Uuid::new_v4())
+        .await
+        .expect("missing discontinue noop");
 
     let unprov_order_id = Uuid::new_v4();
     ReserveOrderStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         ReserveOrderStockCommand {
             customer_id: None,
             order_id: unprov_order_id,
@@ -2278,20 +2320,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             quantity: 2,
         }],
     };
-    ReserveOrderStockHandler::handle(
-        &app.inventory.db,
-        app.inventory.clock.as_ref(),
-        reserve_cmd.clone(),
-    )
-    .await
-    .expect("reserve outside tx");
+    ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd.clone())
+        .await
+        .expect("reserve outside tx");
     // Idempotent second reserve
-    ReserveOrderStockHandler::handle(&app.inventory.db, app.inventory.clock.as_ref(), reserve_cmd)
+    ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd)
         .await
         .expect("idempotent reserve");
     ReleaseOrderStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         Uuid::new_v4(),
         "ORB-NONE",
     )
@@ -2299,7 +2337,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("release missing noop");
     ReleaseOrderStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         direct_order_id,
         "ORB-DIRECT",
     )
@@ -2307,7 +2345,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("release outside tx");
     ReleaseOrderStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         direct_order_id,
         "ORB-DIRECT",
     )
@@ -2315,7 +2353,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("release already released noop");
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         Uuid::new_v4(),
         "SHP-NONE",
     )
@@ -2323,7 +2361,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("commit missing noop");
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
-        app.inventory.clock.as_ref(),
+        &app.inventory.clock,
         direct_order_id,
         "SHP-NONE",
     )
@@ -2334,7 +2372,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let direct_cust_id = Uuid::new_v4();
     UpsertCustomerHandler::handle(
         &app.orders.db,
-        app.orders.clock.as_ref(),
+        &app.orders.clock,
         direct_cust_id,
         "direct@example.com",
         "Direct",
@@ -2344,7 +2382,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("insert customer outside tx");
     UpsertCustomerHandler::handle(
         &app.orders.db,
-        app.orders.clock.as_ref(),
+        &app.orders.clock,
         direct_cust_id,
         "direct@example.com",
         "Direct2",
@@ -2355,7 +2393,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert!(PlaceOrderHandler::handle(
         &app.orders.db,
         app.orders.catalog_public_api.as_ref(),
-        app.orders.clock.as_ref(),
+        &app.orders.clock,
         PlaceOrderCommand {
             customer_id: Uuid::new_v4(),
             fallback_email: None,
@@ -2377,7 +2415,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         let oid = PlaceOrderHandler::handle(
             &app.orders.db,
             app.orders.catalog_public_api.as_ref(),
-            app.orders.clock.as_ref(),
+            &app.orders.clock,
             PlaceOrderCommand {
                 customer_id: direct_cust_id,
                 fallback_email: None,
@@ -2393,32 +2431,27 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             },
         )
         .await?;
-        ConfirmOrderStockHandler::handle(&app.orders.db, app.orders.clock.as_ref(), oid).await?;
+        ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, oid).await?;
         Ok(oid)
     })
     .await
     .expect("orders inside tx");
-    ConfirmOrderStockHandler::handle(&app.orders.db, app.orders.clock.as_ref(), Uuid::new_v4())
+    ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4())
         .await
         .expect("noop");
-    RejectOrderStockHandler::handle(
-        &app.orders.db,
-        app.orders.clock.as_ref(),
-        Uuid::new_v4(),
-        "x",
-    )
-    .await
-    .expect("noop");
+    RejectOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4(), "x")
+        .await
+        .expect("noop");
     MarkOrderShippedHandler::handle(
         &app.orders.db,
-        app.orders.clock.as_ref(),
+        &app.orders.clock,
         Uuid::new_v4(),
         "UPS",
         "T",
     )
     .await
     .expect("noop");
-    MarkOrderDeliveredHandler::handle(&app.orders.db, app.orders.clock.as_ref(), Uuid::new_v4())
+    MarkOrderDeliveredHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4())
         .await
         .expect("noop");
 
@@ -2426,7 +2459,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let shp = &app.shipments;
     let direct_shp_id = CreateShipmentForOrderHandler::handle(
         &shp.db,
-        shp.clock.as_ref(),
+        &shp.clock,
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
@@ -2444,7 +2477,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     // Idempotent create returns same ID
     let dup_shp_id = CreateShipmentForOrderHandler::handle(
         &shp.db,
-        shp.clock.as_ref(),
+        &shp.clock,
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
@@ -2460,14 +2493,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("idempotent create shipment");
     assert_eq!(direct_shp_id, dup_shp_id);
-    CancelShipmentByOrderHandler::handle(&shp.db, shp.clock.as_ref(), Uuid::new_v4())
+    CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::new_v4())
         .await
         .expect("cancel missing shipment noop");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
-        StartShipmentPickingHandler::handle(&shp.db, shp.clock.as_ref(), direct_shp_id).await?;
+        StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
         DispatchShipmentHandler::handle(
             &shp.db,
-            shp.clock.as_ref(),
+            &shp.clock,
             DispatchShipmentCommand {
                 shipment_id: direct_shp_id,
                 carrier: "DHL".into(),
@@ -2476,43 +2509,27 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         )
         .await?;
         // Cancelling already-dispatched shipment returns Ok(()) preserving warehouse integrity
-        CancelShipmentByOrderHandler::handle(&shp.db, shp.clock.as_ref(), tx_order_id).await
+        CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, tx_order_id).await
     })
     .await
     .expect("shipments inside tx");
 
-    // 3. IdempotentInboxHandler duplicate-skip + failure-rollback + SpanSink branches
-    struct RecordingSink(Mutex<Vec<RecordedSpan>>);
-    impl SpanSink for RecordingSink {
-        fn record_span(&self, span: RecordedSpan) {
-            self.0.lock().unwrap().push(span);
-        }
-    }
-    struct ToggleConsumer {
-        should_fail: bool,
-    }
-    #[async_trait]
-    impl TypedIntegrationEventHandler<UserRegisteredIntegrationEvent> for ToggleConsumer {
-        async fn handle(&self, _ev: UserRegisteredIntegrationEvent) -> Result<(), String> {
-            if self.should_fail {
-                Err("simulated inbox failure".into())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    const USERS_MSG_SQL: ModuleMessagingSql =
-        define_module_messaging_sql!("users", "UsersDbContext");
-    let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
-    let ok_inbox = IdempotentInboxHandler::new(
+    // 3. Claim-first inbox: duplicates (sequential and concurrent) run once; a failure releases the claim.
+    let sink = SpanSink::in_memory();
+    let inbox = Inbox::new(
         app.pool.clone(),
-        USERS_MSG_SQL,
+        "users",
         OutboxWakeupSignal::new(),
-        "Test.IdempotentConsumer",
-        Arc::new(ToggleConsumer { should_fail: false }),
-        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+        Some(sink.clone()),
     );
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counting = |runs: Arc<AtomicUsize>| {
+        move |_ev: UserRegisteredIntegrationEvent| async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    };
     let sample_ev = UserRegisteredIntegrationEvent {
         id: Uuid::new_v4(),
         occurred_on_utc: Utc::now(),
@@ -2521,102 +2538,140 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         first_name: "In".into(),
         last_name: "Box".into(),
     };
-    ok_inbox
-        .handle(sample_ev.clone())
-        .await
-        .expect("first consume");
-    // Second delivery hits duplicate skip branch + records duplicate_skipped span
-    ok_inbox.handle(sample_ev).await.expect("duplicate skipped");
-
-    let fail_inbox = IdempotentInboxHandler::new(
-        app.pool.clone(),
-        USERS_MSG_SQL,
-        OutboxWakeupSignal::new(),
-        "Test.FailingConsumer",
-        Arc::new(ToggleConsumer { should_fail: true }),
-        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+    let (first, second) = tokio::join!(
+        inbox.consume(
+            "Test.IdempotentConsumer",
+            sample_ev.clone(),
+            counting(Arc::clone(&runs))
+        ),
+        inbox.consume(
+            "Test.IdempotentConsumer",
+            sample_ev.clone(),
+            counting(Arc::clone(&runs))
+        ),
     );
-    let fail_res = fail_inbox
-        .handle(UserRegisteredIntegrationEvent {
-            id: Uuid::new_v4(),
-            occurred_on_utc: Utc::now(),
-            user_id: Uuid::new_v4(),
-            email: "fail@example.com".into(),
-            first_name: "Fail".into(),
-            last_name: "Box".into(),
+    first.expect("first concurrent consume");
+    second.expect("second concurrent consume");
+    inbox
+        .consume(
+            "Test.IdempotentConsumer",
+            sample_ev.clone(),
+            counting(Arc::clone(&runs)),
+        )
+        .await
+        .expect("sequential duplicate skipped");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let failing_ev = UserRegisteredIntegrationEvent {
+        id: Uuid::new_v4(),
+        ..sample_ev
+    };
+    let fail_res = inbox
+        .consume("Test.FailingConsumer", failing_ev.clone(), |_ev| async {
+            Err(AppError::failure("Test.Inbox", "simulated inbox failure"))
         })
         .await;
     assert!(fail_res.is_err());
-
-    // 4. Outbox error & >1950-char truncation + empty insert_outbox_events_in_tx
-    struct LongErrorDispatcher;
-    #[async_trait]
-    impl ModuleOutboxDispatcher for LongErrorDispatcher {
-        fn handlers_for(&self, event_type: &str) -> Vec<&'static str> {
-            if event_type == "SyntheticLongErrorEvent" {
-                vec!["LongErrorHandler"]
-            } else {
-                vec![]
-            }
-        }
-        async fn dispatch(
-            &self,
-            _handler_name: &str,
-            _event_id: Uuid,
-            _event_type: &str,
-            _occurred_on_utc: chrono::DateTime<Utc>,
-            _content: &Value,
-        ) -> modular_monolith_common_domain::AppResult<()> {
-            Err(AppError::failure("Outbox.HugeErr", "x".repeat(2500)))
-        }
-    }
-
-    // Only the dispatcher below owns the synthetic event used by this fixture.
-    app.abort_background_tasks();
-    let mut tx = app.pool.begin().await.unwrap();
-    assert!(!insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[])
+    inbox
+        .consume(
+            "Test.FailingConsumer",
+            failing_ev,
+            counting(Arc::clone(&runs)),
+        )
         .await
-        .unwrap());
+        .expect("retry after a rolled-back claim");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(!sink.recorded().is_empty());
+
+    // 4. Outbox retries: a failing row is retried, then parked with its truncated error.
+    // Stop the module outboxes so only the processor below claims rows.
+    app.shutdown().await;
+    sqlx::query("DELETE FROM users.outbox_messages WHERE processed_on_utc IS NULL")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let mut tx = app.pool.begin().await.unwrap();
+    assert!(!insert_outbox_events(&mut tx, "users", &[]).await.unwrap());
     let env = DomainEventEnvelope::new("SyntheticLongErrorEvent", Utc::now(), &json!({ "a": 1 }));
     let env_id = env.id;
-    assert!(insert_outbox_events_in_tx(&mut tx, &USERS_MSG_SQL, &[env])
+    assert!(insert_outbox_events(&mut tx, "users", &[env])
         .await
         .unwrap());
     tx.commit().await.unwrap();
+    // A row without the `.v1` suffix is never dispatched by a versioned route.
+    let unversioned_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) \
+         VALUES ($1, 'SyntheticLongErrorEvent', '{}'::jsonb, now())",
+    )
+    .bind(unversioned_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
 
-    let err_wakeup = OutboxWakeupSignal::new();
-    let err_tracker = Arc::new(OutboxActivityTracker::default());
-    let err_handle = spawn_module_outbox_processor(
-        app.pool.clone(),
-        USERS_MSG_SQL,
-        err_wakeup.clone(),
-        err_tracker,
-        Arc::new(LongErrorDispatcher),
-        Some(Arc::clone(&sink) as Arc<dyn SpanSink>),
+    let handled = Arc::new(AtomicUsize::new(0));
+    let mut routes = OutboxRoutes::default();
+    let handled_in_route = Arc::clone(&handled);
+    routes.on(
+        "SyntheticLongErrorEvent",
+        "LongErrorHandler",
+        move |_id, _at, _ev: Value| {
+            let handled = Arc::clone(&handled_in_route);
+            async move {
+                handled.fetch_add(1, Ordering::SeqCst);
+                Err(AppError::failure("Outbox.HugeErr", "x".repeat(2500)))
+            }
+        },
     );
-    err_wakeup.pulse();
-    let start = Instant::now();
-    let mut stored_err: Option<String> = None;
-    while start.elapsed() < Duration::from_secs(5) {
-        let row: Option<(Option<chrono::DateTime<Utc>>, Option<String>)> = sqlx::query_as(
-            "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = $1",
-        )
-        .bind(env_id)
-        .fetch_optional(&app.pool)
-        .await
-        .unwrap();
-        if let Some((None, Some(error))) = row {
-            stored_err = Some(error);
+    let processor = OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        OutboxWakeupSignal::new(),
+        OutboxOptions {
+            max_attempts: 2,
+            retry_delay_seconds: 0,
+        },
+        Some(sink.clone()),
+    );
+    for _ in 0..10 {
+        if processor.process_batch().await.expect("outbox batch") == 0 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    err_handle.abort();
-    assert_eq!(stored_err.as_deref().map(str::len), Some(1950));
+    assert_eq!(
+        handled.load(Ordering::SeqCst),
+        2,
+        "retried once, then parked"
+    );
+    let (processed, attempts, error): (Option<chrono::DateTime<Utc>>, i32, Option<String>) =
+        sqlx::query_as(
+            "SELECT processed_on_utc, attempt_count, error FROM users.outbox_messages WHERE id = $1",
+        )
+        .bind(env_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(processed.is_none());
+    assert_eq!(attempts, 2);
+    assert!(error.as_deref().map(str::len).unwrap_or(0) <= 1900);
+    let (unversioned_processed, unversioned_error): (
+        Option<chrono::DateTime<Utc>>,
+        Option<String>,
+    ) = sqlx::query_as("SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = $1")
+        .bind(unversioned_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(unversioned_processed.is_none());
+    assert!(unversioned_error
+        .unwrap_or_default()
+        .contains("Unsupported"));
 
     // 5. Ready endpoint returns 503 Service Unavailable when pool is closed
     let (base, server_handle) = spawn_http_server(app.router.clone()).await;
-    app.abort_background_tasks();
+    app.shutdown().await;
     app.pool.close().await;
     let unhealthy_resp = Client::new()
         .get(format!("{base}/ready"))

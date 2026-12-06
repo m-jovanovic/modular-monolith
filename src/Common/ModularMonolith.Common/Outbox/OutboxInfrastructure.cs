@@ -8,9 +8,11 @@ using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.Outbox;
@@ -24,10 +26,10 @@ public static class OutboxTelemetry
     public static readonly Meter Meter = new(MeterName);
 
     public static readonly Counter<long> DispatchedCounter =
-        Meter.CreateCounter<long>("modular_monolith.outbox.dispatched", description: "Domain events dispatched from PostgreSQL outbox.");
+        Meter.CreateCounter<long>("outbox.dispatched", description: "Domain events dispatched from PostgreSQL outbox.");
 
     public static readonly Counter<long> FailedCounter =
-        Meter.CreateCounter<long>("modular_monolith.outbox.failed", description: "Domain events that failed outbox processing.");
+        Meter.CreateCounter<long>("outbox.failed", description: "Domain events that failed outbox processing.");
 }
 
 public sealed class OutboxMessage
@@ -45,6 +47,20 @@ public sealed class OutboxMessage
     public DateTime? ProcessedOnUtc { get; set; }
 
     public string? Error { get; set; }
+
+    public int AttemptCount { get; set; }
+
+    public DateTime? NextAttemptOnUtc { get; set; }
+}
+
+public sealed class OutboxOptions
+{
+    public const string SectionName = "Outbox";
+
+    /// <summary>After this many failed attempts a message stays unprocessed (a dead letter kept in the table).</summary>
+    public int MaxAttempts { get; set; } = 10;
+
+    public int RetryDelaySeconds { get; set; } = 30;
 }
 
 public sealed class OutboxMessageConsumer(Guid outboxMessageId, string name)
@@ -67,6 +83,7 @@ public sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outbox
         builder.Property(o => o.TraceParent).HasMaxLength(128);
         builder.Property(o => o.Error).HasMaxLength(2000);
 
+        builder.Property(o => o.AttemptCount).HasDefaultValue(0);
         builder.HasIndex(o => new { o.ProcessedOnUtc, o.OccurredOnUtc });
     }
 }
@@ -124,37 +141,21 @@ public sealed class OutboxSerializerRegistry
 
     public OutboxSerializerRegistry(IEnumerable<RegisteredModuleSchema>? descriptors = null)
     {
-        if (descriptors is null)
+        foreach (Assembly assembly in (descriptors ?? []).Select(d => d.DbContextType.Assembly).Distinct())
         {
-            return;
-        }
-
-        foreach (RegisteredModuleSchema descriptor in descriptors)
-        {
-            RegisterDomainEventsFrom(descriptor.DomainAssembly);
+            RegisterDomainEventsFrom(assembly);
         }
     }
 
-    public void RegisterDomainEventsFrom(Assembly domainAssembly)
+    public void RegisterDomainEventsFrom(Assembly assembly)
     {
-        IEnumerable<Type> eventTypes = domainAssembly
+        IEnumerable<Type> eventTypes = assembly
             .GetTypes()
             .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IDomainEvent).IsAssignableFrom(t));
 
         foreach (Type type in eventTypes)
         {
-            _domainEventTypes[type.Name] = type;
             _domainEventTypes[WireName(type)] = type;
-            _domainEventTypes[type.FullName ?? type.Name] = type;
-            if (type.Namespace?.Split('.') is ["ModularMonolith", "Modules", var module, ..])
-            {
-                _domainEventTypes[$"{module}.{type.Name}"] = type;
-                _domainEventTypes[$"io.{type.Namespace.ToLowerInvariant()}.{type.Name}"] = type;
-                if (type.Namespace == "ModularMonolith.Modules.Inventory.Domain.Reservations")
-                {
-                    _domainEventTypes[$"ModularMonolith.Modules.Inventory.Domain.Stock.{type.Name}"] = type;
-                }
-            }
         }
     }
 
@@ -260,17 +261,23 @@ public sealed class OutboxActivityTracker
     internal void ExitBatch() => Interlocked.Decrement(ref _inFlightBatches);
 }
 
+/// <summary>
+/// Polls one module's outbox. Rows are claimed with <c>FOR UPDATE SKIP LOCKED</c> inside a transaction, so any
+/// number of instances can run side by side without dispatching the same message twice. A failed message is
+/// retried after <see cref="OutboxOptions.RetryDelaySeconds"/> until <see cref="OutboxOptions.MaxAttempts"/>.
+/// </summary>
 internal sealed class ModuleOutboxProcessor<TDbContext>(
     IServiceScopeFactory scopeFactory,
     OutboxWakeupSignal<TDbContext> signal,
     OutboxSerializerRegistry serializerRegistry,
     OutboxActivityTracker activityTracker,
+    IOptions<OutboxOptions> options,
     ILogger<ModuleOutboxProcessor<TDbContext>> logger) : BackgroundService
     where TDbContext : DbContext
 {
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
-    private readonly Dictionary<Guid, DateTime> _retryAfter = [];
+    private readonly OutboxOptions _options = options.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -310,19 +317,16 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         {
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             TDbContext dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
+            string schema = dbContext.Model.FindEntityType(typeof(OutboxMessage))?.GetSchema()
+                ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map outbox_messages to a schema.");
 
-            DateTime now = DateTime.UtcNow;
-            foreach (Guid expired in _retryAfter.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
-            {
-                _retryAfter.Remove(expired);
-            }
+            await using IDbContextTransaction transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-            Guid[] deferred = _retryAfter.Keys.ToArray();
             List<OutboxMessage> messages = await dbContext
                 .Set<OutboxMessage>()
-                .Where(m => (m.ProcessedOnUtc == null || m.Error != null) && !deferred.Contains(m.Id))
-                .OrderBy(m => m.OccurredOnUtc)
-                .Take(BatchSize)
+                .FromSqlRaw(
+                    ModuleSql.ClaimOutboxBatch(schema, BatchSize),
+                    _options.MaxAttempts)
                 .ToListAsync(cancellationToken);
 
             if (messages.Count == 0)
@@ -330,85 +334,88 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 return 0;
             }
 
-            string contextName = typeof(TDbContext).Name;
-
             foreach (OutboxMessage message in messages)
             {
-                ActivityContext parentContext = default;
-                if (!string.IsNullOrWhiteSpace(message.TraceParent))
-                {
-                    ActivityContext.TryParse(message.TraceParent, null, out parentContext);
-                }
-
-                using Activity? activity = OutboxTelemetry.ActivitySource.StartActivity(
-                    $"outbox.dispatch {contextName}",
-                    ActivityKind.Producer,
-                    parentContext);
-
-                activity?.SetTag("messaging.outbox.context", contextName);
-                activity?.SetTag("messaging.message.id", message.Id.ToString());
-                activity?.SetTag("messaging.domain_event.type", message.Type);
-
-                Exception? failure = null;
-                try
-                {
-                    IDomainEvent domainEvent = serializerRegistry.Deserialize(message.Type, message.Content, message.Id, message.OccurredOnUtc);
-                    Type handlerServiceType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
-                    IDomainEventHandler[] handlers = scope.ServiceProvider.GetServices(handlerServiceType).OfType<IDomainEventHandler>().ToArray();
-                    if (handlers.Length == 0)
-                    {
-                        throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
-                    }
-
-                    foreach (IDomainEventHandler handler in handlers)
-                    {
-                        string handlerName = handler.GetType().Name;
-                        bool alreadyHandled = await dbContext
-                            .Set<OutboxMessageConsumer>()
-                            .AnyAsync(
-                                c => c.OutboxMessageId == message.Id && (c.Name == handlerName || c.Name.EndsWith("." + handlerName)),
-                                cancellationToken);
-
-                        if (alreadyHandled)
-                        {
-                            continue;
-                        }
-
-                        await handler.Handle(domainEvent, cancellationToken);
-                        dbContext.Set<OutboxMessageConsumer>().Add(new OutboxMessageConsumer(message.Id, handlerName));
-                    }
-
-                    OutboxTelemetry.DispatchedCounter.Add(
-                        1,
-                        new KeyValuePair<string, object?>("context", contextName));
-                }
-                catch (Exception ex)
-                {
-                    failure = ex;
-                    _retryAfter[message.Id] = DateTime.UtcNow.AddSeconds(30);
-                    activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                    OutboxTelemetry.FailedCounter.Add(
-                        1,
-                        new KeyValuePair<string, object?>("context", contextName));
-
-                    logger.LogError(
-                        ex,
-                        "Failed processing outbox message {MessageId} ({MessageType}) in {DbContextName}.",
-                        message.Id,
-                        message.Type,
-                        contextName);
-                }
-
-                message.ProcessedOnUtc = failure is null ? DateTime.UtcNow : null;
-                message.Error = failure?.Message is { Length: > 2000 } error ? error[..2000] : failure?.Message;
+                await DispatchAsync(scope.ServiceProvider, dbContext, message, cancellationToken);
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return messages.Count;
         }
         finally
         {
             activityTracker.ExitBatch();
+        }
+    }
+
+    private async Task DispatchAsync(
+        IServiceProvider services,
+        TDbContext dbContext,
+        OutboxMessage message,
+        CancellationToken cancellationToken)
+    {
+        string contextName = typeof(TDbContext).Name;
+        ActivityContext parentContext = default;
+        if (!string.IsNullOrWhiteSpace(message.TraceParent))
+        {
+            ActivityContext.TryParse(message.TraceParent, null, out parentContext);
+        }
+
+        using Activity? activity = OutboxTelemetry.ActivitySource.StartActivity(
+            $"outbox.dispatch {contextName}",
+            ActivityKind.Producer,
+            parentContext);
+        activity?.SetTag("messaging.outbox.context", contextName);
+        activity?.SetTag("messaging.message.id", message.Id.ToString());
+        activity?.SetTag("messaging.domain_event.type", message.Type);
+
+        try
+        {
+            IDomainEvent domainEvent = serializerRegistry.Deserialize(message.Type, message.Content, message.Id, message.OccurredOnUtc);
+            Type handlerServiceType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
+            IDomainEventHandler[] handlers = services.GetServices(handlerServiceType).OfType<IDomainEventHandler>().ToArray();
+            if (handlers.Length == 0)
+            {
+                throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
+            }
+
+            foreach (IDomainEventHandler handler in handlers)
+            {
+                string handlerName = handler.GetType().Name;
+                bool alreadyHandled = await dbContext
+                    .Set<OutboxMessageConsumer>()
+                    .AnyAsync(c => c.OutboxMessageId == message.Id && c.Name == handlerName, cancellationToken);
+                if (alreadyHandled)
+                {
+                    continue;
+                }
+
+                await handler.Handle(domainEvent, cancellationToken);
+                dbContext.Set<OutboxMessageConsumer>().Add(new OutboxMessageConsumer(message.Id, handlerName));
+            }
+
+            message.ProcessedOnUtc = DateTime.UtcNow;
+            message.Error = null;
+            message.NextAttemptOnUtc = null;
+            OutboxTelemetry.DispatchedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            message.AttemptCount++;
+            message.Error = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
+            message.NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds);
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+
+            logger.LogError(
+                ex,
+                "Failed outbox message {MessageId} ({MessageType}) in {DbContextName}, attempt {Attempt}/{MaxAttempts}.",
+                message.Id,
+                message.Type,
+                contextName,
+                message.AttemptCount,
+                _options.MaxAttempts);
         }
     }
 }

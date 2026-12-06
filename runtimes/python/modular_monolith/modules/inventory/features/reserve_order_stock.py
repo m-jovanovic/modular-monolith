@@ -3,15 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import AppException, Clock, EventBus
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.inventory.contracts import (
     OrderStockRejectedIntegrationEvent,
     OrderStockReservedIntegrationEvent,
     ReservedOrderLineContract,
 )
-from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import (
     OrderStockRejectedDomainEvent,
     OrderStockReservedDomainEvent,
@@ -43,22 +43,21 @@ class ReserveOrderStockCommand:
 
 
 class ReserveOrderStockCommandHandler:
-    def __init__(self, repo: StockRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: InventoryDb) -> None:
         self._clock = clock
         self._db = db
 
     async def handle(self, command: ReserveOrderStockCommand) -> Result[None]:
-        await self._repo.lock_order(command.order_id)
-        if await self._repo.is_order_cancelled(command.order_id):
+        await self._db.lock_order(command.order_id)
+        if await self._db.is_order_cancelled(command.order_id):
             return Result.success()
-        existing = await self._repo.get_reservation_by_order_id(command.order_id)
+        existing = await self._db.get_reservation_by_order_id(command.order_id)
         if existing is not None:
             return Result.success()
 
-        now = self._clock.now_utc()
+        now = self._clock()
         distinct_ids = sorted({line.product_id for line in command.lines})
-        locked_items = await self._repo.get_by_product_ids_for_update(distinct_ids)
+        locked_items = await self._db.get_by_product_ids_for_update(distinct_ids)
 
         shortages: list[str] = []
         for line in command.lines:
@@ -79,7 +78,7 @@ class ReserveOrderStockCommandHandler:
                 reason=" ".join(shortages),
                 utc_now=now,
             )
-            self._repo.insert_reservation(rejected)
+            self._db.insert_reservation(rejected)
             await self._db.save_changes()
             return Result.success()
 
@@ -89,8 +88,8 @@ class ReserveOrderStockCommandHandler:
             res = stock_item.reserve(line.quantity, command.order_number, now)
             if res.is_failure:
                 return Result.failure(res.error)
-            self._repo.update_stock_item(stock_item)
-            self._repo.insert_movement(res.value)
+            self._db.update_stock_item(stock_item)
+            self._db.insert_movement(res.value)
             reserved_snapshots.append(
                 ReservedLineSnapshot(
                     product_id=line.product_id,
@@ -112,7 +111,7 @@ class ReserveOrderStockCommandHandler:
             items=reserved_snapshots,
             utc_now=now,
         )
-        self._repo.insert_reservation(reservation)
+        self._db.insert_reservation(reservation)
         await self._db.save_changes()
         return Result.success()
 

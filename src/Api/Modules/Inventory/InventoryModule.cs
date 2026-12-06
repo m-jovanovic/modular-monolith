@@ -49,11 +49,7 @@ public static class InventoryModule
         services.AddScoped<IDomainEventHandler<OrderStockRejectedDomainEvent>, OrderStockRejectedDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<OrderStockReservedDomainEvent>, OrderStockReservedDomainEventHandler>();
 
-        services.AddModuleDatabase<InventoryDbContext>(
-            configuration,
-            moduleName: "Inventory",
-            schemaName: Schemas.Inventory,
-            domainAssembly: typeof(StockItem).Assembly);
+        services.AddModuleDatabase<InventoryDbContext>(moduleName: "Inventory", schemaName: Schemas.Inventory);
 
         services.AddIdempotentIntegrationEventHandler<
             ProductPublishedIntegrationEvent,

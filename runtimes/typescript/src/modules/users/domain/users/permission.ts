@@ -13,6 +13,7 @@ export const ALL_PERMISSIONS = [
   "shipments:read",
   "shipments:manage",
   "system:read",
+  "system:manage",
 ] as const;
 
 export const ROLE_PERMISSION_GRANTS: Readonly<Record<RoleName, readonly string[]>> = {

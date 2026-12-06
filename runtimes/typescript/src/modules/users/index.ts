@@ -1,9 +1,17 @@
 import { UsersDb } from "./database/users-db.js";
 import { Hono, type MiddlewareHandler } from "hono";
-import type { CacheService, Clock, DbQueryExecutor, DomainEventHandler, IEventBus, IPermissionService, JwtProvider, PasswordHasher } from "../../common/application/index.js";
-import { ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { AppHttpEnv } from "../../common/presentation/index.js";
-import { RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
+import type { InMemoryCacheService } from "../../common/auth/cache.js";
+import type { Clock, DomainEventHandler } from "../../common/kernel.js";
+import type { DbQueryExecutor } from "../../common/database.js";
+import type { IEventBus } from "../../common/event-bus/events.js";
+import type { IPermissionService } from "../../common/auth/auth.js";
+import type { HmacJwtProvider } from "../../common/auth/jwt.js";
+import type { Argon2idPasswordHasher } from "../../common/auth/crypto.js";
+import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
+import { type ModuleSchemaRegistry } from "../../common/migration.js";
+import { type PgPool } from "../../common/database.js";
+import type { AppHttpEnv } from "../../common/web/api-results.js";
+import { type RegisterUserCommand, RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
 import { ChangeUserRoleCommandHandler, registerChangeUserRoleEndpoint } from "./features/change-user-role.js";
 import { GetUserPermissionsQueryHandler } from "./features/get-user-permissions.js";
 import { GetUserQueryHandler, registerGetCurrentUserEndpoint } from "./features/get-user.js";
@@ -11,11 +19,11 @@ import { GetUsersQueryHandler, registerGetUsersEndpoint } from "./features/get-u
 import { LoginUserCommandHandler, registerLoginUserEndpoint } from "./features/login-user.js";
 import { ProvisionExternalUserCommandHandler } from "./features/provision-external-user.js";
 import { UpdateUserProfileCommandHandler, createUserProfileUpdatedDomainEventHandler, registerUpdateUserProfileEndpoint } from "./features/update-user-profile.js";
-import type { UserProfileUpdatedDomainEvent, UserRegisteredDomainEvent } from "./domain/index.js";
+import { Role, type UserProfileUpdatedDomainEvent, type UserRegisteredDomainEvent } from "./domain/index.js";
+import type { Result } from "../../common/domain/index.js";
 import { createPermissionService } from "./features/permission-service.js";
 import { migrateUsersModule } from "./database/migrations.js";
 import { USERS_SCHEMA } from "./database/schema.js";
-import { UserRepository } from "./database/user-repository.js";
 
 export { USERS_SCHEMA, migrateUsersModule };
 
@@ -24,19 +32,23 @@ export interface UsersModuleRegistration {
   readonly outboxProcessor: ModuleOutboxProcessor;
   readonly permissionService: IPermissionService;
   readonly registerUserHandler: RegisterUserCommandHandler;
+  /** Seeder-only: registers an account with a named role. Not reachable over HTTP. */
+  seedUserWithRole(command: RegisterUserCommand, roleName: string): Promise<Result<string>>;
 }
 
 export function registerUsersModule(deps: {
   pool: PgPool;
   dbQuery: DbQueryExecutor;
   eventBus: IEventBus;
-  cacheService: CacheService;
+  cacheService: InMemoryCacheService;
   clock: Clock;
-  passwordHasher: PasswordHasher;
-  jwtProvider: JwtProvider;
+  passwordHasher: Argon2idPasswordHasher;
+  jwtProvider: HmacJwtProvider;
   isOidcMode: boolean;
   schemaRegistry: ModuleSchemaRegistry;
   outboxActivityTracker: OutboxActivityTracker;
+  outboxOptions: OutboxOptions;
+  authRateLimit: MiddlewareHandler<AppHttpEnv>;
 }): UsersModuleRegistration {
   deps.schemaRegistry.register({
     moduleName: "Users",
@@ -46,7 +58,6 @@ export function registerUsersModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new UsersDb(deps.pool, wakeupSignal);
-  const readUserRepo = new UserRepository(deps.pool, USERS_SCHEMA, wakeupSignal, null);
 
   const getUserHandler = new GetUserQueryHandler(deps.dbQuery);
   const getUsersHandler = new GetUsersQueryHandler(deps.dbQuery);
@@ -64,7 +75,6 @@ export function registerUsersModule(deps: {
   });
 
   const loginUserHandler = new LoginUserCommandHandler({
-    userRepository: readUserRepo,
     db,
     passwordHasher: deps.passwordHasher,
     jwtProvider: deps.jwtProvider,
@@ -106,6 +116,7 @@ export function registerUsersModule(deps: {
     serializer,
     activityTracker: deps.outboxActivityTracker,
     handlers: domainHandlers,
+    options: deps.outboxOptions,
   });
 
   const router = createUsersRouter({
@@ -116,6 +127,7 @@ export function registerUsersModule(deps: {
     getUsersHandler,
     updateProfileHandler,
     changeRoleHandler,
+    authRateLimit: deps.authRateLimit,
   });
 
   return {
@@ -123,6 +135,13 @@ export function registerUsersModule(deps: {
     outboxProcessor,
     permissionService,
     registerUserHandler,
+    seedUserWithRole: async (command, roleName) => {
+      const role = Role.fromName(roleName);
+      if (!role) {
+        throw new Error(`Unknown role '${roleName}'.`);
+      }
+      return registerUserHandler.handleWithRole(command, role);
+    },
   };
 }
 
@@ -153,30 +172,14 @@ export interface UsersEndpointsDeps {
   readonly getUsersHandler: GetUsersQueryHandler;
   readonly updateProfileHandler: UpdateUserProfileCommandHandler;
   readonly changeRoleHandler: ChangeUserRoleCommandHandler;
-}
-
-export function passwordRequestLimit(capacity = 4): MiddlewareHandler<AppHttpEnv> {
-  let active = 0;
-  return async (c, next) => {
-    if (active >= capacity) {
-      c.header("Retry-After", "1");
-      return c.body(null, 429);
-    }
-    active++;
-    try {
-      return await next();
-    } finally {
-      active--;
-    }
-  };
+  readonly authRateLimit: MiddlewareHandler<AppHttpEnv>;
 }
 
 export function createUsersRouter(deps: UsersEndpointsDeps): Hono<AppHttpEnv> {
   const router = new Hono<AppHttpEnv>();
 
-  const limit = passwordRequestLimit();
-  router.use("/api/users/register", limit);
-  router.use("/api/users/login", limit);
+  router.use("/api/users/register", deps.authRateLimit);
+  router.use("/api/users/login", deps.authRateLimit);
   registerRegisterUserEndpoint(router, deps);
   registerLoginUserEndpoint(router, deps);
   registerGetCurrentUserEndpoint(router, deps);

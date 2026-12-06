@@ -1,5 +1,6 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, AppError } from "../../../common/kernel.js";
+import { type IEventBus, type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, StockReservation } from "../domain/index.js";
 import { createOrderStockRejectedIntegrationEvent } from "../contracts/order-stock-rejected-integration-event.js";
@@ -34,20 +35,20 @@ export class ReserveOrderStockCommandHandler {
   ) {}
 
   public async handle(command: ReserveOrderStockCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      await repo.lockOrder(command.orderId);
-      if (await repo.isOrderCancelled(command.orderId)) return Result.ok();
-      const existing = await repo.getReservationByOrderId(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockOrder(command.orderId);
+      if (await tx.isOrderCancelled(command.orderId)) return Result.ok();
+      const existing = await tx.getReservationByOrderId(command.orderId);
       if (existing) {
         return Result.ok();
       }
 
-      const utcNow = this.deps.clock.utcNow();
+      const utcNow = this.deps.clock();
       const distinctProductIds = Array.from(
         new Set(command.lines.map((l) => l.productId.toLowerCase())),
       ).sort();
 
-      const lockedItems = await repo.getByProductIdsForUpdate(distinctProductIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(distinctProductIds);
 
       const shortages: string[] = [];
       for (const line of command.lines) {
@@ -75,7 +76,7 @@ export class ReserveOrderStockCommandHandler {
           reason: shortages.join(" "),
           utcNow,
         });
-        await repo.insertReservation(rejected);
+        await tx.insertReservation(rejected);
         return Result.ok();
       }
 
@@ -86,8 +87,8 @@ export class ReserveOrderStockCommandHandler {
         if (reserveResult.isFailure) {
           return Result.fail(reserveResult.error);
         }
-        await repo.updateStockItem(stockItem);
-        await repo.insertMovement(reserveResult.value);
+        await tx.updateStockItem(stockItem);
+        await tx.insertMovement(reserveResult.value);
         reservedSnapshots.push({
           productId: line.productId,
           sku: stockItem.sku,
@@ -109,7 +110,7 @@ export class ReserveOrderStockCommandHandler {
         utcNow,
       });
 
-      await repo.insertReservation(reservation);
+      await tx.insertReservation(reservation);
       return Result.ok();
     });
   }

@@ -40,12 +40,7 @@ public sealed class UsersDomainTests
         Assert.True(local.IsActive);
         Assert.Single(local.DomainEvents.OfType<UserRegisteredDomainEvent>());
 
-        // LinkExternalIdentity ignores whitespace and updates on non-empty
-        string originalIdentity = local.IdentityId;
-        local.LinkExternalIdentity("   ");
-        Assert.Equal(originalIdentity, local.IdentityId);
-        local.LinkExternalIdentity("  auth0|abc123  ");
-        Assert.Equal("auth0|abc123", local.IdentityId);
+        Assert.Equal(local.Id.ToString(), local.IdentityId);
 
         // UpdateProfile with identical names is a no-op
         local.ClearDomainEvents();
@@ -61,12 +56,6 @@ public sealed class UsersDomainTests
         // SetSingleRole replaces role list
         local.SetSingleRole(Role.WarehouseOperator);
         Assert.Equal([Role.WarehouseOperator], local.Roles);
-
-        // Deactivate & Activate
-        local.Deactivate();
-        Assert.False(local.IsActive);
-        local.Activate();
-        Assert.True(local.IsActive);
 
         // CreateFromExternalIdentity validation and happy path
         Assert.True(User.CreateFromExternalIdentity("  ", "a@b.io", "A", "B", Role.Customer, Now).IsFailure);

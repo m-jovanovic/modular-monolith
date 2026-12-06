@@ -1,30 +1,30 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.IQuery;
-import io.modularmonolith.common.application.IRequestAuthenticator;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.orders.database.OrderItemRow;
 import io.modularmonolith.modules.orders.database.OrderRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.domain.orders.OrderErrors;
+import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.core.annotation.Order;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The GetOrderById use case: its request types, handler, endpoint and event handlers. */
 public final class GetOrderById {
     private GetOrderById() {
     }
 
-    public static record GetOrderByIdQuery(UUID orderId, UUID customerId) implements IQuery<OrderResponse> {
+    public static record GetOrderByIdQuery(UUID orderId, UUID customerId) {
     }
 
     public static final class GetOrderByIdQueryHandler {
@@ -102,19 +102,20 @@ public final class GetOrderById {
         }
     }
 
-    @Configuration
-    public static class GetOrderByIdEndpoint {
+    @RestController
+    public static final class GetOrderByIdEndpoint {
+        private final GetOrderByIdQueryHandler getOrderByIdHandler;
 
-        @Bean
-        @Order(3)
-        public RouterFunction<ServerResponse> getOrderByIdRoute(
-                GetOrderByIdQueryHandler getOrderByIdHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .GET("/api/orders/{id}", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "orders:read", (r, u) ->
-                                    AppFunctionalRoutes.ok(getOrderByIdHandler.handle(new GetOrderByIdQuery(AppFunctionalRoutes.pathUuid(r, "id"), u.permissions().contains("orders:manage") ? null : u.userId())))))
-                    .build();
+        public GetOrderByIdEndpoint(GetOrderByIdQueryHandler getOrderByIdHandler) {
+            this.getOrderByIdHandler = getOrderByIdHandler;
+        }
+
+        @GetMapping("/api/orders/{id}")
+        @RequirePermission("orders:read")
+        public ResponseEntity<Object> get(HttpServletRequest req, @PathVariable UUID id) {
+        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            return ApiResults.ok(getOrderByIdHandler.handle(new GetOrderByIdQuery(
+                    id, caller.permissions().contains("orders:manage") ? null : caller.userId())));
         }
     }
 }

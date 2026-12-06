@@ -1,5 +1,6 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { OrderCancelledIntegrationEvent } from "../../orders/contracts/index.js";
 
@@ -17,19 +18,19 @@ export class ReleaseOrderStockCommandHandler {
   ) {}
 
   public async handle(command: ReleaseOrderStockCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      await repo.lockOrder(command.orderId);
-      await repo.recordCancellation(command.orderId);
-      const reservation = await repo.getReservationByOrderId(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockOrder(command.orderId);
+      await tx.recordCancellation(command.orderId);
+      const reservation = await tx.getReservationByOrderId(command.orderId);
       if (!reservation || reservation.status !== "Reserved") {
         return Result.ok();
       }
 
-      const utcNow = this.deps.clock.utcNow();
+      const utcNow = this.deps.clock();
       const productIds = Array.from(
         new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
       ).sort();
-      const lockedItems = await repo.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
 
       if (!reservation.markReleased(utcNow)) {
         return Result.ok();
@@ -43,12 +44,12 @@ export class ReleaseOrderStockCommandHandler {
             command.orderNumber,
             utcNow,
           );
-          await repo.updateStockItem(stockItem);
-          await repo.insertMovement(movement);
+          await tx.updateStockItem(stockItem);
+          await tx.insertMovement(movement);
         }
       }
 
-      await repo.updateReservation(reservation);
+      await tx.updateReservation(reservation);
       return Result.ok();
     });
   }

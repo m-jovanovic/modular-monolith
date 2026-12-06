@@ -3,12 +3,14 @@ package users
 
 import (
 	"context"
-	"net/http"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/features"
@@ -22,7 +24,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Module holds the users use case handlers, the permission service used by the HTTP guard and the outbox processor.
 type Module struct {
-	Outbox            *infrastructure.OutboxProcessor
+	Outbox            *outbox.Processor
 	PermissionService *features.PermissionService
 
 	authMode          string
@@ -38,28 +40,29 @@ type Module struct {
 func New(
 	pool *pgxpool.Pool,
 	authMode string,
-	hasher *infrastructure.Argon2idPasswordHasher,
-	jwtMgr *infrastructure.JWTManager,
-	clock application.Clock,
-	cache *application.Cache,
-	eventBus application.EventBus,
-	tracer application.SpanRecorder,
+	hasher *auth.Argon2idPasswordHasher,
+	jwtMgr *auth.JWTManager,
+	clock common.Clock,
+	cache *auth.Cache,
+	eventBus eventbus.Bus,
+	tracer *common.OTLPTracer,
+	outboxOpts outbox.Options,
 ) *Module {
-	signal := infrastructure.NewOutboxSignal()
+	signal := outbox.NewSignal()
 	db := database.NewDB(pool, signal)
 	getUser := features.NewGetUserHandler(pool)
 
-	domainEventHandlers := map[string][]infrastructure.DomainEventDispatcher{
+	domainEventHandlers := map[string][]outbox.Handler{
 		usersdomain.EventTypeUserRegistered: {
-			infrastructure.DomainEventHandler("UserRegisteredDomainEventHandler", features.NewUserRegisteredDomainEventHandler(getUser, eventBus).Handle),
+			outbox.On("UserRegisteredDomainEventHandler", features.NewUserRegisteredDomainEventHandler(getUser, eventBus).Handle),
 		},
 		usersdomain.EventTypeUserProfileUpdated: {
-			infrastructure.DomainEventHandler("UserProfileUpdatedDomainEventHandler", features.NewUserProfileUpdatedDomainEventHandler(eventBus).Handle),
+			outbox.On("UserProfileUpdatedDomainEventHandler", features.NewUserProfileUpdatedDomainEventHandler(eventBus).Handle),
 		},
 	}
 
 	return &Module{
-		Outbox: infrastructure.NewOutboxProcessor("Users", pool, database.OutboxQueries, signal, domainEventHandlers, tracer),
+		Outbox: outbox.NewProcessor("Users", database.SchemaName, pool, signal, domainEventHandlers, tracer, outboxOpts),
 		PermissionService: features.NewPermissionService(
 			features.NewGetUserPermissionsHandler(pool),
 			features.NewProvisionExternalUserHandler(db, clock),
@@ -75,13 +78,13 @@ func New(
 }
 
 // MapEndpoints registers the users HTTP endpoints.
-func (m *Module) MapEndpoints(mux *http.ServeMux, guard *presentation.Guard) {
-	mux.HandleFunc("POST /api/users/register", features.RegisterUserEndpoint(m.registerUser, m.authMode))
-	mux.HandleFunc("POST /api/users/login", features.LoginUserEndpoint(m.loginUser, m.authMode))
-	mux.HandleFunc("GET /api/users/me", guard.RequirePermission(features.PermUsersRead, features.GetCurrentUserEndpoint(m.getUser)))
-	mux.HandleFunc("GET /api/users", guard.RequirePermission(features.PermUsersModify, features.GetUsersEndpoint(m.getUsers)))
-	mux.HandleFunc("PUT /api/users/me/profile", guard.RequirePermission(features.PermUsersRead, features.UpdateUserProfileEndpoint(m.updateUserProfile)))
-	mux.HandleFunc("PUT /api/users/{id}/role", guard.RequirePermission(features.PermUsersModify, features.ChangeUserRoleEndpoint(m.changeUserRole)))
+func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard, authLimiter *web.RateLimiter) {
+	mux.Handle("POST /api/users/register", authLimiter.Limit(features.RegisterUserEndpoint(m.registerUser, m.authMode)))
+	mux.Handle("POST /api/users/login", authLimiter.Limit(features.LoginUserEndpoint(m.loginUser, m.authMode)))
+	mux.Handle("GET /api/users/me", guard.RequirePermission(features.PermUsersRead, features.GetCurrentUserEndpoint(m.getUser)))
+	mux.Handle("GET /api/users", guard.RequirePermission(features.PermUsersModify, features.GetUsersEndpoint(m.getUsers)))
+	mux.Handle("PUT /api/users/me/profile", guard.RequirePermission(features.PermUsersRead, features.UpdateUserProfileEndpoint(m.updateUserProfile)))
+	mux.Handle("PUT /api/users/{id}/role", guard.RequirePermission(features.PermUsersModify, features.ChangeUserRoleEndpoint(m.changeUserRole)))
 }
 
 // DemoUser is a demo account created at startup when demo seeding is enabled.
@@ -96,13 +99,16 @@ type DemoUser struct {
 // SeedDemoUsers registers the demo accounts. Accounts that already exist are left unchanged.
 func (m *Module) SeedDemoUsers(ctx context.Context, demoUsers []DemoUser) error {
 	for _, u := range demoUsers {
-		_, err := m.registerUser.Handle(ctx, features.RegisterUserCommand{
+		role, ok := usersdomain.RoleFromName(u.Role)
+		if !ok {
+			return fmt.Errorf("demo user %s has unknown role %q", u.Email, u.Role)
+		}
+		_, err := m.registerUser.HandleWithRole(ctx, features.RegisterUserCommand{
 			Email:     u.Email,
 			Password:  u.Password,
 			FirstName: u.FirstName,
 			LastName:  u.LastName,
-			RoleName:  u.Role,
-		})
+		}, role)
 		if err != nil {
 			return err
 		}

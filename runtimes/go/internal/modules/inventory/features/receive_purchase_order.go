@@ -5,9 +5,9 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 )
@@ -20,10 +20,10 @@ type ReceivePurchaseOrderCommand struct {
 
 type ReceivePurchaseOrderHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewReceivePurchaseOrderHandler(db *database.DB, clock application.Clock) *ReceivePurchaseOrderHandler {
+func NewReceivePurchaseOrderHandler(db *database.DB, clock common.Clock) *ReceivePurchaseOrderHandler {
 	return &ReceivePurchaseOrderHandler{db: db, clock: clock}
 }
 
@@ -92,7 +92,7 @@ func (h *ReceivePurchaseOrderHandler) Handle(ctx context.Context, cmd ReceivePur
 
 func ReceivePurchaseOrderEndpoint(h *ReceivePurchaseOrderHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
@@ -100,17 +100,17 @@ func ReceivePurchaseOrderEndpoint(h *ReceivePurchaseOrderHandler) http.HandlerFu
 			Quantity         int    `json:"quantity"`
 			ReceiptReference string `json:"receiptReference"`
 		}
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		result, err := h.Handle(r.Context(), ReceivePurchaseOrderCommand{ID: id, Quantity: req.Quantity, ReceiptReference: req.ReceiptReference})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if result.IsFailure() {
-			presentation.WriteProblem(w, result.Error())
+			web.WriteProblem(w, result.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

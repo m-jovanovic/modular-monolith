@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
@@ -58,15 +58,10 @@ internal sealed class LoginUserCommandHandler(
             return Result.Failure<AuthTokenResponse>(UserErrors.InvalidCredentials);
         }
 
+        // No endpoint deactivates accounts; operators can still disable one by setting users.users.is_active.
         if (!user.IsActive)
         {
             return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);
-        }
-
-        if (!user.PasswordHash.StartsWith("$argon2id$", StringComparison.Ordinal))
-        {
-            user.UpgradePasswordHash(PasswordHasher.Hash(command.Password));
-            await dbContext.SaveChangesAsync(cancellationToken);
         }
 
         string[] roles = user.Roles.Select(r => r.Name).OrderBy(r => r, StringComparer.Ordinal).ToArray();
@@ -106,11 +101,11 @@ internal static class LoginUserEndpoint
     {
         app.MapPost("api/users/login", async (
             Request request,
-            IConfiguration configuration,
+            IOptions<AuthenticationSettings> authSettings,
             LoginUserCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            if (string.Equals(configuration["Authentication:Mode"], "Oidc", StringComparison.OrdinalIgnoreCase))
+            if (authSettings.Value.IsOidcMode)
             {
                 return ApiResults.Problem(Result.Failure(Error.Problem(
                     "Users.LocalAuthDisabled",
@@ -124,6 +119,7 @@ internal static class LoginUserEndpoint
             return result.Match(Results.Ok, ApiResults.Problem);
         })
         .AllowAnonymous()
+        .RequireRateLimiting(RateLimiting.AuthPolicy)
         .WithTags(Tags.Users);
     }
 

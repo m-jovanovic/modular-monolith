@@ -2,19 +2,19 @@ package io.modularmonolith.integration;
 
 import io.modularmonolith.api.ModularMonolithApplication;
 import io.modularmonolith.api.WorkspaceBootstrap;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.IPermissionService.ExternalIdentityInfo;
-import io.modularmonolith.common.application.IPermissionService.PermissionsResponse;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
+import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.eventbus.ChannelEventBus;
-import io.modularmonolith.common.infrastructure.IdempotentInboxHandler;
-import io.modularmonolith.common.infrastructure.ModuleMessagingSql;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
+import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
+import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxOptions;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
@@ -89,7 +89,7 @@ class FullStackIntegrationTests {
     private TransactionTemplate transactionTemplate;
 
     @Autowired
-    private ChannelEventBus eventBus;
+    private EventBusDiagnostics eventBus;
 
     @Autowired
     private OutboxActivityTracker outboxTracker;
@@ -101,7 +101,7 @@ class FullStackIntegrationTests {
     private List<ModuleSchemaMigration> migrations;
 
     @Autowired
-    private List<ModuleOutboxWorker> workers;
+    private List<OutboxProcessor> workers;
 
     @Autowired
     private ICatalogPublicApi catalogPublicApi;
@@ -138,6 +138,12 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.OK, arch.getStatusCode());
         assertEquals("Modular Monolith", arch.getBody().get("service").asString());
         assertEquals(5, arch.getBody().get("modules").size());
+        String expectedTransport = "RabbitMq".equalsIgnoreCase(System.getenv("EventBus__Transport")) ? "rabbitmq" : "in-memory";
+        assertEquals(expectedTransport, arch.getBody().get("messagingTransport").asString());
+        assertEquals(expectedTransport, arch.getBody().get("eventBus").get("transport").asString());
+        // Anonymous: no OTLP endpoint and no dead letters (error text) are exposed.
+        assertFalse(arch.getBody().toString().contains("otlpEndpoint"));
+        assertFalse(arch.getBody().get("eventBus").has("deadLetters"));
 
         ResponseEntity<JsonNode> personas = getForEntity("/api/system/demo-personas", JsonNode.class);
         assertEquals(HttpStatus.OK, personas.getStatusCode());
@@ -146,14 +152,31 @@ class FullStackIntegrationTests {
         ResponseEntity<JsonNode> openapi = getForEntity("/openapi/v1.json", JsonNode.class);
         assertEquals(HttpStatus.OK, openapi.getStatusCode());
         assertEquals("3.0.3", openapi.getBody().get("openapi").asString());
+        int operations = 0;
+        for (JsonNode pathItem : openapi.getBody().get("paths")) {
+            operations += pathItem.size();
+        }
+        assertEquals(42, operations, "35 module routes + 6 system routes + the OpenAPI document");
 
-        // Replay dead letter: 401 -> 403 -> 404 -> 400 (invalid UUID)
+        // Dead letters: listing needs system:read, replay needs system:manage; 401 -> 403 -> 404
+        assertEquals(HttpStatus.UNAUTHORIZED,
+                getForEntity("/api/system/event-bus/dead-letters", String.class).getStatusCode());
         String dlPath = "/api/system/event-bus/dead-letters/" + UUID.randomUUID() + "/replay";
         assertEquals(HttpStatus.UNAUTHORIZED, postForEntity(dlPath, null, String.class).getStatusCode());
 
         String buyerToken = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
         assertEquals(HttpStatus.FORBIDDEN,
                 exchange(dlPath, HttpMethod.POST, authEntity(buyerToken, null), String.class).getStatusCode());
+
+        assertEquals(HttpStatus.FORBIDDEN, exchange("/api/system/event-bus/dead-letters", HttpMethod.GET,
+                authEntity(buyerToken, null), String.class).getStatusCode());
+        String catalogManagerToken = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        ResponseEntity<JsonNode> deadLetters = exchange("/api/system/event-bus/dead-letters", HttpMethod.GET,
+                authEntity(catalogManagerToken, null), JsonNode.class);
+        assertEquals(HttpStatus.OK, deadLetters.getStatusCode());
+        assertTrue(deadLetters.getBody().isArray());
+        assertEquals(HttpStatus.FORBIDDEN,
+                exchange(dlPath, HttpMethod.POST, authEntity(catalogManagerToken, null), String.class).getStatusCode());
 
         String adminToken = login("admin@example.com", "Demo!Admin123").get("accessToken").asString();
         assertEquals(HttpStatus.NOT_FOUND,
@@ -164,7 +187,7 @@ class FullStackIntegrationTests {
                 HttpMethod.POST,
                 authEntity(adminToken, null),
                 JsonNode.class);
-        assertEquals(HttpStatus.BAD_REQUEST, badUuid.getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, badUuid.getStatusCode());
 
         // Unknown route -> 404 ProblemDetails
         ResponseEntity<JsonNode> missing = getForEntity("/api/does-not-exist", JsonNode.class);
@@ -770,54 +793,61 @@ class FullStackIntegrationTests {
             assertEquals(0, stockAfter.get("availableQuantity").asInt());
         }
 
-        // Verify IdempotentInboxHandler skips duplicate event IDs & records error on throw
+        // Claim-first inbox: concurrent duplicates run the handler once; a failure rolls the claim back.
         AtomicInteger calls = new AtomicInteger();
-        ModuleMessagingSql ordersSql = io.modularmonolith.modules.orders.database.OrdersSchemaMigration.MESSAGING_SQL;
-        class ProfileUpdateHandler implements io.modularmonolith.common.application.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> {
-                    @Override
-                    public Class<UserProfileUpdatedIntegrationEvent> eventType() {
-                        return UserProfileUpdatedIntegrationEvent.class;
-                    }
+        class ProfileUpdateHandler implements io.modularmonolith.common.eventbus.IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> {
+            @Override
+            public Class<UserProfileUpdatedIntegrationEvent> eventType() {
+                return UserProfileUpdatedIntegrationEvent.class;
+            }
 
-                    @Override
-                    public void handle(UserProfileUpdatedIntegrationEvent event) {
-                        if ("THROW".equals(event.firstName())) {
-                            throw new IllegalStateException("Simulated inbox failure");
-                        }
-                        calls.incrementAndGet();
-                    }
+            @Override
+            public void handle(UserProfileUpdatedIntegrationEvent event) {
+                if ("THROW".equals(event.firstName())) {
+                    throw new IllegalStateException("Simulated inbox failure");
+                }
+                calls.incrementAndGet();
+            }
         }
         var innerHandler = new ProfileUpdateHandler();
-        IdempotentInboxHandler<UserProfileUpdatedIntegrationEvent> inboxHandler = new IdempotentInboxHandler<>(
-                "orders.test-profile-updated",
-                innerHandler,
-                jdbcTemplate,
-                transactionTemplate,
-                outboxSerializer,
-                ordersSql);
+        Inbox inbox = new Inbox(OrdersSchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer);
+        String consumer = "orders.test-profile-updated";
 
         UUID dupEventId = UUID.randomUUID();
         UserProfileUpdatedIntegrationEvent ev = new UserProfileUpdatedIntegrationEvent(
                 dupEventId, Instant.now(), UUID.randomUUID(), "First", "Last");
-        inboxHandler.handle(ev);
-        inboxHandler.handle(ev);
+        int duplicates = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> runs = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(duplicates)) {
+            for (int i = 0; i < duplicates; i++) {
+                runs.add(pool.submit(() -> {
+                    start.await(5, TimeUnit.SECONDS);
+                    return inbox.consume(consumer, ev, innerHandler);
+                }));
+            }
+            start.countDown();
+            int ran = 0;
+            for (Future<Boolean> run : runs) {
+                ran += run.get(15, TimeUnit.SECONDS) ? 1 : 0;
+            }
+            assertEquals(1, ran);
+        }
         assertEquals(1, calls.get());
-        assertEquals(UserProfileUpdatedIntegrationEvent.class, inboxHandler.eventType());
-        assertEquals("orders.test-profile-updated", jdbcTemplate.queryForObject(
+        assertFalse(inbox.consume(consumer, ev, innerHandler));
+        assertEquals(1, calls.get());
+        assertEquals(consumer, jdbcTemplate.queryForObject(
                 "SELECT name FROM orders.inbox_message_consumers WHERE inbox_message_id = ?", String.class, dupEventId));
-        UUID legacyId = UUID.randomUUID();
-        jdbcTemplate.update("INSERT INTO orders.inbox_message_consumers (inbox_message_id, name) VALUES (?, ?)",
-                legacyId, "legacy.runtime.ProfileUpdateHandler");
-        inboxHandler.handle(new UserProfileUpdatedIntegrationEvent(legacyId, Instant.now(), UUID.randomUUID(), "First", "Last"));
-        assertEquals(1, calls.get());
+        assertEquals("user-profile-updated", jdbcTemplate.queryForObject(
+                "SELECT type FROM orders.inbox_messages WHERE id = ?", String.class, dupEventId));
 
         UserProfileUpdatedIntegrationEvent failEv = new UserProfileUpdatedIntegrationEvent(
                 UUID.randomUUID(), Instant.now(), UUID.randomUUID(), "THROW", "Last");
-        try {
-            inboxHandler.handle(failEv);
-        } catch (IllegalStateException expected) {
-            assertEquals("Simulated inbox failure", expected.getMessage());
-        }
+        IllegalStateException failure = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class, () -> inbox.consume(consumer, failEv, innerHandler));
+        assertEquals("Simulated inbox failure", failure.getMessage());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.inbox_message_consumers WHERE inbox_message_id = ?", Integer.class, failEv.id()));
     }
 
     @Test
@@ -837,14 +867,12 @@ class FullStackIntegrationTests {
 
     @Test
     @Order(7)
-    void unacknowledgedOutboxRowSurvivesWorkerRestart() {
+    void failedOutboxRowIsRetriedAfterItsDelayAndSurvivesWorkerRestart() {
         awaitAllMessagingIdle();
-        workers.forEach(ModuleOutboxWorker::close);
+        workers.forEach(OutboxProcessor::close);
+        UserRegisteredDomainEvent event = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now());
         try {
-            UserRegisteredDomainEvent event = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now());
-            ModuleMessagingSql sql = UsersSchemaMigration.MESSAGING_SQL;
-            jdbcTemplate.update(sql.insertOutboxSql(), event.id(), OutboxSerializer.wireName(event.getClass()),
-                    outboxSerializer.serialize(event), null, java.sql.Timestamp.from(event.occurredOnUtc()));
+            insertUsersOutboxRow(event.id(), OutboxSerializer.wireName(event.getClass()), outboxSerializer.serialize(event));
             var attempts = new AtomicInteger();
             IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
                 public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
@@ -853,65 +881,78 @@ class FullStackIntegrationTests {
                     assertEquals(event.id(), item.id());
                 }
             };
-            var first = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
-                    outboxSerializer, outboxTracker, sql, List.of(handler));
+            var first = usersTestProcessor(new OutboxOptions(10, 0), handler);
             assertEquals(1, first.processBatch());
             assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
-                    "SELECT processed_on_utc IS NULL AND error IS NOT NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, event.id()));
-            assertEquals(0, first.processBatch());
+                    "SELECT processed_on_utc IS NULL AND error IS NOT NULL AND attempt_count = 1"
+                            + " AND next_attempt_on_utc IS NOT NULL FROM users.outbox_messages WHERE id = ?",
+                    Boolean.class, event.id()));
 
-            var restarted = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
-                    outboxSerializer, outboxTracker, sql, List.of(handler));
+            var restarted = usersTestProcessor(new OutboxOptions(10, 0), handler);
             assertEquals(1, restarted.processBatch());
             assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
-                    "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, event.id()));
+                    "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = ?",
+                    Boolean.class, event.id()));
             assertEquals(2, attempts.get());
+            assertEquals(0, restarted.processBatch());
         } finally {
-            workers.forEach(ModuleOutboxWorker::start);
+            deleteUsersOutboxRows(List.of(event.id()));
+            workers.forEach(OutboxProcessor::start);
         }
     }
 
     @Test
     @Order(8)
-    void fullBatchOfHistoricalFailuresDoesNotStarveNextRetry() {
+    void outboxParksRowsAfterMaxAttemptsAndRejectsUnversionedTypes() {
         awaitAllMessagingIdle();
-        workers.forEach(ModuleOutboxWorker::close);
-        ModuleMessagingSql sql = UsersSchemaMigration.MESSAGING_SQL;
-        Instant now = Instant.now();
-        var eligible = new UserRegisteredDomainEvent(UUID.randomUUID(), now);
-        var ids = new ArrayList<UUID>();
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ModuleOutboxWorker.class);
+        workers.forEach(OutboxProcessor::close);
+        var failing = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now().minusSeconds(5));
+        var unversioned = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now().minusSeconds(4));
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(OutboxProcessor.class);
         var priorLevel = logger.getLevel();
         try {
             logger.setLevel(ch.qos.logback.classic.Level.OFF);
-            for (int i = 0; i <= 25; i++) {
-                var event = i == 25 ? eligible : new UserRegisteredDomainEvent(UUID.randomUUID(), now.minusSeconds(60));
-                ids.add(event.id());
-                jdbcTemplate.update(sql.insertOutboxSql(), event.id(), OutboxSerializer.wireName(event.getClass()),
-                        outboxSerializer.serialize(event), null, java.sql.Timestamp.from(event.occurredOnUtc()));
-                // Older workers stamped both the processed time and an error on delivery failure.
-                jdbcTemplate.update(sql.markOutboxProcessedSql(), java.sql.Timestamp.from(now), "delivery failed", event.id());
-            }
+            insertUsersOutboxRow(failing.id(), OutboxSerializer.wireName(failing.getClass()), outboxSerializer.serialize(failing));
+            insertUsersOutboxRow(unversioned.id(), UserRegisteredDomainEvent.class.getName(), outboxSerializer.serialize(unversioned));
             IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
                 public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
                 public void handle(UserRegisteredDomainEvent item) {
-                    if (!eligible.id().equals(item.id())) throw new IllegalStateException("Still unavailable");
+                    throw new IllegalStateException("Still unavailable");
                 }
             };
-            var worker = new ModuleOutboxWorker("users-test", jdbcTemplate, transactionTemplate, new OutboxWakeupSignal(),
-                    outboxSerializer, outboxTracker, sql, List.of(handler));
-            assertEquals(25, worker.processBatch());
-            assertEquals(1, worker.processBatch());
+            var worker = usersTestProcessor(new OutboxOptions(2, 0), handler);
+            assertEquals(2, worker.processBatch());
+            assertEquals(2, worker.processBatch());
+            assertEquals(0, worker.processBatch(), "Rows at max attempts stay parked");
             assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
-                    "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = ?", Boolean.class, eligible.id()));
-            assertEquals(0, worker.processBatch());
+                    "SELECT processed_on_utc IS NULL AND attempt_count = 2 AND error = 'Still unavailable'"
+                            + " FROM users.outbox_messages WHERE id = ?", Boolean.class, failing.id()));
+            String unversionedError = jdbcTemplate.queryForObject(
+                    "SELECT error FROM users.outbox_messages WHERE id = ?", String.class, unversioned.id());
+            assertTrue(unversionedError.contains("Unsupported outbox event type"), unversionedError);
         } finally {
-            for (UUID id : ids) {
-                jdbcTemplate.update("DELETE FROM users.outbox_message_consumers WHERE outbox_message_id = ?", id);
-                jdbcTemplate.update("DELETE FROM users.outbox_messages WHERE id = ?", id);
-            }
+            deleteUsersOutboxRows(List.of(failing.id(), unversioned.id()));
             logger.setLevel(priorLevel);
-            workers.forEach(ModuleOutboxWorker::start);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    private OutboxProcessor usersTestProcessor(OutboxOptions options, IDomainEventHandler<?> handler) {
+        return new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-test", jdbcTemplate, transactionTemplate,
+                new OutboxWakeupSignal(), outboxSerializer, outboxTracker, options, List.of(handler));
+    }
+
+    private void insertUsersOutboxRow(UUID id, String type, String content) {
+        jdbcTemplate.update(
+                "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc)"
+                        + " VALUES (?, ?, CAST(? AS jsonb), NULL, now())",
+                id, type, content);
+    }
+
+    private void deleteUsersOutboxRows(List<UUID> ids) {
+        for (UUID id : ids) {
+            jdbcTemplate.update("DELETE FROM users.outbox_message_consumers WHERE outbox_message_id = ?", id);
+            jdbcTemplate.update("DELETE FROM users.outbox_messages WHERE id = ?", id);
         }
     }
 
@@ -1060,11 +1101,11 @@ class FullStackIntegrationTests {
     private void awaitAllMessagingIdle() {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         String sql = "SELECT "
-                + "(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) + "
-                + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL) + "
-                + "(SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL) + "
-                + "(SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL) + "
-                + "(SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL)";
+                + "(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
+                + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
+                + "(SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
+                + "(SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
+                + "(SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)";
 
         while (System.nanoTime() < deadline) {
             Long pending = jdbcTemplate.queryForObject(sql, Long.class);
@@ -1083,6 +1124,6 @@ class FullStackIntegrationTests {
                 return;
             }
         }
-        throw new AssertionError("Timed out waiting for all module outboxes and ChannelEventBus to drain.");
+        throw new AssertionError("Timed out waiting for all module outboxes and the event bus to drain.");
     }
 }

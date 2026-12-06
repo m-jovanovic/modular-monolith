@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
@@ -22,20 +22,20 @@ func NewGetUserPermissionsHandler(pool *pgxpool.Pool) *GetUserPermissionsHandler
 	return &GetUserPermissionsHandler{pool: pool}
 }
 
-func (h *GetUserPermissionsHandler) Handle(ctx context.Context, query GetUserPermissionsQuery) (domain.Result[application.UserPermissions], error) {
+func (h *GetUserPermissionsHandler) Handle(ctx context.Context, query GetUserPermissionsQuery) (domain.Result[auth.UserPermissions], error) {
 	perms, found, err := queryUserPermissions(ctx, h.pool, query.IdentityID)
 	if err != nil {
-		return domain.Result[application.UserPermissions]{}, err
+		return domain.Result[auth.UserPermissions]{}, err
 	}
 	if !found {
-		return domain.Failure[application.UserPermissions](
+		return domain.Failure[auth.UserPermissions](
 			domain.NewNotFound("Users.PermissionsNotFound", fmt.Sprintf("No active permissions found for identity '%s'.", query.IdentityID)),
 		), nil
 	}
 	return domain.Success(perms), nil
 }
 
-func queryUserPermissions(ctx context.Context, pool *pgxpool.Pool, identityID string) (application.UserPermissions, bool, error) {
+func queryUserPermissions(ctx context.Context, pool *pgxpool.Pool, identityID string) (auth.UserPermissions, bool, error) {
 	const sql = `
 		SELECT DISTINCT u.id, rp.permission_code
 		FROM users.users u
@@ -45,7 +45,7 @@ func queryUserPermissions(ctx context.Context, pool *pgxpool.Pool, identityID st
 
 	rows, err := pool.Query(ctx, sql, identityID)
 	if err != nil {
-		return application.UserPermissions{}, false, err
+		return auth.UserPermissions{}, false, err
 	}
 	defer rows.Close()
 
@@ -55,16 +55,16 @@ func queryUserPermissions(ctx context.Context, pool *pgxpool.Pool, identityID st
 	for rows.Next() {
 		var p string
 		if err := rows.Scan(&uid, &p); err != nil {
-			return application.UserPermissions{}, false, err
+			return auth.UserPermissions{}, false, err
 		}
 		found = true
 		perms[p] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return application.UserPermissions{}, false, err
+		return auth.UserPermissions{}, false, err
 	}
 	if !found {
-		return application.UserPermissions{}, false, nil
+		return auth.UserPermissions{}, false, nil
 	}
-	return application.UserPermissions{UserID: uid, Permissions: perms}, true, nil
+	return auth.UserPermissions{UserID: uid, Permissions: perms}, true, nil
 }

@@ -7,9 +7,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
@@ -35,10 +37,10 @@ type PlaceOrderCommand struct {
 type PlaceOrderHandler struct {
 	db      *database.DB
 	catalog catcontracts.CatalogPublicAPI
-	clock   application.Clock
+	clock   common.Clock
 }
 
-func NewPlaceOrderHandler(db *database.DB, catalog catcontracts.CatalogPublicAPI, clock application.Clock) *PlaceOrderHandler {
+func NewPlaceOrderHandler(db *database.DB, catalog catcontracts.CatalogPublicAPI, clock common.Clock) *PlaceOrderHandler {
 	return &PlaceOrderHandler{db: db, catalog: catalog, clock: clock}
 }
 
@@ -179,15 +181,15 @@ type placeOrderRequest struct {
 // PlaceOrderEndpoint handles POST /api/orders.
 func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := presentation.PrincipalFromContext(r.Context())
+		principal, ok := auth.PrincipalFromContext(r.Context())
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 
 		var req placeOrderRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -216,26 +218,26 @@ func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 			Items:              lines,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/orders/"+idStr)
-		presentation.WriteJSON(w, http.StatusCreated, map[string]string{"orderId": idStr})
+		web.WriteJSON(w, http.StatusCreated, map[string]string{"orderId": idStr})
 	}
 }
 
 // OrderPlacedDomainEventHandler publishes the placed order to other modules.
 type OrderPlacedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewOrderPlacedDomainEventHandler(eventBus application.EventBus) *OrderPlacedDomainEventHandler {
+func NewOrderPlacedDomainEventHandler(eventBus eventbus.Bus) *OrderPlacedDomainEventHandler {
 	return &OrderPlacedDomainEventHandler{eventBus: eventBus}
 }
 

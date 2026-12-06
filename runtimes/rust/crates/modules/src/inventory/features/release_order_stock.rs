@@ -2,8 +2,8 @@ use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
 use crate::inventory::domain::StockItem;
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct ReleaseOrderStockHandler;
@@ -11,7 +11,7 @@ pub struct ReleaseOrderStockHandler;
 impl ReleaseOrderStockHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         order_id: Uuid,
         order_number: &str,
     ) -> AppResult<()> {
@@ -58,7 +58,7 @@ pub struct OrderCancelledIntegrationEventHandler;
 impl OrderCancelledIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderCancelledIntegrationEvent,
     ) -> AppResult<()> {
         ReleaseOrderStockHandler::handle(db, clock, ev.order_id, &ev.order_number).await

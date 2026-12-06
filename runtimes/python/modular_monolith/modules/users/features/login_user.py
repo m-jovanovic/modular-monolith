@@ -9,11 +9,11 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import Validator
+from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
 from modular_monolith.common.domain import Error, Result
-from modular_monolith.common.infrastructure import Argon2idPasswordHasher, Hs512JwtProvider, ModuleDatabase
-from modular_monolith.common.presentation import problem_response
-from modular_monolith.modules.users.database.user_repository import UserRepository
+from modular_monolith.common.kernel import Validator
+from modular_monolith.common.web import problem_response
+from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import UserErrors
 from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
 
@@ -43,13 +43,11 @@ _DUMMY_ARGON2ID_HASH = (
 class LoginUserCommandHandler:
     def __init__(
         self,
-        repo: UserRepository,
         password_hasher: Argon2idPasswordHasher,
         jwt_provider: Hs512JwtProvider,
         permissions_query: GetUserPermissionsQueryHandler,
-        db: ModuleDatabase | None = None,
+        db: UsersDb,
     ) -> None:
-        self._repo = repo
         self._hasher = password_hasher
         self._jwt = jwt_provider
         self._permissions_query = permissions_query
@@ -67,7 +65,7 @@ class LoginUserCommandHandler:
             return Result.failure(err)
 
         normalized_email = command.email.strip().lower()
-        user = await self._repo.get_by_email(normalized_email)
+        user = await self._db.get_user_by_email(normalized_email)
         if user is None or not user.password_hash:
             await asyncio.to_thread(self._hasher.verify_password, command.password, _DUMMY_ARGON2ID_HASH)
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
@@ -77,11 +75,6 @@ class LoginUserCommandHandler:
 
         if not user.is_active:
             return Result.failure(UserErrors.DEACTIVATED)
-
-        if not user.password_hash.startswith("$argon2id$") and self._db is not None:
-            user.password_hash = await asyncio.to_thread(self._hasher.hash_password, command.password)
-            self._repo.update(user)
-            await self._db.save_changes()
 
         roles = sorted(r.name for r in user.roles)
         token = self._jwt.create_token(user.id, user.identity_id, user.email, roles)

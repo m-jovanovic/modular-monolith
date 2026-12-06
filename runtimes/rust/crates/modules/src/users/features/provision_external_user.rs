@@ -2,9 +2,9 @@ use crate::users::database::UsersDb;
 use crate::users::domain::Role;
 use crate::users::domain::User;
 use crate::users::domain::UserErrors;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -20,7 +20,7 @@ pub struct ProvisionExternalUserHandler;
 impl ProvisionExternalUserHandler {
     pub async fn handle(
         db: &UsersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: ProvisionExternalUserCommand,
     ) -> AppResult<Uuid> {
         let mut v = Validator::new();

@@ -13,4 +13,5 @@ const (
 	PermShipmentsRead   = "shipments:read"
 	PermShipmentsManage = "shipments:manage"
 	PermSystemRead      = "system:read"
+	PermSystemManage    = "system:manage"
 )

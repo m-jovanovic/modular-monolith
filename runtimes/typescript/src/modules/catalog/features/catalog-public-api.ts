@@ -1,4 +1,4 @@
-import type { PgPool } from "../../../common/infrastructure/index.js";
+import type { PgPool } from "../../../common/database.js";
 import type { ICatalogPublicApi } from "../contracts/catalog-public-api.js";
 import type { ProductSnapshot } from "../contracts/product-snapshot.js";
 

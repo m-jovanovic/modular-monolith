@@ -1,11 +1,9 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.modules.orders.database.OrderRepository;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.shipments.contracts.ShipmentDeliveredIntegrationEvent;
 import java.util.UUID;
@@ -16,27 +14,22 @@ public final class MarkOrderDelivered {
     private MarkOrderDelivered() {
     }
 
-    public static record MarkOrderDeliveredCommand(UUID orderId) implements ICommand<Void> {
+    public static record MarkOrderDeliveredCommand(UUID orderId) {
     }
 
     public static final class MarkOrderDeliveredCommandHandler {
-        private final OrderRepository orderRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final OrdersDb uow;
 
-        public MarkOrderDeliveredCommandHandler(
-                OrderRepository orderRepo,
-                IDateTimeProvider clock,
-                OrdersDb uow) {
-            this.orderRepo = orderRepo;
+        public MarkOrderDeliveredCommandHandler(Clock clock, OrdersDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(MarkOrderDeliveredCommand cmd) {
             return uow.inTransaction(() -> {
-                orderRepo.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
                     o.markDelivered(clock.utcNow());
-                    orderRepo.update(o);
+                    uow.update(o);
                 });
                 return Result.success();
             });

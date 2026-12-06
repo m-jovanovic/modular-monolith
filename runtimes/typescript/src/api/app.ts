@@ -1,22 +1,37 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { getSpanExporter, type IPermissionService, type PermissionsResponse, runWithSpan, setSpanExporter } from "../common/application/index.js";
-import { ChannelEventBus, TopicSubscriptionRegistry } from "../common/event-bus/index.js";
-import { Argon2idPasswordHasher, createPgPool, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, type ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, type AppConfig, OtlpHttpSpanExporter, OutboxActivityTracker, type PgPool, PgQueryExecutor, readClaimString, SystemClock, verifyZeroPublicSchemaTables } from "../common/infrastructure/index.js";
-import type { AppHttpEnv } from "../common/presentation/index.js";
+import { getConnInfo } from "@hono/node-server/conninfo";
+import { getSpanExporter, runWithSpan, setSpanExporter } from "../common/telemetry.js";
+import { type IPermissionService, type PermissionsResponse } from "../common/auth/auth.js";
+import { createEventBus } from "../common/event-bus/create-event-bus.js";
+import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
+import type { IEventBus } from "../common/event-bus/events.js";
+import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
+import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
+import { createPgPool, type PgPool, DbQueryExecutor, verifyZeroPublicSchemaTables } from "../common/database.js";
+import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
+import { InMemoryCacheService } from "../common/auth/cache.js";
+import { systemClock } from "../common/kernel.js";
+import { type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
+import { ModuleSchemaRegistry } from "../common/migration.js";
+import { type AppConfig } from "../common/config.js";
+import { OtlpHttpSpanExporter } from "../common/otel.js";
+import type { AppHttpEnv } from "../common/web/api-results.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
 import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
 import { registerShipmentsModule, migrateShipmentsModule } from "../modules/shipments/index.js";
 import { registerUsersModule, type UsersModuleRegistration, migrateUsersModule } from "../modules/users/index.js";
 import { createSystemRouter, DEMO_PERSONAS } from "./system.js";
+import { buildOpenApiDocument } from "./openapi.js";
 const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
 
 export interface AppRuntimeInstance {
   readonly app: Hono<AppHttpEnv>;
   readonly pool: PgPool;
-  readonly eventBus: ChannelEventBus;
+  readonly eventBus: IEventBus;
+  readonly eventBusDiagnostics: EventBusDiagnostics;
   readonly outboxProcessors: readonly ModuleOutboxProcessor[];
   shutdown(): Promise<void>;
 }
@@ -27,17 +42,28 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   }
 
   const pool = createPgPool(config.database);
-  const dbQuery = new PgQueryExecutor(pool);
+  const dbQuery = new DbQueryExecutor(pool);
   const cacheService = new InMemoryCacheService();
-  const clock = new SystemClock();
+  const clock = systemClock;
   const passwordHasher = new Argon2idPasswordHasher();
   const jwtProvider = new HmacJwtProvider(config.jwt);
   const oidcVerifier = config.isOidcMode ? new OidcJwtVerifier(config.oidc) : null;
 
   const schemaRegistry = new ModuleSchemaRegistry();
   const outboxActivityTracker = new OutboxActivityTracker();
-  const subscriptionRegistry = new TopicSubscriptionRegistry();
-  const eventBus = new ChannelEventBus(subscriptionRegistry, config.eventBus);
+  const { bus: eventBus, subscriptions, diagnostics } = createEventBus(config.eventBus);
+  const outboxOptions = config.outbox;
+  const authRateLimit = fixedWindowRateLimit({
+    permitLimit: config.rateLimiting.authPermitLimit,
+    windowSeconds: config.rateLimiting.authWindowSeconds,
+    clientKey: (c) => {
+      try {
+        return getConnInfo(c).remote.address ?? "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
+  });
 
   const usersModule = registerUsersModule({
     pool,
@@ -50,6 +76,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     isOidcMode: config.isOidcMode,
     schemaRegistry,
     outboxActivityTracker,
+    outboxOptions,
+    authRateLimit,
   });
 
   const catalogModule = registerCatalogModule({
@@ -59,37 +87,41 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     clock,
     schemaRegistry,
     outboxActivityTracker,
+    outboxOptions,
   });
 
   const inventoryModule = registerInventoryModule({
     pool,
     dbQuery,
     eventBus,
-    subscriptionRegistry,
+    subscriptions,
     clock,
     schemaRegistry,
     outboxActivityTracker,
+    outboxOptions,
   });
 
   const ordersModule = registerOrdersModule({
     pool,
     dbQuery,
     eventBus,
-    subscriptionRegistry,
+    subscriptions,
     catalogPublicApi: catalogModule.catalogPublicApi,
     clock,
     schemaRegistry,
     outboxActivityTracker,
+    outboxOptions,
   });
 
   const shipmentsModule = registerShipmentsModule({
     pool,
     dbQuery,
     eventBus,
-    subscriptionRegistry,
+    subscriptions,
     clock,
     schemaRegistry,
     outboxActivityTracker,
+    outboxOptions,
   });
 
   const outboxProcessors: readonly ModuleOutboxProcessor[] = [
@@ -109,7 +141,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     await verifyZeroPublicSchemaTables(pool);
   }
 
-  eventBus.start();
+  await eventBus.start();
   for (const processor of outboxProcessors) {
     processor.start();
   }
@@ -119,7 +151,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       usersModule,
       catalogModule,
       outboxProcessors,
-      eventBus,
+      diagnostics,
       outboxActivityTracker,
     });
   }
@@ -229,7 +261,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       pool,
       config,
       schemaRegistry,
-      eventBusDiagnostics: eventBus,
+      eventBusDiagnostics: diagnostics,
     }),
   );
   app.route("/", usersModule.router);
@@ -238,10 +270,14 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   app.route("/", ordersModule.router);
   app.route("/", shipmentsModule.router);
 
+  const openApiDocument = buildOpenApiDocument(app.routes);
+  app.get("/openapi/v1.json", (c) => c.json(openApiDocument, 200));
+
   return {
     app,
     pool,
     eventBus,
+    eventBusDiagnostics: diagnostics,
     outboxProcessors,
     async shutdown(): Promise<void> {
       for (const processor of outboxProcessors) {
@@ -287,17 +323,19 @@ async function seedDemoWorkspace(params: {
   usersModule: UsersModuleRegistration;
   catalogModule: CatalogModuleRegistration;
   outboxProcessors: readonly ModuleOutboxProcessor[];
-  eventBus: ChannelEventBus;
+  diagnostics: EventBusDiagnostics;
   outboxActivityTracker: OutboxActivityTracker;
 }): Promise<void> {
   for (const persona of DEMO_PERSONAS) {
-    await params.usersModule.registerUserHandler.handle({
-      email: persona.email,
-      password: persona.password,
-      firstName: persona.firstName,
-      lastName: persona.lastName,
-      roleName: persona.role,
-    });
+    await params.usersModule.seedUserWithRole(
+      {
+        email: persona.email,
+        password: persona.password,
+        firstName: persona.firstName,
+        lastName: persona.lastName,
+      },
+      persona.role,
+    );
   }
 
   const existingCats = await params.catalogModule.getCategoriesHandler.handle({});
@@ -414,7 +452,7 @@ async function seedDemoWorkspace(params: {
     for (const p of params.outboxProcessors) {
       batchTotal += await p.processBatch();
     }
-    const idle = await params.eventBus.waitForIdle(150);
+    const idle = await params.diagnostics.waitForIdle(150);
     if (batchTotal === 0 && idle && !params.outboxActivityTracker.isBusy) {
       break;
     }

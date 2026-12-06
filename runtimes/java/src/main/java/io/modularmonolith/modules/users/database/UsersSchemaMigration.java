@@ -1,21 +1,13 @@
 package io.modularmonolith.modules.users.database;
 
-import io.modularmonolith.common.infrastructure.ModuleMessagingSql;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
+import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.Permission;
 import java.util.List;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 public final class UsersSchemaMigration implements ModuleSchemaMigration {
-    public static final ModuleMessagingSql MESSAGING_SQL = new ModuleMessagingSql(
-            "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?)",
-            "SELECT id, type, content, trace_parent, occurred_on_utc FROM users.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL(CAST(? AS uuid[])) ORDER BY occurred_on_utc, id LIMIT ?",
-            "SELECT EXISTS(SELECT 1 FROM users.outbox_message_consumers WHERE outbox_message_id = ? AND name = ?)",
-            "INSERT INTO users.outbox_message_consumers (outbox_message_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
-            "UPDATE users.outbox_messages SET processed_on_utc = ?, error = ? WHERE id = ? AND (processed_on_utc IS NULL OR error IS NOT NULL)",
-            "INSERT INTO users.inbox_message_consumers (inbox_message_id, name) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM users.inbox_message_consumers WHERE inbox_message_id = ? AND (name = ? OR name LIKE ?)) ON CONFLICT (inbox_message_id, name) DO NOTHING",
-            "INSERT INTO users.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?) ON CONFLICT (id) DO NOTHING");
+    public static final String SCHEMA = "users";
 
     private final JdbcTemplate jdbc;
 
@@ -78,5 +70,9 @@ public final class UsersSchemaMigration implements ModuleSchemaMigration {
         }
 
         jdbc.update("INSERT INTO users.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261202_init_users");
+        // 20261206083815_OutboxRetries: bounded outbox retries with a backoff timestamp.
+        jdbc.execute("ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0");
+        jdbc.execute("ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL");
+        jdbc.update("INSERT INTO users.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261206083815_OutboxRetries");
     }
 }

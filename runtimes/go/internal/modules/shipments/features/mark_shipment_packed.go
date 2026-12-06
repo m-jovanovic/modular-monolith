@@ -5,9 +5,9 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
@@ -18,10 +18,10 @@ type MarkShipmentPackedCommand struct {
 
 type MarkShipmentPackedHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewMarkShipmentPackedHandler(db *database.DB, clock application.Clock) *MarkShipmentPackedHandler {
+func NewMarkShipmentPackedHandler(db *database.DB, clock common.Clock) *MarkShipmentPackedHandler {
 	return &MarkShipmentPackedHandler{db: db, clock: clock}
 }
 
@@ -50,17 +50,17 @@ func (h *MarkShipmentPackedHandler) Handle(ctx context.Context, cmd MarkShipment
 // MarkShipmentPackedEndpoint handles POST /api/shipments/{id}/pack.
 func MarkShipmentPackedEndpoint(h *MarkShipmentPackedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), MarkShipmentPackedCommand{ShipmentID: id})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

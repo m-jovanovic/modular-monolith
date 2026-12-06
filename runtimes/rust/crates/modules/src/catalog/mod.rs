@@ -6,186 +6,135 @@ pub mod database;
 pub mod domain;
 pub mod features;
 
-use features::catalog_public_api::CatalogPublicApiImpl;
-use features::create_category::create_category;
-use features::create_product::create_product;
-use features::discontinue_product::discontinue_product;
-use features::get_categories::get_categories;
-use features::get_product_by_id::get_product_by_id;
-use features::publish_product::publish_product;
-use features::search_products::search_products;
-use features::update_product_details::update_product_details;
-use features::update_product_price::update_product_price;
-
 use crate::catalog::contracts::CatalogPublicApi;
 use crate::catalog::domain::ProductDiscontinuedDomainEvent;
 use crate::catalog::domain::ProductPriceUpdatedDomainEvent;
 use crate::catalog::domain::ProductPublishedDomainEvent;
-use async_trait::async_trait;
-use axum::routing::{get, post, put};
-use axum::Router;
-use chrono::DateTime;
-use chrono::Utc;
 use database::CatalogDb;
-use database::MESSAGING_SQL;
+use database::SCHEMA;
+use features::catalog_public_api::CatalogPublicApiImpl;
+use features::create_category::create_category;
+use features::create_product::create_product;
+use features::discontinue_product::discontinue_product;
 use features::discontinue_product::ProductDiscontinuedDomainEventHandler;
+use features::get_categories::get_categories;
+use features::get_product_by_id::get_product_by_id;
+use features::publish_product::publish_product;
 use features::publish_product::ProductPublishedDomainEventHandler;
+use features::search_products::search_products;
+use features::update_product_details::update_product_details;
+use features::update_product_price::update_product_price;
 use features::update_product_price::ProductPriceUpdatedDomainEventHandler;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_application::SpanSink;
-use modular_monolith_common_domain::AppError;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_infrastructure::spawn_module_outbox_processor;
-use modular_monolith_common_infrastructure::ModuleOutboxDispatcher;
-use modular_monolith_common_infrastructure::OutboxActivityTracker;
-use modular_monolith_common_infrastructure::OutboxWakeupSignal;
-use modular_monolith_common_infrastructure::RegisteredModuleSchema;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::database::RegisteredModuleSchema;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::module::ModuleContext;
+use modular_monolith_common::outbox::OutboxProcessor;
+use modular_monolith_common::outbox::OutboxRoutes;
+use modular_monolith_common::web::ApiRouter;
 use sqlx::PgPool;
 use std::sync::Arc;
-use tokio::task::JoinHandle;
-use uuid::Uuid;
+use std::sync::OnceLock;
 
-/// Everything the catalog handlers need, shared by endpoints, inbox consumers and the outbox.
+/// Everything the catalog handlers need, shared by endpoints and the outbox.
 pub struct CatalogModule {
     pub db: CatalogDb,
     pub pool: PgPool,
-    pub clock: Arc<dyn DateTimeProvider>,
+    pub clock: Clock,
     pub event_bus: Arc<dyn EventBus>,
     /// The synchronous read-only contract other modules (Orders) use for product snapshots.
     pub public_api: Arc<dyn CatalogPublicApi>,
-    span_sink: Option<Arc<dyn SpanSink>>,
+    outbox: OnceLock<Arc<OutboxProcessor>>,
 }
 
 impl CatalogModule {
-    pub fn new(
-        pool: PgPool,
-        clock: Arc<dyn DateTimeProvider>,
-        event_bus: Arc<dyn EventBus>,
-        span_sink: Option<Arc<dyn SpanSink>>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            public_api: Arc::new(CatalogPublicApiImpl { pool: pool.clone() }),
+    pub fn new(ctx: &ModuleContext) -> Arc<Self> {
+        let wakeup = OutboxWakeupSignal::new();
+        let module = Arc::new(Self {
+            public_api: Arc::new(CatalogPublicApiImpl {
+                pool: ctx.pool.clone(),
+            }),
             db: CatalogDb {
-                pool: pool.clone(),
-                wakeup: OutboxWakeupSignal::new(),
+                pool: ctx.pool.clone(),
+                wakeup: wakeup.clone(),
             },
-            pool,
-            clock,
-            event_bus,
-            span_sink,
-        })
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            event_bus: Arc::clone(&ctx.event_bus),
+            outbox: OnceLock::new(),
+        });
+
+        let mut routes = OutboxRoutes::default();
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ProductPublishedDomainEvent::EVENT_TYPE,
+            "ProductPublishedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move { ProductPublishedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await }
+            },
+        );
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ProductPriceUpdatedDomainEvent::EVENT_TYPE,
+            "ProductPriceUpdatedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    ProductPriceUpdatedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ProductDiscontinuedDomainEvent::EVENT_TYPE,
+            "ProductDiscontinuedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    ProductDiscontinuedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+            ctx.pool.clone(),
+            SCHEMA,
+            "CatalogDbContext",
+            routes,
+            wakeup,
+            ctx.outbox_options,
+            ctx.span_sink.clone(),
+        )));
+        module
     }
 
-    pub fn router(self: &Arc<Self>) -> Router {
-        Router::new()
-            .route(
-                "/api/catalog/categories",
-                get(get_categories).post(create_category),
-            )
-            .route(
-                "/api/catalog/products",
-                get(search_products).post(create_product),
-            )
-            .route(
-                "/api/catalog/products/{id}",
-                get(get_product_by_id).put(update_product_details),
-            )
-            .route("/api/catalog/products/{id}/publish", post(publish_product))
-            .route(
-                "/api/catalog/products/{id}/price",
-                put(update_product_price),
-            )
-            .route(
+    pub fn router(self: &Arc<Self>) -> ApiRouter {
+        ApiRouter::new()
+            .get("/api/catalog/categories", get_categories)
+            .post("/api/catalog/categories", create_category)
+            .get("/api/catalog/products", search_products)
+            .post("/api/catalog/products", create_product)
+            .get("/api/catalog/products/{id}", get_product_by_id)
+            .put("/api/catalog/products/{id}", update_product_details)
+            .post("/api/catalog/products/{id}/publish", publish_product)
+            .put("/api/catalog/products/{id}/price", update_product_price)
+            .post(
                 "/api/catalog/products/{id}/discontinue",
-                post(discontinue_product),
+                discontinue_product,
             )
             .with_state(Arc::clone(self))
     }
 
-    pub fn start_outbox(
-        self: &Arc<Self>,
-        outbox_tracker: Arc<OutboxActivityTracker>,
-    ) -> JoinHandle<()> {
-        spawn_module_outbox_processor(
-            self.pool.clone(),
-            MESSAGING_SQL,
-            self.db.wakeup.clone(),
-            outbox_tracker,
-            Arc::new(OutboxDispatcher(Arc::clone(self))),
-            self.span_sink.clone(),
-        )
+    pub fn outbox(&self) -> Arc<OutboxProcessor> {
+        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {
         RegisteredModuleSchema {
             module_name: "Catalog".into(),
-            schema_name: "catalog".into(),
+            schema_name: SCHEMA.into(),
             db_context: "CatalogDbContext".into(),
-        }
-    }
-}
-
-struct OutboxDispatcher(Arc<CatalogModule>);
-
-#[async_trait]
-impl ModuleOutboxDispatcher for OutboxDispatcher {
-    fn handlers_for(&self, event_type: &str) -> Vec<&'static str> {
-        match event_type {
-            ProductPublishedDomainEvent::EVENT_TYPE => vec!["ProductPublishedDomainEventHandler"],
-            ProductPriceUpdatedDomainEvent::EVENT_TYPE => {
-                vec!["ProductPriceUpdatedDomainEventHandler"]
-            }
-            ProductDiscontinuedDomainEvent::EVENT_TYPE => {
-                vec!["ProductDiscontinuedDomainEventHandler"]
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    async fn dispatch(
-        &self,
-        handler_name: &str,
-        event_id: Uuid,
-        _event_type: &str,
-        occurred_on_utc: DateTime<Utc>,
-        content: &serde_json::Value,
-    ) -> AppResult<()> {
-        match handler_name {
-            "ProductPublishedDomainEventHandler" => {
-                let ev: ProductPublishedDomainEvent = serde_json::from_value(content.clone())
-                    .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))?;
-                ProductPublishedDomainEventHandler::handle(
-                    self.0.event_bus.as_ref(),
-                    event_id,
-                    occurred_on_utc,
-                    ev,
-                )
-                .await
-            }
-            "ProductPriceUpdatedDomainEventHandler" => {
-                let ev: ProductPriceUpdatedDomainEvent = serde_json::from_value(content.clone())
-                    .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))?;
-                ProductPriceUpdatedDomainEventHandler::handle(
-                    self.0.event_bus.as_ref(),
-                    event_id,
-                    occurred_on_utc,
-                    ev,
-                )
-                .await
-            }
-            "ProductDiscontinuedDomainEventHandler" => {
-                let ev: ProductDiscontinuedDomainEvent = serde_json::from_value(content.clone())
-                    .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))?;
-                ProductDiscontinuedDomainEventHandler::handle(
-                    self.0.event_bus.as_ref(),
-                    event_id,
-                    occurred_on_utc,
-                    ev,
-                )
-                .await
-            }
-            _ => Ok(()),
         }
     }
 }

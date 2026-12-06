@@ -11,13 +11,13 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub struct CreateProductHandler;
 impl CreateProductHandler {
     pub async fn handle(
         db: &CatalogDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: CreateProductCommand,
     ) -> AppResult<Uuid> {
         let mut v = Validator::new();
@@ -156,7 +156,7 @@ pub(crate) async fn create_product(
     }
     match CreateProductHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         CreateProductCommand {
             category_id: req.category_id,
             sku: req.sku,

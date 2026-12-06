@@ -1,5 +1,6 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ProductDiscontinuedIntegrationEvent } from "../../catalog/contracts/index.js";
 
@@ -16,14 +17,14 @@ export class MarkStockDiscontinuedCommandHandler {
   ) {}
 
   public async handle(command: MarkStockDiscontinuedCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      const locked = await repo.getByProductIdsForUpdate([command.productId]);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const locked = await tx.getByProductIdsForUpdate([command.productId]);
       const item = locked.get(command.productId.toLowerCase());
       if (!item) {
         return Result.ok();
       }
-      item.markDiscontinued(this.deps.clock.utcNow());
-      await repo.updateStockItem(item);
+      item.markDiscontinued(this.deps.clock());
+      await tx.updateStockItem(item);
       return Result.ok();
     });
   }

@@ -1,10 +1,11 @@
 package io.modularmonolith.api;
 
-import io.modularmonolith.common.eventbus.ChannelEventBus;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.modules.catalog.CatalogModule;
 import io.modularmonolith.modules.users.UsersModule;
 import java.time.Duration;
@@ -27,8 +28,9 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private final AppEnvironmentConfig config;
     private final JdbcTemplate jdbcTemplate;
     private final List<ModuleSchemaMigration> migrations;
-    private final ChannelEventBus eventBus;
-    private final List<ModuleOutboxWorker> outboxWorkers;
+    private final IEventBus eventBus;
+    private final EventBusDiagnostics diagnostics;
+    private final List<OutboxProcessor> outboxWorkers;
     private final OutboxActivityTracker outboxTracker;
     private final UsersModule usersFacade;
     private final CatalogModule catalogFacade;
@@ -37,8 +39,9 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             List<ModuleSchemaMigration> migrations,
-            ChannelEventBus eventBus,
-            List<ModuleOutboxWorker> outboxWorkers,
+            IEventBus eventBus,
+            EventBusDiagnostics diagnostics,
+            List<OutboxProcessor> outboxWorkers,
             OutboxActivityTracker outboxTracker,
             UsersModule usersFacade,
             CatalogModule catalogFacade) {
@@ -46,6 +49,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
         this.jdbcTemplate = jdbcTemplate;
         this.migrations = migrations;
         this.eventBus = eventBus;
+        this.diagnostics = diagnostics;
         this.outboxWorkers = outboxWorkers;
         this.outboxTracker = outboxTracker;
         this.usersFacade = usersFacade;
@@ -60,7 +64,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
         }
 
         eventBus.start();
-        for (ModuleOutboxWorker worker : outboxWorkers) {
+        for (OutboxProcessor worker : outboxWorkers) {
             worker.start();
         }
 
@@ -111,7 +115,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             Long pending = jdbcTemplate.queryForObject(sql, Long.class);
             if (pending != null && pending == 0L
                     && !outboxTracker.isBusy()
-                    && eventBus.waitForIdle(Duration.ofMillis(100))) {
+                    && diagnostics.waitForIdle(Duration.ofMillis(100))) {
                 return;
             }
             try {

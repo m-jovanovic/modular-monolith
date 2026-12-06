@@ -1,27 +1,26 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductSnapshot;
 import io.modularmonolith.modules.orders.contracts.OrderLineItemContract;
 import io.modularmonolith.modules.orders.contracts.OrderPlacedIntegrationEvent;
-import io.modularmonolith.modules.orders.database.CustomerRepository;
-import io.modularmonolith.modules.orders.database.OrderRepository;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderErrors;
 import io.modularmonolith.modules.orders.domain.orders.OrderLineSnapshot;
 import io.modularmonolith.modules.orders.domain.orders.OrderPlacedDomainEvent;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,12 +28,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The PlaceOrder use case: its request types, handler, endpoint and event handlers. */
 public final class PlaceOrder {
@@ -75,24 +72,15 @@ public final class PlaceOrder {
             String shippingCity,
             String shippingCountry,
             String shippingPostalCode,
-            List<PlaceOrderLineRequest> items) implements ICommand<UUID> {
+            List<PlaceOrderLineRequest> items) {
     }
 
     public static final class PlaceOrderCommandHandler {
-        private final CustomerRepository customerRepo;
-        private final OrderRepository orderRepo;
-        private final ICatalogPublicApi catalogPublicApi;
-        private final IDateTimeProvider clock;
+                private final ICatalogPublicApi catalogPublicApi;
+        private final Clock clock;
         private final OrdersDb uow;
 
-        public PlaceOrderCommandHandler(
-                CustomerRepository customerRepo,
-                OrderRepository orderRepo,
-                ICatalogPublicApi catalogPublicApi,
-                IDateTimeProvider clock,
-                OrdersDb uow) {
-            this.customerRepo = customerRepo;
-            this.orderRepo = orderRepo;
+        public PlaceOrderCommandHandler(ICatalogPublicApi catalogPublicApi, Clock clock, OrdersDb uow) {
             this.catalogPublicApi = catalogPublicApi;
             this.clock = clock;
             this.uow = uow;
@@ -149,7 +137,7 @@ public final class PlaceOrder {
             final String resolvedCurrency = currency != null ? currency : "USD";
             return uow.inTransaction(() -> {
                 Instant now = clock.utcNow();
-                Customer customer = customerRepo.getCustomerById(cmd.customerId()).orElse(null);
+                Customer customer = uow.getCustomerById(cmd.customerId()).orElse(null);
                 if (customer == null) {
                     if (cmd.fallbackEmail() == null || cmd.fallbackEmail().isBlank()) {
                         return Result.failure(OrderErrors.customerNotFound(cmd.customerId()));
@@ -158,7 +146,7 @@ public final class PlaceOrder {
                             ? cmd.recipientName()
                             : cmd.fallbackEmail().split("@")[0];
                     customer = Customer.create(cmd.customerId(), cmd.fallbackEmail(), fallbackName, "", now);
-                    customerRepo.insert(customer);
+                    uow.insert(customer);
                 }
 
                 Result<Order> created = Order.create(
@@ -176,7 +164,7 @@ public final class PlaceOrder {
                 if (created.isFailure()) {
                     return Result.failure(created.error());
                 }
-                orderRepo.insert(created.value());
+                uow.insert(created.value());
                 return Result.success(created.value().id());
             });
         }
@@ -185,8 +173,8 @@ public final class PlaceOrder {
     public static record PlaceOrderLineRequest(UUID productId, int quantity) {
     }
 
-    @Configuration
-    public static class PlaceOrderEndpoint {
+    @RestController
+    public static final class PlaceOrderEndpoint {
         public record OrderLinePayload(UUID productId, int quantity) {
         }
 
@@ -199,41 +187,31 @@ public final class PlaceOrder {
                 List<OrderLinePayload> items) {
         }
 
-        @Bean
-        public RouterFunction<ServerResponse> placeOrderRoute(
-                PlaceOrderCommandHandler placeOrderHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .POST("/api/orders", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "orders:create", (r, u) -> {
-                                PlaceOrderPayload p = readRequiredBody(r, PlaceOrderPayload.class);
-                                List<PlaceOrderLineRequest> lines = p.items() == null
-                                        ? List.of()
-                                        : p.items().stream()
-                                                .map(i -> new PlaceOrderLineRequest(i.productId(), i.quantity()))
-                                                .toList();
-                                return placeOrderHandler.handle(new PlaceOrderCommand(
-                                                u.userId(),
-                                                u.email(),
-                                                p.recipientName(),
-                                                p.shippingStreet(),
-                                                p.shippingCity(),
-                                                p.shippingCountry(),
-                                                p.shippingPostalCode(),
-                                                lines))
-                                        .match(
-                                                id -> AppFunctionalRoutes.created("/api/orders/" + id, Map.of("orderId", id)),
-                                                fail -> AppFunctionalRoutes.fromEntity(ApiResults.problem(fail)));
-                            }))
-                    .build();
+        private final PlaceOrderCommandHandler placeOrderHandler;
+
+        public PlaceOrderEndpoint(PlaceOrderCommandHandler placeOrderHandler) {
+            this.placeOrderHandler = placeOrderHandler;
         }
 
-        private static <T> T readRequiredBody(ServerRequest req, Class<T> type) {
-            try {
-                return req.body(type);
-            } catch (Exception ex) {
-                throw new IllegalArgumentException("Malformed JSON body.", ex);
-            }
+        @PostMapping("/api/orders")
+        @RequirePermission("orders:create")
+        public ResponseEntity<Object> place(HttpServletRequest req, @RequestBody PlaceOrderPayload p) {
+        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            List<PlaceOrderLineRequest> lines = p.items() == null
+                    ? List.of()
+                    : p.items().stream().map(i -> new PlaceOrderLineRequest(i.productId(), i.quantity())).toList();
+            return placeOrderHandler.handle(new PlaceOrderCommand(
+                            caller.userId(),
+                            caller.email(),
+                            p.recipientName(),
+                            p.shippingStreet(),
+                            p.shippingCity(),
+                            p.shippingCountry(),
+                            p.shippingPostalCode(),
+                            lines))
+                    .match(
+                            id -> ApiResults.created("/api/orders/" + id, Map.of("orderId", id)),
+                            ApiResults::problem);
         }
     }
 }

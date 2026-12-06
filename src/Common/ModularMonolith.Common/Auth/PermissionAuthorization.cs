@@ -8,6 +8,22 @@ using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.Auth;
 
+public static class SystemPermissions
+{
+    public const string Read = "system:read";
+    public const string Manage = "system:manage";
+}
+
+/// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role changes.</summary>
+public static class PermissionCache
+{
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+
+    public static string Key(string identityId) => $"auth:permissions:{identityId}";
+
+    public static void Evict(IMemoryCache cache, string identityId) => cache.Remove(Key(identityId));
+}
+
 internal sealed class PermissionRequirement(string permission) : IAuthorizationRequirement
 {
     public string Permission { get; } = permission;
@@ -98,7 +114,7 @@ internal sealed class CustomClaimsTransformation(
             return principal;
         }
 
-        string cacheKey = $"auth:permissions:{identityId}";
+        string cacheKey = PermissionCache.Key(identityId);
 
         PermissionsResponse? permissions = memoryCache.Get<PermissionsResponse>(cacheKey);
         if (permissions is null)
@@ -124,7 +140,7 @@ internal sealed class CustomClaimsTransformation(
             }
 
             permissions = resolvedPermissions;
-            memoryCache.Set(cacheKey, permissions, TimeSpan.FromMinutes(5));
+            memoryCache.Set(cacheKey, permissions, PermissionCache.Lifetime);
         }
 
         LocalPermissionsIdentity claimsIdentity = new();

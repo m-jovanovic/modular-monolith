@@ -8,8 +8,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type GetShipmentsQuery struct {
@@ -145,15 +146,15 @@ func formatOptionalUTC(t *time.Time) *string {
 // GetShipmentsEndpoint handles GET /api/shipments.
 func GetShipmentsEndpoint(h *GetShipmentsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		customerID, ok := presentation.CustomerScope(w, r, PermShipmentsManage)
+		customerID, ok := auth.CustomerScope(w, r, PermShipmentsManage)
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: r.URL.Query().Get("status"), CustomerID: customerID})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }

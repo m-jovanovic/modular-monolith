@@ -141,8 +141,12 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
         if "catalog" in EXPECTED_MODULES:
             self.assertTrue((MODULES_DIR / "catalog" / "contracts" / "catalog_public_api.py").is_file())
         self.assertTrue((APP_DIR / "api" / "main.py").is_file())
-        for common_layer in ("domain", "application", "event_bus", "infrastructure", "presentation"):
-            self.assertTrue((APP_DIR / "common" / f"{common_layer}.py").is_file())
+        # Common is organized by concern, like .NET's ModularMonolith.Common, not by layer.
+        for concern in ("auth", "config", "database", "domain", "inbox", "kernel", "outbox", "telemetry", "web"):
+            self.assertTrue((APP_DIR / "common" / f"{concern}.py").is_file(), concern)
+        self.assertTrue((APP_DIR / "common" / "event_bus" / "__init__.py").is_file())
+        for layer in ("application", "infrastructure", "presentation"):
+            self.assertFalse((APP_DIR / "common" / f"{layer}.py").exists(), layer)
 
     def test_strict_module_isolation_only_allows_other_modules_contracts(self) -> None:
         violations: list[str] = []
@@ -201,7 +205,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
                     if imp.startswith("modular_monolith."):
                         allowed_intra = _module_area(imp) == (m, "contracts")
-                        shared_kernel = ("modular_monolith.common.domain", "modular_monolith.common.application")
+                        shared_kernel = ("modular_monolith.common.domain", "modular_monolith.common.event_bus.events")
                         if imp not in shared_kernel and not allowed_intra:
                             violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
 
@@ -228,7 +232,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                     if (
                         imp.split(".")[0] in FORBIDDEN_IN_DATABASE
                         or imp.startswith("modular_monolith.api")
-                        or imp.startswith("modular_monolith.common.presentation")
+                        or imp.startswith("modular_monolith.common.web")
                         or (area is not None and area[1] in ("features", "root"))
                     ):
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
@@ -250,6 +254,31 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                         violations.append(f"{_module_name_for_path(py_file)}.{node.name}")
 
         self.assertEqual([], violations, f"Use concrete classes instead of Protocol/ABC interfaces: {violations}")
+
+    def test_common_protocols_are_only_seams_with_several_implementations(self) -> None:
+        # A Protocol in common is warranted only when more than one class implements it.
+        allowed = {"modular_monolith.common.event_bus.events.EventBus"}  # InMemoryEventBus + RabbitMqEventBus
+        found: list[str] = []
+        for py_file in sorted((APP_DIR / "common").rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    bases = {b.id if isinstance(b, ast.Name) else getattr(b, "attr", "") for b in node.bases}
+                    if bases & {"Protocol", "ABC"}:
+                        found.append(f"{_module_name_for_path(py_file)}.{node.name}")
+        self.assertEqual([], sorted(set(found) - allowed), f"Single-implementation abstractions in common: {found}")
+
+    def test_modules_have_no_repository_classes_or_application_facades(self) -> None:
+        violations: list[str] = []
+        for m in EXPECTED_MODULES:
+            for py_file in sorted((MODULES_DIR / m).rglob("*.py")):
+                if py_file.name.endswith("_repository.py") or py_file.name == "application.py":
+                    violations.append(_module_name_for_path(py_file))
+                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ClassDef) and node.name.endswith(("Repository", "Application")):
+                        violations.append(f"{_module_name_for_path(py_file)}.{node.name}")
+        self.assertEqual([], violations, f"Use the module Db class and plain handlers: {violations}")
 
     def test_only_features_register_http_routes(self) -> None:
         route_re = re.compile(r"@router\.(?:get|post|put|patch|delete)\(")

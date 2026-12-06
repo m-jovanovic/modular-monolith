@@ -1,8 +1,12 @@
 import { CatalogDb } from "./database/catalog-db.js";
 import { Hono } from "hono";
-import type { Clock, DbQueryExecutor, DomainEventHandler, IEventBus } from "../../common/application/index.js";
-import { ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { AppHttpEnv } from "../../common/presentation/index.js";
+import type { Clock, DomainEventHandler } from "../../common/kernel.js";
+import type { DbQueryExecutor } from "../../common/database.js";
+import type { IEventBus } from "../../common/event-bus/events.js";
+import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
+import { type ModuleSchemaRegistry } from "../../common/migration.js";
+import { type PgPool } from "../../common/database.js";
+import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { GetCategoriesQueryHandler, registerGetCategoriesEndpoint } from "./features/get-categories.js";
 import { CreateCategoryCommandHandler, registerCreateCategoryEndpoint } from "./features/create-category.js";
 import { CreateProductCommandHandler, registerCreateProductEndpoint } from "./features/create-product.js";
@@ -38,6 +42,7 @@ export function registerCatalogModule(deps: {
   clock: Clock;
   schemaRegistry: ModuleSchemaRegistry;
   outboxActivityTracker: OutboxActivityTracker;
+  outboxOptions: OutboxOptions;
 }): CatalogModuleRegistration {
   deps.schemaRegistry.register({
     moduleName: "Catalog",
@@ -98,6 +103,7 @@ export function registerCatalogModule(deps: {
     serializer,
     activityTracker: deps.outboxActivityTracker,
     handlers: domainHandlers,
+    options: deps.outboxOptions,
   });
 
   const router = createCatalogRouter({

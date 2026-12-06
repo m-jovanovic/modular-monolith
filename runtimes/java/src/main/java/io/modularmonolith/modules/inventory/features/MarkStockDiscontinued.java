@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,31 +16,26 @@ public final class MarkStockDiscontinued {
     private MarkStockDiscontinued() {
     }
 
-    public static record MarkStockDiscontinuedCommand(UUID productId) implements ICommand<Void> {
+    public static record MarkStockDiscontinuedCommand(UUID productId) {
     }
 
     public static final class MarkStockDiscontinuedCommandHandler {
-        private final StockRepository stockRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final InventoryDb uow;
 
-        public MarkStockDiscontinuedCommandHandler(
-                StockRepository stockRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
+        public MarkStockDiscontinuedCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(MarkStockDiscontinuedCommand cmd) {
             return uow.inTransaction(() -> {
-                Optional<StockItem> opt = stockRepo.getByProductId(cmd.productId());
+                Optional<StockItem> opt = uow.getByProductId(cmd.productId());
                 if (opt.isEmpty()) {
                     return Result.success();
                 }
                 StockItem item = opt.get();
                 item.markDiscontinued(clock.utcNow());
-                stockRepo.updateStockItem(item);
+                uow.updateStockItem(item);
                 return Result.success();
             });
         }

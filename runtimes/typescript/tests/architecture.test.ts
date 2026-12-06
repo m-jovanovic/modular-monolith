@@ -321,7 +321,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
       for (const resolved of file.resolvedInternalImports) {
         const owner = moduleOf(resolved);
         assert.ok(
-          owner === null ? resolved.startsWith("src/common/domain/") || resolved.startsWith("src/common/application/") : owner.area === "contracts",
+          owner === null ? resolved.startsWith("src/common/domain/") || resolved === "src/common/event-bus/events.ts" : owner.area === "contracts",
           `Contract file ${file.relPath} must not depend on '${resolved}'`,
         );
       }
@@ -356,7 +356,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
         }
         for (const target of file.resolvedInternalImports) {
           assert.ok(
-            target !== `src/modules/${mod.folder}/index.ts` && !target.startsWith("src/api/") && !target.startsWith("src/common/event-bus/"),
+            target !== `src/modules/${mod.folder}/index.ts` && !target.startsWith("src/api/") && (!target.startsWith("src/common/event-bus/") || target === "src/common/event-bus/events.ts"),
             `Feature layer violation in ${file.relPath} -> ${target}`,
           );
         }
@@ -374,7 +374,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
         for (const target of file.resolvedInternalImports) {
           const owner = moduleOf(target);
           assert.ok(
-            !target.startsWith("src/api/") && !target.startsWith("src/common/presentation/") && (owner === null || (owner.area !== "features" && owner.area !== "root")),
+            !target.startsWith("src/api/") && !target.startsWith("src/common/web/") && (owner === null || (owner.area !== "features" && owner.area !== "root")),
             `Database layer violation in ${file.relPath} -> ${target}`,
           );
         }

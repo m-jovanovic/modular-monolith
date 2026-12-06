@@ -8,12 +8,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, EventBus, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
 from modular_monolith.modules.catalog.contracts import ProductPriceUpdatedIntegrationEvent
-from modular_monolith.modules.catalog.database.product_repository import ProductRepository
+from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, ProductPriceUpdatedDomainEvent
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
 
@@ -25,8 +26,7 @@ class UpdateProductPriceCommand:
 
 
 class UpdateProductPriceCommandHandler:
-    def __init__(self, repo: ProductRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: CatalogDb) -> None:
         self._clock = clock
         self._db = db
 
@@ -40,15 +40,15 @@ class UpdateProductPriceCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        product = await self._repo.get_by_id(command.product_id)
+        product = await self._db.get_product(command.product_id)
         if product is None:
             return Result.failure(CatalogErrors.product_not_found(command.product_id))
 
-        res = product.update_price(command.unit_price, self._clock.now_utc())
+        res = product.update_price(command.unit_price, self._clock())
         if res.is_failure:
             return res
 
-        self._repo.update(product)
+        self._db.update_product(product)
         await self._db.save_changes()
         return Result.success()
 

@@ -5,9 +5,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
@@ -19,10 +20,10 @@ type ConfirmShipmentDeliveryCommand struct {
 
 type ConfirmShipmentDeliveryHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewConfirmShipmentDeliveryHandler(db *database.DB, clock application.Clock) *ConfirmShipmentDeliveryHandler {
+func NewConfirmShipmentDeliveryHandler(db *database.DB, clock common.Clock) *ConfirmShipmentDeliveryHandler {
 	return &ConfirmShipmentDeliveryHandler{db: db, clock: clock}
 }
 
@@ -51,17 +52,17 @@ func (h *ConfirmShipmentDeliveryHandler) Handle(ctx context.Context, cmd Confirm
 // ConfirmShipmentDeliveryEndpoint handles POST /api/shipments/{id}/deliver.
 func ConfirmShipmentDeliveryEndpoint(h *ConfirmShipmentDeliveryHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), ConfirmShipmentDeliveryCommand{ShipmentID: id})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -70,10 +71,10 @@ func ConfirmShipmentDeliveryEndpoint(h *ConfirmShipmentDeliveryHandler) http.Han
 
 // ShipmentDeliveredDomainEventHandler publishes the delivery to other modules.
 type ShipmentDeliveredDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewShipmentDeliveredDomainEventHandler(eventBus application.EventBus) *ShipmentDeliveredDomainEventHandler {
+func NewShipmentDeliveredDomainEventHandler(eventBus eventbus.Bus) *ShipmentDeliveredDomainEventHandler {
 	return &ShipmentDeliveredDomainEventHandler{eventBus: eventBus}
 }
 

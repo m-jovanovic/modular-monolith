@@ -5,9 +5,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
@@ -19,10 +20,10 @@ type DiscontinueProductCommand struct {
 
 type DiscontinueProductHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewDiscontinueProductHandler(db *database.DB, clock application.Clock) *DiscontinueProductHandler {
+func NewDiscontinueProductHandler(db *database.DB, clock common.Clock) *DiscontinueProductHandler {
 	return &DiscontinueProductHandler{db: db, clock: clock}
 }
 
@@ -50,10 +51,10 @@ func (h *DiscontinueProductHandler) Handle(ctx context.Context, cmd DiscontinueP
 }
 
 type ProductDiscontinuedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewProductDiscontinuedDomainEventHandler(eventBus application.EventBus) *ProductDiscontinuedDomainEventHandler {
+func NewProductDiscontinuedDomainEventHandler(eventBus eventbus.Bus) *ProductDiscontinuedDomainEventHandler {
 	return &ProductDiscontinuedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -68,17 +69,17 @@ func (h *ProductDiscontinuedDomainEventHandler) Handle(ctx context.Context, evt 
 
 func DiscontinueProductEndpoint(h *DiscontinueProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), DiscontinueProductCommand{ProductID: id})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -1,10 +1,10 @@
 import { CatalogDb } from "../database/catalog-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
-import { type Clock } from "../../../common/application/index.js";
+import { type Clock } from "../../../common/kernel.js";
 import { CatalogErrors, Category } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreateCategoryCommand {
@@ -56,8 +56,8 @@ export class CreateCategoryCommandHandler {
     }
 
     const slug = command.slug.trim().toLowerCase();
-    return this.deps.db.runInTransaction(async ({ categories }) => {
-      if (await categories.existsBySlug(slug)) {
+    return this.deps.db.runInTransaction(async (tx) => {
+      if (await tx.categoryExistsBySlug(slug)) {
         return Result.fail<string>(CatalogErrors.categorySlugAlreadyExists);
       }
 
@@ -65,13 +65,13 @@ export class CreateCategoryCommandHandler {
         slug,
         name: command.name,
         description: command.description,
-        createdAtUtc: this.deps.clock.utcNow(),
+        createdAtUtc: this.deps.clock(),
       });
       if (catResult.isFailure) {
         return Result.fail<string>(catResult.error);
       }
 
-      await categories.insert(catResult.value);
+      await tx.insertCategory(catResult.value);
       return Result.ok(catResult.value.id);
     });
   }

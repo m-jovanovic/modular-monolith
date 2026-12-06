@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
@@ -32,11 +32,11 @@ type AuthTokenResponse struct {
 type LoginUserHandler struct {
 	db             *database.DB
 	pool           *pgxpool.Pool
-	passwordHasher *infrastructure.Argon2idPasswordHasher
-	jwtProvider    *infrastructure.JWTManager
+	passwordHasher *auth.Argon2idPasswordHasher
+	jwtProvider    *auth.JWTManager
 }
 
-func NewLoginUserHandler(db *database.DB, pool *pgxpool.Pool, passwordHasher *infrastructure.Argon2idPasswordHasher, jwtProvider *infrastructure.JWTManager) *LoginUserHandler {
+func NewLoginUserHandler(db *database.DB, pool *pgxpool.Pool, passwordHasher *auth.Argon2idPasswordHasher, jwtProvider *auth.JWTManager) *LoginUserHandler {
 	return &LoginUserHandler{
 		db:             db,
 		pool:           pool,
@@ -124,7 +124,7 @@ type loginRequest struct {
 func LoginUserEndpoint(h *LoginUserHandler, authMode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(authMode, "Oidc") {
-			presentation.WriteProblem(w, domain.NewProblem(
+			web.WriteProblem(w, domain.NewProblem(
 				"Users.LocalAuthDisabled",
 				"Local password login is disabled when Authentication:Mode is set to 'Oidc'. Obtain a bearer token from your configured Identity Provider.",
 			))
@@ -132,8 +132,8 @@ func LoginUserEndpoint(h *LoginUserHandler, authMode string) http.HandlerFunc {
 		}
 
 		var req loginRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -142,14 +142,14 @@ func LoginUserEndpoint(h *LoginUserHandler, authMode string) http.HandlerFunc {
 			Password: req.Password,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }

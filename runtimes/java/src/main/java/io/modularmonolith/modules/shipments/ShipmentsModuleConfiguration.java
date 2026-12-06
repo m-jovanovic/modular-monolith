@@ -1,16 +1,17 @@
 package io.modularmonolith.modules.shipments;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.eventbus.TopicSubscriptionRegistry;
-import io.modularmonolith.common.infrastructure.ModuleOutboxSupport;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.RegisteredModuleSchema;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.RegisteredModuleSchema;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.database.ShipmentsSchemaMigration;
@@ -51,41 +52,42 @@ public class ShipmentsModuleConfiguration {
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal shipmentsOutboxSignal,
-            IDateTimeProvider dateTimeProvider,
-            TopicSubscriptionRegistry subscriptionRegistry) {
+            Clock dateTimeProvider,
+            EventBusSubscriptions subscriptions) {
         outboxSerializer.registerDomainEvent(ShipmentDispatchedDomainEvent.class);
         outboxSerializer.registerDomainEvent(ShipmentDeliveredDomainEvent.class);
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.MESSAGING_SQL);
+                jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.SCHEMA);
         ShipmentsModule facade = new ShipmentsModule(
-                new ShipmentRepository(jdbcTemplate, outbox),
                 new ShipmentsReadQueries(jdbcTemplate),
                 dateTimeProvider,
-                new ShipmentsDb(transactionTemplate));
+                new ShipmentsDb(jdbcTemplate, transactionTemplate, outbox));
 
         ShipmentsInboxRegistrar.registerAll(
-                subscriptionRegistry, facade, jdbcTemplate, transactionTemplate, outboxSerializer);
+                subscriptions, facade, new Inbox(ShipmentsSchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer));
 
         return facade;
     }
 
     @Bean(destroyMethod = "close")
-    public ModuleOutboxWorker shipmentsOutboxWorker(
+    public OutboxProcessor shipmentsOutboxWorker(
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal shipmentsOutboxSignal,
             OutboxSerializer outboxSerializer,
             OutboxActivityTracker activityTracker,
             IEventBus eventBus) {
-        return new ModuleOutboxWorker(
+        return new OutboxProcessor(
+                ShipmentsSchemaMigration.SCHEMA,
                 "ShipmentsDbContext",
                 jdbcTemplate,
                 transactionTemplate,
                 shipmentsOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                ShipmentsSchemaMigration.MESSAGING_SQL,
+                config.outboxOptions(),
                 ShipmentsModule.domainEventHandlers(eventBus));
     }
 

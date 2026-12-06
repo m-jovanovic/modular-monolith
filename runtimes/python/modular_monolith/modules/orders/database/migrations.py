@@ -91,7 +91,16 @@ CREATE INDEX IF NOT EXISTS ix_order_items_order_id ON orders.order_items (order_
 _RECORD_MIGRATION_SQL = "INSERT INTO orders.schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING"
 
 
+# 20261206083828_OutboxRetries: bounded outbox retries with a backoff timestamp.
+_OUTBOX_RETRIES_DDL = """
+ALTER TABLE orders.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE orders.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+"""
+
+
 async def apply_orders_migrations(pool: Any) -> None:
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(ORDERS_MIGRATION_DDL)
         await cur.execute(_RECORD_MIGRATION_SQL, ("20261202105303_InitialCreate",))
+        await cur.execute(_OUTBOX_RETRIES_DDL)
+        await cur.execute(_RECORD_MIGRATION_SQL, ("20261206083828_OutboxRetries",))

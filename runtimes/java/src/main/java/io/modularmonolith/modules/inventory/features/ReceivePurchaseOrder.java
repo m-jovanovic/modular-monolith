@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
-import io.modularmonolith.modules.inventory.database.StockRepository;
 import io.modularmonolith.modules.inventory.domain.purchaseorders.PurchaseOrder;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
@@ -30,8 +28,7 @@ public final class ReceivePurchaseOrder {
     public static record ReceivePurchaseOrderCommand(UUID orderId, int quantity, String receiptReference) {
     }
 
-    public static record ReceivePurchaseOrderHandler(PurchaseOrderRepository orders, StockRepository stock,
-                                              IDateTimeProvider clock, InventoryDb uow) {
+    public static record ReceivePurchaseOrderHandler(Clock clock, InventoryDb uow) {
         public Result<Void> handle(ReceivePurchaseOrderCommand cmd) {
             String reference = cmd.receiptReference() == null ? "" : cmd.receiptReference().strip();
             var err = ValidationSupport.create().notBlank("ReceiptReference", reference).maxCodePoints("ReceiptReference", reference, 100)
@@ -40,12 +37,12 @@ public final class ReceivePurchaseOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                var locked = orders.lock(cmd.orderId());
+                var locked = uow.lock(cmd.orderId());
                 if (locked.isEmpty()) {
                     return Result.failure(PurchaseOrder.NOT_FOUND);
                 }
                 PurchaseOrder order = locked.get();
-                var prior = orders.receiptQuantity(order.id(), reference);
+                var prior = uow.receiptQuantity(order.id(), reference);
                 if (prior.isPresent()) {
                     return prior.get() == cmd.quantity() ? Result.success() : Result.failure(PurchaseOrder.REFERENCE_CONFLICT);
                 }
@@ -54,7 +51,7 @@ public final class ReceivePurchaseOrder {
                 if (received.isFailure()) {
                     return Result.failure(received.error());
                 }
-                StockItem item = stock.getByProductIdsForUpdate(List.of(order.productId())).get(order.productId());
+                StockItem item = uow.getByProductIdsForUpdate(List.of(order.productId())).get(order.productId());
                 if (item == null) {
                     return Result.failure(InventoryErrors.stockItemNotFound(order.productId()));
                 }
@@ -68,10 +65,10 @@ public final class ReceivePurchaseOrder {
                 if (movement.isFailure()) {
                     return Result.failure(movement.error());
                 }
-                stock.updateStockItem(item);
-                stock.insertMovement(movement.value());
-                orders.recordReceipt(order.id(), reference, cmd.quantity());
-                orders.update(received.value());
+                uow.updateStockItem(item);
+                uow.insertMovement(movement.value());
+                uow.recordReceipt(order.id(), reference, cmd.quantity());
+                uow.update(received.value());
                 return Result.success();
             });
         }

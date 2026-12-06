@@ -1,14 +1,12 @@
 package io.modularmonolith.modules.catalog;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
-import io.modularmonolith.modules.catalog.database.CategoryRepository;
-import io.modularmonolith.modules.catalog.database.ProductRepository;
 import io.modularmonolith.modules.catalog.features.CreateCategory.CreateCategoryCommand;
 import io.modularmonolith.modules.catalog.features.CreateCategory.CreateCategoryCommandHandler;
 import io.modularmonolith.modules.catalog.features.CreateProduct.CreateProductCommand;
@@ -52,20 +50,14 @@ public final class CatalogModule {
     private final SearchProductsQueryHandler searchProductsHandler;
     private final List<IDomainEventHandler<?>> domainEventHandlers;
 
-    public CatalogModule(
-            CategoryRepository categoryRepo,
-            ProductRepository productRepo,
-            CatalogReadQueries readQueries,
-            IDateTimeProvider clock,
-            CatalogDb uow,
-            IEventBus eventBus) {
-        this.createCategoryHandler = new CreateCategoryCommandHandler(categoryRepo, clock, uow);
+    public CatalogModule(CatalogReadQueries readQueries, Clock clock, CatalogDb uow, IEventBus eventBus) {
+        this.createCategoryHandler = new CreateCategoryCommandHandler(clock, uow);
         this.getCategoriesHandler = new GetCategoriesQueryHandler(readQueries);
-        this.createProductHandler = new CreateProductCommandHandler(categoryRepo, productRepo, clock, uow);
-        this.publishProductHandler = new PublishProductCommandHandler(productRepo, clock, uow);
-        this.updateDetailsHandler = new UpdateProductDetailsCommandHandler(productRepo, clock, uow);
-        this.updatePriceHandler = new UpdateProductPriceCommandHandler(productRepo, clock, uow);
-        this.discontinueProductHandler = new DiscontinueProductCommandHandler(productRepo, clock, uow);
+        this.createProductHandler = new CreateProductCommandHandler(clock, uow);
+        this.publishProductHandler = new PublishProductCommandHandler(clock, uow);
+        this.updateDetailsHandler = new UpdateProductDetailsCommandHandler(clock, uow);
+        this.updatePriceHandler = new UpdateProductPriceCommandHandler(clock, uow);
+        this.discontinueProductHandler = new DiscontinueProductCommandHandler(clock, uow);
         this.getProductByIdHandler = new GetProductByIdQueryHandler(readQueries);
         this.searchProductsHandler = new SearchProductsQueryHandler(readQueries);
         this.domainEventHandlers = List.of(
@@ -158,18 +150,9 @@ public final class CatalogModule {
         }
 
         LOG.info("Seeding initial B2B catalog and warehouse stock...");
-        Result<UUID> computeCat = createCategory(new CreateCategoryCommand(
-                "compute-nodes",
-                "Compute & Rack Nodes",
-                "High-density rack servers and AI inference blade units."));
-        Result<UUID> networkCat = createCategory(new CreateCategoryCommand(
-                "optical-networking",
-                "Optical Networking",
-                "Top-of-rack switches, transceivers, and low-latency interconnects."));
-        Result<UUID> edgeCat = createCategory(new CreateCategoryCommand(
-                "industrial-edge",
-                "Industrial Edge Gateways",
-                "Ruggedized telemetry gateways and DIN-rail sensor controllers."));
+        Result<UUID> computeCat = createCategory(new CreateCategoryCommand("compute-nodes", "Compute & Rack Nodes", "High-density rack servers and AI inference blade units."));
+        Result<UUID> networkCat = createCategory(new CreateCategoryCommand("optical-networking", "Optical Networking", "Top-of-rack switches, transceivers, and low-latency interconnects."));
+        Result<UUID> edgeCat = createCategory(new CreateCategoryCommand("industrial-edge", "Industrial Edge Gateways", "Ruggedized telemetry gateways and DIN-rail sensor controllers."));
 
         if (computeCat.isSuccess()) {
             createProduct(new CreateProductCommand(

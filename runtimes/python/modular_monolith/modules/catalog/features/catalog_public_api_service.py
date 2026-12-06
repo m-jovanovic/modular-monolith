@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 from uuid import UUID
 
-from modular_monolith.common.application import DbQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.modules.catalog.contracts import ProductSnapshot
 
 
@@ -15,7 +15,7 @@ class CatalogPublicApiService:
         WHERE id = ANY(%s) AND status = 'Active'
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def get_active_products_by_ids(self, product_ids: Sequence[UUID]) -> dict[UUID, ProductSnapshot]:

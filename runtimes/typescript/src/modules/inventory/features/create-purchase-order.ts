@@ -1,9 +1,9 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, isValidUuid } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, openPurchaseOrder, PurchaseOrderErrors, validOrderQuantity, validSupplier } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreatePurchaseOrderCommand {
@@ -40,14 +40,14 @@ export class CreatePurchaseOrderCommandHandler {
       return Result.fail<string>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo, orders) => {
-      const items = await repo.getByProductIdsForUpdate([command.productId]);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const items = await tx.getByProductIdsForUpdate([command.productId]);
       const item = items.get(command.productId.toLowerCase());
       if (!item) return Result.fail(InventoryErrors.stockItemNotFound(command.productId));
       if (item.isDiscontinued) return Result.fail(PurchaseOrderErrors.discontinued);
-      const order = openPurchaseOrder(item.productId, command.supplier, command.quantity, this.deps.clock.utcNow());
+      const order = openPurchaseOrder(item.productId, command.supplier, command.quantity, this.deps.clock());
       if (order.isFailure) return order;
-      await orders.insert(order.value);
+      await tx.insertPurchaseOrder(order.value);
       return Result.ok(order.value.id);
     });
   }
