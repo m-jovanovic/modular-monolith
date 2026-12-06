@@ -1,5 +1,7 @@
 using ModularMonolith.Api.Extensions;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Modules.Catalog;
 using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Orders;
@@ -22,7 +24,7 @@ string[] allowedOrigins = builder.Configuration
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("ModularMonolithWeb", policy =>
+    options.AddPolicy("Web", policy =>
         policy.WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod());
@@ -42,7 +44,7 @@ bool applyMigrations = app.Configuration.GetValue("Database:ApplyMigrationsOnSta
 bool seedDemoData = app.Environment.IsDevelopment() && app.Configuration.GetValue("Database:SeedDemoData", true);
 
 bool seedPasswordPersonas = seedDemoData &&
-    !string.Equals(app.Configuration["Authentication:Mode"], "Oidc", StringComparison.OrdinalIgnoreCase);
+    !app.Services.GetRequiredService<IOptions<AuthenticationSettings>>().Value.IsOidcMode;
 
 if (applyMigrations)
 {
@@ -58,10 +60,11 @@ app.MapOpenApi();
 app.MapScalarApiReference();
 
 app.UseExceptionHandler();
-app.UseCors("ModularMonolithWeb");
+app.UseCors("Web");
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 app.MapSystemEndpoints(exposeDemoPersonas: seedPasswordPersonas);
 app.MapUsersEndpoints();

@@ -37,11 +37,7 @@ public static class OrdersModule
         services.AddScoped<IDomainEventHandler<OrderCancelledDomainEvent>, OrderCancelledDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<OrderPlacedDomainEvent>, OrderPlacedDomainEventHandler>();
 
-        services.AddModuleDatabase<OrdersDbContext>(
-            configuration,
-            moduleName: "Orders",
-            schemaName: Schemas.Orders,
-            domainAssembly: typeof(Order).Assembly);
+        services.AddModuleDatabase<OrdersDbContext>(moduleName: "Orders", schemaName: Schemas.Orders);
 
         services.AddIdempotentIntegrationEventHandler<
             UserRegisteredIntegrationEvent,

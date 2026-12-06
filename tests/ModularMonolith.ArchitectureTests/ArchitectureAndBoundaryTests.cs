@@ -424,4 +424,52 @@ public sealed class CodingConventionsAndDddTests
             Assert.NotNull(endpoint.GetMethod("MapEndpoint", BindingFlags.Public | BindingFlags.Static));
         }
     }
+
+    [Theory]
+    [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
+    public void Interfaces_ShouldOnlyBeDeclared_InContracts(string moduleName)
+    {
+        ModuleDescriptorCatalog.ModuleDescriptor m = ModuleDescriptorCatalog.Get(moduleName);
+
+        string[] misplaced = ModuleDescriptorCatalog.ApiAssembly.GetTypes()
+            .Where(t => t.IsInterface &&
+                        t.Namespace is not null &&
+                        (t.Namespace == m.RootNamespace || t.Namespace.StartsWith(m.RootNamespace + ".", StringComparison.Ordinal)) &&
+                        !t.Namespace.StartsWith(m.ContractsNamespace, StringComparison.Ordinal))
+            .Select(t => t.FullName!)
+            .ToArray();
+
+        Assert.True(
+            misplaced.Length == 0,
+            $"Use concrete classes inside {moduleName}; interfaces belong only in Contracts: {string.Join(", ", misplaced)}");
+    }
+
+    /// <summary>
+    /// Common may only declare interfaces that are real seams: implemented by modules or test code
+    /// (handlers, events, permissions) or by more than one class in Common itself (the event bus transports).
+    /// </summary>
+    [Fact]
+    public void CommonInterfaces_ShouldBeSeams_NotSingleImplementationAbstractions()
+    {
+        Assembly common = typeof(IEventBus).Assembly;
+        Type[] concrete = common.GetTypes().Where(t => t is { IsClass: true, IsAbstract: false }).ToArray();
+
+        string[] speculative = common.GetTypes()
+            .Where(t => t.IsInterface && t.IsPublic)
+            .Where(i =>
+            {
+                int implementationsInCommon = concrete.Count(c => c.GetInterfaces().Any(ci =>
+                    ci == i || (ci.IsGenericType && i.IsGenericTypeDefinition && ci.GetGenericTypeDefinition() == i)));
+                bool implementedByModules = ModuleDescriptorCatalog.ApiAssembly.GetTypes().Any(t =>
+                    t.IsClass && t.GetInterfaces().Any(ti =>
+                        ti == i || (ti.IsGenericType && i.IsGenericTypeDefinition && ti.GetGenericTypeDefinition() == i)));
+                return implementationsInCommon < 2 && !implementedByModules;
+            })
+            .Select(i => i.FullName!)
+            .ToArray();
+
+        Assert.True(
+            speculative.Length == 0,
+            $"Common interfaces need a second implementation or a module implementation: {string.Join(", ", speculative)}");
+    }
 }

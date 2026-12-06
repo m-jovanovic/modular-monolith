@@ -41,11 +41,7 @@ public static class CatalogModule
         services.AddScoped<IDomainEventHandler<ProductPriceUpdatedDomainEvent>, ProductPriceUpdatedDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ProductPublishedDomainEvent>, ProductPublishedDomainEventHandler>();
 
-        services.AddModuleDatabase<CatalogDbContext>(
-            configuration,
-            moduleName: "Catalog",
-            schemaName: Schemas.Catalog,
-            domainAssembly: typeof(Product).Assembly);
+        services.AddModuleDatabase<CatalogDbContext>(moduleName: "Catalog", schemaName: Schemas.Catalog);
 
         services.AddScoped<ICatalogPublicApi, CatalogPublicApi>();
 

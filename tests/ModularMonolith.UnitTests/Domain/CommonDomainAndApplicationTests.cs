@@ -32,16 +32,12 @@ public sealed class CommonDomainAndApplicationTests
     }
 
     [Fact]
-    public void ValidationError_FromResults_ExtractsOnlyFailedErrors()
+    public void ValidationError_CarriesEveryFieldError()
     {
         Error e1 = Error.Problem("Field.A", "A invalid");
         Error e2 = Error.Problem("Field.B", "B invalid");
 
-        ValidationError validationError = ValidationError.FromResults([
-            Result.Success(),
-            Result.Failure(e1),
-            Result.Failure(e2)
-        ]);
+        ValidationError validationError = new([e1, e2]);
 
         Assert.Equal("General.Validation", validationError.Code);
         Assert.Equal(ErrorType.Validation, validationError.Type);

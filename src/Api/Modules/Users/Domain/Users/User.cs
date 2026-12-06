@@ -101,14 +101,6 @@ public sealed class User : Entity
         return user;
     }
 
-    public void LinkExternalIdentity(string identityId)
-    {
-        if (!string.IsNullOrWhiteSpace(identityId))
-        {
-            IdentityId = identityId.Trim();
-        }
-    }
-
     public Result UpdateProfile(string firstName, string lastName)
     {
         string trimmedFirst = firstName.Trim();
@@ -131,16 +123,4 @@ public sealed class User : Entity
         _roles.Clear();
         _roles.Add(role);
     }
-
-    public void UpgradePasswordHash(string newPasswordHash)
-    {
-        if (!string.IsNullOrWhiteSpace(newPasswordHash))
-        {
-            PasswordHash = newPasswordHash;
-        }
-    }
-
-    public void Deactivate() => IsActive = false;
-
-    public void Activate() => IsActive = true;
 }
