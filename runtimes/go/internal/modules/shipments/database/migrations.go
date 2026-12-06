@@ -85,8 +85,12 @@ CREATE INDEX IF NOT EXISTS ix_shipments_customer_id_created_at_utc ON shipments.
 
 CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY);
 
+-- 20261206083833_OutboxRetries: bounded outbox retries with a backoff timestamp.
+ALTER TABLE shipments.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE shipments.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+
 INSERT INTO shipments.schema_migrations (version)
-VALUES ('20261202105313_InitialCreate')
+VALUES ('20261202105313_InitialCreate'), ('20261206083833_OutboxRetries')
 ON CONFLICT DO NOTHING;
 `
 

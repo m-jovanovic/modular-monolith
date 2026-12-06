@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
@@ -22,10 +24,10 @@ type UpdateUserProfileCommand struct {
 
 type UpdateUserProfileHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewUpdateUserProfileHandler(db *database.DB, clock application.Clock) *UpdateUserProfileHandler {
+func NewUpdateUserProfileHandler(db *database.DB, clock common.Clock) *UpdateUserProfileHandler {
 	return &UpdateUserProfileHandler{db: db, clock: clock}
 }
 
@@ -63,10 +65,10 @@ func (h *UpdateUserProfileHandler) Handle(ctx context.Context, cmd UpdateUserPro
 }
 
 type UserProfileUpdatedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewUserProfileUpdatedDomainEventHandler(eventBus application.EventBus) *UserProfileUpdatedDomainEventHandler {
+func NewUserProfileUpdatedDomainEventHandler(eventBus eventbus.Bus) *UserProfileUpdatedDomainEventHandler {
 	return &UserProfileUpdatedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -87,15 +89,15 @@ type updateProfileRequest struct {
 
 func UpdateUserProfileEndpoint(h *UpdateUserProfileHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := presentation.PrincipalFromContext(r.Context())
+		principal, ok := auth.PrincipalFromContext(r.Context())
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 
 		var req updateProfileRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -105,11 +107,11 @@ func UpdateUserProfileEndpoint(h *UpdateUserProfileHandler) http.HandlerFunc {
 			LastName:  req.LastName,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

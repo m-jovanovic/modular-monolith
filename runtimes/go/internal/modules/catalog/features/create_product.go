@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
 )
@@ -28,10 +28,10 @@ type CreateProductCommand struct {
 
 type CreateProductHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewCreateProductHandler(db *database.DB, clock application.Clock) *CreateProductHandler {
+func NewCreateProductHandler(db *database.DB, clock common.Clock) *CreateProductHandler {
 	return &CreateProductHandler{db: db, clock: clock}
 }
 
@@ -134,8 +134,8 @@ type createProductRequest struct {
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req createProductRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -174,16 +174,16 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 			PublishImmediately:   publishImmediately,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/catalog/products/"+idStr)
-		presentation.WriteJSON(w, http.StatusCreated, map[string]string{"productId": idStr})
+		web.WriteJSON(w, http.StatusCreated, map[string]string{"productId": idStr})
 	}
 }

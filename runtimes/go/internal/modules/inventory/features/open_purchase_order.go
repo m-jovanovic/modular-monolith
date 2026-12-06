@@ -5,9 +5,9 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 )
@@ -20,10 +20,10 @@ type OpenPurchaseOrderCommand struct {
 
 type OpenPurchaseOrderHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewOpenPurchaseOrderHandler(db *database.DB, clock application.Clock) *OpenPurchaseOrderHandler {
+func NewOpenPurchaseOrderHandler(db *database.DB, clock common.Clock) *OpenPurchaseOrderHandler {
 	return &OpenPurchaseOrderHandler{db: db, clock: clock}
 }
 
@@ -61,19 +61,19 @@ func OpenPurchaseOrderEndpoint(h *OpenPurchaseOrderHandler) http.HandlerFunc {
 			Supplier  string    `json:"supplier"`
 			Quantity  int       `json:"quantity"`
 		}
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		result, err := h.Handle(r.Context(), OpenPurchaseOrderCommand{ProductID: req.ProductID, Supplier: req.Supplier, Quantity: req.Quantity})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if result.IsFailure() {
-			presentation.WriteProblem(w, result.Error())
+			web.WriteProblem(w, result.Error())
 			return
 		}
-		presentation.WriteJSON(w, http.StatusCreated, map[string]uuid.UUID{"purchaseOrderId": result.Value()})
+		web.WriteJSON(w, http.StatusCreated, map[string]uuid.UUID{"purchaseOrderId": result.Value()})
 	}
 }

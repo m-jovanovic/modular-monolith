@@ -1,0 +1,313 @@
+// Package outbox stores domain events in the module's own transaction and dispatches them afterwards.
+package outbox
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+)
+
+const (
+	batchSize      = 25
+	typeVersion    = ".v1"
+	maxErrorLength = 1900
+)
+
+// Options bound how often a failing message is retried.
+type Options struct {
+	MaxAttempts int
+	RetryDelay  time.Duration
+}
+
+// OptionsFrom reads Outbox__MaxAttempts and Outbox__RetryDelaySeconds.
+func OptionsFrom(cfg common.Config) Options {
+	return Options{
+		MaxAttempts: max(1, cfg.OutboxMaxAttempts),
+		RetryDelay:  time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
+	}
+}
+
+// Signal is a capacity-1 wakeup channel pulsed right after an outbox transaction commits.
+type Signal struct {
+	ch chan struct{}
+}
+
+func NewSignal() *Signal {
+	return &Signal{ch: make(chan struct{}, 1)}
+}
+
+func (s *Signal) Notify() {
+	select {
+	case s.ch <- struct{}{}:
+	default:
+	}
+}
+
+// InsertEvents writes domain events inside the caller's module transaction.
+func InsertEvents(ctx context.Context, tx pgx.Tx, schema string, events []domain.DomainEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	var traceParent *string
+	if tp := common.TraceParentFromContext(ctx); tp != "" {
+		traceParent = &tp
+	}
+
+	insert := `INSERT INTO ` + common.QualifiedTable(schema, "outbox_messages") + ` (id, type, content, trace_parent, occurred_on_utc)
+		VALUES ($1, $2, $3, $4, $5)`
+	for _, evt := range events {
+		payload, err := json.Marshal(evt)
+		if err != nil {
+			return fmt.Errorf("marshal domain event %s: %w", evt.EventType(), err)
+		}
+		if _, err := tx.Exec(ctx, insert, evt.EventID(), evt.EventType()+typeVersion, payload, traceParent, evt.OccurredOnUTC()); err != nil {
+			return fmt.Errorf("insert outbox event %s: %w", evt.EventType(), err)
+		}
+	}
+	return nil
+}
+
+// Handler runs one named handler for a serialized domain event.
+type Handler struct {
+	Name     string
+	Dispatch func(ctx context.Context, rawJSON []byte) error
+}
+
+// On wraps a typed domain event handler.
+func On[E any](name string, handle func(ctx context.Context, evt E) error) Handler {
+	return Handler{
+		Name: name,
+		Dispatch: func(ctx context.Context, raw []byte) error {
+			var evt E
+			if err := json.Unmarshal(raw, &evt); err != nil {
+				return err
+			}
+			return handle(ctx, evt)
+		},
+	}
+}
+
+type queries struct {
+	claim, consumers, insertConsumer, markProcessed, markFailed string
+}
+
+func queriesFor(schema string) queries {
+	messages := common.QualifiedTable(schema, "outbox_messages")
+	consumers := common.QualifiedTable(schema, "outbox_message_consumers")
+	return queries{
+		// Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
+		claim: `SELECT id, type, content, trace_parent, attempt_count
+			FROM ` + messages + `
+			WHERE processed_on_utc IS NULL
+			  AND attempt_count < $2
+			  AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now())
+			ORDER BY occurred_on_utc
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED`,
+		consumers:      `SELECT name FROM ` + consumers + ` WHERE outbox_message_id = $1`,
+		insertConsumer: `INSERT INTO ` + consumers + ` (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		markProcessed: `UPDATE ` + messages + `
+			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
+			WHERE id = $1`,
+		markFailed: `UPDATE ` + messages + `
+			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
+			WHERE id = $1`,
+	}
+}
+
+// Processor dispatches one module's outbox messages to its domain event handlers. Each message is
+// retried up to MaxAttempts times, RetryDelay apart; after that it stays in the table as a dead letter.
+type Processor struct {
+	module   string
+	pool     *pgxpool.Pool
+	sql      queries
+	signal   *Signal
+	handlers map[string][]Handler
+	tracer   *common.OTLPTracer
+	opts     Options
+	busy     atomic.Int64
+}
+
+func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, handlers map[string][]Handler, tracer *common.OTLPTracer, opts Options) *Processor {
+	return &Processor{
+		module:   module,
+		pool:     pool,
+		sql:      queriesFor(schema),
+		signal:   signal,
+		handlers: handlers,
+		tracer:   tracer,
+		opts:     opts,
+	}
+}
+
+func (p *Processor) IsBusy() bool {
+	return p.busy.Load() > 0
+}
+
+// Start drains pending messages on boot, then on every commit signal and every two seconds.
+func (p *Processor) Start(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			if err := p.ProcessPending(ctx); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "outbox processing failed", "module", p.module, "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.signal.ch:
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+// ProcessPending dispatches batches until no message is due.
+func (p *Processor) ProcessPending(ctx context.Context) error {
+	p.busy.Add(1)
+	defer p.busy.Add(-1)
+	for {
+		claimed, err := p.processBatch(ctx)
+		if err != nil || claimed == 0 {
+			return err
+		}
+	}
+}
+
+type message struct {
+	id          uuid.UUID
+	eventType   string
+	content     []byte
+	traceParent *string
+	attempts    int
+}
+
+func (p *Processor) processBatch(ctx context.Context) (int, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, p.sql.claim, batchSize, p.opts.MaxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (message, error) {
+		var m message
+		err := row.Scan(&m.id, &m.eventType, &m.content, &m.traceParent, &m.attempts)
+		return m, err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	for _, msg := range batch {
+		dispatchErr, err := p.dispatch(ctx, tx, msg)
+		if err != nil {
+			return 0, err
+		}
+		if dispatchErr == nil {
+			_, err = tx.Exec(ctx, p.sql.markProcessed, msg.id)
+		} else {
+			p.logFailure(ctx, msg, dispatchErr)
+			_, err = tx.Exec(ctx, p.sql.markFailed, msg.id, truncate(dispatchErr.Error()), p.opts.RetryDelay)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return len(batch), nil
+}
+
+// dispatch runs every handler that has not yet succeeded for msg. The first return value is the
+// handler failure; the second is a database error that aborts the batch.
+func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error, error) {
+	eventType, ok := strings.CutSuffix(msg.eventType, typeVersion)
+	handlers := p.handlers[eventType]
+	if !ok || len(handlers) == 0 {
+		return fmt.Errorf("unsupported outbox event type %q", msg.eventType), nil
+	}
+
+	rows, err := tx.Query(ctx, p.sql.consumers, msg.id)
+	if err != nil {
+		return nil, err
+	}
+	done, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+
+	traceParent := ""
+	if msg.traceParent != nil {
+		traceParent = *msg.traceParent
+	}
+	msgCtx := common.WithTraceParent(ctx, traceParent)
+
+	for _, h := range handlers {
+		if contains(done, h.Name) {
+			continue
+		}
+		start := time.Now().UTC()
+		handlerErr := h.Dispatch(msgCtx, msg.content)
+		errText := ""
+		if handlerErr != nil {
+			errText = handlerErr.Error()
+		}
+		p.tracer.RecordSpan("dispatch "+p.module+"."+h.Name, common.SpanKindInternal, traceParent, start, time.Now().UTC(), map[string]string{
+			"modular_monolith.module":       p.module,
+			"modular_monolith.outbox.id":    msg.id.String(),
+			"modular_monolith.outbox.event": msg.eventType,
+		}, errText)
+		if handlerErr != nil {
+			return handlerErr, nil
+		}
+		if _, err := tx.Exec(ctx, p.sql.insertConsumer, msg.id, h.Name); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
+	attempt := msg.attempts + 1
+	if attempt >= p.opts.MaxAttempts {
+		slog.ErrorContext(ctx, "outbox message exhausted its attempts and stays parked",
+			"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempts", attempt, "error", err)
+		return
+	}
+	slog.WarnContext(ctx, "outbox message failed; retrying later",
+		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempt, "retryIn", p.opts.RetryDelay, "error", err)
+}
+
+func contains(values []string, v string) bool {
+	for _, x := range values {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func truncate(s string) string {
+	if len(s) > maxErrorLength {
+		return s[:maxErrorLength]
+	}
+	return s
+}

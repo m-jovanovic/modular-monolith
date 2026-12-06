@@ -1,4 +1,4 @@
-package infrastructure
+package common
 
 import (
 	"fmt"
@@ -30,6 +30,16 @@ type Config struct {
 	EventBusChannelCapacity     int
 	EventBusMaxDeliveryAttempts int
 	EventBusInitialRetryDelayMs int
+	EventBusTransport           string
+	RabbitMQURL                 string
+	RabbitMQExchange            string
+	RabbitMQPrefetchCount       int
+
+	OutboxMaxAttempts       int
+	OutboxRetryDelaySeconds int
+
+	AuthRateLimitPermits       int
+	AuthRateLimitWindowSeconds int
 
 	CorsAllowedOrigins []string
 
@@ -40,12 +50,12 @@ type Config struct {
 }
 
 func LoadConfigFromEnv() (Config, error) {
-	port := firstNonEmpty(os.Getenv("PORT"), os.Getenv("ASPNETCORE_HTTP_PORTS"), "8080")
+	port := FirstNonEmpty(os.Getenv("PORT"), os.Getenv("ASPNETCORE_HTTP_PORTS"), "8080")
 	if idx := strings.Index(port, ";"); idx >= 0 {
 		port = port[:idx]
 	}
 
-	rawDB := firstNonEmpty(os.Getenv("DATABASE_URL"), os.Getenv("ConnectionStrings__Database"))
+	rawDB := FirstNonEmpty(os.Getenv("DATABASE_URL"), os.Getenv("ConnectionStrings__Database"))
 	if rawDB == "" {
 		rawDB = "postgres://modular_monolith:modular_monolith_dev_password@localhost:5432/modular_monolith?sslmode=disable"
 	}
@@ -54,14 +64,14 @@ func LoadConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 
-	authMode := firstNonEmpty(os.Getenv("Authentication__Mode"), os.Getenv("AUTH_MODE"), "LocalJwt")
+	authMode := FirstNonEmpty(os.Getenv("Authentication__Mode"), os.Getenv("AUTH_MODE"), "LocalJwt")
 	if !strings.EqualFold(authMode, "LocalJwt") && !strings.EqualFold(authMode, "Oidc") {
 		return Config{}, fmt.Errorf("Authentication__Mode must be LocalJwt or Oidc")
 	}
-	envName := firstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("APP_ENV"), os.Getenv("GO_ENV"))
+	envName := FirstNonEmpty(os.Getenv("ASPNETCORE_ENVIRONMENT"), os.Getenv("APP_ENV"), os.Getenv("GO_ENV"))
 	isDevelopment := strings.EqualFold(envName, "Development")
 
-	secretKey := firstNonEmpty(
+	secretKey := FirstNonEmpty(
 		os.Getenv("Jwt__SecretKey"),
 		os.Getenv("JWT_SECRET_KEY"),
 	)
@@ -77,16 +87,26 @@ func LoadConfigFromEnv() (Config, error) {
 		}
 	}
 
-	oidcAuthority := firstNonEmpty(os.Getenv("Authentication__Oidc__Authority"), os.Getenv("AUTH_OIDC_AUTHORITY"))
+	oidcAuthority := FirstNonEmpty(os.Getenv("Authentication__Oidc__Authority"), os.Getenv("AUTH_OIDC_AUTHORITY"))
 	if strings.EqualFold(authMode, "Oidc") && oidcAuthority == "" {
 		return Config{}, fmt.Errorf("Authentication__Oidc__Authority must be configured when Authentication__Mode is Oidc")
 	}
 
-	oidcAudience := firstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE"))
+	oidcAudience := FirstNonEmpty(os.Getenv("Authentication__Oidc__Audience"), os.Getenv("AUTH_OIDC_AUDIENCE"))
 	if strings.EqualFold(authMode, "Oidc") && oidcAudience == "" {
 		return Config{}, fmt.Errorf("Authentication__Oidc__Audience must be configured in Oidc mode")
 	}
 	origins := collectCorsOrigins()
+
+	transport := FirstNonEmpty(os.Getenv("EventBus__Transport"), "InMemory")
+	switch {
+	case strings.EqualFold(transport, "InMemory"):
+		transport = "InMemory"
+	case strings.EqualFold(transport, "RabbitMq"):
+		transport = "RabbitMq"
+	default:
+		return Config{}, fmt.Errorf("EventBus__Transport must be InMemory or RabbitMq")
+	}
 
 	return Config{
 		Port:                     port,
@@ -97,22 +117,32 @@ func LoadConfigFromEnv() (Config, error) {
 		AuthMode:                 authMode,
 		OidcAuthority:            oidcAuthority,
 		OidcAudience:             oidcAudience,
-		OidcMetadataAddress:      firstNonEmpty(os.Getenv("Authentication__Oidc__MetadataAddress"), os.Getenv("AUTH_OIDC_METADATA_ADDRESS")),
+		OidcMetadataAddress:      FirstNonEmpty(os.Getenv("Authentication__Oidc__MetadataAddress"), os.Getenv("AUTH_OIDC_METADATA_ADDRESS")),
 		OidcRequireHttpsMetadata: parseBoolEnv([]string{"Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"}, true),
 		OidcAutoProvisionUsers:   parseBoolEnv([]string{"Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"}, true),
 
-		JwtIssuer:              firstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "modular-monolith-api"),
-		JwtAudience:            firstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "modular-monolith-web"),
+		JwtIssuer:              FirstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "modular-monolith-api"),
+		JwtAudience:            FirstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "modular-monolith-web"),
 		JwtSecretKey:           secretKey,
 		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 480),
 
 		EventBusChannelCapacity:     parseIntEnv([]string{"EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"}, 1024),
 		EventBusMaxDeliveryAttempts: parseIntEnv([]string{"EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"}, 3),
 		EventBusInitialRetryDelayMs: parseIntEnv([]string{"EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS"}, 75),
+		EventBusTransport:           transport,
+		RabbitMQURL:                 FirstNonEmpty(os.Getenv("EventBus__RabbitMq__ConnectionString"), "amqp://guest:guest@localhost:5672/"),
+		RabbitMQExchange:            FirstNonEmpty(os.Getenv("EventBus__RabbitMq__Exchange"), "integration-events"),
+		RabbitMQPrefetchCount:       parseIntEnv([]string{"EventBus__RabbitMq__PrefetchCount"}, 1),
+
+		OutboxMaxAttempts:       parseIntEnv([]string{"Outbox__MaxAttempts"}, 10),
+		OutboxRetryDelaySeconds: parseIntEnv([]string{"Outbox__RetryDelaySeconds"}, 30),
+
+		AuthRateLimitPermits:       parseIntEnv([]string{"RateLimiting__AuthPermitLimit"}, 20),
+		AuthRateLimitWindowSeconds: parseIntEnv([]string{"RateLimiting__AuthWindowSeconds"}, 60),
 
 		CorsAllowedOrigins: origins,
 
-		OtelServiceName:  firstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
+		OtelServiceName:  FirstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
 		OtelEndpoint:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
 		OtelHttpEndpoint: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
 		OtelProtocol:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
@@ -209,7 +239,8 @@ func isKnownInsecureJwtSecret(secret string) bool {
 		strings.Contains(lower, "change-in-production")
 }
 
-func firstNonEmpty(vals ...string) string {
+// FirstNonEmpty returns the first non-blank value, trimmed.
+func FirstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)

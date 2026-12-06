@@ -1,4 +1,4 @@
-package application
+package auth
 
 import (
 	"sync"

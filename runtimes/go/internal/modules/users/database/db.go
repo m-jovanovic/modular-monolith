@@ -7,17 +7,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
 
 // DB is the users module database: aggregate persistence and outbox writes.
 type DB struct {
 	pool   *pgxpool.Pool
-	signal *infrastructure.OutboxSignal
+	signal *outbox.Signal
 }
 
-func NewDB(pool *pgxpool.Pool, signal *infrastructure.OutboxSignal) *DB {
+func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
@@ -123,7 +123,7 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 	}
 
 	events := user.DomainEvents()
-	if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 		return err
 	}
 
@@ -175,7 +175,7 @@ func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
 	}
 
 	events := user.DomainEvents()
-	if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 		return err
 	}
 

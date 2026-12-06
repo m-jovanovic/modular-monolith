@@ -125,8 +125,12 @@ CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
     PRIMARY KEY (purchase_order_id, receipt_reference)
 );
 
+-- 20261206083824_OutboxRetries: bounded outbox retries with a backoff timestamp.
+ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+
 INSERT INTO inventory.schema_migrations (version)
-VALUES ('20261202105254_InitialCreate'), ('20261204143824_SupplierPurchaseOrders')
+VALUES ('20261202105254_InitialCreate'), ('20261204143824_SupplierPurchaseOrders'), ('20261206083824_OutboxRetries')
 ON CONFLICT DO NOTHING;
 `
 

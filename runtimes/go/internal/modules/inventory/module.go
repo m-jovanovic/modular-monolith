@@ -3,19 +3,17 @@ package inventory
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
-	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/inbox"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/features"
-	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
-	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 )
 
 const SchemaName = database.SchemaName
@@ -26,7 +24,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Module holds the inventory use case handlers and the outbox processor.
 type Module struct {
-	Outbox *infrastructure.OutboxProcessor
+	Outbox *outbox.Processor
 
 	getPurchaseOrders    *features.GetPurchaseOrdersHandler
 	openPurchaseOrder    *features.OpenPurchaseOrderHandler
@@ -42,45 +40,45 @@ type Module struct {
 // New wires the inventory handlers, subscribes its integration event handlers and builds its outbox processor.
 func New(
 	pool *pgxpool.Pool,
-	clock application.Clock,
-	eventBus application.EventBus,
-	registry *eventbus.TopicSubscriptionRegistry,
-	tracer application.SpanRecorder,
+	clock common.Clock,
+	eventBus eventbus.Bus,
+	subs *eventbus.Subscriptions,
+	tracer *common.OTLPTracer,
+	outboxOpts outbox.Options,
 ) *Module {
-	signal := infrastructure.NewOutboxSignal()
+	signal := outbox.NewSignal()
 	db := database.NewDB(pool, signal)
-	inbox := database.InboxQueries
 
-	infrastructure.SubscribeIdempotent(registry, pool, inbox,
-		catcontracts.EventNameProductPublished, "inventory.product-published", "ProductPublishedIntegrationEventHandler",
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"inventory.product-published", "ProductPublishedIntegrationEventHandler",
 		features.NewProductPublishedIntegrationEventHandler(features.NewProvisionStockItemHandler(db, clock)).Handle)
-	infrastructure.SubscribeIdempotent(registry, pool, inbox,
-		catcontracts.EventNameProductDiscontinued, "inventory.product-discontinued", "ProductDiscontinuedIntegrationEventHandler",
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"inventory.product-discontinued", "ProductDiscontinuedIntegrationEventHandler",
 		features.NewProductDiscontinuedIntegrationEventHandler(features.NewMarkStockDiscontinuedHandler(db, clock)).Handle)
-	infrastructure.SubscribeIdempotent(registry, pool, inbox,
-		ordcontracts.EventNameOrderPlaced, "inventory.order-placed", "OrderPlacedIntegrationEventHandler",
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"inventory.order-placed", "OrderPlacedIntegrationEventHandler",
 		features.NewOrderPlacedIntegrationEventHandler(features.NewReserveOrderStockHandler(db, clock)).Handle)
-	infrastructure.SubscribeIdempotent(registry, pool, inbox,
-		ordcontracts.EventNameOrderCancelled, "inventory.order-cancelled", "OrderCancelledIntegrationEventHandler",
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"inventory.order-cancelled", "OrderCancelledIntegrationEventHandler",
 		features.NewOrderCancelledIntegrationEventHandler(features.NewReleaseOrderStockHandler(db, clock)).Handle)
-	infrastructure.SubscribeIdempotent(registry, pool, inbox,
-		shpcontracts.EventNameShipmentDispatched, "inventory.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"inventory.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
 		features.NewShipmentDispatchedIntegrationEventHandler(features.NewCommitDispatchedStockHandler(db, clock)).Handle)
 
-	domainEventHandlers := map[string][]infrastructure.DomainEventDispatcher{
+	domainEventHandlers := map[string][]outbox.Handler{
 		invdomain.EventTypeOrderStockReserved: {
-			infrastructure.DomainEventHandler("OrderStockReservedDomainEventHandler", features.NewOrderStockReservedDomainEventHandler(eventBus).Handle),
+			outbox.On("OrderStockReservedDomainEventHandler", features.NewOrderStockReservedDomainEventHandler(eventBus).Handle),
 		},
 		invdomain.EventTypeOrderStockRejected: {
-			infrastructure.DomainEventHandler("OrderStockRejectedDomainEventHandler", features.NewOrderStockRejectedDomainEventHandler(eventBus).Handle),
+			outbox.On("OrderStockRejectedDomainEventHandler", features.NewOrderStockRejectedDomainEventHandler(eventBus).Handle),
 		},
 		invdomain.EventTypeLowStockDetected: {
-			infrastructure.DomainEventHandler("LowStockDetectedDomainEventHandler", features.NewLowStockDetectedDomainEventHandler(eventBus).Handle),
+			outbox.On("LowStockDetectedDomainEventHandler", features.NewLowStockDetectedDomainEventHandler(eventBus).Handle),
 		},
 	}
 
 	return &Module{
-		Outbox:               infrastructure.NewOutboxProcessor("Inventory", pool, database.OutboxQueries, signal, domainEventHandlers, tracer),
+		Outbox:               outbox.NewProcessor("Inventory", database.SchemaName, pool, signal, domainEventHandlers, tracer, outboxOpts),
 		getPurchaseOrders:    features.NewGetPurchaseOrdersHandler(pool),
 		openPurchaseOrder:    features.NewOpenPurchaseOrderHandler(db, clock),
 		receivePurchaseOrder: features.NewReceivePurchaseOrderHandler(db, clock),
@@ -94,14 +92,14 @@ func New(
 }
 
 // MapEndpoints registers the inventory HTTP endpoints.
-func (m *Module) MapEndpoints(mux *http.ServeMux, guard *presentation.Guard) {
-	mux.HandleFunc("GET /api/inventory/purchase-orders", guard.RequirePermission(features.PermInventoryModify, features.GetPurchaseOrdersEndpoint(m.getPurchaseOrders)))
-	mux.HandleFunc("POST /api/inventory/purchase-orders", guard.RequirePermission(features.PermInventoryModify, features.OpenPurchaseOrderEndpoint(m.openPurchaseOrder)))
-	mux.HandleFunc("POST /api/inventory/purchase-orders/{id}/receive", guard.RequirePermission(features.PermInventoryModify, features.ReceivePurchaseOrderEndpoint(m.receivePurchaseOrder)))
-	mux.HandleFunc("POST /api/inventory/purchase-orders/{id}/cancel", guard.RequirePermission(features.PermInventoryModify, features.CancelPurchaseOrderEndpoint(m.cancelPurchaseOrder)))
-	mux.HandleFunc("GET /api/inventory/stock", features.GetStockItemsEndpoint(m.getStockItems))
-	mux.HandleFunc("GET /api/inventory/stock/{productId}", features.GetStockByProductEndpoint(m.getStockByProduct))
-	mux.HandleFunc("POST /api/inventory/stock/{productId}/restock", guard.RequirePermission(features.PermInventoryModify, features.RestockItemEndpoint(m.restockItem)))
-	mux.HandleFunc("PUT /api/inventory/stock/{productId}/adjust", guard.RequirePermission(features.PermInventoryModify, features.AdjustStockEndpoint(m.adjustStock)))
-	mux.HandleFunc("GET /api/inventory/movements", guard.RequirePermission(features.PermInventoryRead, features.GetStockMovementsEndpoint(m.getStockMovements)))
+func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {
+	mux.Handle("GET /api/inventory/purchase-orders", guard.RequirePermission(features.PermInventoryModify, features.GetPurchaseOrdersEndpoint(m.getPurchaseOrders)))
+	mux.Handle("POST /api/inventory/purchase-orders", guard.RequirePermission(features.PermInventoryModify, features.OpenPurchaseOrderEndpoint(m.openPurchaseOrder)))
+	mux.Handle("POST /api/inventory/purchase-orders/{id}/receive", guard.RequirePermission(features.PermInventoryModify, features.ReceivePurchaseOrderEndpoint(m.receivePurchaseOrder)))
+	mux.Handle("POST /api/inventory/purchase-orders/{id}/cancel", guard.RequirePermission(features.PermInventoryModify, features.CancelPurchaseOrderEndpoint(m.cancelPurchaseOrder)))
+	mux.Handle("GET /api/inventory/stock", features.GetStockItemsEndpoint(m.getStockItems))
+	mux.Handle("GET /api/inventory/stock/{productId}", features.GetStockByProductEndpoint(m.getStockByProduct))
+	mux.Handle("POST /api/inventory/stock/{productId}/restock", guard.RequirePermission(features.PermInventoryModify, features.RestockItemEndpoint(m.restockItem)))
+	mux.Handle("PUT /api/inventory/stock/{productId}/adjust", guard.RequirePermission(features.PermInventoryModify, features.AdjustStockEndpoint(m.adjustStock)))
+	mux.Handle("GET /api/inventory/movements", guard.RequirePermission(features.PermInventoryRead, features.GetStockMovementsEndpoint(m.getStockMovements)))
 }

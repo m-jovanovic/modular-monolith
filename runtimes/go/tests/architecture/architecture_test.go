@@ -186,33 +186,54 @@ func TestLayerDependencies(t *testing.T) {
 
 // Handlers use concrete types: the module DB, the pool for read queries, and other handlers.
 // Interfaces belong in contracts (public module APIs) or in common, never in features or database.
-func TestFeaturesAndDatabaseDeclareNoInterfaces(t *testing.T) {
+// commonSeams are the only interfaces common may declare. Each one earns its place: it has two or
+// more implementations, or a module implements it so common never imports a module.
+var commonSeams = map[string]string{
+	"internal/common/eventbus.Bus":              "InMemoryBus and RabbitMQBus",
+	"internal/common/eventbus.IntegrationEvent": "implemented by every module's contracts events",
+	"internal/common/domain.DomainEvent":        "implemented by every module's domain events",
+	"internal/common/auth.PermissionService":    "implemented by the Users module",
+}
+
+// Interfaces live only in module contracts and in the common seams above. Everything else is concrete.
+func TestInterfacesOnlyInContractsOrCommonSeams(t *testing.T) {
 	root := goRuntimeRoot(t)
 	fset := token.NewFileSet()
-	for _, mod := range allModules {
-		for _, kind := range []string{"features", "database"} {
-			dir := filepath.Join(root, "internal", "modules", mod, kind)
-			entries, err := os.ReadDir(dir)
+	for _, top := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			relDir, err := filepath.Rel(root, filepath.Dir(path))
 			if err != nil {
-				t.Fatalf("read %s: %v", dir, err)
+				return err
 			}
-			for _, e := range entries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-					continue
-				}
-				file, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
-				if err != nil {
-					t.Fatalf("parse %s: %v", e.Name(), err)
-				}
-				ast.Inspect(file, func(n ast.Node) bool {
-					if ts, ok := n.(*ast.TypeSpec); ok {
-						if _, isInterface := ts.Type.(*ast.InterfaceType); isInterface {
-							t.Errorf("%s/%s/%s declares interface %s; use the concrete type instead", mod, kind, e.Name(), ts.Name.Name)
-						}
-					}
+			relPkg := filepath.ToSlash(relDir)
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				ts, ok := n.(*ast.TypeSpec)
+				if !ok {
 					return true
-				})
-			}
+				}
+				if _, isInterface := ts.Type.(*ast.InterfaceType); !isInterface {
+					return true
+				}
+				if _, kind, isModule := modulePackage(relPkg); isModule && kind == "contracts" {
+					return true
+				}
+				if _, seam := commonSeams[relPkg+"."+ts.Name.Name]; seam {
+					return true
+				}
+				t.Errorf("%s declares interface %s; use the concrete type (interfaces belong in contracts or the listed common seams)", relPkg, ts.Name.Name)
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

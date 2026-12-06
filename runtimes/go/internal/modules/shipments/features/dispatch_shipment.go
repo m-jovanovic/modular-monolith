@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
@@ -22,10 +23,10 @@ type DispatchShipmentCommand struct {
 
 type DispatchShipmentHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewDispatchShipmentHandler(db *database.DB, clock application.Clock) *DispatchShipmentHandler {
+func NewDispatchShipmentHandler(db *database.DB, clock common.Clock) *DispatchShipmentHandler {
 	return &DispatchShipmentHandler{db: db, clock: clock}
 }
 
@@ -71,22 +72,22 @@ type dispatchShipmentRequest struct {
 // DispatchShipmentEndpoint handles POST /api/shipments/{id}/dispatch.
 func DispatchShipmentEndpoint(h *DispatchShipmentHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		var req dispatchShipmentRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		res, err := h.Handle(r.Context(), DispatchShipmentCommand{ShipmentID: id, Carrier: req.Carrier, TrackingCode: req.TrackingCode})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -95,10 +96,10 @@ func DispatchShipmentEndpoint(h *DispatchShipmentHandler) http.HandlerFunc {
 
 // ShipmentDispatchedDomainEventHandler publishes the dispatch to other modules.
 type ShipmentDispatchedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewShipmentDispatchedDomainEventHandler(eventBus application.EventBus) *ShipmentDispatchedDomainEventHandler {
+func NewShipmentDispatchedDomainEventHandler(eventBus eventbus.Bus) *ShipmentDispatchedDomainEventHandler {
 	return &ShipmentDispatchedDomainEventHandler{eventBus: eventBus}
 }
 

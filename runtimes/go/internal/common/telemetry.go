@@ -1,4 +1,4 @@
-package infrastructure
+package common
 
 import (
 	"bytes"
@@ -96,7 +96,7 @@ type otlpScope struct {
 	Name string `json:"name"`
 }
 
-// OTLPTracer implements application.SpanRecorder and asynchronously ships spans to OTLP HTTP (/v1/traces).
+// OTLPTracer asynchronously ships spans to OTLP HTTP (/v1/traces).
 type OTLPTracer struct {
 	serviceName     string
 	tracesEndpoint  string
@@ -194,7 +194,7 @@ func (t *OTLPTracer) RecordSpan(
 	errMsg string,
 ) string {
 	tid, pid, sid, childTP := GenerateChildOrRootTraceParent(parentTraceParent)
-	if t.tracesEndpoint == "" {
+	if t == nil || t.tracesEndpoint == "" {
 		return childTP
 	}
 

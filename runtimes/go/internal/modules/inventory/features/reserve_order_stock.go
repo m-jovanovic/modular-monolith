@@ -7,7 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
@@ -35,10 +36,10 @@ type ReserveOrderStockCommand struct {
 
 type ReserveOrderStockHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewReserveOrderStockHandler(db *database.DB, clock application.Clock) *ReserveOrderStockHandler {
+func NewReserveOrderStockHandler(db *database.DB, clock common.Clock) *ReserveOrderStockHandler {
 	return &ReserveOrderStockHandler{db: db, clock: clock}
 }
 
@@ -126,10 +127,10 @@ func (h *ReserveOrderStockHandler) Handle(ctx context.Context, cmd ReserveOrderS
 }
 
 type OrderStockReservedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewOrderStockReservedDomainEventHandler(eventBus application.EventBus) *OrderStockReservedDomainEventHandler {
+func NewOrderStockReservedDomainEventHandler(eventBus eventbus.Bus) *OrderStockReservedDomainEventHandler {
 	return &OrderStockReservedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -159,10 +160,10 @@ func (h *OrderStockReservedDomainEventHandler) Handle(ctx context.Context, evt i
 }
 
 type OrderStockRejectedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewOrderStockRejectedDomainEventHandler(eventBus application.EventBus) *OrderStockRejectedDomainEventHandler {
+func NewOrderStockRejectedDomainEventHandler(eventBus eventbus.Bus) *OrderStockRejectedDomainEventHandler {
 	return &OrderStockRejectedDomainEventHandler{eventBus: eventBus}
 }
 

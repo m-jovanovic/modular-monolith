@@ -76,8 +76,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_products_sku ON catalog.products (sku);
 CREATE INDEX IF NOT EXISTS ix_products_category_id ON catalog.products (category_id);
 CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (status, category_id);
 
+-- 20261206083820_OutboxRetries: bounded outbox retries with a backoff timestamp.
+ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+
 INSERT INTO catalog.schema_migrations (version)
-VALUES ('20261202105245_InitialCreate')
+VALUES ('20261202105245_InitialCreate'), ('20261206083820_OutboxRetries')
 ON CONFLICT DO NOTHING;
 `
 
