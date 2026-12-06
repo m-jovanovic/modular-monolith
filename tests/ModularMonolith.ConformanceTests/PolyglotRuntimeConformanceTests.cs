@@ -13,6 +13,7 @@ using Npgsql;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
 using Testcontainers.PostgreSql;
+using Testcontainers.RabbitMq;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -83,6 +84,22 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             .Build();
         await postgres.StartAsync();
 
+        // APP_CONFORMANCE_EVENT_BUS=rabbitmq runs the same contract over a RabbitMQ broker.
+        string rabbitAlias = $"rabbitmq-{runtime}-{Guid.NewGuid().ToString("N")[..6]}";
+        await using RabbitMqContainer? rabbitMq = string.Equals(
+            Environment.GetEnvironmentVariable("APP_CONFORMANCE_EVENT_BUS"), "rabbitmq", StringComparison.OrdinalIgnoreCase)
+            ? new RabbitMqBuilder("rabbitmq:4-management-alpine")
+                .WithUsername("guest")
+                .WithPassword("guest")
+                .WithNetwork(network)
+                .WithNetworkAliases(rabbitAlias)
+                .Build()
+            : null;
+        if (rabbitMq is not null)
+        {
+            await rabbitMq.StartAsync();
+        }
+
         string internalNpgsqlConn =
             $"Host={networkAlias};Port=5432;Database={dbName};Username={dbUser};Password={dbPass};Include Error Detail=true";
         string internalDbUrl =
@@ -104,6 +121,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             .WithEnvironment("Jwt__Audience", "modular-monolith-web")
             .WithEnvironment("Jwt__SecretKey", jwtSecret)
             .WithEnvironment("Jwt__ExpirationInMinutes", "480")
+            .WithEnvironment("RateLimiting__AuthPermitLimit", "10000")
+            .WithEnvironment("EventBus__Transport", rabbitMq is null ? "InMemory" : "RabbitMq")
+            .WithEnvironment("EventBus__RabbitMq__ConnectionString", $"amqp://guest:guest@{rabbitAlias}:5672/")
             .WithEnvironment("EventBus__ChannelCapacity", "1024")
             .WithEnvironment("EventBus__MaxDeliveryAttempts", "3")
             .WithEnvironment("EventBus__InitialRetryDelayMs", "75")
@@ -139,38 +159,53 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
-        // Phase 1: PostgreSQL 18 Schema-per-Module & Zero Public Tables
-        await VerifySchemaIsolationAsync(runtime, db);
-
-        // Phase 2: System, Readiness, OpenAPI & Telemetry Endpoints
-        await VerifySystemSurfaceAsync(runtime, anonClient);
-
-        // Phase 3: Seeded Catalog, Draft vs Active Lifecycle & Inventory Provisioning
-        await VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db);
-
-        // Phase 4: Cross-Runtime PBKDF2 Compatibility, RBAC, User Sync & Validation ProblemDetails
-        await VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db);
-
-        // Phase 5: End-to-End Saga, Shortage Compensation, Fulfillment & W3C trace_parent Propagation
-        await VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db);
-
-        // Phase 6: 5-Way Concurrent Last-Unit FOR UPDATE Checkout Race
-        await VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db);
-
-        // Phase 7: Multi-Subscriber Order Cancellation Fan-Out
-        await VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db);
-
-        // Phase 8: Supplier purchase orders and idempotent receiving
-        PurchaseOrderDto cancelledPurchase = await VerifySupplierReceivingAsync(baseUri, anonClient);
-
-        if (runtime == "dotnet")
+        // Phases run in order (later ones build on earlier state), but each failure is collected so one broken
+        // phase no longer hides the rest. The run fails at the end with every phase that failed.
+        List<string> failures = [];
+        async Task Phase(string name, Func<Task> body)
         {
-            string successorImage = await EnsureRuntimeImageBuiltAsync(repoRoot, "typescript");
-            await using IContainer successor = CreateApiContainer("typescript", successorImage);
-            await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db, cancelledPurchase);
+            try
+            {
+                await body();
+                output.WriteLine($"[{runtime}] PASS {name}");
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{name}: {ex.Message}");
+                output.WriteLine($"[{runtime}] FAIL {name}: {ex}");
+            }
         }
 
-        output.WriteLine($"[{runtime}] Passed all 8 Modular Monolith conformance phases.");
+        await Phase("1 Schema-per-module isolation", () => VerifySchemaIsolationAsync(runtime, db));
+        await Phase("2 System, readiness and OpenAPI surface", () => VerifySystemSurfaceAsync(runtime, anonClient));
+        await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, baseUri));
+        await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
+        await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
+        await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
+        await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
+        await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
+
+        PurchaseOrderDto? cancelledPurchase = null;
+        await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
+            cancelledPurchase = await VerifySupplierReceivingAsync(baseUri, anonClient));
+
+        // In-memory delivery keeps an undelivered event in the outbox, so a successor runtime picks it up from there.
+        // Over RabbitMQ the broker holds it instead, which this phase does not model.
+        if (runtime == "dotnet" && rabbitMq is null && cancelledPurchase is not null)
+        {
+            await Phase("10 Pending delivery survives a runtime switch", async () =>
+            {
+                string successorImage = await EnsureRuntimeImageBuiltAsync(repoRoot, "typescript");
+                await using IContainer successor = CreateApiContainer("typescript", successorImage);
+                await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db, cancelledPurchase);
+            });
+        }
+
+        Assert.True(
+            failures.Count == 0,
+            $"[{runtime}] {failures.Count} conformance phase(s) failed:\n  {string.Join("\n  ", failures)}");
+
+        output.WriteLine($"[{runtime}] Passed every Modular Monolith conformance phase.");
     }
 
     private static async Task VerifyPendingDeliverySurvivesRuntimeSwitchAsync(
@@ -273,6 +308,10 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         using JsonDocument archDoc = JsonDocument.Parse(
             await anonClient.GetStringAsync("/api/system/architecture"));
+        Assert.False(archDoc.RootElement.GetProperty("openTelemetry").TryGetProperty("otlpEndpoint", out _),
+            $"[{runtime}] The anonymous architecture endpoint must not expose the OTLP endpoint.");
+        Assert.False(archDoc.RootElement.GetProperty("eventBus").TryGetProperty("deadLetters", out _),
+            $"[{runtime}] Dead-letter details belong behind system:read, not on the anonymous architecture endpoint.");
         JsonElement modules = archDoc.RootElement.GetProperty("modules");
         Assert.Equal(5, modules.GetArrayLength());
 
@@ -782,22 +821,17 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         using JsonDocument doc = JsonDocument.Parse(await client.GetStringAsync("/api/system/architecture"));
         JsonElement bus = doc.RootElement.GetProperty("eventBus");
         int inFlight = bus.GetProperty("activeInFlight").GetInt32();
-        int pendingChannelMsgs = bus.GetProperty("subscriptions")
+        int pendingMessages = bus.GetProperty("subscriptions")
             .EnumerateArray()
             .Sum(s => s.GetProperty("pendingMessages").GetInt32());
+        int deadLettered = bus.GetProperty("totalDeadLettered").GetInt32();
+        string? summary = deadLettered == 0
+            ? null
+            : string.Join(" | ", bus.GetProperty("subscriptions").EnumerateArray()
+                .Where(s => s.GetProperty("deadLetteredCount").GetInt32() > 0)
+                .Select(s => $"{s.GetProperty("subscriptionName").GetString()} x{s.GetProperty("deadLetteredCount").GetInt32()}"));
 
-        JsonElement deadLetters = bus.GetProperty("deadLetters");
-        int dlCount = deadLetters.GetArrayLength();
-        string? summary = null;
-        if (dlCount > 0)
-        {
-            summary = string.Join(
-                " | ",
-                deadLetters.EnumerateArray().Select(d =>
-                    $"{d.GetProperty("subscriptionName").GetString()}: {d.GetProperty("errorMessage").GetString()}"));
-        }
-
-        return (inFlight == 0 && pendingChannelMsgs == 0, dlCount, summary);
+        return (inFlight == 0 && pendingMessages == 0, deadLettered, summary);
     }
 
     private static async Task<HttpClient> CreateAuthenticatedClientAsync(Uri baseUri, string email, string password)
