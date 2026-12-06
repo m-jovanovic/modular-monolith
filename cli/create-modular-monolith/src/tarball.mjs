@@ -26,7 +26,10 @@ const SKIP_DIRS = new Set([
   "TestResults",
 ]);
 
-export function fetchBuffer(url, maxRedirects = 5) {
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+export function fetchBuffer(url, maxRedirects = 5, { maxBytes = MAX_ARCHIVE_BYTES, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
@@ -35,6 +38,7 @@ export function fetchBuffer(url, maxRedirects = 5) {
           "User-Agent": `create-modular-monolith/${CLI_VERSION}`,
           Accept: "application/vnd.github+json, application/octet-stream, */*",
         },
+        timeout: timeoutMs,
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -45,7 +49,7 @@ export function fetchBuffer(url, maxRedirects = 5) {
             return;
           }
           const nextUrl = new URL(res.headers.location, url).toString();
-          resolve(fetchBuffer(nextUrl, maxRedirects - 1));
+          resolve(fetchBuffer(nextUrl, maxRedirects - 1, { maxBytes, timeoutMs }));
           return;
         }
         if (status < 200 || status >= 300) {
@@ -53,12 +57,30 @@ export function fetchBuffer(url, maxRedirects = 5) {
           reject(new Error(`Failed to download template archive (${status}) from ${url}`));
           return;
         }
+        const declared = Number(res.headers["content-length"] ?? 0);
+        if (declared > maxBytes) {
+          res.destroy();
+          reject(new Error(`Template archive is ${declared} bytes, over the ${maxBytes}-byte limit (${url})`));
+          return;
+        }
         const chunks = [];
-        res.on("data", (chunk) => chunks.push(chunk));
+        let received = 0;
+        res.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > maxBytes) {
+            res.destroy();
+            reject(new Error(`Template archive exceeded the ${maxBytes}-byte limit (${url})`));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on("end", () => resolve(Buffer.concat(chunks)));
         res.on("error", reject);
       },
     );
+    req.on("timeout", () => {
+      req.destroy(new Error(`Timed out after ${timeoutMs} ms fetching ${url}`));
+    });
     req.on("error", reject);
   });
 }
