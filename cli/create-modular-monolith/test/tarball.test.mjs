@@ -91,6 +91,41 @@ describe("tarball module", () => {
       }
     });
 
+    it("rejects archives over the size cap and requests that time out", async () => {
+      let restore = mock.method(https, "get", (_url, _options, callback) => {
+        const req = new EventEmitter();
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = {};
+        res.destroy = () => {};
+        queueMicrotask(() => {
+          callback(res);
+          res.emit("data", Buffer.alloc(8));
+          res.emit("data", Buffer.alloc(8));
+          res.emit("end");
+        });
+        return req;
+      });
+      try {
+        await assert.rejects(fetchBuffer("https://example.com/a.tgz", 5, { maxBytes: 10 }), /exceeded the 10-byte limit/);
+      } finally {
+        restore.mock.restore();
+      }
+
+      restore = mock.method(https, "get", (_url, options, _callback) => {
+        const req = new EventEmitter();
+        req.destroy = (err) => queueMicrotask(() => req.emit("error", err));
+        queueMicrotask(() => req.emit("timeout"));
+        assert.equal(options.timeout, 25);
+        return req;
+      });
+      try {
+        await assert.rejects(fetchBuffer("https://example.com/a.tgz", 5, { timeoutMs: 25 }), /Timed out after 25 ms/);
+      } finally {
+        restore.mock.restore();
+      }
+    });
+
     it("follows HTTP 3xx redirects up to maxRedirects and rejects when exceeded", async () => {
       const requestedUrls = [];
       const restore = mock.method(https, "get", (url, _options, callback) => {

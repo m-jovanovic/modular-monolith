@@ -19,6 +19,32 @@ const PKG_VERSION = JSON.parse(
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
 
+function collectText(dir, filePattern) {
+  let text = "";
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) text += collectText(p, filePattern);
+    else if (filePattern.test(entry.name)) text += fs.readFileSync(p, "utf8");
+  }
+  return text;
+}
+
+function toolMajorVersion(cmd, args, pattern) {
+  try {
+    const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const match = pattern.exec(out);
+    return match ? Number(match[1]) : 0;
+  } catch (error) {
+    const match = pattern.exec(`${error.stdout ?? ""}${error.stderr ?? ""}`);
+    return match ? Number(match[1]) : 0;
+  }
+}
+
+const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
+// The Java runtime compiles with --release 25, so only a JDK 25+ with Maven can build it.
+const HAS_JDK25_MAVEN =
+  toolMajorVersion("java", ["-version"], /version "(\d+)/) >= 25 && toolMajorVersion("mvn", ["-v"], /Apache Maven (\d+)/) > 0;
+
 async function runVerifyScriptAsync(dir, extraArgs = []) {
   const opts = { cwd: dir, maxBuffer: 10 * 1024 * 1024 };
   if (process.platform === "win32") {
@@ -154,8 +180,8 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(compose.includes("  web:"), false);
 
       if (runtime === "rust") {
-        const app = fs.readFileSync(path.join(targetDir, "crates/modular-monolith-api/src/lib.rs"), "utf8");
-        assert.match(app, /users\.seed_demo_users\(/);
+        const seed = fs.readFileSync(path.join(targetDir, "crates/modular-monolith-api/src/seed.rs"), "utf8");
+        assert.match(seed, /users\.seed_demo_users\(/);
         assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
         const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
         assert.match(manifest, /^sqlx = /m);
@@ -164,27 +190,31 @@ describe("create-modular-monolith CLI", () => {
           path.join(targetDir, "src/test/java/io/modularmonolith/architecture/ArchitectureAndSchemaTests.java"), "utf8",
         );
         assert.match(guards, /resideInAPackage\("io\.modularmonolith\.modules\.\.contracts\.\."\)/);
-        assert.match(guards, /@ValueSource\(strings = \{"users"\}\)/);
         assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/modularmonolith/modules/catalog")), false);
+        const pom = fs.readFileSync(path.join(targetDir, "pom.xml"), "utf8");
+        assert.match(pom, new RegExp(`<artifactId>skel-java</artifactId>`));
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
-        assert.match(unit, /^class PasswordConcurrencyTests\(/m);
+        assert.match(unit, /^class DomainInvariantsTests\(/m);
+        assert.match(fs.readFileSync(path.join(targetDir, "pyproject.toml"), "utf8"), /^name = "skel-python"$/m);
+      } else if (runtime === "go") {
+        assert.equal(fs.existsSync(path.join(targetDir, "cmd/modular-monolith-api/integration_test.go")), false);
+        assert.match(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8"), /^module skel-go$/m);
+        const main = fs.readFileSync(path.join(targetDir, "cmd/modular-monolith-api/main.go"), "utf8");
+        assert.equal(main.includes("github.com/m-jovanovic/modular-monolith"), false);
+      } else if (runtime === "typescript") {
+        const pkg = JSON.parse(fs.readFileSync(path.join(targetDir, "package.json"), "utf8"));
+        assert.equal(pkg.name, "skel-typescript");
       }
 
-      if (runtime === "go") {
-        assert.equal(fs.existsSync(path.join(targetDir, "cmd/modular-monolith-api/integration_test.go")), false);
-      }
-      const staticSpecs = {
-        go: "cmd/modular-monolith-api/main.go",
-        rust: "crates/modular-monolith-api/src/lib.rs",
-        typescript: "src/api/openapi.ts",
-        java: "src/main/java/io/modularmonolith/api/SystemHttpRouter.java",
-      };
-      if (staticSpecs[runtime]) {
-        const spec = fs.readFileSync(path.join(targetDir, staticSpecs[runtime]), "utf8");
-        assert.ok(spec.includes('"/api/users/login"'));
-        assert.equal(spec.includes('"/api/inventory/purchase-orders"'), false);
+      // OpenAPI is generated from the registered routes, so check the route table itself:
+      // the Users endpoints stay and no commerce endpoint survives in production code.
+      const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main" };
+      const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java)$/);
+      assert.ok(routes.includes("api/users/login"), `${runtime} lost the login route`);
+      for (const commerceRoute of ["/api/inventory", "/api/orders", "/api/catalog", "/api/shipments"]) {
+        assert.equal(routes.includes(commerceRoute), false, `${runtime} skeleton still routes ${commerceRoute}`);
       }
     });
   }
@@ -206,6 +236,18 @@ describe("create-modular-monolith CLI", () => {
     it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", async () => {
       const skelGo = path.join(TMP_ROOT, "skel-go");
       await runVerifyScriptAsync(skelGo, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
+    });
+
+    it("passes clippy and tests on the scaffolded Rust skeleton", { skip: !HAS_CARGO && "cargo not installed" }, async () => {
+      const skelRust = path.join(TMP_ROOT, "skel-rust");
+      const opts = { cwd: skelRust, maxBuffer: 50 * 1024 * 1024 };
+      await execFileAsync("cargo", ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], opts);
+      await execFileAsync("cargo", ["test", "--workspace"], opts);
+    });
+
+    it("compiles and passes ArchUnit and unit tests on the scaffolded Java skeleton", { skip: !HAS_JDK25_MAVEN && "JDK 25+ and Maven not installed" }, async () => {
+      const skelJava = path.join(TMP_ROOT, "skel-java");
+      await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
     });
 
     it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", async () => {
