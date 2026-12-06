@@ -10,9 +10,9 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.application import DbQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
-from modular_monolith.common.presentation import format_utc, problem_response, to_money
+from modular_monolith.common.web import format_utc, problem_response, to_money
 from modular_monolith.modules.catalog.domain import CatalogErrors
 
 
@@ -39,22 +39,22 @@ class ProductResponse:
     updated_at_utc: datetime
 
 
-def map_product_row(r: dict[str, object]) -> ProductResponse:
+def map_product_row(r: dict[str, Any]) -> ProductResponse:
     return ProductResponse(
-        id=r["id"],  # type: ignore[arg-type]
-        category_id=r["category_id"],  # type: ignore[arg-type]
+        id=r["id"],
+        category_id=r["category_id"],
         category_name=str(r["category_name"]),
         sku=str(r["sku"]),
         name=str(r["name"]),
         description=str(r["description"]),
         unit_price=Decimal(str(r["unit_price"])),
         currency=str(r["currency"]),
-        weight_grams=int(r["weight_grams"]),  # type: ignore[arg-type]
-        initial_stock_quantity=int(r["initial_stock_quantity"]),  # type: ignore[arg-type]
-        reorder_threshold=int(r["reorder_threshold"]),  # type: ignore[arg-type]
+        weight_grams=int(r["weight_grams"]),
+        initial_stock_quantity=int(r["initial_stock_quantity"]),
+        reorder_threshold=int(r["reorder_threshold"]),
         status=str(r["status"]),
-        created_at_utc=r["created_at_utc"],  # type: ignore[arg-type]
-        updated_at_utc=r["updated_at_utc"],  # type: ignore[arg-type]
+        created_at_utc=r["created_at_utc"],
+        updated_at_utc=r["updated_at_utc"],
     )
 
 
@@ -80,7 +80,7 @@ class GetProductByIdQueryHandler:
         WHERE p.id = %s
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, product_id: UUID) -> Result[ProductResponse]:

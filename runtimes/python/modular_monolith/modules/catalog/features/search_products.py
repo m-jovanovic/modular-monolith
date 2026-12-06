@@ -7,9 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.application import DbQueryExecutor, PagedList
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
-from modular_monolith.common.presentation import problem_response
+from modular_monolith.common.kernel import PagedList
+from modular_monolith.common.web import problem_response
 from modular_monolith.modules.catalog.features.get_product_by_id import (
     ProductResponse,
     map_product_row,
@@ -59,7 +60,7 @@ class SearchProductsQueryHandler:
         LIMIT %s OFFSET %s
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, query: SearchProductsQuery) -> Result[PagedList[ProductResponse]]:

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import math
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -9,8 +12,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from modular_monolith.common.application import AuthContext
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Error, ErrorType, ValidationError
+
+logger = logging.getLogger("modular_monolith.web")
 
 
 def format_utc(dt: datetime | None) -> str | None:
@@ -92,8 +97,23 @@ def register_exception_handlers(app: FastAPI) -> None:
             return problem_response(Error.not_found("General.NotFound", str(exc.detail or "Resource not found.")))
         return problem_response(Error.problem("General.BadRequest", str(exc.detail or "Bad request.")))
 
+    @app.exception_handler(RateLimitExceeded)
+    async def _handle_rate_limited(_request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            content={
+                "type": "https://tools.ietf.org/html/rfc6585#section-4",
+                "title": "Too many requests",
+                "status": 429,
+                "detail": "Too many attempts. Try again later.",
+            },
+            media_type="application/problem+json",
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
+
     @app.exception_handler(Exception)
-    async def _handle_unhandled_exception(_request: Request, _exc: Exception) -> JSONResponse:
+    async def _handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled exception on %s %s", request.method, request.url.path, exc_info=exc)
         return problem_response(Error.failure("Server.Failure", "An unexpected error occurred."))
 
 
@@ -112,3 +132,36 @@ def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[Aut
         return ctx
 
     return _check
+
+
+class FixedWindowRateLimiter:
+    """A fixed-window limit per client IP, used on the anonymous login and register endpoints."""
+
+    def __init__(self, permit_limit: int, window_seconds: int) -> None:
+        self._permits = max(1, permit_limit)
+        self._window = float(max(1, window_seconds))
+        self._windows: dict[str, tuple[float, int]] = {}
+
+    def _try_acquire(self, key: str, now: float) -> float | None:
+        """Returns None when allowed, else the seconds until the window resets."""
+        start, count = self._windows.get(key, (now, 0))
+        if now - start >= self._window:
+            start, count = now, 0
+        if count >= self._permits:
+            return start + self._window - now
+        if len(self._windows) > 10_000:
+            self._windows = {k: w for k, w in self._windows.items() if now - w[0] < self._window}
+        self._windows[key] = (start, count + 1)
+        return None
+
+    async def __call__(self, request: Request) -> None:
+        key = request.client.host if request.client else "unknown"
+        retry_after = self._try_acquire(key, time.monotonic())
+        if retry_after is not None:
+            raise RateLimitExceeded(max(1, math.ceil(retry_after)))
+
+
+class RateLimitExceeded(Exception):
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__("Too many attempts.")
+        self.retry_after_seconds = retry_after_seconds

@@ -3,11 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import AppException, Clock
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.catalog.contracts import ProductPublishedIntegrationEvent
-from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import StockItem
 
 
@@ -21,13 +20,12 @@ class ProvisionStockItemCommand:
 
 
 class ProvisionStockItemCommandHandler:
-    def __init__(self, repo: StockRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: InventoryDb) -> None:
         self._clock = clock
         self._db = db
 
     async def handle(self, command: ProvisionStockItemCommand) -> Result[None]:
-        existing = await self._repo.get_by_product_id(command.product_id)
+        existing = await self._db.get_by_product_id(command.product_id)
         if existing is not None:
             return Result.success()
 
@@ -37,11 +35,11 @@ class ProvisionStockItemCommandHandler:
             product_name=command.product_name,
             initial_quantity=command.initial_quantity,
             reorder_threshold=command.reorder_threshold,
-            utc_now=self._clock.now_utc(),
+            utc_now=self._clock(),
         )
-        self._repo.insert_stock_item(item)
+        self._db.insert_stock_item(item)
         if movement is not None:
-            self._repo.insert_movement(movement)
+            self._db.insert_movement(movement)
         await self._db.save_changes()
         return Result.success()
 

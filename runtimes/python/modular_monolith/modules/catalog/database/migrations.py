@@ -74,7 +74,16 @@ CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (s
 _RECORD_MIGRATION_SQL = "INSERT INTO catalog.schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING"
 
 
+# 20261206083820_OutboxRetries: bounded outbox retries with a backoff timestamp.
+_OUTBOX_RETRIES_DDL = """
+ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE catalog.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+"""
+
+
 async def apply_catalog_migrations(pool: Any) -> None:
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(CATALOG_MIGRATION_DDL)
         await cur.execute(_RECORD_MIGRATION_SQL, ("20261202105244_InitialCreate",))
+        await cur.execute(_OUTBOX_RETRIES_DDL)
+        await cur.execute(_RECORD_MIGRATION_SQL, ("20261206083820_OutboxRetries",))

@@ -5,12 +5,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, StrictInt
 
-from modular_monolith.common.application import AuthContext, Clock, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
-from modular_monolith.modules.inventory.database.purchase_order_repository import PurchaseOrderRepository
-from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
 from modular_monolith.modules.inventory.domain.purchase_orders.purchase_order import (
     DISCONTINUED,
@@ -29,9 +28,7 @@ class ReceivePurchaseOrder:
 
 
 class ReceivePurchaseOrderHandler:
-    def __init__(self, orders: PurchaseOrderRepository, stock: StockRepository, clock: Clock, db: ModuleDatabase):
-        self.orders = orders
-        self.stock = stock
+    def __init__(self, clock: Clock, db: InventoryDb) -> None:
         self.clock = clock
         self.db = db
 
@@ -47,17 +44,17 @@ class ReceivePurchaseOrderHandler:
         )
         if err is not None:
             return Result.failure(err)
-        order = await self.orders.lock(cmd.order_id)
+        order = await self.db.lock_purchase_order(cmd.order_id)
         if order is None:
             return Result.failure(NOT_FOUND)
-        prior = await self.orders.get_receipt(order.id, reference)
+        prior = await self.db.get_receipt(order.id, reference)
         if prior is not None:
             return Result.success() if prior == cmd.quantity else Result.failure(REFERENCE_CONFLICT)
-        now = self.clock.now_utc()
+        now = self.clock()
         result = order.receive(cmd.quantity, now)
         if result.is_failure:
             return result
-        items = await self.stock.get_by_product_ids_for_update([order.product_id])
+        items = await self.db.get_by_product_ids_for_update([order.product_id])
         item = items.get(order.product_id)
         if item is None:
             return Result.failure(InventoryErrors.stock_item_not_found(order.product_id))
@@ -69,10 +66,10 @@ class ReceivePurchaseOrderHandler:
         if movement.is_failure:
             return Result.failure(movement.error)
 
-        self.stock.update_stock_item(item)
-        self.stock.insert_movement(movement.value)
-        await self.orders.update(order)
-        await self.orders.record_receipt(order.id, reference, cmd.quantity)
+        self.db.update_stock_item(item)
+        self.db.insert_movement(movement.value)
+        await self.db.update_purchase_order(order)
+        await self.db.record_receipt(order.id, reference, cmd.quantity)
         await self.db.save_changes()
         return Result.success()
 

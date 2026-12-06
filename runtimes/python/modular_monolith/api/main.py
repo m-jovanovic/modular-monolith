@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import platform
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -14,59 +15,54 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.application import (
+from modular_monolith.common.auth import (
     AuthContext,
     ExternalIdentityInfo,
-    SystemClock,
-    trace_span,
-)
-from modular_monolith.common.domain import Error
-from modular_monolith.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
-from modular_monolith.common.infrastructure import (
-    AppSettings,
     Hs512JwtProvider,
     InMemoryCacheService,
-    ModuleDatabase,
     OidcJwtVerifier,
-    OtlpHttpSpanExporter,
+)
+from modular_monolith.common.config import AppSettings
+from modular_monolith.common.database import (
+    ModuleDatabase,
     PostgresQueryExecutor,
     check_schemas_readiness,
     create_async_pool,
     verify_zero_public_schema_tables,
 )
-from modular_monolith.common.presentation import (
+from modular_monolith.common.event_bus import (
+    EventBusConfig,
+    EventBusDiagnostics,
+    EventBusOptions,
+    RabbitMqOptions,
+    create_event_bus,
+)
+from modular_monolith.common.kernel import system_clock
+from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+from modular_monolith.common.telemetry import OtlpHttpSpanExporter, trace_span
+from modular_monolith.common.web import (
+    FixedWindowRateLimiter,
     format_utc,
     no_content_response,
-    problem_response,
     register_exception_handlers,
     require_permission,
 )
 from modular_monolith.modules.catalog import (
-    CatalogApplication,
+    CatalogModule,
     CreateCategoryCommand,
     CreateProductCommand,
     apply_catalog_migrations,
     build_catalog_module,
-    create_catalog_router,
 )
-from modular_monolith.modules.inventory import (
-    apply_inventory_migrations,
-    build_inventory_module,
-    create_inventory_router,
-)
-from modular_monolith.modules.orders import apply_orders_migrations, build_orders_module, create_orders_router
-from modular_monolith.modules.shipments import (
-    apply_shipments_migrations,
-    build_shipments_module,
-    create_shipments_router,
-)
+from modular_monolith.modules.inventory import apply_inventory_migrations, build_inventory_module
+from modular_monolith.modules.orders import apply_orders_migrations, build_orders_module
+from modular_monolith.modules.shipments import apply_shipments_migrations, build_shipments_module
 from modular_monolith.modules.users import (
     RegisterUserCommand,
-    UsersApplication,
+    UsersModule,
     UsersPermissionService,
     apply_users_migrations,
     build_users_module,
-    create_users_router,
 )
 
 REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")
@@ -124,19 +120,16 @@ DEMO_PERSONAS: tuple[DemoPersonaDescriptor, ...] = (
 )
 
 
-async def _seed_demo_workspace(
-    users_app: UsersApplication,
-    catalog_app: CatalogApplication,
-) -> None:
+async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -> None:
     for persona in DEMO_PERSONAS:
-        await users_app.register_user(
+        await users.seed_user(
             RegisterUserCommand(
                 email=persona.email,
                 password=persona.password,
                 first_name=persona.first_name,
                 last_name=persona.last_name,
-                role_name=persona.role,
-            )
+            ),
+            persona.role,
         )
 
     existing_cats = await catalog_app.get_categories()
@@ -257,27 +250,20 @@ async def _seed_demo_workspace(
 
 
 async def _wait_for_seed_drain(
-    query_executor: PostgresQueryExecutor,
-    module_dbs: list[ModuleDatabase],
-    event_bus: ChannelEventBus,
-    timeout_seconds: float = 5.0,
+    outboxes: list[OutboxProcessor],
+    diagnostics: EventBusDiagnostics,
+    timeout_seconds: float = 8.0,
 ) -> None:
-    pending_sql = """
-        SELECT
-            (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
-            (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
-            (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
-            (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL) +
-            (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL)
-        AS pending
-    """
+    """Drains the seed's outbox rows and bus deliveries so read models are ready at startup."""
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        pending = int(await query_executor.fetch_val(pending_sql) or 0)
-        bus_idle = await event_bus.wait_for_idle(0.2)
-        if pending == 0 and bus_idle and not any(m.is_outbox_busy for m in module_dbs):
+        claimed = 0
+        for outbox in outboxes:
+            claimed += await outbox.process_batch()
+        idle = await diagnostics.wait_for_idle(0.2)
+        if claimed == 0 and idle and not any(o.is_busy for o in outboxes):
             return
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.025)
 
 
 def _build_auth_resolver(
@@ -356,7 +342,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     cfg = settings or AppSettings.from_env()
     pool = create_async_pool(cfg.database_dsn)
     query_executor = PostgresQueryExecutor(pool)
-    clock = SystemClock()
+    clock = system_clock
     cache = InMemoryCacheService()
     jwt_provider = Hs512JwtProvider(
         issuer=cfg.jwt_issuer,
@@ -376,31 +362,37 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     )
     otlp_exporter = OtlpHttpSpanExporter(cfg.otel_service_name, cfg.otlp_http_endpoint)
 
-    registry = TopicSubscriptionRegistry()
-    event_bus = ChannelEventBus(
-        registry=registry,
-        channel_capacity=cfg.event_bus_channel_capacity,
-        max_delivery_attempts=cfg.event_bus_max_delivery_attempts,
-        initial_retry_delay_ms=cfg.event_bus_initial_retry_delay_ms,
+    bus_runtime = create_event_bus(
+        EventBusConfig(
+            transport=cfg.event_bus_transport,
+            options=EventBusOptions(
+                channel_capacity=cfg.event_bus_channel_capacity,
+                max_delivery_attempts=cfg.event_bus_max_delivery_attempts,
+                initial_retry_delay_ms=cfg.event_bus_initial_retry_delay_ms,
+            ),
+            rabbitmq=RabbitMqOptions(
+                connection_string=cfg.rabbitmq_connection_string,
+                exchange=cfg.rabbitmq_exchange,
+                prefetch_count=cfg.rabbitmq_prefetch_count,
+            ),
+        )
     )
+    event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics
+    outbox_options = OutboxOptions(cfg.outbox_max_attempts, cfg.outbox_retry_delay_seconds)
+    auth_rate_limit = FixedWindowRateLimiter(cfg.auth_rate_limit_permits, cfg.auth_rate_limit_window_seconds)
 
-    users_app, users_db, permission_service = build_users_module(
-        pool, query_executor, event_bus, cache, clock, cfg, jwt_provider
+    users = build_users_module(
+        pool, query_executor, event_bus, cache, clock, cfg, jwt_provider, outbox_options, auth_rate_limit
     )
-    catalog_app, catalog_db, catalog_public_api = build_catalog_module(
-        pool, query_executor, event_bus, clock
+    catalog = build_catalog_module(pool, query_executor, event_bus, clock, outbox_options)
+    inventory = build_inventory_module(pool, query_executor, event_bus, subscriptions, clock, outbox_options)
+    orders = build_orders_module(
+        pool, query_executor, catalog.public_api, event_bus, subscriptions, clock, outbox_options
     )
-    inventory_app, inventory_db = build_inventory_module(
-        pool, query_executor, event_bus, registry, clock
-    )
-    orders_app, orders_db = build_orders_module(
-        pool, query_executor, catalog_public_api, event_bus, registry, clock
-    )
-    shipments_app, shipments_db = build_shipments_module(
-        pool, query_executor, event_bus, registry, clock
-    )
+    shipments = build_shipments_module(pool, query_executor, event_bus, subscriptions, clock, outbox_options)
 
-    module_dbs: list[ModuleDatabase] = [users_db, catalog_db, inventory_db, orders_db, shipments_db]
+    module_dbs: list[ModuleDatabase] = [users.db, catalog.db, inventory.db, orders.db, shipments.db]
+    outboxes: list[OutboxProcessor] = [m.outbox for m in (users, catalog, inventory, orders, shipments)]
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -416,18 +408,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             await verify_zero_public_schema_tables(pool)
 
         await event_bus.start()
-        for mdb in module_dbs:
-            await mdb.start_outbox()
+        for outbox in outboxes:
+            await outbox.start()
 
         if cfg.seed_demo_data:
-            await _seed_demo_workspace(users_app, catalog_app)
-            await _wait_for_seed_drain(query_executor, module_dbs, event_bus)
+            await _seed_demo_workspace(users, catalog)
+            await _wait_for_seed_drain(outboxes, diagnostics)
 
         try:
             yield
         finally:
-            for mdb in module_dbs:
-                await mdb.stop_outbox()
+            for outbox in outboxes:
+                await outbox.stop()
             await event_bus.stop()
             await otlp_exporter.stop()
             await pool.close()
@@ -438,7 +430,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         openapi_url="/openapi/v1.json",
         lifespan=_lifespan,
     )
-    app.state.auth_resolver = _build_auth_resolver(cfg, jwt_provider, oidc_verifier, permission_service)
+    app.state.auth_resolver = _build_auth_resolver(cfg, jwt_provider, oidc_verifier, users.permission_service)
 
     register_exception_handlers(app)
 
@@ -486,37 +478,31 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             },
         )
 
+    # Anonymous: the web console reads the auth mode from here before sign-in. No error text or endpoints.
     @app.get("/api/system/architecture", tags=["System"])
     async def get_architecture() -> dict[str, Any]:
-        snap = event_bus.get_snapshot()
+        snap = await diagnostics.snapshot()
         modules_info = sorted(
             (
-                {
-                    "moduleName": m.module_name,
-                    "schemaName": m.schema_name,
-                    "dbContext": m.db_context_name,
-                }
+                {"moduleName": m.module_name, "schemaName": m.schema_name, "dbContext": m.db_context_name}
                 for m in module_dbs
             ),
             key=lambda x: x["moduleName"],
         )
         return {
             "service": "Modular Monolith",
-            "runtime": "Python 3.15 (FastAPI + psycopg3)",
+            "runtime": f"Python {platform.python_version()} (FastAPI + psycopg3)",
             "databaseEngine": "PostgreSQL 18 (Schema-per-Module)",
-            "messagingTransport": "asyncio.Queue Bounded Topic Pub/Sub + Transactional Outbox/Inbox",
+            "messagingTransport": diagnostics.transport_name,
             "authentication": {
                 "mode": cfg.auth_mode,
-                "authorizationModel": "In-App RBAC",
+                "authorizationModel": "In-App RBAC (permissions resolved by the Users module)",
                 "oidcAuthority": cfg.oidc_authority if cfg.is_oidc_mode else None,
             },
-            "openTelemetry": {
-                "otlpExporterEnabled": bool(cfg.otlp_endpoint),
-                "otlpEndpoint": cfg.otlp_endpoint,
-                "signals": OTEL_SIGNALS,
-            },
+            "openTelemetry": {"otlpExporterEnabled": bool(cfg.otlp_endpoint), "signals": OTEL_SIGNALS},
             "modules": modules_info,
             "eventBus": {
+                "transport": snap.transport,
                 "totalPublished": snap.total_published,
                 "totalDelivered": snap.total_delivered,
                 "totalRetried": snap.total_retried,
@@ -535,54 +521,59 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                     }
                     for s in snap.subscriptions
                 ],
-                "deadLetters": [
-                    {
-                        "id": str(d.id),
-                        "eventId": str(d.event_id),
-                        "topicName": d.topic_name,
-                        "subscriptionName": d.subscription_name,
-                        "errorMessage": d.error_message,
-                        "attempts": d.attempts,
-                        "failedAtUtc": format_utc(d.failed_at_utc),
-                    }
-                    for d in snap.dead_letters
-                ],
             },
         }
 
-    if cfg.seed_demo_data:
-        @app.get("/api/system/demo-personas", tags=["System"])
-        async def get_demo_personas() -> list[dict[str, str]]:
-            return [
-                {
-                    "label": p.label,
-                    "role": p.role,
-                    "email": p.email,
-                    "password": p.password,
-                    "firstName": p.first_name,
-                    "lastName": p.last_name,
-                    "summary": p.summary,
-                }
-                for p in DEMO_PERSONAS
-            ]
+    # Always mapped: an empty list tells the console there is nothing to offer.
+    @app.get("/api/system/demo-personas", tags=["System"])
+    async def get_demo_personas() -> list[dict[str, str]]:
+        if not cfg.seed_demo_data:
+            return []
+        return [
+            {
+                "label": p.label,
+                "role": p.role,
+                "email": p.email,
+                "password": p.password,
+                "firstName": p.first_name,
+                "lastName": p.last_name,
+                "summary": p.summary,
+            }
+            for p in DEMO_PERSONAS
+        ]
+
+    @app.get("/api/system/event-bus/dead-letters", tags=["System"])
+    async def get_dead_letters(
+        _auth: AuthContext = Depends(require_permission("system:read")),
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": str(d.id),
+                "eventId": str(d.event_id),
+                "topicName": d.topic_name,
+                "subscriptionName": d.subscription_name,
+                "errorMessage": d.error_message,
+                "attempts": d.attempts,
+                "failedAtUtc": format_utc(d.failed_at_utc),
+            }
+            for d in diagnostics.dead_letters()
+        ]
 
     @app.post("/api/system/event-bus/dead-letters/{dead_letter_id}/replay", status_code=204, tags=["System"])
     async def replay_dead_letter(
-        dead_letter_id: UUID,
-        _auth: AuthContext = Depends(require_permission("system:read")),
+        dead_letter_id: str,
+        _auth: AuthContext = Depends(require_permission("system:manage")),
     ) -> Response:
-        replayed = await event_bus.replay_dead_letter(dead_letter_id)
-        if not replayed:
-            return problem_response(
-                Error.not_found("EventBus.DeadLetterNotFound", f"Dead-letter '{dead_letter_id}' was not found.")
-            )
+        try:
+            parsed = UUID(dead_letter_id)
+        except ValueError:
+            return Response(status_code=404)
+        if not await diagnostics.replay_dead_letter(parsed):
+            return Response(status_code=404)
         return no_content_response()
 
-    app.include_router(create_users_router(users_app))
-    app.include_router(create_catalog_router(catalog_app))
-    app.include_router(create_inventory_router(inventory_app))
-    app.include_router(create_orders_router(orders_app))
-    app.include_router(create_shipments_router(shipments_app))
+    for module in (users, catalog, inventory, orders, shipments):
+        app.include_router(module.router)
 
     return app
 

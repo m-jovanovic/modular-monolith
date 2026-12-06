@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.database import ModuleDatabase
+from modular_monolith.modules.inventory.database.schema import INVENTORY_SCHEMA
 from modular_monolith.modules.inventory.domain import (
     ReservationStatus,
     StockItem,
@@ -12,16 +13,23 @@ from modular_monolith.modules.inventory.domain import (
     StockReservation,
     StockReservationLine,
 )
+from modular_monolith.modules.inventory.domain.purchase_orders.purchase_order import PurchaseOrder
 
 
-class StockRepository:
-    _SELECT_BY_PRODUCT = """
+class InventoryDb(ModuleDatabase):
+    """The inventory module database: its unit of work plus every query and write against the `inventory` schema."""
+
+    def __init__(self, pool: Any) -> None:
+        super().__init__(pool, "Inventory", INVENTORY_SCHEMA, "InventoryDbContext")
+
+    _STOCK_SELECT_BY_PRODUCT = """
         SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
                reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS row_version
         FROM inventory.stock_items
         WHERE product_id = %s
     """
-    _SELECT_FOR_UPDATE = """
+
+    _STOCK_SELECT_FOR_UPDATE = """
         SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
                reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS row_version
         FROM inventory.stock_items
@@ -29,26 +37,30 @@ class StockRepository:
         ORDER BY product_id
         FOR UPDATE
     """
-    _SELECT_RESERVATION = """
+
+    _STOCK_SELECT_RESERVATION = """
         SELECT id, order_id, order_number, recipient_name, shipping_street, shipping_city,
                shipping_country, shipping_postal_code, status, rejection_reason,
                created_at_utc, updated_at_utc
         FROM inventory.stock_reservations
         WHERE order_id = %s
     """
-    _SELECT_RESERVATION_LINES = """
+
+    _STOCK_SELECT_RESERVATION_LINES = """
         SELECT id, stock_reservation_id, product_id, sku, product_name, quantity
         FROM inventory.stock_reservation_lines
         WHERE stock_reservation_id = %s
     """
-    _INSERT_STOCK = """
+
+    _STOCK_INSERT_STOCK = """
         INSERT INTO inventory.stock_items (
             id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
             reorder_threshold, is_discontinued, updated_at_utc
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _UPDATE_STOCK_XMIN = """
+
+    _STOCK_UPDATE_STOCK_XMIN = """
         UPDATE inventory.stock_items
         SET quantity_on_hand = %s,
             quantity_reserved = %s,
@@ -58,7 +70,8 @@ class StockRepository:
         WHERE id = %s AND xmin = %s::xid
         RETURNING xmin::text AS row_version
     """
-    _UPDATE_STOCK_DIRECT = """
+
+    _STOCK_UPDATE_STOCK_DIRECT = """
         UPDATE inventory.stock_items
         SET quantity_on_hand = %s,
             quantity_reserved = %s,
@@ -68,13 +81,15 @@ class StockRepository:
         WHERE id = %s
         RETURNING xmin::text AS row_version
     """
-    _INSERT_MOVEMENT = """
+
+    _STOCK_INSERT_MOVEMENT = """
         INSERT INTO inventory.stock_movements (
             id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _INSERT_RESERVATION = """
+
+    _STOCK_INSERT_RESERVATION = """
         INSERT INTO inventory.stock_reservations (
             id, order_id, order_number, recipient_name, shipping_street, shipping_city,
             shipping_country, shipping_postal_code, status, rejection_reason,
@@ -82,22 +97,21 @@ class StockRepository:
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _INSERT_RESERVATION_LINE = """
+
+    _STOCK_INSERT_RESERVATION_LINE = """
         INSERT INTO inventory.stock_reservation_lines (
             id, stock_reservation_id, product_id, sku, product_name, quantity
         )
         VALUES (%s, %s, %s, %s, %s, %s)
     """
-    _UPDATE_RESERVATION = """
+
+    _STOCK_UPDATE_RESERVATION = """
         UPDATE inventory.stock_reservations
         SET status = %s,
             rejection_reason = %s,
             updated_at_utc = %s
         WHERE id = %s
     """
-
-    def __init__(self, module_db: ModuleDatabase) -> None:
-        self._db = module_db
 
     def _hydrate_stock(self, row: dict[str, Any]) -> StockItem:
         item = StockItem(
@@ -112,28 +126,28 @@ class StockRepository:
             updated_at_utc=row["updated_at_utc"],
             row_version=str(row["row_version"]) if row.get("row_version") is not None else None,
         )
-        self._db.require_scope().track(item)
+        self.require_scope().track(item)
         return item
 
     async def lock_order(self, order_id: UUID) -> None:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
 
     async def is_order_cancelled(self, order_id: UUID) -> bool:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute("SELECT 1 FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
             return await cur.fetchone() is not None
 
     async def record_cancellation(self, order_id: UUID) -> None:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO inventory.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING", (order_id,)
             )
 
     async def get_by_product_id(self, product_id: UUID) -> StockItem | None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_PRODUCT, (product_id,))
+            await cur.execute(self._STOCK_SELECT_BY_PRODUCT, (product_id,))
             row = await cur.fetchone()
         return self._hydrate_stock(row) if row is not None else None
 
@@ -141,9 +155,9 @@ class StockRepository:
         if not product_ids:
             return {}
         ordered = sorted(product_ids)
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_FOR_UPDATE, (ordered,))
+            await cur.execute(self._STOCK_SELECT_FOR_UPDATE, (ordered,))
             rows = await cur.fetchall()
         result: dict[UUID, StockItem] = {}
         for row in rows:
@@ -152,13 +166,13 @@ class StockRepository:
         return result
 
     async def get_reservation_by_order_id(self, order_id: UUID) -> StockReservation | None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_RESERVATION, (order_id,))
+            await cur.execute(self._STOCK_SELECT_RESERVATION, (order_id,))
             head = await cur.fetchone()
             if head is None:
                 return None
-            await cur.execute(self._SELECT_RESERVATION_LINES, (head["id"],))
+            await cur.execute(self._STOCK_SELECT_RESERVATION_LINES, (head["id"],))
             line_rows = await cur.fetchall()
 
         lines = [
@@ -191,13 +205,13 @@ class StockRepository:
         return res
 
     def insert_stock_item(self, item: StockItem) -> None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         scope.track(item)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_STOCK,
+                    self._STOCK_INSERT_STOCK,
                     (
                         item.id,
                         item.product_id,
@@ -214,14 +228,14 @@ class StockRepository:
         scope.stage(_op)
 
     def update_stock_item(self, item: StockItem) -> None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         scope.track(item)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 if item.row_version is not None:
                     await cur.execute(
-                        self._UPDATE_STOCK_XMIN,
+                        self._STOCK_UPDATE_STOCK_XMIN,
                         (
                             item.quantity_on_hand,
                             item.quantity_reserved,
@@ -238,7 +252,7 @@ class StockRepository:
                     item.row_version = str(updated_row["row_version"])
                 else:
                     await cur.execute(
-                        self._UPDATE_STOCK_DIRECT,
+                        self._STOCK_UPDATE_STOCK_DIRECT,
                         (
                             item.quantity_on_hand,
                             item.quantity_reserved,
@@ -255,12 +269,12 @@ class StockRepository:
         scope.stage(_op)
 
     def insert_movement(self, movement: StockMovement) -> None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_MOVEMENT,
+                    self._STOCK_INSERT_MOVEMENT,
                     (
                         movement.id,
                         movement.stock_item_id,
@@ -276,13 +290,13 @@ class StockRepository:
         scope.stage(_op)
 
     def insert_reservation(self, reservation: StockReservation) -> None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         scope.track(reservation)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_RESERVATION,
+                    self._STOCK_INSERT_RESERVATION,
                     (
                         reservation.id,
                         reservation.order_id,
@@ -300,7 +314,7 @@ class StockRepository:
                 )
                 for line in reservation.lines:
                     await cur.execute(
-                        self._INSERT_RESERVATION_LINE,
+                        self._STOCK_INSERT_RESERVATION_LINE,
                         (
                             line.id,
                             line.stock_reservation_id,
@@ -314,13 +328,13 @@ class StockRepository:
         scope.stage(_op)
 
     def update_reservation(self, reservation: StockReservation) -> None:
-        scope = self._db.require_scope()
+        scope = self.require_scope()
         scope.track(reservation)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._UPDATE_RESERVATION,
+                    self._STOCK_UPDATE_RESERVATION,
                     (
                         str(reservation.status),
                         reservation.rejection_reason,
@@ -330,3 +344,69 @@ class StockRepository:
                 )
 
         scope.stage(_op)
+
+    async def insert_purchase_order(self, order: PurchaseOrder) -> None:
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                """
+                INSERT INTO inventory.purchase_orders
+                    (id, product_id, supplier, ordered_quantity, received_quantity, status,
+                     created_at_utc, updated_at_utc)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+                (
+                    order.id,
+                    order.product_id,
+                    order.supplier,
+                    order.ordered_quantity,
+                    order.received_quantity,
+                    order.status,
+                    order.created_at_utc,
+                    order.updated_at_utc,
+                ),
+            )
+
+    async def lock_purchase_order(self, order_id: UUID) -> PurchaseOrder | None:
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT id, product_id, supplier, ordered_quantity, received_quantity, status,
+                       created_at_utc, updated_at_utc
+                FROM inventory.purchase_orders WHERE id = %s FOR UPDATE
+            """,
+                (order_id,),
+            )
+            row = await cur.fetchone()
+            return PurchaseOrder(**row) if row else None
+
+    async def update_purchase_order(self, order: PurchaseOrder) -> None:
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE inventory.purchase_orders SET received_quantity = %s, status = %s, updated_at_utc = %s
+                WHERE id = %s
+            """,
+                (order.received_quantity, order.status, order.updated_at_utc, order.id),
+            )
+
+    async def get_receipt(self, order_id: UUID, reference: str) -> int | None:
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT quantity FROM inventory.purchase_order_receipts
+                WHERE purchase_order_id = %s AND receipt_reference = %s
+            """,
+                (order_id, reference),
+            )
+            row = await cur.fetchone()
+            return row["quantity"] if row else None
+
+    async def record_receipt(self, order_id: UUID, reference: str, quantity: int) -> None:
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(
+                """
+                INSERT INTO inventory.purchase_order_receipts (purchase_order_id, receipt_reference, quantity)
+                VALUES (%s, %s, %s)
+            """,
+                (order_id, reference, quantity),
+            )

@@ -5,8 +5,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
-from modular_monolith.common.application import AuthContext, DbQueryExecutor
-from modular_monolith.common.presentation import require_permission
+from modular_monolith.common.auth import AuthContext
+from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.web import require_permission
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_MODIFY
 
 
@@ -25,7 +26,7 @@ class PurchaseOrderResponse:
 
 
 class ListPurchaseOrdersHandler:
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self.db = db
 
     async def handle(self) -> list[PurchaseOrderResponse]:

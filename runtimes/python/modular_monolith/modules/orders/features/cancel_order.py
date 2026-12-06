@@ -7,12 +7,13 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Response
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, EventBus, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import no_content_response, problem_response, require_permission
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import no_content_response, problem_response, require_permission
 from modular_monolith.modules.orders.contracts import OrderCancelledIntegrationEvent
-from modular_monolith.modules.orders.database.order_repository import OrderRepository
+from modular_monolith.modules.orders.database.orders_db import OrdersDb
 from modular_monolith.modules.orders.domain import OrderCancelledDomainEvent, OrderErrors
 from modular_monolith.modules.orders.features.permissions import ORDERS_CREATE, ORDERS_MANAGE
 
@@ -25,8 +26,7 @@ class CancelOrderCommand:
 
 
 class CancelOrderCommandHandler:
-    def __init__(self, repo: OrderRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: OrdersDb) -> None:
         self._clock = clock
         self._db = db
 
@@ -40,15 +40,15 @@ class CancelOrderCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        order = await self._repo.get_by_id(command.order_id)
+        order = await self._db.get_order(command.order_id)
         if order is None or (command.customer_id is not None and command.customer_id != order.customer_id):
             return Result.failure(OrderErrors.not_found(command.order_id))
 
-        res = order.cancel(command.reason, self._clock.now_utc())
+        res = order.cancel(command.reason, self._clock())
         if res.is_failure:
             return res
 
-        self._repo.update(order)
+        self._db.update_order(order)
         await self._db.save_changes()
         return Result.success()
 

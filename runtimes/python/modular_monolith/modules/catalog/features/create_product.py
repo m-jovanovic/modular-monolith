@@ -9,12 +9,11 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import problem_response, require_permission
-from modular_monolith.modules.catalog.database.category_repository import CategoryRepository
-from modular_monolith.modules.catalog.database.product_repository import ProductRepository
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Product
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
 from modular_monolith.modules.catalog.features.validation import SLUG_SKU_RE
@@ -35,15 +34,7 @@ class CreateProductCommand:
 
 
 class CreateProductCommandHandler:
-    def __init__(
-        self,
-        cat_repo: CategoryRepository,
-        prod_repo: ProductRepository,
-        clock: Clock,
-        db: ModuleDatabase,
-    ) -> None:
-        self._cat_repo = cat_repo
-        self._prod_repo = prod_repo
+    def __init__(self, clock: Clock, db: CatalogDb) -> None:
         self._clock = clock
         self._db = db
 
@@ -68,15 +59,15 @@ class CreateProductCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        category = await self._cat_repo.get_by_id(command.category_id)
+        category = await self._db.get_category(command.category_id)
         if category is None:
             return Result.failure(CatalogErrors.category_not_found(command.category_id))
 
         normalized_sku = command.sku.strip().upper()
-        if await self._prod_repo.exists_by_sku(normalized_sku):
+        if await self._db.product_exists_by_sku(normalized_sku):
             return Result.failure(CatalogErrors.duplicate_sku(normalized_sku))
 
-        now = self._clock.now_utc()
+        now = self._clock()
         draft_res = Product.create_draft(
             category_id=command.category_id,
             sku=normalized_sku,
@@ -98,7 +89,7 @@ class CreateProductCommandHandler:
             if pub_res.is_failure:
                 return Result.failure(pub_res.error)
 
-        self._prod_repo.insert(product)
+        self._db.insert_product(product)
         await self._db.save_changes()
         return Result.success(product.id)
 
