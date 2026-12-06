@@ -165,12 +165,6 @@ export class User extends Entity {
     this.props.roles = [role];
   }
 
-  public upgradePasswordHash(newPasswordHash: string): void {
-    if (newPasswordHash.trim().length > 0) {
-      this.props.passwordHash = newPasswordHash;
-    }
-  }
-
   public deactivate(): void {
     this.props.isActive = false;
   }

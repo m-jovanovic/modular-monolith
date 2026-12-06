@@ -1,7 +1,8 @@
-import { type DbQueryExecutor, isValidUuid } from "../../../common/application/index.js";
+import { type DbQueryExecutor } from "../../../common/database.js";
+import { isValidUuid } from "../../../common/kernel.js";
 import { Errors, Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_READ_PERMISSION } from "./permissions.js";
 
 export interface GetStockMovementsQuery {

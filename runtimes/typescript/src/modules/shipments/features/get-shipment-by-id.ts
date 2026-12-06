@@ -1,10 +1,11 @@
-import { type DbQueryExecutor, isValidUuid } from "../../../common/application/index.js";
+import { type DbQueryExecutor } from "../../../common/database.js";
+import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { ShipmentErrors } from "../domain/index.js";
 import { mapShipmentHead, type ShipmentHeadSqlRow, type ShipmentItemSqlRow } from "./shipment-row.js";
 import type { ShipmentItemResponse, ShipmentResponse } from "./get-shipments.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetShipmentByIdQuery {

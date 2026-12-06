@@ -1,12 +1,13 @@
 import { GetUserPermissionsQueryHandler } from "./get-user-permissions.js";
-import { UserRepository } from "../database/user-repository.js";
 import { UsersDb } from "../database/users-db.js";
-import { isValidEmail, type JwtProvider, type PasswordHasher } from "../../../common/application/index.js";
+import { isValidEmail } from "../../../common/kernel.js";
+import { type HmacJwtProvider } from "../../../common/auth/jwt.js";
+import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { UserErrors } from "../domain/index.js";
 
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface LoginUserCommand {
   readonly email: string;
@@ -40,10 +41,9 @@ const DUMMY_ARGON2ID_HASH =
 export class LoginUserCommandHandler {
   public constructor(
     private readonly deps: {
-  userRepository: UserRepository;
-  db?: UsersDb;
-  passwordHasher: PasswordHasher;
-  jwtProvider: JwtProvider;
+  db: UsersDb;
+  passwordHasher: Argon2idPasswordHasher;
+  jwtProvider: HmacJwtProvider;
   getUserPermissionsHandler: GetUserPermissionsQueryHandler;
 },
   ) {}
@@ -55,7 +55,7 @@ export class LoginUserCommandHandler {
     }
 
     const normalizedEmail = command.email.trim().toLowerCase();
-    const user = await this.deps.userRepository.getByEmail(normalizedEmail);
+    const user = await this.deps.db.runInTransaction((tx) => tx.getUserByEmail(normalizedEmail));
 
     if (!user || !user.passwordHash) {
       await this.deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);
@@ -70,13 +70,6 @@ export class LoginUserCommandHandler {
       return Result.fail<AuthTokenResponse>(UserErrors.deactivated);
     }
 
-    if (!user.passwordHash.startsWith("$argon2id$") && this.deps.db) {
-      const upgraded = await this.deps.passwordHasher.hash(command.password);
-      await this.deps.db.runInTransaction(async (repo) => {
-        user.upgradePasswordHash(upgraded);
-        await repo.update(user);
-      });
-    }
 
     const roles = user.roles.map((r) => r.name).sort();
     const accessToken = await this.deps.jwtProvider.createToken(

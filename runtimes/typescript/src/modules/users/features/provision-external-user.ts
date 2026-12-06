@@ -1,6 +1,6 @@
 import { UsersDb } from "../database/users-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { type Clock } from "../../../common/application/index.js";
+import { type Clock } from "../../../common/kernel.js";
 import { Role, User, UserErrors } from "../domain/index.js";
 
 export interface ProvisionExternalUserCommand {
@@ -43,14 +43,14 @@ export class ProvisionExternalUserCommandHandler {
       return Result.fail<string>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const byIdentity = await repo.getByIdentityId(command.identityId.trim());
+    return this.deps.db.runInTransaction(async (tx) => {
+      const byIdentity = await tx.getUserByIdentityId(command.identityId.trim());
       if (byIdentity) {
         return Result.ok(byIdentity.id);
       }
 
       const normalizedEmail = command.email.trim().toLowerCase();
-      const byEmail = await repo.getByEmail(normalizedEmail);
+      const byEmail = await tx.getUserByEmail(normalizedEmail);
       if (byEmail) {
         return Result.fail<string>(UserErrors.emailAlreadyInUse);
       }
@@ -61,13 +61,13 @@ export class ProvisionExternalUserCommandHandler {
         firstName: command.firstName,
         lastName: command.lastName,
         initialRole: Role.Customer,
-        createdAtUtc: this.deps.clock.utcNow(),
+        createdAtUtc: this.deps.clock(),
       });
       if (created.isFailure) {
         return Result.fail<string>(created.error);
       }
 
-      await repo.insert(created.value);
+      await tx.insertUser(created.value);
       return Result.ok(created.value.id);
     });
   }

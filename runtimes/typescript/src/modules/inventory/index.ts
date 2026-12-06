@@ -1,9 +1,14 @@
 import { InventoryDb } from "./database/inventory-db.js";
 import { Hono } from "hono";
-import type { Clock, DbQueryExecutor, DomainEventHandler, IEventBus } from "../../common/application/index.js";
-import type { TopicSubscriptionRegistry } from "../../common/event-bus/index.js";
-import { createIdempotentIntegrationEventHandler, ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { AppHttpEnv } from "../../common/presentation/index.js";
+import type { Clock, DomainEventHandler } from "../../common/kernel.js";
+import type { DbQueryExecutor } from "../../common/database.js";
+import type { IEventBus } from "../../common/event-bus/events.js";
+import type { EventBusSubscriptions } from "../../common/event-bus/subscriptions.js";
+import { subscribeIdempotent } from "../../common/inbox/inbox.js";
+import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
+import { type ModuleSchemaRegistry } from "../../common/migration.js";
+import { type PgPool } from "../../common/database.js";
+import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { AdjustStockCommandHandler, createLowStockDetectedDomainEventHandler, registerAdjustStockEndpoint } from "./features/adjust-stock.js";
 import { CreatePurchaseOrderCommandHandler, registerCreatePurchaseOrderEndpoint } from "./features/create-purchase-order.js";
 import { ReceivePurchaseOrderCommandHandler, registerReceivePurchaseOrderEndpoint } from "./features/receive-purchase-order.js";
@@ -38,10 +43,11 @@ export function registerInventoryModule(deps: {
   pool: PgPool;
   dbQuery: DbQueryExecutor;
   eventBus: IEventBus;
-  subscriptionRegistry: TopicSubscriptionRegistry;
+  subscriptions: EventBusSubscriptions;
   clock: Clock;
   schemaRegistry: ModuleSchemaRegistry;
   outboxActivityTracker: OutboxActivityTracker;
+  outboxOptions: OutboxOptions;
 }): InventoryModuleRegistration {
   deps.schemaRegistry.register({
     moduleName: "Inventory",
@@ -107,12 +113,13 @@ export function registerInventoryModule(deps: {
     serializer,
     activityTracker: deps.outboxActivityTracker,
     handlers: domainHandlers,
+    options: deps.outboxOptions,
   });
 
   registerInventoryInboxSubscriptions({
     pool: deps.pool,
     schemaName: INVENTORY_SCHEMA,
-    subscriptionRegistry: deps.subscriptionRegistry,
+    subscriptions: deps.subscriptions,
     provisionStockItemHandler,
     markStockDiscontinuedHandler,
     reserveOrderStockHandler,
@@ -185,86 +192,57 @@ export function createInventoryOutboxSerializer(): OutboxSerializerRegistry {
 export function registerInventoryInboxSubscriptions(deps: {
   pool: PgPool;
   schemaName: string;
-  subscriptionRegistry: TopicSubscriptionRegistry;
+  subscriptions: EventBusSubscriptions;
   provisionStockItemHandler: ProvisionStockItemCommandHandler;
   markStockDiscontinuedHandler: MarkStockDiscontinuedCommandHandler;
   reserveOrderStockHandler: ReserveOrderStockCommandHandler;
   releaseOrderStockHandler: ReleaseOrderStockCommandHandler;
   commitDispatchedStockHandler: CommitDispatchedStockCommandHandler;
 }): void {
-  const productPublishedInbox =
-    createIdempotentIntegrationEventHandler<ProductPublishedIntegrationEvent>({
-      pool: deps.pool,
-      schemaName: deps.schemaName,
-      subscriptionName: "inventory.product-published",
-      innerHandler: createProductPublishedIntegrationEventHandler(deps.provisionStockItemHandler),
-    });
-  deps.subscriptionRegistry.subscribe<ProductPublishedIntegrationEvent>({
-    eventTypeName: "ProductPublishedIntegrationEvent",
-    subscriptionName: "inventory.product-published",
-    handlerTypeName: productPublishedInbox.handlerTypeName,
-    handlerFactory: () => productPublishedInbox,
-  });
-
-  const productDiscontinuedInbox =
-    createIdempotentIntegrationEventHandler<ProductDiscontinuedIntegrationEvent>({
-      pool: deps.pool,
-      schemaName: deps.schemaName,
-      subscriptionName: "inventory.product-discontinued",
-      innerHandler: createProductDiscontinuedIntegrationEventHandler(
-        deps.markStockDiscontinuedHandler,
-      ),
-    });
-  deps.subscriptionRegistry.subscribe<ProductDiscontinuedIntegrationEvent>({
-    eventTypeName: "ProductDiscontinuedIntegrationEvent",
-    subscriptionName: "inventory.product-discontinued",
-    handlerTypeName: productDiscontinuedInbox.handlerTypeName,
-    handlerFactory: () => productDiscontinuedInbox,
-  });
-
-  const orderPlacedInbox = createIdempotentIntegrationEventHandler<OrderPlacedIntegrationEvent>({
+  subscribeIdempotent<ProductPublishedIntegrationEvent>(deps.subscriptions, {
     pool: deps.pool,
     schemaName: deps.schemaName,
-    subscriptionName: "inventory.order-placed",
-    innerHandler: createOrderPlacedIntegrationEventHandler(deps.reserveOrderStockHandler),
-  });
-  deps.subscriptionRegistry.subscribe<OrderPlacedIntegrationEvent>({
-    eventTypeName: "OrderPlacedIntegrationEvent",
-    subscriptionName: "inventory.order-placed",
-    handlerTypeName: orderPlacedInbox.handlerTypeName,
-    handlerFactory: () => orderPlacedInbox,
+    eventTypeName: "ProductPublishedIntegrationEvent",
+    name: "inventory.product-published",
+    handler: createProductPublishedIntegrationEventHandler(deps.provisionStockItemHandler),
   });
 
-  const orderCancelledInbox =
-    createIdempotentIntegrationEventHandler<OrderCancelledIntegrationEvent>({
-      pool: deps.pool,
-      schemaName: deps.schemaName,
-      subscriptionName: "inventory.order-cancelled",
-      innerHandler: createInventoryOrderCancelledIntegrationEventHandler(
+  subscribeIdempotent<ProductDiscontinuedIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "ProductDiscontinuedIntegrationEvent",
+    name: "inventory.product-discontinued",
+    handler: createProductDiscontinuedIntegrationEventHandler(
+        deps.markStockDiscontinuedHandler,
+      ),
+  });
+
+  subscribeIdempotent<OrderPlacedIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "OrderPlacedIntegrationEvent",
+    name: "inventory.order-placed",
+    handler: createOrderPlacedIntegrationEventHandler(deps.reserveOrderStockHandler),
+  });
+
+  subscribeIdempotent<OrderCancelledIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "OrderCancelledIntegrationEvent",
+    name: "inventory.order-cancelled",
+    handler: createInventoryOrderCancelledIntegrationEventHandler(
         deps.releaseOrderStockHandler,
       ),
-    });
-  deps.subscriptionRegistry.subscribe<OrderCancelledIntegrationEvent>({
-    eventTypeName: "OrderCancelledIntegrationEvent",
-    subscriptionName: "inventory.order-cancelled",
-    handlerTypeName: orderCancelledInbox.handlerTypeName,
-    handlerFactory: () => orderCancelledInbox,
   });
 
-  const shipmentDispatchedInbox =
-    createIdempotentIntegrationEventHandler<ShipmentDispatchedIntegrationEvent>({
-      pool: deps.pool,
-      schemaName: deps.schemaName,
-      subscriptionName: "inventory.shipment-dispatched",
-      innerHandler: createInventoryShipmentDispatchedIntegrationEventHandler(
+  subscribeIdempotent<ShipmentDispatchedIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "ShipmentDispatchedIntegrationEvent",
+    name: "inventory.shipment-dispatched",
+    handler: createInventoryShipmentDispatchedIntegrationEventHandler(
         deps.commitDispatchedStockHandler,
       ),
-    });
-  deps.subscriptionRegistry.subscribe<ShipmentDispatchedIntegrationEvent>({
-    eventTypeName: "ShipmentDispatchedIntegrationEvent",
-    subscriptionName: "inventory.shipment-dispatched",
-    handlerTypeName: shipmentDispatchedInbox.handlerTypeName,
-    handlerFactory: () => shipmentDispatchedInbox,
   });
 }
 

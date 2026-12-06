@@ -1,6 +1,6 @@
 import { GetUserPermissionsQueryHandler } from "./get-user-permissions.js";
 import { ProvisionExternalUserCommandHandler } from "./provision-external-user.js";
-import type { ExternalIdentityInfo, IPermissionService, PermissionsResponse } from "../../../common/application/index.js";
+import type { ExternalIdentityInfo, IPermissionService, PermissionsResponse } from "../../../common/auth/auth.js";
 import { Result } from "../../../common/domain/index.js";
 
 

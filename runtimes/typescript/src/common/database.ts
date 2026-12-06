@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import type { DbQueryExecutor } from "../application/index.js";
 import type { PgConnectionOptions } from "./config.js";
 
 const { Pool } = pg;
@@ -36,7 +35,8 @@ export function createPgPool(options: PgConnectionOptions): PgPool {
   });
 }
 
-export class PgQueryExecutor implements DbQueryExecutor {
+/** Runs read-only projection queries on the pool. */
+export class DbQueryExecutor {
   private readonly pool: PgPool;
 
   public constructor(pool: PgPool) {

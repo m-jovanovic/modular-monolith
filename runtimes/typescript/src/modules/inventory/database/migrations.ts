@@ -1,4 +1,5 @@
-import { applyModuleSchemaMigration, type PgPool } from "../../../common/infrastructure/index.js";
+import { applyModuleSchemaMigration } from "../../../common/migration.js";
+import { type PgPool } from "../../../common/database.js";
 import { INVENTORY_SCHEMA } from "./schema.js";
 
 const INVENTORY_DOMAIN_DDL = `
@@ -90,5 +91,12 @@ export async function migrateInventoryModule(pool: PgPool): Promise<void> {
           PRIMARY KEY (purchase_order_id, receipt_reference)
       );
     `,
+  });
+  // Bounded outbox retries: attempt_count + next_attempt_on_utc (columns come from the common outbox DDL).
+  await applyModuleSchemaMigration({
+    pool,
+    schemaName: INVENTORY_SCHEMA,
+    version: "20261206083824_OutboxRetries",
+    domainDdlSql: "",
   });
 }

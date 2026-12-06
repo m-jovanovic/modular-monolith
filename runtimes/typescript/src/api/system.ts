@@ -1,9 +1,11 @@
 import { performance } from "node:perf_hooks";
 import { Hono } from "hono";
-import { type IEventBusDiagnostics, isValidUuid } from "../common/application/index.js";
-import type { ModuleSchemaRegistry, AppConfig, PgPool } from "../common/infrastructure/index.js";
-import { type AppHttpEnv, requirePermission } from "../common/presentation/index.js";
-import { buildOpenApiDocument } from "./openapi.js";
+import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
+import { isValidUuid } from "../common/kernel.js";
+import type { ModuleSchemaRegistry } from "../common/migration.js";
+import type { AppConfig } from "../common/config.js";
+import type { PgPool } from "../common/database.js";
+import { type AppHttpEnv, requirePermission } from "../common/web/api-results.js";
 
 export interface DemoPersonaDescriptor {
   readonly label: string;
@@ -63,10 +65,9 @@ export function createSystemRouter(deps: {
   pool: PgPool;
   config: AppConfig;
   schemaRegistry: ModuleSchemaRegistry;
-  eventBusDiagnostics: IEventBusDiagnostics;
+  eventBusDiagnostics: EventBusDiagnostics;
 }): Hono<AppHttpEnv> {
   const router = new Hono<AppHttpEnv>();
-  const openApiDoc = buildOpenApiDocument();
 
   router.get("/health", (c) => {
     const start = performance.now();
@@ -139,50 +140,44 @@ export function createSystemRouter(deps: {
     );
   });
 
-  router.get("/api/system/architecture", (c) => {
+  // Anonymous: the web console reads the auth mode from here before sign-in. No error text or endpoints.
+  router.get("/api/system/architecture", async (c) => {
     return c.json(
       {
         service: "Modular Monolith",
-        runtime: "TypeScript (Node 24 + Hono)",
+        runtime: `TypeScript (Node ${process.versions.node} + Hono)`,
         databaseEngine: "PostgreSQL 18 (Schema-per-Module)",
-        messagingTransport: "BoundedAsyncChannel Topic Pub/Sub + Transactional Outbox/Inbox",
+        messagingTransport: deps.eventBusDiagnostics.transportName,
         authentication: {
           mode: deps.config.authMode,
-          authorizationModel: "In-App RBAC",
+          authorizationModel: "In-App RBAC (permissions resolved by the Users module)",
           oidcAuthority: deps.config.isOidcMode ? deps.config.oidc.authority || null : null,
         },
         openTelemetry: {
           otlpExporterEnabled: Boolean(deps.config.otel.otlpEndpoint),
-          otlpEndpoint: deps.config.otel.otlpEndpoint,
           signals: OTEL_SIGNALS,
         },
         modules: deps.schemaRegistry.getModules(),
-        eventBus: deps.eventBusDiagnostics.getSnapshot(),
+        eventBus: await deps.eventBusDiagnostics.getSnapshot(),
       },
       200,
     );
   });
 
-  router.get("/api/system/demo-personas", (c) => {
-    return deps.config.seedDemoData ? c.json(DEMO_PERSONAS, 200) : c.notFound();
-  });
+  // Always mapped: an empty list tells the console there is nothing to offer.
+  router.get("/api/system/demo-personas", (c) => c.json(deps.config.seedDemoData ? DEMO_PERSONAS : [], 200));
 
-  router.post(
-    "/api/system/event-bus/dead-letters/:id/replay",
-    requirePermission("system:read"),
-    async (c) => {
-      const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
-      const replayed = await deps.eventBusDiagnostics.replayDeadLetter(id);
-      return replayed ? c.body(null, 204) : c.body(null, 404);
-    },
+  router.get("/api/system/event-bus/dead-letters", requirePermission("system:read"), (c) =>
+    c.json(deps.eventBusDiagnostics.getDeadLetters(), 200),
   );
 
-  router.get("/openapi/v1.json", (c) => {
-    return c.json(openApiDoc, 200);
+  router.post("/api/system/event-bus/dead-letters/:id/replay", requirePermission("system:manage"), async (c) => {
+    const id = c.req.param("id");
+    if (!isValidUuid(id)) {
+      return c.body(null, 404);
+    }
+    const replayed = await deps.eventBusDiagnostics.replayDeadLetter(id);
+    return replayed ? c.body(null, 204) : c.body(null, 404);
   });
 
   return router;

@@ -1,12 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  outboxDelivery,
-  type DomainEventHandler,
-  getCurrentTraceParent,
-  runWithSpan,
-} from "../application/index.js";
+import { type DomainEventHandler } from "../kernel.js";
+import { getCurrentTraceParent, runWithSpan } from "../telemetry.js";
 import type { Entity, IDomainEvent } from "../domain/index.js";
-import type { PgPool, SchemaTransactionContext } from "./database.js";
+import type { PgPool, PgPoolClient, SchemaTransactionContext } from "../database.js";
 
 const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
 
@@ -65,19 +61,11 @@ export class OutboxActivityTracker {
   }
 }
 
-function canonicalDomainEventName(name: string): string {
-  const unversioned = name.replace(/\.v1$/, "");
-  const simple = unversioned.split(".").at(-1) ?? name;
-  return simple.endsWith("DomainEvent") ? simple + ".v1" : name;
-}
+const WIRE_VERSION = ".v1";
 
-function normalizeEventPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeEventPayload);
-  if (!value || typeof value !== "object" || value instanceof Date) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-    key.charAt(0).toLowerCase() + key.slice(1).replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase()),
-    normalizeEventPayload(item),
-  ]));
+/** "Orders.OrderPlacedDomainEvent" -> "OrderPlacedDomainEvent.v1": the only type name the outbox accepts. */
+export function outboxWireName(eventType: string): string {
+  return (eventType.split(".").at(-1) ?? eventType) + WIRE_VERSION;
 }
 
 export type DomainEventDeserializer = (payload: Record<string, unknown>) => IDomainEvent;
@@ -86,19 +74,17 @@ export class OutboxSerializerRegistry {
   private readonly deserializers = new Map<string, DomainEventDeserializer>();
 
   public register(eventType: string, deserializer: DomainEventDeserializer): void {
-    this.deserializers.set(canonicalDomainEventName(eventType), deserializer);
+    this.deserializers.set(outboxWireName(eventType), deserializer);
   }
 
-  public deserialize(eventType: string, rawContent: unknown, row?: { id: string; occurred_on_utc: Date }): IDomainEvent {
-    const deserializer = this.deserializers.get(canonicalDomainEventName(eventType));
+  public deserialize(wireName: string, rawContent: unknown): IDomainEvent {
+    const deserializer = this.deserializers.get(wireName);
     if (!deserializer) {
-      throw new Error(`Unregistered domain event type '${eventType}'.`);
+      throw new Error(`Unsupported outbox event type '${wireName}'.`);
     }
     const parsed =
-      typeof rawContent === "string"
-        ? (JSON.parse(rawContent) as Record<string, unknown>)
-        : (rawContent as Record<string, unknown>);
-    return deserializer({ id: row?.id, occurredOnUtc: row?.occurred_on_utc, ...(normalizeEventPayload(parsed) as Record<string, unknown>) });
+      typeof rawContent === "string" ? (JSON.parse(rawContent) as Record<string, unknown>) : (rawContent as Record<string, unknown>);
+    return deserializer(parsed);
   }
 }
 
@@ -129,7 +115,7 @@ export async function insertOutboxMessages(
     await tx.client.query(
       `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
        VALUES ($1, $2, $3::jsonb, $4, $5)`,
-      [ev.id, canonicalDomainEventName(ev.eventType), JSON.stringify(ev), traceParent, ev.occurredOnUtc],
+      [ev.id, outboxWireName(ev.eventType), JSON.stringify(ev), traceParent, ev.occurredOnUtc],
     );
   }
 
@@ -145,9 +131,18 @@ interface OutboxRow {
   readonly type: string;
   readonly content: unknown;
   readonly trace_parent: string | null;
-  readonly occurred_on_utc: Date;
+  readonly attempt_count: number;
 }
 
+export interface OutboxOptions {
+  readonly maxAttempts: number;
+  readonly retryDelaySeconds: number;
+}
+
+/**
+ * Dispatches one module's outbox messages to its domain event handlers. A failing message is retried
+ * up to maxAttempts times, retryDelaySeconds apart; after that it stays in the table as a dead letter.
+ */
 export class ModuleOutboxProcessor {
   private static readonly BATCH_SIZE = 25;
   private static readonly FALLBACK_POLL_MS = 2000;
@@ -158,6 +153,7 @@ export class ModuleOutboxProcessor {
   private readonly signal: OutboxWakeupSignal;
   private readonly serializer: OutboxSerializerRegistry;
   private readonly activityTracker: OutboxActivityTracker;
+  private readonly options: OutboxOptions;
   private readonly handlersByEventType: ReadonlyMap<string, readonly DomainEventHandler[]>;
   private loopPromise: Promise<void> | null = null;
   private stopping = false;
@@ -170,6 +166,7 @@ export class ModuleOutboxProcessor {
     serializer: OutboxSerializerRegistry;
     activityTracker: OutboxActivityTracker;
     handlers: readonly DomainEventHandler[];
+    options: OutboxOptions;
   }) {
     if (!VALID_SCHEMA_REGEX.test(params.schemaName)) {
       throw new Error(`Invalid schema name '${params.schemaName}'.`);
@@ -180,12 +177,11 @@ export class ModuleOutboxProcessor {
     this.signal = params.signal;
     this.serializer = params.serializer;
     this.activityTracker = params.activityTracker;
+    this.options = params.options;
 
     const grouped = new Map<string, DomainEventHandler[]>();
     for (const h of params.handlers) {
-      const list = grouped.get(h.eventType) ?? [];
-      list.push(h);
-      grouped.set(h.eventType, list);
+      grouped.set(h.eventType, [...(grouped.get(h.eventType) ?? []), h]);
     }
     this.handlersByEventType = grouped;
   }
@@ -209,14 +205,12 @@ export class ModuleOutboxProcessor {
 
   private async runLoop(): Promise<void> {
     await delay(50);
-
     while (!this.stopping) {
       try {
         await this.processPending();
-      } catch {
-        // Retry on next poll cycle
+      } catch (err) {
+        console.error(`Outbox processing failed for ${this.contextName}:`, err);
       }
-
       if (this.stopping) {
         break;
       }
@@ -224,102 +218,110 @@ export class ModuleOutboxProcessor {
     }
   }
 
+  /** Dispatches batches until no message is due. */
   public async processPending(): Promise<void> {
-    const deferred = new Set<string>();
-    let attempted: number;
-    do {
-      const previousFailures = deferred.size;
-      const delivered = await this.processBatch(deferred);
-      attempted = delivered + deferred.size - previousFailures;
-    } while (attempted === ModuleOutboxProcessor.BATCH_SIZE && !this.stopping);
+    while (!this.stopping && (await this.processBatch()) > 0) {
+      // keep draining
+    }
   }
 
-  public async processBatch(deferred: Set<string> = new Set()): Promise<number> {
+  /** Claims and dispatches one batch; returns how many messages it claimed. */
+  public async processBatch(): Promise<number> {
     const client = await this.pool.connect();
     this.activityTracker.enterBatch();
     try {
       await client.query("BEGIN");
+      // Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
       const res = await client.query<OutboxRow>(
-        `SELECT id, type, content, trace_parent, occurred_on_utc
+        `SELECT id, type, content, trace_parent, attempt_count
          FROM ${this.schemaName}.outbox_messages
-         WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL($2::uuid[])
-         ORDER BY (error IS NOT NULL), occurred_on_utc, id
+         WHERE processed_on_utc IS NULL
+           AND attempt_count < $2
+           AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now())
+         ORDER BY occurred_on_utc
          LIMIT $1
          FOR UPDATE SKIP LOCKED`,
-        [ModuleOutboxProcessor.BATCH_SIZE, [...deferred]],
+        [ModuleOutboxProcessor.BATCH_SIZE, this.options.maxAttempts],
       );
 
-      if (res.rows.length === 0) {
-        await client.query("COMMIT");
-        return 0;
-      }
-
-      let delivered = 0;
       for (const row of res.rows) {
         let errorMessage: string | null = null;
         try {
-          await runWithSpan(
-            `outbox.dispatch ${this.contextName}`,
-            "PRODUCER",
-            {
-              "messaging.outbox.context": this.contextName,
-              "messaging.message.id": row.id,
-              "messaging.domain_event.type": row.type,
-            },
-            async () => {
-              const domainEvent = this.serializer.deserialize(row.type, row.content, row);
-              const handlers = this.handlersByEventType.get(domainEvent.eventType) ?? [];
-
-              for (const handler of handlers) {
-                const alreadyHandled = await client.query(
-                  `SELECT 1 FROM ${this.schemaName}.outbox_message_consumers
-                   WHERE outbox_message_id = $1 AND name = $2`,
-                  [row.id, handler.handlerName],
-                );
-                if (alreadyHandled.rowCount && alreadyHandled.rowCount > 0) {
-                  continue;
-                }
-
-                await outboxDelivery.run(true, () => handler.handle(domainEvent));
-                await client.query(
-                  `INSERT INTO ${this.schemaName}.outbox_message_consumers (outbox_message_id, name)
-                   VALUES ($1, $2)
-                   ON CONFLICT (outbox_message_id, name) DO NOTHING`,
-                  [row.id, handler.handlerName],
-                );
-              }
-            },
-            row.trace_parent,
-          );
+          await this.dispatch(client, row);
         } catch (err) {
-          errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 2000);
+          errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 1900);
         }
 
         if (errorMessage === null) {
-          delivered++;
+          await client.query(
+            `UPDATE ${this.schemaName}.outbox_messages
+             SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
+             WHERE id = $1`,
+            [row.id],
+          );
         } else {
-          deferred.add(row.id);
+          this.logFailure(row, errorMessage);
+          await client.query(
+            `UPDATE ${this.schemaName}.outbox_messages
+             SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + make_interval(secs => $3)
+             WHERE id = $1`,
+            [row.id, errorMessage, this.options.retryDelaySeconds],
+          );
         }
-        await client.query(
-          `UPDATE ${this.schemaName}.outbox_messages
-           SET processed_on_utc = CASE WHEN $2::text IS NULL THEN now() END, error = $2
-           WHERE id = $1`,
-          [row.id, errorMessage],
-        );
       }
 
       await client.query("COMMIT");
-      return delivered;
+      return res.rows.length;
     } catch (err) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // Ignore rollback failure
-      }
+      await client.query("ROLLBACK").catch(() => undefined);
       throw err;
     } finally {
       client.release();
       this.activityTracker.exitBatch();
     }
+  }
+
+  private async dispatch(client: PgPoolClient, row: OutboxRow): Promise<void> {
+    await runWithSpan(
+      `outbox.dispatch ${this.contextName}`,
+      "PRODUCER",
+      {
+        "messaging.outbox.context": this.contextName,
+        "messaging.message.id": row.id,
+        "messaging.domain_event.type": row.type,
+      },
+      async () => {
+        const domainEvent = this.serializer.deserialize(row.type, row.content);
+        const handlers = this.handlersByEventType.get(domainEvent.eventType) ?? [];
+        const done = await client.query<{ name: string }>(
+          `SELECT name FROM ${this.schemaName}.outbox_message_consumers WHERE outbox_message_id = $1`,
+          [row.id],
+        );
+        const alreadyHandled = new Set(done.rows.map((r) => r.name));
+
+        for (const handler of handlers) {
+          if (alreadyHandled.has(handler.handlerName)) {
+            continue;
+          }
+          await handler.handle(domainEvent);
+          await client.query(
+            `INSERT INTO ${this.schemaName}.outbox_message_consumers (outbox_message_id, name)
+             VALUES ($1, $2)
+             ON CONFLICT (outbox_message_id, name) DO NOTHING`,
+            [row.id, handler.handlerName],
+          );
+        }
+      },
+      row.trace_parent,
+    );
+  }
+
+  private logFailure(row: OutboxRow, errorMessage: string): void {
+    const attempt = row.attempt_count + 1;
+    if (attempt >= this.options.maxAttempts) {
+      console.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempt} attempts and stays parked: ${errorMessage}`);
+      return;
+    }
+    console.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempt}; retrying in ${this.options.retryDelaySeconds}s: ${errorMessage}`);
   }
 }

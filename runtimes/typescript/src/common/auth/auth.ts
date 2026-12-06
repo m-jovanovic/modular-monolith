@@ -12,23 +12,10 @@ export interface PermissionsResponse {
   readonly permissions: ReadonlySet<string>;
 }
 
+/** The seam the Users module implements so the auth middleware can resolve RBAC permissions. */
 export interface IPermissionService {
   getUserPermissions(identityId: string): Promise<Result<PermissionsResponse>>;
   getOrProvisionExternalUser(externalIdentity: ExternalIdentityInfo): Promise<Result<PermissionsResponse>>;
-}
-
-export interface PasswordHasher {
-  hash(password: string): Promise<string>;
-  verify(password: string, passwordHash: string): Promise<boolean>;
-}
-
-export interface JwtProvider {
-  createToken(
-    userId: string,
-    identityId: string,
-    email: string,
-    roles: readonly string[],
-  ): Promise<string>;
 }
 
 export interface AuthenticatedPrincipal {

@@ -1,9 +1,10 @@
 import { UsersDb } from "../database/users-db.js";
-import { type CacheService, isValidUuid } from "../../../common/application/index.js";
+import { type InMemoryCacheService } from "../../../common/auth/cache.js";
+import { isValidUuid } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { Role, UserErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface ChangeUserRoleCommand {
@@ -26,7 +27,7 @@ export class ChangeUserRoleCommandHandler {
   public constructor(
     private readonly deps: {
   db: UsersDb;
-  cacheService: CacheService;
+  cacheService: InMemoryCacheService;
 },
   ) {}
 
@@ -42,14 +43,14 @@ export class ChangeUserRoleCommandHandler {
     }
 
     let targetIdentityId: string | null = null;
-    const txResult = await this.deps.db.runInTransaction(async (repo) => {
-      const user = await repo.getById(command.userId);
+    const txResult = await this.deps.db.runInTransaction(async (tx) => {
+      const user = await tx.getUser(command.userId);
       if (!user) {
         return Result.fail(UserErrors.notFound(command.userId));
       }
       targetIdentityId = user.identityId;
       user.setSingleRole(role);
-      await repo.update(user);
+      await tx.updateUser(user);
       return Result.ok();
     });
 

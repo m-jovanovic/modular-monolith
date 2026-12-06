@@ -1,9 +1,7 @@
 import { promisify } from "node:util";
-import { argon2, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
-import type { PasswordHasher } from "../application/index.js";
+import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 
 const deriveArgon2 = promisify(argon2);
-const derivePbkdf2 = promisify(pbkdf2);
 
 const SALT_SIZE_BYTES = 16;
 const HASH_SIZE_BYTES = 32;
@@ -11,12 +9,10 @@ const ARGON2_MEMORY_KIB = 19_456;
 const ARGON2_PASSES = 2;
 const ARGON2_PARALLELISM = 1;
 
-const LEGACY_PBKDF2_ITERATIONS = 100_000;
-const LEGACY_DIGEST_ALGORITHM = "sha512";
-const HEX_REGEX = /^[0-9a-fA-F]+$/;
 const BASE64_UNPADDED_REGEX = /^[A-Za-z0-9+/]+$/;
 
-export class Argon2idPasswordHasher implements PasswordHasher {
+/** Argon2id PHC hashing; Argon2id is the only accepted password hash format. */
+export class Argon2idPasswordHasher {
   public hash(password: string): Promise<string> {
     const salt = randomBytes(SALT_SIZE_BYTES);
     return this.hashWithSalt(password, salt);
@@ -43,10 +39,7 @@ export class Argon2idPasswordHasher implements PasswordHasher {
     if (!passwordHash) {
       return false;
     }
-    if (passwordHash.startsWith("$argon2id$")) {
-      return verifyArgon2idPhc(password, passwordHash);
-    }
-    return verifyLegacyPbkdf2(password, passwordHash);
+    return verifyArgon2idPhc(password, passwordHash);
   }
 }
 
@@ -107,36 +100,6 @@ async function verifyArgon2idPhc(password: string, phcHash: string): Promise<boo
     parallelism,
     tagLength: expectedHash.length,
   });
-
-  return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
-}
-
-async function verifyLegacyPbkdf2(password: string, passwordHash: string): Promise<boolean> {
-  const parts = passwordHash.split("-");
-  if (parts.length !== 2) {
-    return false;
-  }
-  const [hashHex, saltHex] = parts;
-  if (
-    !hashHex ||
-    !saltHex ||
-    hashHex.length !== HASH_SIZE_BYTES * 2 ||
-    saltHex.length !== SALT_SIZE_BYTES * 2 ||
-    !HEX_REGEX.test(hashHex) ||
-    !HEX_REGEX.test(saltHex)
-  ) {
-    return false;
-  }
-
-  const expectedHash = Buffer.from(hashHex, "hex");
-  const salt = Buffer.from(saltHex, "hex");
-  const actualHash = await derivePbkdf2(
-    Buffer.from(password, "utf8"),
-    salt,
-    LEGACY_PBKDF2_ITERATIONS,
-    HASH_SIZE_BYTES,
-    LEGACY_DIGEST_ALGORITHM,
-  );
 
   return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
 }
