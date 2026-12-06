@@ -1,11 +1,10 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
 import io.modularmonolith.modules.inventory.domain.purchaseorders.PurchaseOrder;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -18,10 +17,10 @@ public final class CancelPurchaseOrder {
     private CancelPurchaseOrder() {
     }
 
-    public static record CancelPurchaseOrderHandler(PurchaseOrderRepository orders, IDateTimeProvider clock, InventoryDb uow) {
+    public static record CancelPurchaseOrderHandler(Clock clock, InventoryDb uow) {
         public Result<Void> handle(UUID id) {
             return uow.inTransaction(() -> {
-                var locked = orders.lock(id);
+                var locked = uow.lock(id);
                 if (locked.isEmpty()) {
                     return Result.failure(PurchaseOrder.NOT_FOUND);
                 }
@@ -33,7 +32,7 @@ public final class CancelPurchaseOrder {
                 if (cancelled.isFailure()) {
                     return Result.failure(cancelled.error());
                 }
-                orders.update(cancelled.value());
+                uow.update(cancelled.value());
                 return Result.success();
             });
         }

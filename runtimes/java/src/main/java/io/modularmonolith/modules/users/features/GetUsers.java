@@ -1,10 +1,9 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.IQuery;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.web.ApiResults;
+import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.features.GetUser.UserResponse;
 import java.util.List;
 import org.springframework.http.ResponseEntity;
@@ -16,13 +15,13 @@ public final class GetUsers {
     private GetUsers() {
     }
 
-    public static record GetUsersQuery() implements IQuery<List<UserResponse>> {
+    public static record GetUsersQuery() {
     }
 
     public static final class GetUsersQueryHandler {
-        private final UserRepository readQueries;
+        private final UsersDb readQueries;
 
-        public GetUsersQueryHandler(UserRepository readQueries) {
+        public GetUsersQueryHandler(UsersDb readQueries) {
             this.readQueries = readQueries;
         }
         public Result<List<UserResponse>> handle(GetUsersQuery query) {

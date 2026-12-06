@@ -1,12 +1,10 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.contracts.OrderStockRejectedIntegrationEvent;
-import io.modularmonolith.modules.orders.database.OrderRepository;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import java.util.UUID;
 import java.util.function.Function;
@@ -38,27 +36,22 @@ public final class RejectOrderStock {
         }
     }
 
-    public static record RejectOrderStockCommand(UUID orderId, String reason) implements ICommand<Void> {
+    public static record RejectOrderStockCommand(UUID orderId, String reason) {
     }
 
     public static final class RejectOrderStockCommandHandler {
-        private final OrderRepository orderRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final OrdersDb uow;
 
-        public RejectOrderStockCommandHandler(
-                OrderRepository orderRepo,
-                IDateTimeProvider clock,
-                OrdersDb uow) {
-            this.orderRepo = orderRepo;
+        public RejectOrderStockCommandHandler(Clock clock, OrdersDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(RejectOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                orderRepo.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
                     o.rejectNoStock(cmd.reason(), clock.utcNow());
-                    orderRepo.update(o);
+                    uow.update(o);
                 });
                 return Result.success();
             });

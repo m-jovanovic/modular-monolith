@@ -1,8 +1,7 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.IQuery;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
 import io.modularmonolith.modules.catalog.database.CategoryRow;
 import java.time.Instant;
@@ -31,7 +30,7 @@ public final class GetCategories {
         }
     }
 
-    public static record GetCategoriesQuery() implements IQuery<List<CategoryResponse>> {
+    public static record GetCategoriesQuery() {
     }
 
     public static final class GetCategoriesQueryHandler {

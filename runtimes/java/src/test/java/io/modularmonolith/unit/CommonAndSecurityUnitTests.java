@@ -13,41 +13,40 @@ import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
-import io.modularmonolith.common.application.ICacheService;
-import io.modularmonolith.common.application.IIntegrationEvent;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.IPermissionService.AuthenticatedUser;
-import io.modularmonolith.common.application.IPermissionService.ExternalIdentityInfo;
-import io.modularmonolith.common.application.IPermissionService.PermissionsResponse;
-import io.modularmonolith.common.application.IPermissionService;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.AppException;
-import io.modularmonolith.common.application.PagedList;
-import io.modularmonolith.common.application.TraceContext;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
+import io.modularmonolith.common.auth.IPermissionService.AuthenticatedUser;
+import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
+import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.InMemoryCache;
+import io.modularmonolith.common.auth.RequestAuthenticator;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.eventbus.ChannelEventBus;
+import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
-import io.modularmonolith.common.eventbus.TopicSubscriptionRegistry;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.InMemoryCacheService;
-import io.modularmonolith.common.infrastructure.JwtRequestAuthenticator;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
-import io.modularmonolith.common.infrastructure.OtlpHttpTraceExporter;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.SystemDateTimeProvider;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.AuthAndTraceInterceptor;
-import io.modularmonolith.common.presentation.GlobalRestExceptionHandler;
-import io.modularmonolith.common.presentation.AppAuthContext;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IIntegrationEvent;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
+import io.modularmonolith.common.eventbus.InMemoryEventBus;
+import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
+import io.modularmonolith.common.telemetry.OtlpHttpTraceExporter;
+import io.modularmonolith.common.telemetry.TraceContext;
+import io.modularmonolith.common.web.ApiResults;
+import io.modularmonolith.common.web.AuthAndTraceInterceptor;
+import io.modularmonolith.common.web.GlobalRestExceptionHandler;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -75,8 +74,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.method.HandlerMethod;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -481,7 +478,7 @@ class CommonAndSecurityUnitTests {
                     .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                     .build(), oidcSigningKey);
 
-            ICacheService cache = new InMemoryCacheService();
+            InMemoryCache cache = new InMemoryCache();
             List<ExternalIdentityInfo> provisioned = new CopyOnWriteArrayList<>();
             IPermissionService mockPerms = new IPermissionService() {
                 @Override
@@ -499,31 +496,31 @@ class CommonAndSecurityUnitTests {
                 }
             };
 
-            JwtRequestAuthenticator oidcAuth = new JwtRequestAuthenticator(oidcCfg, oidcCodec, cache, () -> mockPerms);
-            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate(null).status());
-            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Basic abc").status());
-            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer   ").status());
-            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer invalid").status());
+            RequestAuthenticator oidcAuth = new RequestAuthenticator(oidcCfg, oidcCodec, cache, () -> mockPerms);
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate(null).status());
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Basic abc").status());
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer   ").status());
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer invalid").status());
 
-            IRequestAuthenticator.AuthResult r1 = oidcAuth.authenticate("Bearer " + oidcFullNameJwt);
-            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, r1.status());
+            RequestAuthenticator.AuthResult r1 = oidcAuth.authenticate("Bearer " + oidcFullNameJwt);
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED, r1.status());
             assertEquals("Jane", provisioned.get(0).firstName());
             assertEquals("Doe", provisioned.get(0).lastName());
             // Cache hit on second call
-            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFullNameJwt).status());
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFullNameJwt).status());
             assertEquals(1, provisioned.size());
 
-            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcSingleNameJwt).status());
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcSingleNameJwt).status());
             assertEquals("Madonna", provisioned.get(1).firstName());
             assertEquals("User", provisioned.get(1).lastName());
 
-            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcNoNameJwt).status());
             assertTrue(provisioned.get(2).identityId().matches("oidc:[0-9a-f]{64}"));
             String fallbackLocalPart = provisioned.get(2).identityId().substring("oidc:".length());
             assertEquals(fallbackLocalPart + "@external.idp.local", provisioned.get(2).email());
             assertEquals(fallbackLocalPart, provisioned.get(2).firstName());
 
-            assertEquals(IRequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED, oidcAuth.authenticate("Bearer " + oidcGivenOnlyJwt).status());
             assertEquals("Aria", provisioned.get(3).firstName());
             assertEquals("User", provisioned.get(3).lastName());
 
@@ -534,7 +531,7 @@ class CommonAndSecurityUnitTests {
                     .audience("modular-monolith-aud")
                     .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                     .build(), oidcSigningKey);
-            assertEquals(IRequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFailJwt).status());
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFailJwt).status());
         } finally {
             oidcServer.stop(0);
         }
@@ -542,7 +539,7 @@ class CommonAndSecurityUnitTests {
 
     @Test
     void cacheHasherSerializerSignalsAndTraceExporterWorkEndToEnd() throws Exception {
-        InMemoryCacheService cache = new InMemoryCacheService();
+        InMemoryCache cache = new InMemoryCache();
         assertTrue(cache.get("missing", String.class).isEmpty());
         cache.set("k1", "value1", Duration.ofMinutes(1));
         assertEquals(Optional.of("value1"), cache.get("k1", String.class));
@@ -556,7 +553,6 @@ class CommonAndSecurityUnitTests {
         String hashed = hasher.hash("SuperSecret!99");
         assertTrue(hashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
         assertTrue(hasher.verify("SuperSecret!99", hashed));
-        assertFalse(hasher.needsRehash(hashed));
         hasher.verifyDummy("SuperSecret!99");
         assertFalse(hasher.verify(null, hashed));
         assertFalse(hasher.verify("SuperSecret!99", null));
@@ -570,17 +566,19 @@ class CommonAndSecurityUnitTests {
         serializer.registerDomainEvent(UserRegisteredDomainEvent.class);
         UserRegisteredDomainEvent ev = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.parse("2026-12-03T10:00:00Z"));
         String json = serializer.serialize(ev);
-        assertEquals(ev, serializer.deserializeDomainEvent(UserRegisteredDomainEvent.class.getName(), json));
+        assertEquals(ev, serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", json));
         var payload = (tools.jackson.databind.node.ObjectNode) serializer.objectMapper().readTree(json);
         payload.remove("id");
         payload.remove("occurredOnUtc");
         assertEquals("UserRegisteredDomainEvent.v1", OutboxSerializer.wireName(UserRegisteredDomainEvent.class));
-        for (String alias : List.of("UserRegisteredDomainEvent.v1", "Users.UserRegisteredDomainEvent",
-                "ModularMonolith.Modules.Users.Domain.Users.UserRegisteredDomainEvent")) {
-            assertEquals(ev, serializer.deserializeDomainEvent(alias, payload.toString(), ev.id(), ev.occurredOnUtc()));
+        assertEquals(ev, serializer.deserializeDomainEvent(
+                "UserRegisteredDomainEvent.v1", payload.toString(), ev.id(), ev.occurredOnUtc()));
+        // Only the versioned wire name is accepted.
+        for (String alias : List.of("Users.UserRegisteredDomainEvent", UserRegisteredDomainEvent.class.getName())) {
+            assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent(alias, payload.toString()));
         }
         assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UnknownEvent", "{}"));
-        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent(UserRegisteredDomainEvent.class.getName(), "not-json"));
+        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", "not-json"));
 
         OutboxWakeupSignal signal = new OutboxWakeupSignal();
         signal.pulse();
@@ -593,7 +591,7 @@ class CommonAndSecurityUnitTests {
         assertTrue(tracker.isBusy());
         tracker.exitBatch();
         assertFalse(tracker.isBusy());
-        assertNotNull(new SystemDateTimeProvider().utcNow());
+        assertNotNull(Clock.system().utcNow());
 
         // TraceContext parsing edge cases
         assertNull(TraceContext.tryParse(null));
@@ -660,8 +658,8 @@ class CommonAndSecurityUnitTests {
         assertEquals(1, clamped.initialRetryDelayMs());
         assertEquals(1024, EventBusOptions.defaults().channelCapacity());
 
-        TopicSubscriptionRegistry emptyRegistry = new TopicSubscriptionRegistry();
-        assertEquals("integration-event", TopicSubscriptionRegistry.buildTopicName("IntegrationEvent"));
+        EventBusSubscriptions emptyRegistry = new EventBusSubscriptions();
+        assertEquals("integration-event", EventBusSubscriptions.buildTopicName("IntegrationEvent"));
         assertThrows(IllegalArgumentException.class, () -> emptyRegistry.subscribe(
                 SampleIntegrationEvent.class, "  ", "H", new IIntegrationEventHandler<>() {
                     @Override
@@ -674,10 +672,11 @@ class CommonAndSecurityUnitTests {
                     }
                 }));
 
-        try (ChannelEventBus emptyBus = new ChannelEventBus(emptyRegistry, new EventBusOptions(32, 2, 10))) {
+        SubscriptionDispatcher emptyDispatcher = new SubscriptionDispatcher(new EventBusOptions(32, 2, 10));
+        try (InMemoryEventBus emptyBus = new InMemoryEventBus(emptyRegistry, emptyDispatcher, 32)) {
             emptyBus.start();
             emptyBus.start(); // idempotent
-            assertFalse(emptyBus.replayDeadLetter(UUID.randomUUID()));
+            assertFalse(new EventBusDiagnostics(emptyBus, emptyRegistry, emptyDispatcher).replayDeadLetter(UUID.randomUUID()));
             assertThrows(IllegalStateException.class, () -> emptyRegistry.subscribe(
                     SampleIntegrationEvent.class, "late.sub", "H", new IIntegrationEventHandler<>() {
                         @Override
@@ -691,8 +690,8 @@ class CommonAndSecurityUnitTests {
                     }));
         }
 
-        // Duplicate subscription ignored
-        TopicSubscriptionRegistry dupRegistry = new TopicSubscriptionRegistry();
+        // Duplicate subscription names are rejected
+        EventBusSubscriptions dupRegistry = new EventBusSubscriptions();
         IIntegrationEventHandler<SampleIntegrationEvent> noopHandler = new IIntegrationEventHandler<>() {
             @Override
             public Class<SampleIntegrationEvent> eventType() {
@@ -704,8 +703,9 @@ class CommonAndSecurityUnitTests {
             }
         };
         dupRegistry.subscribe(SampleIntegrationEvent.class, "same.sub", null, noopHandler);
-        dupRegistry.subscribe(SampleIntegrationEvent.class, "SAME.SUB", null, noopHandler);
-        assertEquals(1, dupRegistry.ensureFrozen(32).size());
+        assertThrows(IllegalStateException.class,
+                () -> dupRegistry.subscribe(SampleIntegrationEvent.class, "SAME.SUB", null, noopHandler));
+        assertEquals(1, dupRegistry.freeze().size());
 
         // GlobalRestExceptionHandler
         GlobalRestExceptionHandler handler = new GlobalRestExceptionHandler();
@@ -725,13 +725,13 @@ class CommonAndSecurityUnitTests {
         }
 
         // AuthAndTraceInterceptor
-        IRequestAuthenticator mockAuth = mock(IRequestAuthenticator.class);
+        RequestAuthenticator mockAuth = mock(RequestAuthenticator.class);
         AuthenticatedUser buyer = new AuthenticatedUser(
                 UUID.randomUUID(), "id-1", "buyer@example.com", Set.of("Customer"), Set.of("orders:read"));
-        when(mockAuth.authenticate("Bearer valid")).thenReturn(IRequestAuthenticator.AuthResult.authorized(buyer));
-        when(mockAuth.authenticate("Bearer forbidden")).thenReturn(IRequestAuthenticator.AuthResult.authorized(
+        when(mockAuth.authenticate("Bearer valid")).thenReturn(RequestAuthenticator.AuthResult.authorized(buyer));
+        when(mockAuth.authenticate("Bearer forbidden")).thenReturn(RequestAuthenticator.AuthResult.authorized(
                 new AuthenticatedUser(UUID.randomUUID(), "id-2", "low@example.com", Set.of("Guest"), Set.of())));
-        when(mockAuth.authenticate(null)).thenReturn(IRequestAuthenticator.AuthResult.unauthorized());
+        when(mockAuth.authenticate(null)).thenReturn(RequestAuthenticator.AuthResult.unauthorized());
 
         AuthAndTraceInterceptor interceptor = new AuthAndTraceInterceptor(mockAuth);
         DummyController ctrl = new DummyController();
@@ -776,14 +776,6 @@ class CommonAndSecurityUnitTests {
 
         assertNull(AppAuthContext.currentUser(new MockHttpServletRequest()));
 
-        // AppFunctionalRoutes
-        ServerRequest badUuidReq = mock(ServerRequest.class);
-        when(badUuidReq.pathVariable("id")).thenReturn("not-a-uuid");
-        assertThrows(IllegalArgumentException.class, () -> AppFunctionalRoutes.pathUuid(badUuidReq, "id"));
-        ServerResponse createdResp = AppFunctionalRoutes.created("/api/items/1", Map.of("id", "1"));
-        assertEquals(HttpStatus.CREATED, createdResp.statusCode());
-        ServerResponse fromCreated = AppFunctionalRoutes.fromEntity(ApiResults.created("/api/items/2", Map.of("id", "2")));
-        assertEquals(HttpStatus.CREATED, fromCreated.statusCode());
     }
 
     private static String signCustom(JWTClaimsSet claims, byte[] secret, JWSAlgorithm alg) throws Exception {

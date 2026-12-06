@@ -1,21 +1,21 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.IQuery;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.orders.database.OrderRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.features.GetOrderById.OrderResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.core.annotation.Order;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The GetOrders use case: its request types, handler, endpoint and event handlers. */
 public final class GetOrders {
@@ -26,7 +26,7 @@ public final class GetOrders {
             UUID customerId,
             String status,
             int page,
-            int pageSize) implements IQuery<PagedList<OrderResponse>> {
+            int pageSize) {
     }
 
     public static final class GetOrdersQueryHandler {
@@ -45,31 +45,32 @@ public final class GetOrders {
         }
     }
 
-    @Configuration
-    public static class GetOrdersEndpoint {
+    @RestController
+    public static final class GetOrdersEndpoint {
+        private final GetOrdersQueryHandler getOrdersHandler;
 
-        @Bean
-        @Order(2)
-        public RouterFunction<ServerResponse> getOrdersRoute(
-                GetOrdersQueryHandler getOrdersHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .GET("/api/orders", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "orders:read", (r, u) -> {
-                                boolean mineOnly = r.param("mineOnly").map(Boolean::parseBoolean).orElse(false);
-                                boolean canManage = u.permissions().contains("orders:manage");
-                                UUID filterCustomer = (mineOnly || !canManage) ? u.userId() : null;
-                                String status = r.param("status").orElse(null);
-                                int page = r.param("page").map(s -> parseIntOrDefault(s, 1)).orElse(1);
-                                int pageSize = r.param("pageSize").map(s -> parseIntOrDefault(s, 25)).orElse(25);
-                                return AppFunctionalRoutes.ok(getOrdersHandler.handle(new GetOrdersQuery(filterCustomer, status, page, pageSize)));
-                            }))
-                    .build();
+        public GetOrdersEndpoint(GetOrdersQueryHandler getOrdersHandler) {
+            this.getOrdersHandler = getOrdersHandler;
+        }
+
+        @GetMapping("/api/orders")
+        @RequirePermission("orders:read")
+        public ResponseEntity<Object> list(
+                HttpServletRequest req,
+                @RequestParam(required = false) String mineOnly,
+                @RequestParam(required = false) String status,
+                @RequestParam(required = false) String page,
+                @RequestParam(required = false) String pageSize) {
+        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            boolean canManage = caller.permissions().contains("orders:manage");
+            UUID filterCustomer = (Boolean.parseBoolean(mineOnly) || !canManage) ? caller.userId() : null;
+            return ApiResults.ok(getOrdersHandler.handle(new GetOrdersQuery(
+                    filterCustomer, status, parseIntOrDefault(page, 1), parseIntOrDefault(pageSize, 25))));
         }
 
         private static int parseIntOrDefault(String val, int fallback) {
             try {
-                return Integer.parseInt(val.trim());
+                return val == null ? fallback : Integer.parseInt(val.trim());
             } catch (NumberFormatException ex) {
                 return fallback;
             }

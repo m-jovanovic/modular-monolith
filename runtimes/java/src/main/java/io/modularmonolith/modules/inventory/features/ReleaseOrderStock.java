@@ -1,13 +1,10 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
@@ -47,37 +44,29 @@ public final class ReleaseOrderStock {
         }
     }
 
-    public static record ReleaseOrderStockCommand(UUID orderId, String orderNumber) implements ICommand<Void> {
+    public static record ReleaseOrderStockCommand(UUID orderId, String orderNumber) {
     }
 
     public static final class ReleaseOrderStockCommandHandler {
-        private final StockRepository stockRepo;
-        private final StockReservationRepository reservationRepo;
-        private final IDateTimeProvider clock;
+                private final Clock clock;
         private final InventoryDb uow;
 
-        public ReleaseOrderStockCommandHandler(
-                StockRepository stockRepo,
-                StockReservationRepository reservationRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
-            this.reservationRepo = reservationRepo;
+        public ReleaseOrderStockCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(ReleaseOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                reservationRepo.lockOrder(cmd.orderId());
-                reservationRepo.recordCancellation(cmd.orderId());
-                Optional<StockReservation> opt = reservationRepo.getReservationByOrderId(cmd.orderId());
+                uow.lockOrder(cmd.orderId());
+                uow.recordCancellation(cmd.orderId());
+                Optional<StockReservation> opt = uow.getReservationByOrderId(cmd.orderId());
                 if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
                     return Result.success();
                 }
                 StockReservation resv = opt.get();
                 Instant now = clock.utcNow();
                 List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
-                Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(ids);
+                Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
                 if (!resv.markReleased(now)) {
                     return Result.success();
                 }
@@ -85,11 +74,11 @@ public final class ReleaseOrderStock {
                     StockItem item = locked.get(line.productId());
                     if (item != null) {
                         StockMovement mov = item.releaseReservation(line.quantity(), cmd.orderNumber(), now);
-                        stockRepo.updateStockItem(item);
-                        stockRepo.insertMovement(mov);
+                        uow.updateStockItem(item);
+                        uow.insertMovement(mov);
                     }
                 }
-                reservationRepo.updateReservation(resv);
+                uow.updateReservation(resv);
                 return Result.success();
             });
         }

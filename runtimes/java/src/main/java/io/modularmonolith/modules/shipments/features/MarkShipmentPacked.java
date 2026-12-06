@@ -1,42 +1,34 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The MarkShipmentPacked use case: its request types, handler, endpoint and event handlers. */
 public final class MarkShipmentPacked {
     private MarkShipmentPacked() {
     }
 
-    public static record MarkShipmentPackedCommand(UUID shipmentId) implements ICommand<Void> {
+    public static record MarkShipmentPackedCommand(UUID shipmentId) {
     }
 
     public static final class MarkShipmentPackedCommandHandler {
-        private final ShipmentRepository shipmentRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final ShipmentsDb uow;
 
-        public MarkShipmentPackedCommandHandler(
-                ShipmentRepository shipmentRepo,
-                IDateTimeProvider clock,
-                ShipmentsDb uow) {
-            this.shipmentRepo = shipmentRepo;
+        public MarkShipmentPackedCommandHandler(Clock clock, ShipmentsDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -47,7 +39,7 @@ public final class MarkShipmentPacked {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Shipment> opt = shipmentRepo.getById(cmd.shipmentId());
+                Optional<Shipment> opt = uow.getById(cmd.shipmentId());
                 if (opt.isEmpty()) {
                     return Result.failure(ShipmentErrors.notFound(cmd.shipmentId()));
                 }
@@ -56,24 +48,24 @@ public final class MarkShipmentPacked {
                 if (r.isFailure()) {
                     return r;
                 }
-                shipmentRepo.update(s);
+                uow.update(s);
                 return Result.success();
             });
         }
     }
 
-    @Configuration
-    public static class MarkShipmentPackedEndpoint {
+    @RestController
+    public static final class MarkShipmentPackedEndpoint {
+        private final MarkShipmentPackedCommandHandler markPackedHandler;
 
-        @Bean
-        public RouterFunction<ServerResponse> markShipmentPackedRoute(
-                MarkShipmentPackedCommandHandler markPackedHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .POST("/api/shipments/{id}/pack", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "shipments:manage", (r, u) ->
-                                    AppFunctionalRoutes.noContent(markPackedHandler.handle(new MarkShipmentPackedCommand(AppFunctionalRoutes.pathUuid(r, "id"))))))
-                    .build();
+        public MarkShipmentPackedEndpoint(MarkShipmentPackedCommandHandler markPackedHandler) {
+            this.markPackedHandler = markPackedHandler;
+        }
+
+        @PostMapping("/api/shipments/{id}/pack")
+        @RequirePermission("shipments:manage")
+        public ResponseEntity<Object> handle(@PathVariable UUID id) {
+            return ApiResults.noContent(markPackedHandler.handle(new MarkShipmentPackedCommand(id)));
         }
     }
 }

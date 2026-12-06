@@ -1,15 +1,12 @@
 package io.modularmonolith.modules.inventory;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
 import io.modularmonolith.modules.inventory.database.PurchaseOrderResponse;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.features.AdjustStock.AdjustStockCommand;
 import io.modularmonolith.modules.inventory.features.AdjustStock.AdjustStockCommandHandler;
 import io.modularmonolith.modules.inventory.features.AdjustStock.LowStockDetectedDomainEventHandler;
@@ -61,23 +58,20 @@ public final class InventoryModule {
     private final GetStockMovementsQueryHandler getMovementsHandler;
 
     public InventoryModule(
-            StockRepository stockRepo,
-            StockReservationRepository reservationRepo,
-            PurchaseOrderRepository purchases,
             InventoryReadQueries readQueries,
-            IDateTimeProvider clock,
+            Clock clock,
             InventoryDb uow) {
-        this.createPurchaseOrderHandler = new CreatePurchaseOrderHandler(purchases, stockRepo, clock, uow);
-        this.receivePurchaseOrderHandler = new ReceivePurchaseOrderHandler(purchases, stockRepo, clock, uow);
-        this.cancelPurchaseOrderHandler = new CancelPurchaseOrderHandler(purchases, clock, uow);
+        this.createPurchaseOrderHandler = new CreatePurchaseOrderHandler(clock, uow);
+        this.receivePurchaseOrderHandler = new ReceivePurchaseOrderHandler(clock, uow);
+        this.cancelPurchaseOrderHandler = new CancelPurchaseOrderHandler(clock, uow);
         this.listPurchaseOrdersHandler = new ListPurchaseOrdersHandler(readQueries);
-        this.provisionHandler = new ProvisionStockItemCommandHandler(stockRepo, clock, uow);
-        this.restockHandler = new RestockItemCommandHandler(stockRepo, clock, uow);
-        this.adjustHandler = new AdjustStockCommandHandler(stockRepo, clock, uow);
-        this.reserveHandler = new ReserveOrderStockCommandHandler(stockRepo, reservationRepo, clock, uow);
-        this.releaseHandler = new ReleaseOrderStockCommandHandler(stockRepo, reservationRepo, clock, uow);
-        this.commitHandler = new CommitDispatchedStockCommandHandler(stockRepo, reservationRepo, clock, uow);
-        this.markDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler(stockRepo, clock, uow);
+        this.provisionHandler = new ProvisionStockItemCommandHandler(clock, uow);
+        this.restockHandler = new RestockItemCommandHandler(clock, uow);
+        this.adjustHandler = new AdjustStockCommandHandler(clock, uow);
+        this.reserveHandler = new ReserveOrderStockCommandHandler(clock, uow);
+        this.releaseHandler = new ReleaseOrderStockCommandHandler(clock, uow);
+        this.commitHandler = new CommitDispatchedStockCommandHandler(clock, uow);
+        this.markDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler(clock, uow);
         this.getStockItemsHandler = new GetStockItemsQueryHandler(readQueries);
         this.getStockByProductHandler = new GetStockByProductQueryHandler(readQueries);
         this.getMovementsHandler = new GetStockMovementsQueryHandler(readQueries);

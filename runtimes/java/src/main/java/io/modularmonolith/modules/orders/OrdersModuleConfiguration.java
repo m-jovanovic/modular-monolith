@@ -1,18 +1,18 @@
 package io.modularmonolith.modules.orders;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.eventbus.TopicSubscriptionRegistry;
-import io.modularmonolith.common.infrastructure.ModuleOutboxSupport;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.RegisteredModuleSchema;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.RegisteredModuleSchema;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
-import io.modularmonolith.modules.orders.database.CustomerRepository;
-import io.modularmonolith.modules.orders.database.OrderRepository;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
@@ -53,43 +53,43 @@ public class OrdersModuleConfiguration {
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal ordersOutboxSignal,
             ICatalogPublicApi catalogPublicApi,
-            IDateTimeProvider dateTimeProvider,
-            TopicSubscriptionRegistry subscriptionRegistry) {
+            Clock dateTimeProvider,
+            EventBusSubscriptions subscriptions) {
         outboxSerializer.registerDomainEvent(OrderPlacedDomainEvent.class);
         outboxSerializer.registerDomainEvent(OrderCancelledDomainEvent.class);
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, ordersOutboxSignal, OrdersSchemaMigration.MESSAGING_SQL);
+                jdbcTemplate, outboxSerializer, ordersOutboxSignal, OrdersSchemaMigration.SCHEMA);
         OrdersModule facade = new OrdersModule(
-                new CustomerRepository(jdbcTemplate, outbox),
-                new OrderRepository(jdbcTemplate, outbox),
                 new OrdersReadQueries(jdbcTemplate),
                 catalogPublicApi,
                 dateTimeProvider,
-                new OrdersDb(transactionTemplate));
+                new OrdersDb(jdbcTemplate, transactionTemplate, outbox));
 
         OrdersInboxRegistrar.registerAll(
-                subscriptionRegistry, facade, jdbcTemplate, transactionTemplate, outboxSerializer);
+                subscriptions, facade, new Inbox(OrdersSchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer));
 
         return facade;
     }
 
     @Bean(destroyMethod = "close")
-    public ModuleOutboxWorker ordersOutboxWorker(
+    public OutboxProcessor ordersOutboxWorker(
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal ordersOutboxSignal,
             OutboxSerializer outboxSerializer,
             OutboxActivityTracker activityTracker,
             IEventBus eventBus) {
-        return new ModuleOutboxWorker(
+        return new OutboxProcessor(
+                OrdersSchemaMigration.SCHEMA,
                 "OrdersDbContext",
                 jdbcTemplate,
                 transactionTemplate,
                 ordersOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                OrdersSchemaMigration.MESSAGING_SQL,
+                config.outboxOptions(),
                 OrdersModule.domainEventHandlers(eventBus));
     }
 
