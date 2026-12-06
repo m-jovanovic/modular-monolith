@@ -221,6 +221,34 @@ func TestNewSelectsTheConfiguredTransport(t *testing.T) {
 	}
 }
 
+func TestRabbitMQBusWithoutBrokerFailsPublishAndReportsLocalPending(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, "offline.ok", "OkHandler", func(context.Context, stockReserved) error { return nil })
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	// Port 1 refuses connections, so the supervisor keeps retrying in the background.
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: "amqp://guest:guest@127.0.0.1:1/", Exchange: "offline-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+	bus.Start(ctx) // idempotent
+
+	if err := bus.Publish(ctx, nil); err == nil {
+		t.Fatal("expected a nil event to be rejected")
+	}
+	publishCtx, publishCancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer publishCancel()
+	if err := bus.Publish(publishCtx, newEvent()); err == nil {
+		t.Fatal("expected publish to fail while RabbitMQ is unreachable")
+	}
+	if pending := bus.PendingCount(ctx, "offline.ok"); pending != 0 {
+		t.Fatalf("pending = %d, want 0 without a broker", pending)
+	}
+	if pending := bus.PendingCount(ctx, "unknown"); pending != 0 {
+		t.Fatalf("pending for an unknown subscription = %d, want 0", pending)
+	}
+}
+
 // RabbitMQ round trip: needs a broker, e.g. APP_TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672/.
 func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	url := os.Getenv("APP_TEST_RABBITMQ_URL")
