@@ -35,11 +35,7 @@ public static class ShipmentsModule
         services.AddScoped<IDomainEventHandler<ShipmentDeliveredDomainEvent>, ShipmentDeliveredDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ShipmentDispatchedDomainEvent>, ShipmentDispatchedDomainEventHandler>();
 
-        services.AddModuleDatabase<ShipmentsDbContext>(
-            configuration,
-            moduleName: "Shipments",
-            schemaName: Schemas.Shipments,
-            domainAssembly: typeof(Shipment).Assembly);
+        services.AddModuleDatabase<ShipmentsDbContext>(moduleName: "Shipments", schemaName: Schemas.Shipments);
 
         services.AddIdempotentIntegrationEventHandler<
             OrderStockReservedIntegrationEvent,

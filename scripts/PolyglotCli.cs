@@ -26,12 +26,12 @@ static int ListRuntimes(string root)
 {
     (string Id, string Platform, string ChannelPrimitive, string Dockerfile)[] descriptors =
     [
-        ("dotnet", ".NET 11 (C# 14)", "System.Threading.Channels", "runtimes/dotnet/Dockerfile"),
+        ("dotnet", ".NET 11 (C# 15)", "System.Threading.Channels", "runtimes/dotnet/Dockerfile"),
         ("rust", "Rust (Cargo Workspace)", "tokio::sync::mpsc::channel", "runtimes/rust/Dockerfile"),
-        ("go", "Go 1.24", "Buffered chan Envelope", "runtimes/go/Dockerfile"),
-        ("typescript", "TypeScript 5.8 (Node 24)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
-        ("python", "Python 3.13", "asyncio.Queue(maxsize)", "runtimes/python/Dockerfile"),
-        ("java", "Java 21 LTS (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
+        ("go", "Go 1.27", "Buffered chan Envelope", "runtimes/go/Dockerfile"),
+        ("typescript", "TypeScript 5.8 (Node 26 LTS)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
+        ("python", "Python 3.15", "asyncio.Queue(maxsize)", "runtimes/python/Dockerfile"),
+        ("java", "Java 27 (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
     ];
 
     Console.WriteLine("Polyglot Modular Monolith Runtimes");
@@ -339,7 +339,7 @@ static void PrintHelp()
     Console.WriteLine("Commands:");
     Console.WriteLine("  list                                                List all 6 Modular Monolith runtimes and status");
     Console.WriteLine("  audit-sql [--runtime <all|dotnet|rust|go|...>]      Static SQL schema-per-module check across runtimes");
-    Console.WriteLine("  scaffold <ModuleName> [schema] --runtime <lang>     Scaffold Clean Architecture module layers for a runtime");
+    Console.WriteLine("  scaffold <ModuleName> [schema] --runtime <lang>     Scaffold a module (Contracts, Domain, Features, Database) for a runtime");
 }
 
 static string FindRepoRoot()

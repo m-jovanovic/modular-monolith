@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 )
@@ -17,10 +17,10 @@ type RejectOrderStockCommand struct {
 
 type RejectOrderStockHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewRejectOrderStockHandler(db *database.DB, clock application.Clock) *RejectOrderStockHandler {
+func NewRejectOrderStockHandler(db *database.DB, clock common.Clock) *RejectOrderStockHandler {
 	return &RejectOrderStockHandler{db: db, clock: clock}
 }
 

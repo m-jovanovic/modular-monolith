@@ -1,19 +1,11 @@
 package io.modularmonolith.modules.inventory.database;
 
-import io.modularmonolith.common.infrastructure.ModuleMessagingSql;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
+import io.modularmonolith.common.ModuleSchemaMigration;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 public final class InventorySchemaMigration implements ModuleSchemaMigration {
-    public static final ModuleMessagingSql MESSAGING_SQL = new ModuleMessagingSql(
-            "INSERT INTO inventory.outbox_messages (id, type, content, trace_parent, occurred_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?)",
-            "SELECT id, type, content, trace_parent, occurred_on_utc FROM inventory.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND id <> ALL(CAST(? AS uuid[])) ORDER BY occurred_on_utc, id LIMIT ?",
-            "SELECT EXISTS(SELECT 1 FROM inventory.outbox_message_consumers WHERE outbox_message_id = ? AND name = ?)",
-            "INSERT INTO inventory.outbox_message_consumers (outbox_message_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
-            "UPDATE inventory.outbox_messages SET processed_on_utc = ?, error = ? WHERE id = ? AND (processed_on_utc IS NULL OR error IS NOT NULL)",
-            "INSERT INTO inventory.inbox_message_consumers (inbox_message_id, name) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id = ? AND (name = ? OR name LIKE ?)) ON CONFLICT (inbox_message_id, name) DO NOTHING",
-            "INSERT INTO inventory.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) VALUES (?, ?, CAST(? AS jsonb), ?, ?) ON CONFLICT (id) DO NOTHING");
+    public static final String SCHEMA = "inventory";
 
     private final JdbcTemplate jdbc;
 
@@ -83,5 +75,9 @@ public final class InventorySchemaMigration implements ModuleSchemaMigration {
         }
         jdbc.update("INSERT INTO inventory.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261202_init_inventory");
         jdbc.update("INSERT INTO inventory.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261204143824_SupplierPurchaseOrders");
+        // 20261206083824_OutboxRetries: bounded outbox retries with a backoff timestamp.
+        jdbc.execute("ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0");
+        jdbc.execute("ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL");
+        jdbc.update("INSERT INTO inventory.schema_migrations (version) VALUES (?) ON CONFLICT DO NOTHING", "20261206083824_OutboxRetries");
     }
 }

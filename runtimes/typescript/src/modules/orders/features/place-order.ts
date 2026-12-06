@@ -1,11 +1,12 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import type { ICatalogPublicApi } from "../../catalog/contracts/index.js";
 import { Customer, Order, OrderErrors, type OrderLineSnapshot, type OrderPlacedDomainEvent } from "../domain/index.js";
 import { createOrderPlacedIntegrationEvent } from "../contracts/order-placed-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { ORDERS_CREATE_PERMISSION } from "./permissions.js";
 
 export interface PlaceOrderLineRequest {
@@ -160,9 +161,9 @@ export class PlaceOrderCommandHandler {
       });
     }
 
-    const utcNow = this.deps.clock.utcNow();
-    return this.deps.db.runInTransaction(async ({ customers, orders }) => {
-      let customer = await customers.getById(command.customerId);
+    const utcNow = this.deps.clock();
+    return this.deps.db.runInTransaction(async (tx) => {
+      let customer = await tx.getCustomer(command.customerId);
       if (!customer) {
         if (!command.fallbackEmail || command.fallbackEmail.trim().length === 0) {
           return Result.fail<string>(OrderErrors.customerNotFound(command.customerId));
@@ -179,7 +180,7 @@ export class PlaceOrderCommandHandler {
           lastName: "",
           createdAtUtc: utcNow,
         });
-        await customers.insert(customer);
+        await tx.insertCustomer(customer);
       }
 
       const createResult = Order.create({
@@ -200,7 +201,7 @@ export class PlaceOrderCommandHandler {
         return Result.fail<string>(createResult.error);
       }
 
-      await orders.insert(createResult.value);
+      await tx.insertOrder(createResult.value);
       return Result.ok(createResult.value.id);
     });
   }

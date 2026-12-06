@@ -1,17 +1,13 @@
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
 use crate::shipments::database::ShipmentsDb;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct CancelShipmentByOrderHandler;
 
 impl CancelShipmentByOrderHandler {
-    pub async fn handle(
-        db: &ShipmentsDb,
-        clock: &dyn DateTimeProvider,
-        order_id: Uuid,
-    ) -> AppResult<()> {
+    pub async fn handle(db: &ShipmentsDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
         let Some(mut shipment) = db.get_shipment_by_order(order_id).await? else {
             return Ok(());
         };
@@ -29,7 +25,7 @@ pub struct OrderCancelledIntegrationEventHandler;
 impl OrderCancelledIntegrationEventHandler {
     pub async fn handle(
         db: &ShipmentsDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderCancelledIntegrationEvent,
     ) -> AppResult<()> {
         CancelShipmentByOrderHandler::handle(db, clock, ev.order_id).await

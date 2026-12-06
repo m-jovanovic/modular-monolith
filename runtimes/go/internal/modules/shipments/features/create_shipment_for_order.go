@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
@@ -25,10 +25,10 @@ type CreateShipmentForOrderCommand struct {
 
 type CreateShipmentForOrderHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewCreateShipmentForOrderHandler(db *database.DB, clock application.Clock) *CreateShipmentForOrderHandler {
+func NewCreateShipmentForOrderHandler(db *database.DB, clock common.Clock) *CreateShipmentForOrderHandler {
 	return &CreateShipmentForOrderHandler{db: db, clock: clock}
 }
 

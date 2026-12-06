@@ -43,6 +43,9 @@ services:
         condition: service_healthy
       otel-lgtm:
         condition: service_started
+      rabbitmq:
+        condition: service_healthy
+        required: false
     environment:
       APP_RUNTIME: ${APP_RUNTIME:-dotnet}
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
@@ -62,7 +65,9 @@ services:
       Jwt__Audience: ${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-480}
-      EventBus__Transport: ${EVENTBUS_TRANSPORT:-Channels}
+      # InMemory (default) or RabbitMq. RabbitMq needs the broker: docker compose --profile rabbitmq up
+      EventBus__Transport: ${EVENTBUS_TRANSPORT:-InMemory}
+      EventBus__RabbitMq__ConnectionString: ${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}
       EventBus__ChannelCapacity: ${EVENTBUS_CHANNEL_CAPACITY:-1024}
       EventBus__MaxDeliveryAttempts: ${EVENTBUS_MAX_DELIVERY_ATTEMPTS:-3}
       EventBus__InitialRetryDelayMs: ${EVENTBUS_INITIAL_RETRY_DELAY_MS:-75}
@@ -102,6 +107,20 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4.2-management-alpine
+    container_name: modular-monolith-rabbitmq
+    profiles: ["rabbitmq"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.1

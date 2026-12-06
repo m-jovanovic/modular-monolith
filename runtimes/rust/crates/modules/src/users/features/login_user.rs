@@ -7,14 +7,13 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_infrastructure::hash_password;
-use modular_monolith_common_infrastructure::issue_hs512_jwt;
-use modular_monolith_common_infrastructure::verify_password;
-use modular_monolith_common_infrastructure::AuthConfig;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::ApiJson;
+use modular_monolith_common::auth::issue_hs512_jwt;
+use modular_monolith_common::auth::verify_password;
+use modular_monolith_common::auth::AuthConfig;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::ApiJson;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -58,7 +57,7 @@ impl LoginUserHandler {
             "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
-        let Some(mut user) = db.get_by_email(&normalized_email).await? else {
+        let Some(user) = db.get_by_email(&normalized_email).await? else {
             let _ = verify_password(&cmd.password, DUMMY_ARGON2ID_HASH);
             return Err(UserErrors::invalid_credentials());
         };
@@ -71,10 +70,6 @@ impl LoginUserHandler {
         }
         if !user.is_active {
             return Err(UserErrors::deactivated());
-        }
-        if !stored_hash.starts_with("$argon2id$") {
-            user.password_hash = Some(hash_password(&cmd.password));
-            db.update(&user, &[]).await?;
         }
 
         let mut roles: Vec<String> = user.roles.iter().map(|r| r.as_str().to_string()).collect();

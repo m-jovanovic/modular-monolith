@@ -1,172 +1,103 @@
-# Pluggable Event Bus — From In-Memory Bounded Channels to External Message Brokers
+# Event Bus — In-Memory Bounded Channels or RabbitMQ
 
-The app's modules **never** depend on a transport technology. Every bounded context publishes integration events exclusively through `ModularMonolith.Common.EventBus.IEventBus` (persisted atomically via `<schema>.outbox_messages`) and consumes events idempotently via `<schema>.inbox_message_consumers`.
+Modules never depend on a transport. Every bounded context publishes integration events through the common `IEventBus` seam, fed by its own transactional outbox, and consumes them idempotently through its own inbox. Every runtime ships two implementations of that seam and picks one at startup from `EventBus__Transport`:
 
-Underneath `IEventBus`, **`ModularMonolith.Common.EventBus` exposes a pluggable `IEventBusTransport` seam**:
+| `EventBus__Transport` | Implementation | When to use it |
+| :--- | :--- | :--- |
+| `InMemory` *(default)* | Per-subscription bounded channels inside the process | One process, no extra infrastructure. |
+| `RabbitMq` | Durable topic exchange + one durable queue per subscription | Several replicas, or a module extracted behind the gateway. |
+
+Any other value fails fast at startup. `GET /api/system/architecture` reports the active transport as `in-memory` or `rabbitmq`.
 
 ```
-Domain Aggregate (IDomainEvent)
-  └─> <schema>.outbox_messages (atomic SQL transaction + W3C trace_parent)
-        └─> Outbox Worker -> IEventBus.PublishAsync(event)
-              └─> IEventBusTransport (PLUGGABLE SEAM)
-                    ├─ Default ("Channels"): InMemoryChannelEventBusTransport (<10µs, zero JSON serialization)
-                    ├─ Built-in ("WireBroker"): InMemoryWireBrokerTransport (UTF-8 JSON + remote W3C traceparent simulator)
-                    └─ Custom Broker: WireBrokerEventBusTransportBase -> RabbitMQ / Kafka / Azure Service Bus / NATS
-                          └─> IdempotentIntegrationEventHandler -> <schema>.inbox_message_consumers
+Domain aggregate raises a domain event
+  └─> <schema>.outbox_messages            (same transaction as the aggregate, W3C trace_parent stored)
+        └─> outbox worker                 (claims rows with FOR UPDATE SKIP LOCKED, retries with backoff)
+              └─> IEventBus.Publish(<topic>)
+                    ├─ InMemory: O(1) topic → subscriptions lookup, one bounded channel per subscription
+                    └─ RabbitMq: topic exchange "integration-events", routing key = topic, publisher confirms
+                          └─> subscription handler    (bounded in-process retries, then dead letter)
+                                └─> <schema>.inbox_message_consumers   (claim-first INSERT … ON CONFLICT DO NOTHING)
 ```
 
 ---
 
-## 1. Bounded Channels Across All 6 Polyglot Runtimes
+## 1. Outbox: at-least-once publishing
 
-Every runtime implements the exact same **O(1) frozen topic routing table + per-subscription bounded channel** architecture so slow or failing subscribers never cause head-of-line blocking for sibling modules:
+- Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED` inside a transaction, so any number of workers or replicas can poll the same schema without double-publishing a row.
+- Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. A failure increments `attempt_count` and schedules the next attempt `Outbox__RetryDelaySeconds` (default `30`) later. A row that reaches the limit stays in the table, unprocessed, as a dead letter you can inspect with SQL.
+- Only versioned wire types (`<Event>.v1`) are dispatched. An unknown or unversioned type is parked the same way instead of crashing the worker.
+- Each module wakes its worker on commit and falls back to polling every 2 seconds.
 
-| Runtime | Bounded Channel Primitive | Execution Model | Pluggable Seam |
-| :--- | :--- | :--- | :--- |
-| **`.NET 11` (C# 15)** | `System.Threading.Channels.Channel.CreateBounded<T>` | Async `ValueTask` state machine (`SingleReader = true`) | `IEventBusTransport` / `WireBrokerEventBusTransportBase` |
-| **`Go 1.24`** | Native language primitive `make(chan Envelope, capacity)` | Lightweight Go scheduler goroutines | `application.EventBus` (`internal/common/application`) |
-| **`Rust`** | `tokio::sync::mpsc::channel::<Envelope>(capacity)` | Tokio work-stealing async tasks + compile-time drop closure | `modular_monolith_common_application::EventBus` trait |
-| **`Java 21 LTS`** | `LinkedBlockingQueue<Envelope>(capacity)` | Project Loom **Virtual Threads** (unmounts carrier thread on `.put()`/`.take()`) | `io.modularmonolith.common.application.IEventBus` |
-| **`Python 3.13`** | `asyncio.Queue(maxsize=capacity)` | Coroutine backpressure on the `asyncio` event loop | `modular_monolith.common.application.EventBus` protocol |
-| **`TypeScript 5.8`** | `BoundedAsyncChannel<Envelope>(capacity)` | Zero-dependency Promise ring queue with `AsyncIterable` consumers | `IEventBus` (`src/common/application/event-bus.ts`) |
+## 2. Inbox: exactly-once handling per subscription
 
----
+The handler's transaction first runs `INSERT INTO <schema>.inbox_message_consumers (inbox_message_id, name) VALUES (…) ON CONFLICT DO NOTHING`, then the handler's own writes, then commits.
 
-## 2. Switching Transports via Configuration (Zero Code Changes)
+- The primary key is the lock. A concurrent duplicate blocks on that key until the first transaction finishes.
+- If the first commits, the duplicate inserts nothing and skips. If it rolls back, the duplicate claims the message and runs.
+- There is no read-then-write race and no advisory lock, and it works the same for both transports. A redelivery from RabbitMQ after a crash between commit and ack is absorbed here.
 
-Out of the box, the app supports two built-in transports via `EventBus:Transport` (or `EventBus__Transport` in `.env` / `docker-compose.yml`):
+## 3. In-memory transport
 
-- **`Channels` (Default)**: Zero-serialization `InMemoryChannelEventBusTransport` using `System.Threading.Channels` inside a single modular monolith process.
-- **`WireBroker`**: `InMemoryWireBrokerTransport`—forces every integration event through full `System.Text.Json` UTF-8 byte serialization and remote W3C `00-<traceId>-<spanId>-<flags>` `traceparent` header reconstruction. Enable this in staging/CI before extracting a module to verify 100% wire serializability without needing a broker container.
+Every runtime uses the same O(1) frozen topic → subscription table with one bounded channel per subscription, so a slow subscriber never blocks its siblings:
+
+| Runtime | Bounded channel primitive |
+| :--- | :--- |
+| `.NET 11` | `System.Threading.Channels.Channel.CreateBounded<T>` |
+| `Rust` | `tokio::sync::mpsc::channel(capacity)` |
+| `Go 1.27` | `make(chan envelope, capacity)` |
+| `TypeScript` (Node 26) | `BoundedAsyncChannel<Envelope>(capacity)` |
+| `Python 3.15` | `asyncio.Queue(maxsize=capacity)` |
+| `Java 27` | `LinkedBlockingQueue<Envelope>(capacity)` on virtual threads |
+
+Settings: `EventBus__ChannelCapacity` (default `1024`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`, doubled per attempt). A delivery that exhausts its attempts goes to the dead-letter list at `GET /api/system/event-bus/dead-letters` (`system:read`) and can be replayed with `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`).
+
+## 4. RabbitMQ transport
+
+The topology is identical in every runtime, so a module extracted into a separate process in another language keeps consuming the same queues:
+
+| Concept | RabbitMQ object |
+| :--- | :--- |
+| Topic (`order-placed`) | Routing key on the durable topic exchange `integration-events` |
+| Subscription (`inventory.order-placed`) | Durable queue of the same name, bound to its topic |
+| Dead letter | Queue `<subscription>.dead-letter`, bound to the direct exchange `integration-events.dead-letter` |
+| Message | camelCase JSON body, `message_id` = event id, `type` = topic, persistent, `traceparent` header |
+
+- Publishing waits for the broker's publisher confirm, so the outbox marks a row processed only once RabbitMQ has it.
+- Consumers run with prefetch `1` and ack only after the inbox transaction commits. After `EventBus__MaxDeliveryAttempts` failed in-process attempts the message is rejected into its dead-letter queue.
+- The process also records each dead letter in the same list as the in-memory bus, so `GET /api/system/event-bus/dead-letters` and the replay endpoint work for both transports. A replay runs the subscription handler again (through the inbox, so it stays idempotent). The message also stays in its RabbitMQ dead-letter queue for inspection.
+
+Settings: `EventBus__RabbitMq__ConnectionString` (default `amqp://guest:guest@localhost:5672/`, an empty vhost means `/`).
+
+### Running it locally
 
 ```sh
-# Test wire serialization & remote W3C trace propagation locally:
-EVENTBUS_TRANSPORT=WireBroker docker compose up -d
+cp .env.example .env
+# in .env: EVENTBUS_TRANSPORT=RabbitMq
+docker compose --profile rabbitmq up -d --build
 ```
 
----
+The `rabbitmq` profile starts `rabbitmq:4.2-management-alpine` (management UI on `http://localhost:15672`, `guest` / `guest`), and the API waits for it to be healthy. Without the profile the API starts without it, which is what the `InMemory` default wants.
 
-## 3. Plugging In an External Broker (RabbitMQ, Kafka, Azure Service Bus, NATS)
+Projects generated with `npx create-modular-monolith --event-bus rabbitmq` get the broker in their Compose file and CI workflow from the start.
 
-When you scale horizontally across multiple replicas or extract a module (e.g., `Inventory`) behind the edge reverse proxy gateway, subclass **`WireBrokerEventBusTransportBase`**.
+### Testing both transports
 
-`ModularMonolith.Common.EventBus` **automatically handles**:
-- `System.Text.Json` UTF-8 serialization & typed deserialization (`EventBusWireEnvelope.PayloadUtf8Json`)
-- W3C `traceparent` / `tracestate` extraction & distributed consumer span parenting (`ActivityKind.Consumer`)
-- OpenTelemetry metrics (`modular_monolith.eventbus.published`, `delivered`, `retried`, `dead_lettered`)
-- Exponential-backoff retries & dead-letter queue replay (`/api/system/event-bus/dead-letters/{id}/replay`)
-- Transactional Outbox publishing + Transactional Inbox consumer deduplication (`<schema>.inbox_message_consumers`)
+The conformance suite runs against either transport:
 
-You only implement **two methods**: `PublishWireAsync` and `ConsumeWireAsync`.
-
-### Example: RabbitMQ Topic Exchange Transport (`RabbitMQ.Client` v7)
-
-```csharp
-using System.Text;
-using ModularMonolith.Common.EventBus;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
-
-public sealed class RabbitMqEventBusTransport(IConnection connection) : WireBrokerEventBusTransportBase
-{
-    private const string ExchangeName = "modular-monolith.events";
-
-    public override string Name => "rabbitmq";
-    public override string DisplayDescription => "RabbitMQ Topic Exchange + Transactional Outbox/Inbox";
-
-    protected override async ValueTask PublishWireAsync(
-        EventBusWireEnvelope envelope,
-        IReadOnlyList<TopicSubscriptionDescriptor> matchingSubscriptions,
-        CancellationToken cancellationToken)
-    {
-        await using IChannel channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
-        await channel.ExchangeDeclareAsync(ExchangeName, ExchangeType.Topic, durable: true, cancellationToken: cancellationToken);
-
-        BasicProperties props = new()
-        {
-            MessageId = envelope.MessageId.ToString(),
-            Type = envelope.EventTypeFullName,
-            ContentType = "application/json",
-            DeliveryMode = DeliveryModes.Persistent,
-            Headers = new Dictionary<string, object?>
-            {
-                ["traceparent"] = envelope.TraceParent,
-                ["tracestate"] = envelope.TraceState
-            }
-        };
-
-        await channel.BasicPublishAsync(
-            exchange: ExchangeName,
-            routingKey: envelope.TopicName, // e.g. "order-placed"
-            mandatory: false,
-            basicProperties: props,
-            body: envelope.PayloadUtf8Json,
-            cancellationToken: cancellationToken);
-    }
-
-    protected override async Task ConsumeWireAsync(
-        IReadOnlyList<TopicSubscriptionDescriptor> subscriptions,
-        Func<string, EventBusWireEnvelope, CancellationToken, Task> onWireMessageReceived,
-        CancellationToken stoppingToken)
-    {
-        IChannel channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
-        await channel.ExchangeDeclareAsync(ExchangeName, ExchangeType.Topic, durable: true, cancellationToken: stoppingToken);
-        await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: 16, global: false, cancellationToken: stoppingToken);
-
-        foreach (TopicSubscriptionDescriptor sub in subscriptions)
-        {
-            // Durable queue per module subscription (e.g. "inventory.order-placed", "shipments.order-cancelled")
-            await channel.QueueDeclareAsync(sub.SubscriptionName, durable: true, exclusive: false, autoDelete: false, cancellationToken: stoppingToken);
-            await channel.QueueBindAsync(sub.SubscriptionName, ExchangeName, routingKey: sub.TopicName, cancellationToken: stoppingToken);
-
-            AsyncEventingBasicConsumer consumer = new(channel);
-            string subName = sub.SubscriptionName;
-            string topicName = sub.TopicName;
-
-            consumer.ReceivedAsync += async (_, ea) =>
-            {
-                string? traceParent = TryReadHeader(ea.BasicProperties.Headers, "traceparent");
-                string? traceState = TryReadHeader(ea.BasicProperties.Headers, "tracestate");
-
-                EventBusWireEnvelope wire = new(
-                    Guid.TryParse(ea.BasicProperties.MessageId, out Guid id) ? id : Guid.NewGuid(),
-                    topicName,
-                    ea.BasicProperties.Type ?? string.Empty,
-                    ea.Body.ToArray(),
-                    traceParent,
-                    traceState,
-                    DateTime.UtcNow);
-
-                await onWireMessageReceived(subName, wire, stoppingToken);
-                await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, stoppingToken);
-            };
-
-            await channel.BasicConsumeAsync(subName, autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
-        }
-
-        await Task.Delay(Timeout.Infinite, stoppingToken);
-    }
-
-    private static string? TryReadHeader(IDictionary<string, object?>? headers, string key) =>
-        headers is not null && headers.TryGetValue(key, out object? raw) && raw is byte[] bytes
-            ? Encoding.UTF8.GetString(bytes)
-            : null;
-}
+```sh
+APP_CONFORMANCE_RUNTIMES=go APP_CONFORMANCE_EVENT_BUS=rabbitmq dotnet test tests/ModularMonolith.ConformanceTests
 ```
 
-### Registering Your Custom Transport in `Program.cs` (1 Line)
+Each runtime's integration tests use `APP_TEST_EVENT_BUS=rabbitmq` and `APP_TEST_RABBITMQ_URL` to run against a broker.
 
-In `src/Api/Program.cs` (or in an extracted microservice's host), replace or override the transport registration:
+## 5. Adding another broker
 
-```csharp
-builder.Services.AddAppEventBus<RabbitMqEventBusTransport>(builder.Configuration);
-```
+Kafka, Azure Service Bus, NATS or SNS/SQS fit the same seam: implement `IEventBus` next to the RabbitMQ implementation in your runtime's common event bus package and reuse its subscription dispatcher, which already handles retries, dead letters, metrics and trace propagation. Map topics and subscriptions the same way:
 
-### Broker Mapping Cheat Sheet
+| Concept | Kafka | Azure Service Bus | SNS + SQS | NATS JetStream |
+| :--- | :--- | :--- | :--- | :--- |
+| Topic `order-placed` | Topic `order-placed` | Topic `order-placed` | SNS topic | Subject `integration-events.order-placed` |
+| Subscription `inventory.order-placed` | Consumer group | Topic subscription | Dedicated SQS queue | Durable consumer |
 
-| Concept in this app | RabbitMQ | Apache Kafka | Azure Service Bus | AWS SNS + SQS | NATS JetStream |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`TopicName`** (`order-placed`) | Routing key on `modular-monolith.events` Topic Exchange | Topic `modular_monolith.order-placed` | Topic `order-placed` | SNS Topic `modular-monolith-order-placed` | Subject `modular-monolith.events.order-placed` |
-| **`SubscriptionName`** (`inventory.order-placed`) | Durable Queue bound to `order-placed` | Consumer Group `inventory.order-placed` | Topic Subscription `inventory` | Dedicated SQS Queue `inventory-order-placed` | Durable Consumer `inventory_order_placed` |
-| **At-Least-Once Producer** | `<schema>.outbox_messages` | `<schema>.outbox_messages` | `<schema>.outbox_messages` | `<schema>.outbox_messages` | `<schema>.outbox_messages` |
-| **Idempotent Consumer** | `<schema>.inbox_message_consumers` | `<schema>.inbox_message_consumers` | `<schema>.inbox_message_consumers` | `<schema>.inbox_message_consumers` | `<schema>.inbox_message_consumers` |
+The outbox and inbox stay unchanged whatever the broker.

@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
@@ -22,10 +24,10 @@ type CancelOrderCommand struct {
 
 type CancelOrderHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewCancelOrderHandler(db *database.DB, clock application.Clock) *CancelOrderHandler {
+func NewCancelOrderHandler(db *database.DB, clock common.Clock) *CancelOrderHandler {
 	return &CancelOrderHandler{db: db, clock: clock}
 }
 
@@ -67,30 +69,30 @@ type cancelOrderRequest struct {
 // CancelOrderEndpoint handles POST /api/orders/{id}/cancel.
 func CancelOrderEndpoint(h *CancelOrderHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		var req cancelOrderRequest
-		if verr, ok := presentation.DecodeOptionalJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeOptionalJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 		reason := "Cancelled via API"
 		if req.Reason != nil && strings.TrimSpace(*req.Reason) != "" {
 			reason = *req.Reason
 		}
-		customerID, ok := presentation.CustomerScope(w, r, PermOrdersManage)
+		customerID, ok := auth.CustomerScope(w, r, PermOrdersManage)
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), CancelOrderCommand{OrderID: id, Reason: reason, CustomerID: customerID})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -99,10 +101,10 @@ func CancelOrderEndpoint(h *CancelOrderHandler) http.HandlerFunc {
 
 // OrderCancelledDomainEventHandler publishes the cancellation to other modules.
 type OrderCancelledDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewOrderCancelledDomainEventHandler(eventBus application.EventBus) *OrderCancelledDomainEventHandler {
+func NewOrderCancelledDomainEventHandler(eventBus eventbus.Bus) *OrderCancelledDomainEventHandler {
 	return &OrderCancelledDomainEventHandler{eventBus: eventBus}
 }
 

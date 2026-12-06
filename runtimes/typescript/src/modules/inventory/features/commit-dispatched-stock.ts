@@ -1,5 +1,6 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ShipmentDispatchedIntegrationEvent } from "../../shipments/contracts/index.js";
 
@@ -17,17 +18,17 @@ export class CommitDispatchedStockCommandHandler {
   ) {}
 
   public async handle(command: CommitDispatchedStockCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      const reservation = await repo.getReservationByOrderId(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const reservation = await tx.getReservationByOrderId(command.orderId);
       if (!reservation || reservation.status !== "Reserved") {
         return Result.ok();
       }
 
-      const utcNow = this.deps.clock.utcNow();
+      const utcNow = this.deps.clock();
       const productIds = Array.from(
         new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
       ).sort();
-      const lockedItems = await repo.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
 
       if (!reservation.markCommitted(utcNow)) {
         return Result.ok();
@@ -41,12 +42,12 @@ export class CommitDispatchedStockCommandHandler {
             command.shipmentNumber,
             utcNow,
           );
-          await repo.updateStockItem(stockItem);
-          await repo.insertMovement(movement);
+          await tx.updateStockItem(stockItem);
+          await tx.insertMovement(movement);
         }
       }
 
-      await repo.updateReservation(reservation);
+      await tx.updateReservation(reservation);
       return Result.ok();
     });
   }

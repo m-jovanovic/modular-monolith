@@ -7,17 +7,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
 )
 
 // DB is the orders module database: aggregate persistence and outbox writes.
 type DB struct {
 	pool   *pgxpool.Pool
-	signal *infrastructure.OutboxSignal
+	signal *outbox.Signal
 }
 
-func NewDB(pool *pgxpool.Pool, signal *infrastructure.OutboxSignal) *DB {
+func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
@@ -25,7 +26,7 @@ func (s *DB) GetCustomer(ctx context.Context, id uuid.UUID) (*orddomain.Customer
 	const sql = `SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1`
 	var c orddomain.Customer
 	var err error
-	if tx, _, ok := infrastructure.AmbientTx(ctx); ok {
+	if tx, _, ok := common.AmbientTx(ctx); ok {
 		err = tx.QueryRow(ctx, sql, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
 	} else {
 		err = s.pool.QueryRow(ctx, sql, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
@@ -40,7 +41,7 @@ func (s *DB) GetCustomer(ctx context.Context, id uuid.UUID) (*orddomain.Customer
 }
 
 func (s *DB) UpsertCustomer(ctx context.Context, c *orddomain.Customer) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
 		const sql = `
 			INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
 			VALUES ($1, $2, $3, $4, $5)
@@ -63,7 +64,7 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 	var o orddomain.Order
 	var statusStr string
 	var err error
-	if tx, _, ok := infrastructure.AmbientTx(ctx); ok {
+	if tx, _, ok := common.AmbientTx(ctx); ok {
 		err = tx.QueryRow(ctx, sql+" FOR UPDATE", id).Scan(
 			&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
 			&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
@@ -89,7 +90,7 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 }
 
 func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *orddomain.Customer, order *orddomain.Order) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		if newCustomer != nil {
 			const custSQL = `
 				INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
@@ -129,7 +130,7 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 		}
 
 		events := order.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		order.ClearDomainEvents()
@@ -141,7 +142,7 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 }
 
 func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		const sql = `
 			UPDATE orders.orders
 			SET status = $2,
@@ -166,7 +167,7 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 		}
 
 		events := order.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		order.ClearDomainEvents()

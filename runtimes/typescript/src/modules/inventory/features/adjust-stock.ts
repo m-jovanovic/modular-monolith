@@ -1,10 +1,11 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, type LowStockDetectedDomainEvent } from "../domain/index.js";
 import { createLowStockDetectedIntegrationEvent } from "../contracts/low-stock-detected-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface AdjustStockCommand {
@@ -42,8 +43,8 @@ export class AdjustStockCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const locked = await repo.getByProductIdsForUpdate([command.productId]);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const locked = await tx.getByProductIdsForUpdate([command.productId]);
       const item = locked.get(command.productId.toLowerCase());
       if (!item) {
         return Result.fail(InventoryErrors.stockItemNotFound(command.productId));
@@ -53,14 +54,14 @@ export class AdjustStockCommandHandler {
         command.quantityDelta,
         command.reorderThreshold,
         command.reason,
-        this.deps.clock.utcNow(),
+        this.deps.clock(),
       );
       if (res.isFailure) {
         return Result.fail(res.error);
       }
 
-      await repo.updateStockItem(item);
-      await repo.insertMovement(res.value);
+      await tx.updateStockItem(item);
+      await tx.insertMovement(res.value);
       return Result.ok();
     });
   }

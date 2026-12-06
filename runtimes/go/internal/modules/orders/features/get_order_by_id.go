@@ -9,8 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
 )
 
@@ -128,23 +129,23 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 // GetOrderByIDEndpoint handles GET /api/orders/{id}.
 func GetOrderByIDEndpoint(h *GetOrderByIDHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
-		customerID, ok := presentation.CustomerScope(w, r, PermOrdersManage)
+		customerID, ok := auth.CustomerScope(w, r, PermOrdersManage)
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetOrderByIDQuery{OrderID: id, CustomerID: customerID})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }

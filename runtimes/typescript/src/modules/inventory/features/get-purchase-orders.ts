@@ -1,8 +1,8 @@
 import type { PurchaseOrder } from "../domain/index.js";
-import type { DbQueryExecutor } from "../../../common/application/index.js";
+import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export type GetPurchaseOrdersQuery = Record<string, never>;

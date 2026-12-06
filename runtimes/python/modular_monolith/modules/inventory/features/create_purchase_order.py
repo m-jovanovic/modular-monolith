@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictInt
 
-from modular_monolith.common.application import AuthContext, Clock, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.presentation import problem_response, require_permission
-from modular_monolith.modules.inventory.database.purchase_order_repository import PurchaseOrderRepository
-from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
 from modular_monolith.modules.inventory.domain.purchase_orders.purchase_order import DISCONTINUED, PurchaseOrder
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_MODIFY
@@ -24,9 +24,8 @@ class CreatePurchaseOrder:
 
 
 class CreatePurchaseOrderHandler:
-    def __init__(self, orders: PurchaseOrderRepository, stock: StockRepository, clock: Clock) -> None:
-        self.orders = orders
-        self.stock = stock
+    def __init__(self, db: InventoryDb, clock: Clock) -> None:
+        self._db = db
         self.clock = clock
 
     async def handle(self, cmd: CreatePurchaseOrder) -> Result[UUID]:
@@ -42,15 +41,15 @@ class CreatePurchaseOrderHandler:
         )
         if err is not None:
             return Result.failure(err)
-        items = await self.stock.get_by_product_ids_for_update([cmd.product_id])
+        items = await self._db.get_by_product_ids_for_update([cmd.product_id])
         item = items.get(cmd.product_id)
         if item is None:
             return Result.failure(InventoryErrors.stock_item_not_found(cmd.product_id))
         if item.is_discontinued:
             return Result.failure(DISCONTINUED)
-        now = self.clock.now_utc()
+        now = self.clock()
         order = PurchaseOrder(uuid4(), cmd.product_id, supplier, cmd.quantity, 0, "Open", now, now)
-        await self.orders.insert(order)
+        await self._db.insert_purchase_order(order)
         return Result.success(order.id)
 
 

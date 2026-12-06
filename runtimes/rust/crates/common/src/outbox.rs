@@ -1,0 +1,299 @@
+//! Dispatches a module's `<schema>.outbox_messages` rows to its domain event handlers.
+//!
+//! Batches are claimed with `FOR UPDATE SKIP LOCKED`, so several instances can poll the same schema
+//! without running a handler twice. A failed row is retried after `retry_delay_seconds` until it
+//! reaches `max_attempts`; then it stays parked with its last error. Only `<EventName>.v1` rows are
+//! dispatched; anything else is a failure.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::database::{outbox_wire_name, qualified_table, OutboxWakeupSignal};
+use crate::domain::{AppError, AppResult};
+use crate::telemetry::{
+    unix_time_nanos, with_trace_parent, RecordedSpan, SpanKind, SpanSink, W3cTraceContext,
+};
+
+pub const BATCH_SIZE: i64 = 25;
+const FALLBACK_POLL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutboxOptions {
+    pub max_attempts: i32,
+    pub retry_delay_seconds: i64,
+}
+
+impl Default for OutboxOptions {
+    fn default() -> Self {
+        Self {
+            max_attempts: 10,
+            retry_delay_seconds: 30,
+        }
+    }
+}
+
+type HandlerFuture = Pin<Box<dyn Future<Output = AppResult<()>> + Send>>;
+type DomainEventHandler =
+    Arc<dyn Fn(Uuid, DateTime<Utc>, serde_json::Value) -> HandlerFuture + Send + Sync>;
+
+/// Which handlers run for which domain event, keyed by the `<EventName>.v1` wire name.
+#[derive(Default)]
+pub struct OutboxRoutes {
+    routes: HashMap<String, Vec<(&'static str, DomainEventHandler)>>,
+}
+
+impl OutboxRoutes {
+    /// Runs `handler` (recorded as `handler_name`) for every `event_type` row.
+    pub fn on<E, F, Fut>(&mut self, event_type: &str, handler_name: &'static str, handler: F)
+    where
+        E: DeserializeOwned + Send + 'static,
+        F: Fn(Uuid, DateTime<Utc>, E) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = AppResult<()>> + Send + 'static,
+    {
+        let handler = Arc::new(handler);
+        let erased: DomainEventHandler = Arc::new(move |id, occurred_on_utc, content| {
+            let handler = Arc::clone(&handler);
+            Box::pin(async move {
+                let event: E = serde_json::from_value(content)
+                    .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))?;
+                handler(id, occurred_on_utc, event).await
+            })
+        });
+        self.routes
+            .entry(outbox_wire_name(event_type))
+            .or_default()
+            .push((handler_name, erased));
+    }
+}
+
+pub struct OutboxProcessor {
+    pool: PgPool,
+    context_name: &'static str,
+    messages_table: String,
+    consumers_table: String,
+    routes: OutboxRoutes,
+    wakeup: OutboxWakeupSignal,
+    options: OutboxOptions,
+    span_sink: Option<SpanSink>,
+    busy: AtomicUsize,
+}
+
+impl OutboxProcessor {
+    pub fn new(
+        pool: PgPool,
+        schema: &'static str,
+        context_name: &'static str,
+        routes: OutboxRoutes,
+        wakeup: OutboxWakeupSignal,
+        options: OutboxOptions,
+        span_sink: Option<SpanSink>,
+    ) -> Self {
+        Self {
+            pool,
+            context_name,
+            messages_table: qualified_table(schema, "outbox_messages"),
+            consumers_table: qualified_table(schema, "outbox_message_consumers"),
+            routes,
+            wakeup,
+            options: OutboxOptions {
+                max_attempts: options.max_attempts.max(1),
+                retry_delay_seconds: options.retry_delay_seconds.max(0),
+            },
+            span_sink,
+            busy: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) > 0
+    }
+
+    /// Polls on every commit that wrote outbox rows, and every 2 s as a fallback.
+    pub fn spawn(self: &Arc<Self>) -> JoinHandle<()> {
+        let processor = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = processor.process_pending().await {
+                    tracing::warn!(context = processor.context_name, %error, "Outbox cycle failed; will retry");
+                }
+                processor.wakeup.wait_or_timeout(FALLBACK_POLL).await;
+            }
+        })
+    }
+
+    /// Dispatches batches until no message is due.
+    pub async fn process_pending(&self) -> Result<(), String> {
+        while self.process_batch().await? > 0 {}
+        Ok(())
+    }
+
+    /// Claims and dispatches one batch; returns how many rows it claimed.
+    pub async fn process_batch(&self) -> Result<usize, String> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        let result = self.claim_and_dispatch().await;
+        self.busy.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    async fn claim_and_dispatch(&self) -> Result<usize, String> {
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        let rows = sqlx::query(&format!(
+            "SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count FROM {} \
+             WHERE processed_on_utc IS NULL AND attempt_count < $1 \
+             AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now()) \
+             ORDER BY occurred_on_utc LIMIT $2 FOR UPDATE SKIP LOCKED",
+            self.messages_table
+        ))
+        .bind(self.options.max_attempts)
+        .bind(BATCH_SIZE)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for row in &rows {
+            let id: Uuid = row.get("id");
+            let event_type: String = row.get("type");
+            let attempt_count: i32 = row.get("attempt_count");
+            let outcome = self.dispatch(&mut tx, row, id, &event_type).await;
+            match outcome {
+                Ok(()) => {
+                    sqlx::query(&format!(
+                        "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = $1",
+                        self.messages_table
+                    ))
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                Err(error) => {
+                    let error: String = error.chars().take(1900).collect();
+                    self.log_failure(id, &event_type, attempt_count + 1, &error);
+                    sqlx::query(&format!(
+                        "UPDATE {} SET attempt_count = attempt_count + 1, error = $2, \
+                         next_attempt_on_utc = now() + make_interval(secs => $3) WHERE id = $1",
+                        self.messages_table
+                    ))
+                    .bind(id)
+                    .bind(&error)
+                    .bind(self.options.retry_delay_seconds as f64)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(rows.len())
+    }
+
+    async fn dispatch(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &sqlx::postgres::PgRow,
+        id: Uuid,
+        event_type: &str,
+    ) -> Result<(), String> {
+        let content: serde_json::Value = row.get("content");
+        let trace_parent: Option<String> = row.get("trace_parent");
+        let occurred_on_utc: DateTime<Utc> = row.get("occurred_on_utc");
+
+        let parent = trace_parent
+            .as_deref()
+            .and_then(W3cTraceContext::parse_traceparent)
+            .unwrap_or_else(W3cTraceContext::generate_root);
+        let (ctx, parent_span_id) = parent.child_span();
+        let traceparent = ctx.to_traceparent();
+        let start_ns = unix_time_nanos();
+
+        let result = async {
+            let handlers = self
+                .routes
+                .routes
+                .get(event_type)
+                .ok_or_else(|| format!("Unsupported outbox event type '{event_type}'."))?;
+            let done: Vec<String> = sqlx::query_scalar(&format!(
+                "SELECT name FROM {} WHERE outbox_message_id = $1",
+                self.consumers_table
+            ))
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            for (handler_name, handler) in handlers {
+                if done.iter().any(|d| d == handler_name) {
+                    continue;
+                }
+                with_trace_parent(
+                    Some(traceparent.clone()),
+                    handler(id, occurred_on_utc, content.clone()),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                sqlx::query(&format!(
+                    "INSERT INTO {} (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT (outbox_message_id, name) DO NOTHING",
+                    self.consumers_table
+                ))
+                .bind(id)
+                .bind(*handler_name)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        .await;
+
+        if let Some(sink) = &self.span_sink {
+            sink.record_span(RecordedSpan {
+                trace_id: ctx.trace_id,
+                span_id: ctx.span_id,
+                parent_span_id: Some(parent_span_id),
+                name: format!("outbox.dispatch {}", self.context_name),
+                kind: SpanKind::Producer,
+                start_time_unix_nano: start_ns,
+                end_time_unix_nano: unix_time_nanos(),
+                status_error: result.as_ref().err().cloned(),
+                attributes: vec![
+                    ("messaging.outbox.context".into(), self.context_name.into()),
+                    ("messaging.message.id".into(), id.to_string()),
+                    ("messaging.domain_event.type".into(), event_type.to_string()),
+                ],
+            });
+        }
+        result
+    }
+
+    fn log_failure(&self, id: Uuid, event_type: &str, attempt: i32, error: &str) {
+        if attempt >= self.options.max_attempts {
+            tracing::error!(
+                context = self.context_name,
+                %id,
+                event_type,
+                attempt,
+                error,
+                "Outbox message exhausted its attempts and stays parked"
+            );
+        } else {
+            tracing::warn!(
+                context = self.context_name,
+                %id,
+                event_type,
+                attempt,
+                retry_in_seconds = self.options.retry_delay_seconds,
+                error,
+                "Outbox message failed; retrying"
+            );
+        }
+    }
+}

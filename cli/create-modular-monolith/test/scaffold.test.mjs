@@ -45,6 +45,10 @@ function buildMinimalRemoteArchive() {
       "modular-monolith-main/runtimes/go/Dockerfile",
       "FROM golang:1.24\nWORKDIR /src/runtimes/go\nCOPY runtimes/go/go.mod runtimes/go/go.sum* ./runtimes/go/\nCOPY runtimes/go/ ./\n",
     ),
+    createTarEntry(
+      "modular-monolith-main/runtimes/go/go.mod",
+      "module github.com/m-jovanovic/modular-monolith/runtimes/go\n\ngo 1.26.0\n",
+    ),
     createTarEntry("modular-monolith-main/runtimes/go/verify.sh", "#!/usr/bin/env bash\necho ok\n"),
     createTarEntry("modular-monolith-main/runtimes/go/verify.ps1", "Write-Host ok\n"),
     createTarEntry("modular-monolith-main/infra/gateway/traefik.yml", "entryPoints:\n  web:\n"),
@@ -201,7 +205,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(fs.existsSync(path.join(targetDir, "ModularMonolith.slnx")), true);
   });
 
-  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, ui)", async () => {
+  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, event bus, ui)", async () => {
     const targetDir = path.join(TMP_ROOT, "cli-interactive-skel");
     const input = new PassThrough();
     const output = new PassThrough();
@@ -227,8 +231,11 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       } else if (stage === 4 && out.includes("Select OIDC Identity Provider") && out.includes("Select [1-8]")) {
         stage = 5;
         queueMicrotask(() => input.write("1\n")); // keycloak
-      } else if (stage === 5 && out.includes("Include React 19")) {
+      } else if (stage === 5 && out.includes("Event bus transport") && out.lastIndexOf("Select [1-2]") > out.indexOf("Event bus transport")) {
         stage = 6;
+        queueMicrotask(() => input.write("2\n")); // rabbitmq
+      } else if (stage === 6 && out.includes("Include React 19")) {
+        stage = 7;
         queueMicrotask(() => input.write("n\n")); // no UI
       }
     });
@@ -239,8 +246,11 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       env: { NO_COLOR: "1" },
     });
 
-    assert.equal(stage, 6);
+    assert.equal(stage, 7);
     assert.ok(out.includes("Scaffolded cli-interactive-skel"));
+    assert.ok(out.includes("rabbitmq event bus"));
+    const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
+    assert.ok(compose.includes("rabbitmq:4.2-management-alpine"));
     assert.ok(out.includes("skeleton mode"));
     assert.ok(out.includes("Keycloak OIDC"));
     assert.ok(out.includes("DOMAIN_BRIEF.md"));
@@ -373,6 +383,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
         requestedUrl,
         "https://codeload.github.com/acme/modular-monolith/tar.gz/release-1",
       );
+      assert.equal(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8").split("\n")[0], "module remote-go-app");
       await scaffoldProject({
         targetDir: path.join(TMP_ROOT, "pinned-go-app"), projectName: "pinned",
         runtime: "go", mode: "reference", includeUi: false, initGit: false,

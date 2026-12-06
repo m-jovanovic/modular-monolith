@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 )
@@ -16,10 +16,10 @@ type ConfirmOrderStockCommand struct {
 
 type ConfirmOrderStockHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewConfirmOrderStockHandler(db *database.DB, clock application.Clock) *ConfirmOrderStockHandler {
+func NewConfirmOrderStockHandler(db *database.DB, clock common.Clock) *ConfirmOrderStockHandler {
 	return &ConfirmOrderStockHandler{db: db, clock: clock}
 }
 

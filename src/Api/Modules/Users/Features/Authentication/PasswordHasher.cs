@@ -13,8 +13,6 @@ internal static class PasswordHasher
     private const int Argon2MemoryKiB = 19_456;
     private const int Argon2Iterations = 2;
     private const int Argon2Parallelism = 1;
-    private const int LegacyPbkdf2Iterations = 100_000;
-    private static readonly HashAlgorithmName LegacyPbkdf2Algorithm = HashAlgorithmName.SHA512;
 
     public static string Hash(string password)
     {
@@ -37,9 +35,7 @@ internal static class PasswordHasher
             return false;
         }
 
-        return passwordHash.StartsWith("$argon2id$", StringComparison.Ordinal)
-            ? VerifyArgon2idPhc(password, passwordHash)
-            : VerifyLegacyPbkdf2(password, passwordHash);
+        return VerifyArgon2idPhc(password, passwordHash);
     }
 
     private static bool VerifyArgon2idPhc(string password, string phcHash)
@@ -63,27 +59,6 @@ internal static class PasswordHasher
 
         byte[] computed = DeriveArgon2id(password, salt, memoryKiB, iterations, parallelism, expectedHash.Length);
         return CryptographicOperations.FixedTimeEquals(expectedHash, computed);
-    }
-
-    private static bool VerifyLegacyPbkdf2(string password, string legacyHash)
-    {
-        string[] parts = legacyHash.Split('-');
-        if (parts.Length != 2 || parts[0].Length != HashSize * 2 || parts[1].Length == 0 || parts[1].Length % 2 != 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            byte[] expectedHash = Convert.FromHexString(parts[0]);
-            byte[] salt = Convert.FromHexString(parts[1]);
-            byte[] inputHash = Rfc2898DeriveBytes.Pbkdf2(password, salt, LegacyPbkdf2Iterations, LegacyPbkdf2Algorithm, HashSize);
-            return CryptographicOperations.FixedTimeEquals(expectedHash, inputHash);
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
     }
 
     private static bool TryParseArgon2Params(string paramSegment, out int memoryKiB, out int iterations, out int parallelism)

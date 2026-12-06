@@ -1,7 +1,7 @@
 use crate::inventory::contracts::OrderStockRejectedIntegrationEvent;
 use crate::orders::database::OrdersDb;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct RejectOrderStockHandler;
@@ -9,7 +9,7 @@ pub struct RejectOrderStockHandler;
 impl RejectOrderStockHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         order_id: Uuid,
         reason: &str,
     ) -> AppResult<()> {
@@ -27,7 +27,7 @@ pub struct OrderStockRejectedIntegrationEventHandler;
 impl OrderStockRejectedIntegrationEventHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderStockRejectedIntegrationEvent,
     ) -> AppResult<()> {
         RejectOrderStockHandler::handle(db, clock, ev.order_id, &ev.reason).await

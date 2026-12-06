@@ -1,12 +1,10 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentItemInput;
@@ -29,29 +27,24 @@ public final class CreateShipmentForOrder {
             String shippingCity,
             String shippingCountry,
             String shippingPostalCode,
-            List<ShipmentItemInput> items) implements ICommand<UUID> {
+            List<ShipmentItemInput> items) {
     }
 
     public static final class CreateShipmentForOrderCommandHandler {
-        private final ShipmentRepository shipmentRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final ShipmentsDb uow;
 
-        public CreateShipmentForOrderCommandHandler(
-                ShipmentRepository shipmentRepo,
-                IDateTimeProvider clock,
-                ShipmentsDb uow) {
-            this.shipmentRepo = shipmentRepo;
+        public CreateShipmentForOrderCommandHandler(Clock clock, ShipmentsDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<UUID> handle(CreateShipmentForOrderCommand cmd) {
             return uow.inTransaction(() -> {
-                shipmentRepo.lockOrder(cmd.orderId());
-                if (shipmentRepo.isCancelled(cmd.orderId())) {
+                uow.lockOrder(cmd.orderId());
+                if (uow.isCancelled(cmd.orderId())) {
                     return Result.success(null);
                 }
-                Optional<Shipment> existing = shipmentRepo.getByOrderId(cmd.orderId());
+                Optional<Shipment> existing = uow.getByOrderId(cmd.orderId());
                 if (existing.isPresent()) {
                     return Result.success(existing.get().id());
                 }
@@ -59,7 +52,7 @@ public final class CreateShipmentForOrder {
                         cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),
                         cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
                         cmd.items(), clock.utcNow());
-                shipmentRepo.insert(s, cmd.customerId());
+                uow.insert(s, cmd.customerId());
                 return Result.success(s.id());
             });
         }

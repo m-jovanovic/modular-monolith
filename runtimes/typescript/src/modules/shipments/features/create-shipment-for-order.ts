@@ -1,6 +1,7 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
 import { Shipment, type ShipmentItemInput } from "../domain/index.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { OrderStockReservedIntegrationEvent } from "../../inventory/contracts/index.js";
 
@@ -16,6 +17,8 @@ export interface CreateShipmentForOrderCommand {
   readonly items: readonly ShipmentItemInput[];
 }
 
+const EMPTY_UUID = "00000000-0000-0000-0000-000000000000";
+
 export class CreateShipmentForOrderCommandHandler {
   public constructor(
     private readonly deps: {
@@ -25,9 +28,12 @@ export class CreateShipmentForOrderCommandHandler {
   ) {}
 
   public async handle(command: CreateShipmentForOrderCommand): Promise<Result<string>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      await repo.lockOrder(command.orderId);
-      const existing = await repo.getByOrderId(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockOrder(command.orderId);
+      if (await tx.isOrderCancelled(command.orderId)) {
+        return Result.ok(EMPTY_UUID);
+      }
+      const existing = await tx.getShipmentByOrderId(command.orderId);
       if (existing) {
         return Result.ok(existing.id);
       }
@@ -41,11 +47,10 @@ export class CreateShipmentForOrderCommandHandler {
         shippingCountry: command.shippingCountry,
         shippingPostalCode: command.shippingPostalCode,
         items: command.items,
-        utcNow: this.deps.clock.utcNow(),
+        utcNow: this.deps.clock(),
       });
 
-      if (await repo.isOrderCancelled(command.orderId)) shipment.cancelBeforeDispatch(this.deps.clock.utcNow());
-      await repo.insert(shipment, command.customerId ?? null);
+      await tx.insertShipment(shipment, command.customerId ?? null);
       return Result.ok(shipment.id);
     });
   }

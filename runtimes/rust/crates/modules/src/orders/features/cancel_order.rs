@@ -12,17 +12,17 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common_application::publish_integration_event;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::parse_uuid_param;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::AuthOutcome;
-use modular_monolith_common_presentation::OptionalJson;
-use modular_monolith_common_presentation::RawIdPath;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_uuid_param;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::AuthOutcome;
+use modular_monolith_common::web::OptionalJson;
+use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,7 +32,7 @@ pub struct CancelOrderHandler;
 impl CancelOrderHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         order_id: Uuid,
         reason: &str,
         owner: Option<Uuid>,
@@ -102,7 +102,7 @@ pub(crate) async fn cancel_order(
         .and_then(|r| r.reason)
         .unwrap_or_else(|| "Cancelled via API".to_string());
 
-    match CancelOrderHandler::handle(&module.db, module.clock.as_ref(), id, &reason, owner).await {
+    match CancelOrderHandler::handle(&module.db, &module.clock, id, &reason, owner).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => api_problem(err),
     }

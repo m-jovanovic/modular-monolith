@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 )
@@ -16,10 +16,10 @@ type CancelShipmentByOrderCommand struct {
 
 type CancelShipmentByOrderHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewCancelShipmentByOrderHandler(db *database.DB, clock application.Clock) *CancelShipmentByOrderHandler {
+func NewCancelShipmentByOrderHandler(db *database.DB, clock common.Clock) *CancelShipmentByOrderHandler {
 	return &CancelShipmentByOrderHandler{db: db, clock: clock}
 }
 

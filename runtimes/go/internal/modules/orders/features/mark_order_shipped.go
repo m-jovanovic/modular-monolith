@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 )
@@ -18,10 +18,10 @@ type MarkOrderShippedCommand struct {
 
 type MarkOrderShippedHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewMarkOrderShippedHandler(db *database.DB, clock application.Clock) *MarkOrderShippedHandler {
+func NewMarkOrderShippedHandler(db *database.DB, clock common.Clock) *MarkOrderShippedHandler {
 	return &MarkOrderShippedHandler{db: db, clock: clock}
 }
 

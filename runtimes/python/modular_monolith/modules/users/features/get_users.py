@@ -7,9 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.application import AuthContext, DbQueryExecutor
+from modular_monolith.common.auth import AuthContext
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
-from modular_monolith.common.presentation import problem_response, require_permission
+from modular_monolith.common.web import problem_response, require_permission
 from modular_monolith.modules.users.features.get_user import UserResponse, serialize_user
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
 
@@ -34,7 +35,7 @@ class GetUsersQueryHandler:
         ORDER BY u.created_at_utc DESC
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self) -> Result[list[UserResponse]]:

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
-from modular_monolith.common.application import IntegrationEvent
+from modular_monolith.common.event_bus.events import IntegrationEvent
 
 
 @dataclass(frozen=True)

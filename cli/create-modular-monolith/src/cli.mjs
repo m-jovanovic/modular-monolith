@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  EVENT_BUS_IDS,
   OIDC_PROVIDERS,
   OIDC_PROVIDER_IDS,
   RUNTIMES,
@@ -25,6 +26,7 @@ export function parseCliArgs(argv) {
     authMode: null,
     oidcProvider: null,
     includeUi: null,
+    eventBus: null,
     initGit: true,
     yes: false,
     help: false,
@@ -75,6 +77,8 @@ export function parseCliArgs(argv) {
       arg.startsWith("--idp=")
     ) {
       opts.oidcProvider = readVal().toLowerCase();
+    } else if (arg === "--event-bus" || arg.startsWith("--event-bus=")) {
+      opts.eventBus = readVal().toLowerCase();
     } else if (arg === "--no-ui") {
       opts.includeUi = false;
     } else if (arg === "--ui") {
@@ -112,6 +116,7 @@ Options:
       --skeleton           Shorthand for --mode skeleton
       --auth <mode>        'local-jwt' (default) or 'oidc' (Keycloak local Docker or external IdP)
       --oidc-provider <p>  OIDC IdP: ${OIDC_PROVIDER_IDS.join(" | ")} (keycloak runs locally in Docker)
+      --event-bus <bus>    Event bus transport: ${EVENT_BUS_IDS.join(" | ")} (default in-memory)
       --ui / --no-ui       Include or omit the React 19 + TailwindCSS v4 operations console
       --no-git             Skip initializing a git repository
   -y, --yes                Accept defaults without interactive prompts
@@ -124,6 +129,7 @@ Examples:
   npx create-modular-monolith@latest acme-platform --runtime dotnet --mode skeleton
   npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider keycloak
   npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider clerk --no-ui
+  npx create-modular-monolith@latest acme-platform --runtime java --event-bus rabbitmq
 `;
 }
 
@@ -281,6 +287,36 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     }
   }
 
+  let eventBus = parsed.eventBus;
+  if (!eventBus) {
+    if (interactive) {
+      eventBus = await selectPrompt({
+        message: "Event bus transport",
+        options: [
+          {
+            value: "in-memory",
+            label: "In-memory (bounded channels)",
+            hint: "No extra infrastructure; events stay in the process",
+          },
+          {
+            value: "rabbitmq",
+            label: "RabbitMQ",
+            hint: "Durable broker with per-subscription queues and dead-letter queues",
+          },
+        ],
+        initialIndex: 0,
+        input,
+        output,
+        color: c,
+      });
+    } else {
+      eventBus = "in-memory";
+    }
+  }
+  if (!EVENT_BUS_IDS.includes(eventBus)) {
+    throw new Error(`Unsupported event bus '${eventBus}'. Choose one of: ${EVENT_BUS_IDS.join(", ")}`);
+  }
+
   let includeUi = parsed.includeUi;
   if (includeUi === null) {
     const defaultUi = mode === "reference";
@@ -308,6 +344,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     authMode,
     oidcProvider: oidcProviderDescriptor?.id ?? null,
     includeUi,
+    eventBus,
     initGit: parsed.initGit,
     fromLocal: parsed.fromLocal,
     repo: parsed.repo,
@@ -321,7 +358,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
   const verifyScript = process.platform === "win32" ? ".\\verify.ps1" : "./verify.sh";
 
   output.write(
-    `\n  ${c.green("✔")} ${c.bold(`Scaffolded ${projectName}`)} ${c.dim(`(${runtimeDescriptor.label} · ${mode} mode)`)}\n\n`,
+    `\n  ${c.green("✔")} ${c.bold(`Scaffolded ${projectName}`)} ${c.dim(`(${runtimeDescriptor.label} · ${mode} mode · ${eventBus} event bus)`)}\n\n`,
   );
   output.write(`  ${c.amber("Next steps:")}\n`);
   if (relDir !== ".") {

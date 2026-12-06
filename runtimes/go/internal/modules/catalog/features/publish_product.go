@@ -5,9 +5,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/database"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
@@ -19,10 +20,10 @@ type PublishProductCommand struct {
 
 type PublishProductHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewPublishProductHandler(db *database.DB, clock application.Clock) *PublishProductHandler {
+func NewPublishProductHandler(db *database.DB, clock common.Clock) *PublishProductHandler {
 	return &PublishProductHandler{db: db, clock: clock}
 }
 
@@ -50,10 +51,10 @@ func (h *PublishProductHandler) Handle(ctx context.Context, cmd PublishProductCo
 }
 
 type ProductPublishedDomainEventHandler struct {
-	eventBus application.EventBus
+	eventBus eventbus.Bus
 }
 
-func NewProductPublishedDomainEventHandler(eventBus application.EventBus) *ProductPublishedDomainEventHandler {
+func NewProductPublishedDomainEventHandler(eventBus eventbus.Bus) *ProductPublishedDomainEventHandler {
 	return &ProductPublishedDomainEventHandler{eventBus: eventBus}
 }
 
@@ -73,17 +74,17 @@ func (h *ProductPublishedDomainEventHandler) Handle(ctx context.Context, evt cat
 
 func PublishProductEndpoint(h *PublishProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 		res, err := h.Handle(r.Context(), PublishProductCommand{ProductID: id})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -8,15 +8,16 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
-use modular_monolith_common_application::CacheService;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::parse_uuid_param;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
-use modular_monolith_common_presentation::RawIdPath;
+use modular_monolith_common::auth::permissions_cache_key;
+use modular_monolith_common::auth::InMemoryCache;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_uuid_param;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
+use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,7 +33,7 @@ pub struct ChangeUserRoleHandler;
 impl ChangeUserRoleHandler {
     pub async fn handle(
         db: &UsersDb,
-        cache: &dyn CacheService,
+        cache: &InMemoryCache,
         cmd: ChangeUserRoleCommand,
     ) -> AppResult<()> {
         let mut v = Validator::new();
@@ -51,9 +52,7 @@ impl ChangeUserRoleHandler {
         user.set_single_role(role);
         let events = user.take_domain_events();
         db.update(&user, &events).await?;
-        cache
-            .remove(&format!("auth:permissions:{}", user.identity_id))
-            .await;
+        cache.remove(&permissions_cache_key(&user.identity_id));
         Ok(())
     }
 }
@@ -80,7 +79,7 @@ pub(crate) async fn change_role(
     };
     match ChangeUserRoleHandler::handle(
         &module.db,
-        module.cache.as_ref(),
+        &module.cache,
         ChangeUserRoleCommand {
             user_id,
             role_name: req.role_name,

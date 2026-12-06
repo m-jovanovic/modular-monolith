@@ -1,17 +1,15 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.database.ProductRepository;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
@@ -55,19 +53,14 @@ public final class UpdateProductPrice {
         }
     }
 
-    public static record UpdateProductPriceCommand(UUID productId, BigDecimal unitPrice) implements ICommand<Void> {
+    public static record UpdateProductPriceCommand(UUID productId, BigDecimal unitPrice) {
     }
 
     public static final class UpdateProductPriceCommandHandler {
-        private final ProductRepository productRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final CatalogDb uow;
 
-        public UpdateProductPriceCommandHandler(
-                ProductRepository productRepo,
-                IDateTimeProvider clock,
-                CatalogDb uow) {
-            this.productRepo = productRepo;
+        public UpdateProductPriceCommandHandler(Clock clock, CatalogDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -81,7 +74,7 @@ public final class UpdateProductPrice {
             }
 
             return uow.inTransaction(() -> {
-                Optional<Product> opt = productRepo.getProductById(cmd.productId());
+                Optional<Product> opt = uow.getProductById(cmd.productId());
                 if (opt.isEmpty()) {
                     return Result.failure(ProductErrors.notFound(cmd.productId()));
                 }
@@ -90,7 +83,7 @@ public final class UpdateProductPrice {
                 if (res.isFailure()) {
                     return res;
                 }
-                productRepo.update(p);
+                uow.update(p);
                 return Result.success();
             });
         }

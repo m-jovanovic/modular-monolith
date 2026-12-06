@@ -7,14 +7,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::parse_uuid_param;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
-use modular_monolith_common_presentation::RawIdPath;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_uuid_param;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
+use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -24,7 +24,7 @@ pub struct ReceivePurchaseOrderHandler;
 impl ReceivePurchaseOrderHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         id: Uuid,
         quantity: i32,
         reference: &str,
@@ -56,7 +56,7 @@ pub(crate) async fn receive_purchase_order(
     };
     match ReceivePurchaseOrderHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         id,
         req.quantity,
         &req.receipt_reference,

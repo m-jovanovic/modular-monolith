@@ -10,26 +10,27 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 )
 
 // DB is the inventory module database: aggregate persistence, row locks and outbox writes.
 type DB struct {
 	pool   *pgxpool.Pool
-	signal *infrastructure.OutboxSignal
+	signal *outbox.Signal
 }
 
-func NewDB(pool *pgxpool.Pool, signal *infrastructure.OutboxSignal) *DB {
+func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
 func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
-	if _, _, ok := infrastructure.AmbientTx(ctx); ok {
+	if _, _, ok := common.AmbientTx(ctx); ok {
 		return fn(ctx)
 	}
-	return infrastructure.ExecuteWithNewTx(ctx, s.pool, fn)
+	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
 
 func (s *DB) GetStockItem(ctx context.Context, productID uuid.UUID) (*invdomain.StockItem, error) {
@@ -40,7 +41,7 @@ func (s *DB) GetStockItem(ctx context.Context, productID uuid.UUID) (*invdomain.
 
 	var item invdomain.StockItem
 	var err error
-	if tx, _, ok := infrastructure.AmbientTx(ctx); ok {
+	if tx, _, ok := common.AmbientTx(ctx); ok {
 		err = tx.QueryRow(ctx, sql, productID).Scan(
 			&item.ID, &item.ProductID, &item.SKU, &item.ProductName,
 			&item.QuantityOnHand, &item.QuantityReserved, &item.ReorderThreshold,
@@ -63,7 +64,7 @@ func (s *DB) GetStockItem(ctx context.Context, productID uuid.UUID) (*invdomain.
 }
 
 func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		const insertItemSQL = `
 			INSERT INTO inventory.stock_items (
 				id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
@@ -86,7 +87,7 @@ func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockIt
 			}
 		}
 		events := item.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		item.ClearDomainEvents()
@@ -98,7 +99,7 @@ func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockIt
 }
 
 func (s *DB) SaveStockMutation(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		if err := updateStockItemTx(ctx, tx, item); err != nil {
 			return err
 		}
@@ -108,7 +109,7 @@ func (s *DB) SaveStockMutation(ctx context.Context, item *invdomain.StockItem, m
 			}
 		}
 		events := item.DomainEvents()
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, events); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
 			return err
 		}
 		item.ClearDomainEvents()
@@ -120,7 +121,7 @@ func (s *DB) SaveStockMutation(ctx context.Context, item *invdomain.StockItem, m
 }
 
 func (s *DB) GetReservation(ctx context.Context, orderID uuid.UUID) (*invdomain.StockReservation, error) {
-	tx, _, ok := infrastructure.AmbientTx(ctx)
+	tx, _, ok := common.AmbientTx(ctx)
 	if !ok {
 		return nil, fmt.Errorf("GetReservationByOrderID requires active transaction")
 	}
@@ -173,7 +174,7 @@ func (s *DB) GetStockItemsForUpdate(ctx context.Context, productIDs []uuid.UUID)
 	if len(productIDs) == 0 {
 		return result, nil
 	}
-	tx, _, ok := infrastructure.AmbientTx(ctx)
+	tx, _, ok := common.AmbientTx(ctx)
 	if !ok {
 		return nil, fmt.Errorf("GetStockItemsForUpdate requires active transaction")
 	}
@@ -212,7 +213,7 @@ func (s *DB) SaveReservationBatch(
 	reservation *invdomain.StockReservation,
 	isNewReservation bool,
 ) error {
-	return infrastructure.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		var allEvents []domain.DomainEvent
 
 		for _, item := range mutatedItems {
@@ -271,7 +272,7 @@ func (s *DB) SaveReservationBatch(
 		allEvents = append(allEvents, reservation.DomainEvents()...)
 		reservation.ClearDomainEvents()
 
-		if err := infrastructure.InsertOutboxEvents(ctx, tx, OutboxQueries.InsertMessageSQL, allEvents); err != nil {
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, allEvents); err != nil {
 			return err
 		}
 		if len(allEvents) > 0 {

@@ -45,6 +45,7 @@ internal sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
                         Grant(Role.Admin, Permission.ReadShipments),
                         Grant(Role.Admin, Permission.ManageShipments),
                         Grant(Role.Admin, Permission.ReadSystem),
+                        Grant(Role.Admin, Permission.ManageSystem),
                         // CatalogManager
                         Grant(Role.CatalogManager, Permission.GetUser),
                         Grant(Role.CatalogManager, Permission.ReadCatalog),

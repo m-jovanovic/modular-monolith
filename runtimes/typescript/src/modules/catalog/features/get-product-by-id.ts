@@ -1,11 +1,12 @@
 import type { ProductResponse } from "./product-row.js";
-import { type DbQueryExecutor, isValidUuid } from "../../../common/application/index.js";
+import { type DbQueryExecutor } from "../../../common/database.js";
+import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { CatalogErrors } from "../domain/index.js";
 import { mapProductRow, type ProductSqlRow } from "./product-row.js";
 export type { ProductResponse } from "./product-row.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface GetProductByIdQuery {
   readonly productId: string;

@@ -124,12 +124,6 @@ public final class User extends Entity {
         this.roles.add(role);
     }
 
-    public void upgradePasswordHash(String newPasswordHash) {
-        if (newPasswordHash != null && !newPasswordHash.isBlank()) {
-            this.passwordHash = newPasswordHash;
-        }
-    }
-
     public UUID id() {
         return id;
     }

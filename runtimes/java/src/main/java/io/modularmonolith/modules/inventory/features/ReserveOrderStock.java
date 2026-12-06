@@ -1,18 +1,15 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.inventory.contracts.OrderStockRejectedIntegrationEvent;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
 import io.modularmonolith.modules.inventory.contracts.ReservedOrderLineContract;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.domain.reservations.OrderStockRejectedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.reservations.OrderStockReservedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservedLineSnapshot;
@@ -111,38 +108,30 @@ public final class ReserveOrderStock {
             String shippingCity,
             String shippingCountry,
             String shippingPostalCode,
-            List<ReserveOrderStockLine> lines) implements ICommand<Void> {
+            List<ReserveOrderStockLine> lines) {
     }
 
     public static final class ReserveOrderStockCommandHandler {
-        private final StockRepository stockRepo;
-        private final StockReservationRepository reservationRepo;
-        private final IDateTimeProvider clock;
+                private final Clock clock;
         private final InventoryDb uow;
 
-        public ReserveOrderStockCommandHandler(
-                StockRepository stockRepo,
-                StockReservationRepository reservationRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
-            this.reservationRepo = reservationRepo;
+        public ReserveOrderStockCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(ReserveOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                reservationRepo.lockOrder(cmd.orderId());
-                if (reservationRepo.isCancelled(cmd.orderId())) {
+                uow.lockOrder(cmd.orderId());
+                if (uow.isCancelled(cmd.orderId())) {
                     return Result.success();
                 }
-                if (reservationRepo.getReservationByOrderId(cmd.orderId()).isPresent()) {
+                if (uow.getReservationByOrderId(cmd.orderId()).isPresent()) {
                     return Result.success();
                 }
                 Instant now = clock.utcNow();
                 List<UUID> sortedIds = cmd.lines().stream()
                         .map(ReserveOrderStockLine::productId).distinct().sorted().toList();
-                Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(sortedIds);
+                Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(sortedIds);
 
                 List<String> shortages = new ArrayList<>();
                 for (ReserveOrderStockLine line : cmd.lines()) {
@@ -158,7 +147,7 @@ public final class ReserveOrderStock {
                 if (!shortages.isEmpty()) {
                     StockReservation rejected = StockReservation.createRejected(
                             cmd.orderId(), cmd.orderNumber(), cmd.recipientName(), String.join(" ", shortages), now);
-                    reservationRepo.insertReservation(rejected);
+                    uow.insertReservation(rejected);
                     return Result.success();
                 }
 
@@ -169,8 +158,8 @@ public final class ReserveOrderStock {
                     if (mov.isFailure()) {
                         return Result.failure(mov.error());
                     }
-                    stockRepo.updateStockItem(item);
-                    stockRepo.insertMovement(mov.value());
+                    uow.updateStockItem(item);
+                    uow.insertMovement(mov.value());
                     snapshots.add(new ReservedLineSnapshot(line.productId(), item.sku(), item.productName(), line.quantity()));
                 }
 
@@ -178,7 +167,7 @@ public final class ReserveOrderStock {
                         cmd.orderId(), cmd.customerId(), cmd.orderNumber(), cmd.recipientName(),
                         cmd.shippingStreet(), cmd.shippingCity(), cmd.shippingCountry(), cmd.shippingPostalCode(),
                         snapshots, now);
-                reservationRepo.insertReservation(reserved);
+                uow.insertReservation(reserved);
                 return Result.success();
             });
         }

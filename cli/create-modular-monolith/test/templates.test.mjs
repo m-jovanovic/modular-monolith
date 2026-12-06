@@ -145,6 +145,29 @@ describe("templates module", () => {
     }
   });
 
+  it("selects the event bus transport in compose, .env.example and CI", () => {
+    const base = { projectName: "acme", runtime: "go", includeUi: false };
+    const inMemory = buildDockerCompose(base);
+    assert.ok(inMemory.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-InMemory}"));
+    assert.equal(inMemory.includes("rabbitmq:4.2-management-alpine"), false);
+    assert.equal(inMemory.includes("Channels"), false);
+
+    const rabbit = buildDockerCompose({ ...base, eventBus: "rabbitmq" });
+    assert.ok(rabbit.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-RabbitMq}"));
+    assert.ok(rabbit.includes("rabbitmq:4.2-management-alpine"));
+    assert.ok(rabbit.includes("EventBus__RabbitMq__ConnectionString"));
+
+    const env = buildEnvExample({ projectName: "acme", mode: "reference", authMode: "local-jwt", includeUi: false, eventBus: "rabbitmq" });
+    assert.ok(env.includes("EVENTBUS_TRANSPORT=RabbitMq"));
+
+    const ci = buildCiWorkflow({ runtime: "java", includeUi: false, eventBus: "rabbitmq" });
+    assert.ok(ci.includes("postgres:18-alpine"));
+    assert.ok(ci.includes("APP_TEST_EVENT_BUS"));
+    assert.ok(ci.includes("./verify.sh"));
+    const ciInMemory = buildCiWorkflow({ runtime: "java", includeUi: false });
+    assert.equal(ciInMemory.includes("APP_TEST_EVENT_BUS"), false);
+  });
+
   it("buildAgentsMd, buildDomainBriefMd, and buildProjectReadme tailor output per runtime/mode/UI", () => {
     const dotnetRt = RUNTIMES.find((r) => r.id === "dotnet");
     const rustRt = RUNTIMES.find((r) => r.id === "rust");

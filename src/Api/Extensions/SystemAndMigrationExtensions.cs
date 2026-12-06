@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using ModularMonolith.Common;
+using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog;
@@ -135,10 +137,13 @@ internal static class SystemEndpoints
             ResponseWriter = WriteHealthResponseAsync
         });
 
-        app.MapGet("api/system/architecture", (
+        // Anonymous: the web console reads the auth mode from here before sign-in. No error text or endpoints.
+        app.MapGet("api/system/architecture", async (
+            IOptions<AuthenticationSettings> authSettings,
             Microsoft.Extensions.Configuration.IConfiguration configuration,
             ModuleSchemaRegistry schemaRegistry,
-            IEventBusDiagnostics eventBusDiagnostics) =>
+            EventBusDiagnostics eventBus,
+            CancellationToken cancellationToken) =>
         {
             var modules = schemaRegistry.Modules
                 .OrderBy(m => m.ModuleName, StringComparer.Ordinal)
@@ -150,53 +155,52 @@ internal static class SystemEndpoints
                 })
                 .ToArray();
 
-            string authMode = configuration["Authentication:Mode"] ?? "LocalJwt";
-            string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+            AuthenticationSettings auth = authSettings.Value;
 
             return Results.Ok(new
             {
                 Service = "Modular Monolith",
                 Runtime = ".NET 11 (ASP.NET Core + EF Core / Dapper)",
                 DatabaseEngine = "PostgreSQL 18 (Schema-per-Module)",
-                MessagingTransport = eventBusDiagnostics.TransportDisplayDescription,
+                MessagingTransport = eventBus.TransportName,
                 Authentication = new
                 {
-                    Mode = authMode,
-                    AuthorizationModel = "In-App RBAC (IPermissionService + ClaimsTransformation)",
-                    OidcAuthority = string.Equals(authMode, "Oidc", StringComparison.OrdinalIgnoreCase)
-                        ? configuration["Authentication:Oidc:Authority"]
-                        : null
+                    auth.Mode,
+                    AuthorizationModel = "In-App RBAC (permissions resolved by the Users module)",
+                    OidcAuthority = auth.IsOidcMode ? auth.Oidc.Authority : null
                 },
                 OpenTelemetry = new
                 {
-                    OtlpExporterEnabled = !string.IsNullOrWhiteSpace(otlpEndpoint),
-                    OtlpEndpoint = otlpEndpoint,
+                    OtlpExporterEnabled = !string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]),
                     Signals = OtelSignals
                 },
                 Modules = modules,
-                EventBus = eventBusDiagnostics.GetSnapshot()
+                EventBus = await eventBus.GetSnapshotAsync(cancellationToken)
             });
         })
         .AllowAnonymous()
         .WithTags("System");
 
-        app.MapPost("api/system/event-bus/dead-letters/{id:guid}/replay", async (
-            Guid id,
-            IEventBusDiagnostics diagnostics,
-            CancellationToken cancellationToken) =>
-        {
-            bool replayed = await diagnostics.ReplayDeadLetterAsync(id, cancellationToken);
-            return replayed ? Results.NoContent() : Results.NotFound();
-        })
-        .RequirePermission("system:read")
+        app.MapGet("api/system/event-bus/dead-letters", (EventBusDiagnostics eventBus) =>
+            Results.Ok(eventBus.GetDeadLetters()))
+        .RequirePermission(SystemPermissions.Read)
         .WithTags("System");
 
-        if (exposeDemoPersonas)
+        app.MapPost("api/system/event-bus/dead-letters/{id:guid}/replay", async (
+            Guid id,
+            EventBusDiagnostics eventBus,
+            CancellationToken cancellationToken) =>
         {
-            app.MapGet("api/system/demo-personas", () => Results.Ok(DemoPersonas))
-                .AllowAnonymous()
-                .WithTags("System");
-        }
+            bool replayed = await eventBus.ReplayDeadLetterAsync(id, cancellationToken);
+            return replayed ? Results.NoContent() : Results.NotFound();
+        })
+        .RequirePermission(SystemPermissions.Manage)
+        .WithTags("System");
+
+        // Always mapped: an empty list tells the console there is nothing to offer.
+        app.MapGet("api/system/demo-personas", () => Results.Ok(exposeDemoPersonas ? DemoPersonas : []))
+            .AllowAnonymous()
+            .WithTags("System");
     }
 
     private static Task WriteHealthResponseAsync(HttpContext context, HealthReport report)

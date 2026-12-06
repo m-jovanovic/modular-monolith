@@ -109,6 +109,7 @@ export function buildDockerCompose({
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
+  eventBus = "in-memory",
 }) {
   const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "modular-monolith";
   const webContext = runtime === "dotnet" ? "./src/Web" : "./web";
@@ -138,6 +139,29 @@ export function buildDockerCompose({
       timeout: 3s
       retries: 25
 `
+    : "";
+
+  const useRabbitMq = eventBus === "rabbitmq";
+  const rabbitMqBlock = useRabbitMq
+    ? `
+  rabbitmq:
+    image: rabbitmq:4.2-management-alpine
+    container_name: ${safeSlug}-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:\${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:\${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+`
+    : "";
+  const rabbitMqDependency = useRabbitMq
+    ? `
+      rabbitmq:
+        condition: service_healthy`
     : "";
 
   const keycloakDependency = useLocalKeycloak
@@ -213,7 +237,7 @@ services:
       - "127.0.0.1:\${GRAFANA_PORT:-3001}:3000"
       - "127.0.0.1:\${OTEL_GRPC_PORT:-4317}:4317"
       - "127.0.0.1:\${OTEL_HTTP_PORT:-4318}:4318"
-${keycloakBlock}
+${keycloakBlock}${rabbitMqBlock}
   api:
     build:
       context: .
@@ -228,7 +252,7 @@ ${keycloakBlock}
       postgres:
         condition: service_healthy
       otel-lgtm:
-        condition: service_started${keycloakDependency}
+        condition: service_started${keycloakDependency}${rabbitMqDependency}
     environment:
       ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_HTTP_PORTS: "8080"
@@ -242,7 +266,8 @@ ${authEnvBlock}
       Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: \${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
-      EventBus__Transport: \${EVENTBUS_TRANSPORT:-Channels}
+      EventBus__Transport: \${EVENTBUS_TRANSPORT:-${useRabbitMq ? "RabbitMq" : "InMemory"}}
+      EventBus__RabbitMq__ConnectionString: \${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
       EventBus__MaxDeliveryAttempts: \${EVENTBUS_MAX_DELIVERY_ATTEMPTS:-3}
       EventBus__InitialRetryDelayMs: \${EVENTBUS_INITIAL_RETRY_DELAY_MS:-75}
@@ -288,7 +313,7 @@ volumes:
 `;
 }
 
-export function buildEnvExample({ projectName, mode, authMode, oidcProvider = null, includeUi }) {
+export function buildEnvExample({ projectName, mode, authMode, oidcProvider = null, includeUi, eventBus = "in-memory" }) {
   const isOidc = authMode === "oidc";
   const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
@@ -366,8 +391,9 @@ JWT_AUDIENCE=modular-monolith-web
 JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
 JWT_EXPIRATION_MINUTES=480
 
-# --- Bounded-Channel Pub/Sub Event Bus ---
-EVENTBUS_TRANSPORT=Channels
+# --- Event Bus: InMemory (bounded channels in the process) or RabbitMq (durable broker) ---
+EVENTBUS_TRANSPORT=${eventBus === "rabbitmq" ? "RabbitMq" : "InMemory"}
+EVENTBUS_RABBITMQ_CONNECTION_STRING=amqp://guest:guest@rabbitmq:5672/
 EVENTBUS_CHANNEL_CAPACITY=1024
 EVENTBUS_MAX_DELIVERY_ATTEMPTS=3
 EVENTBUS_INITIAL_RETRY_DELAY_MS=75
@@ -437,46 +463,69 @@ http:
 `;
 }
 
-export function buildCiWorkflow({ runtime, includeUi }) {
+export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) {
   const webDir = runtime === "dotnet" ? "src/Web" : "web";
+  // Every gate runs the full suite: the job's PostgreSQL 18 service backs the integration tests
+  // (APP_TEST_DATABASE_URL; .NET starts its own with Testcontainers), and the RabbitMQ service runs
+  // them over the broker when the project uses it.
+  const verify = runtime === "dotnet" ? "./verify.sh --skip-web" : "./verify.sh";
   const setupStepsByRuntime = {
     dotnet: `      - uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
-      - name: Run .NET 11 Compiler, Architecture & Unit Gates
-        run: chmod +x ./verify.sh && ./verify.sh --fast --skip-web`,
-    rust: `      - uses: Swatinem/rust-cache@v2
-      - name: Run Rust Clippy (-D warnings), Architecture & Unit Gates
-        run: chmod +x ./verify.sh && ./verify.sh`,
+          global-json-file: global.json`,
+    rust: `      - uses: Swatinem/rust-cache@v2`,
     go: `      - uses: actions/setup-go@v7
         with:
-          go-version: "1.27"
-          cache-dependency-path: go.sum
-      - name: Run Go Vet, AST Architecture/SQL Guardrails & Unit Gates
-        run: chmod +x ./verify.sh && ./verify.sh`,
+          go-version-file: go.mod
+          cache-dependency-path: go.sum`,
     typescript: `      - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
-      - name: Install Dependencies & Run Strict TS + AST Guardrail Gates
-        run: npm ci && chmod +x ./verify.sh && ./verify.sh`,
+      - run: npm ci`,
     python: `      - uses: actions/setup-python@v7
         with:
-          python-version: "3.15"
-      - name: Install Ruff + Package & Run AST Architecture/SQL + Unit Gates
-        run: |
-          python -m pip install "ruff>=0.8.0,<1.0.0" .
-          ruff check modular_monolith tests
-          python -B -m unittest discover -s tests -v`,
+          python-version: "3.15"`,
     java: `      - uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "27"
-          cache: "maven"
-      - name: Run Java 27 (-Werror), ArchUnit & JUnit 5 Gates
-        run: mvn -B test`,
+          cache: "maven"`,
   };
+  const useRabbitMq = eventBus === "rabbitmq";
+  const rabbitMqService = useRabbitMq
+    ? `
+      rabbitmq:
+        image: rabbitmq:4.2-alpine
+        ports: ["5672:5672"]
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20`
+    : "";
+  const rabbitMqEnv = useRabbitMq
+    ? `
+      APP_TEST_EVENT_BUS: rabbitmq
+      APP_TEST_RABBITMQ_URL: amqp://guest:guest@localhost:5672/`
+    : "";
+  const verifyJob = `    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: modular_monolith
+          POSTGRES_PASSWORD: modular_monolith_ci
+          POSTGRES_DB: modular_monolith_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U modular_monolith -d modular_monolith_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20${rabbitMqService}
+    env:
+      APP_TEST_DATABASE_URL: postgres://modular_monolith:modular_monolith_ci@localhost:5432/modular_monolith_test${rabbitMqEnv}
+    steps:
+      - uses: actions/checkout@v7
+${setupStepsByRuntime[runtime]}
+      - name: Build, guardrails, unit and integration tests
+        run: chmod +x ./verify.sh && ${verify}`;
 
   const webJob = includeUi
     ? `
@@ -525,10 +574,8 @@ jobs:
   verify-monolith:
     name: Verify Modular Monolith (${runtime})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-${setupStepsByRuntime[runtime]}
+    timeout-minutes: 20
+${verifyJob}
 ${webJob}`;
 }
 
@@ -638,9 +685,15 @@ export function buildProjectReadme({
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
+  eventBus = "in-memory",
 }) {
   const provider = authMode === "oidc" ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
+  const useRabbitMq = eventBus === "rabbitmq";
+  const eventBusBullet = useRabbitMq
+    ? "- **RabbitMQ Event Bus** (durable topic exchange, one queue + dead-letter queue per subscription) behind the same `IEventBus` seam as the in-memory bus, fed by a `FOR UPDATE SKIP LOCKED` transactional outbox and an idempotent inbox"
+    : `- **In-Process Bounded-Channel Topic Pub/Sub** (\`${runtimeDescriptor.channel}\`) + Transactional Outbox (\`FOR UPDATE SKIP LOCKED\`) & Idempotent Inbox. To move to a broker, add a RabbitMQ service and set \`EVENTBUS_TRANSPORT=RabbitMq\` (every runtime ships the RabbitMQ bus)`;
+  const rabbitMqEndpointLine = useRabbitMq ? "- **RabbitMQ Management UI**: `http://localhost:15672` (`guest` / `guest`)\n" : "";
   const keycloakEndpointLine = isLocalKeycloak
     ? "- **Keycloak OIDC Identity Provider**: `http://localhost:8081` (Admin Console: `admin` / `admin`, Realm: `modular-monolith`, Client: `modular-monolith-web`)\n"
     : "";
@@ -648,7 +701,7 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned ModularMonolith account starts as a Customer. Use a verified ModularMonolith administrator to grant staff roles.
+This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. Use a verified administrator to grant staff roles.
 
 - \`admin@example.com\` / \`Demo!Admin123\`
 - \`catalog@example.com\` / \`Demo!Catalog123\`
@@ -679,7 +732,7 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 
 - **Strict Bounded Context Isolation** enforced on every build via \`${runtimeDescriptor.guardrail}\`
 - **PostgreSQL 18 Schema-per-Module** (\`0\` tables in \`public\`, static SQL \`<schema>.<table>\` scanner)
-- **In-Process Bounded-Channel Topic Pub/Sub** (\`${runtimeDescriptor.channel}\`) + Transactional Outbox & Idempotent Inbox
+${eventBusBullet}
 - **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — extract any hot module by flipping one \`*_UPSTREAM\` env var)
 - **Grafana OpenTelemetry Stack (\`grafana/otel-lgtm\`)** on \`http://localhost:3001\` (Tempo distributed traces, Loki logs, Prometheus metrics) + pre-wired **Grafana MCP (\`.mcp.json\`)**
 - **Universal AI Agent Support** out of the box (\`AGENTS.md\`, \`CLAUDE.md\`, \`.mcp.json\`, and \`.agents/skills/\`)
@@ -690,14 +743,14 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 # 1. Verify compiler, architecture & SQL schema guardrails, and unit tests
 ./verify.sh          # Windows PowerShell: ./verify.ps1
 
-# 2. Boot PostgreSQL 18 + Monolith + Traefik v3 + Grafana OpenTelemetry${isLocalKeycloak ? " + Keycloak OIDC" : ""}${includeUi ? " + React 19 UI" : ""}
+# 2. Boot PostgreSQL 18 + Monolith + Traefik v3 + Grafana OpenTelemetry${useRabbitMq ? " + RabbitMQ" : ""}${isLocalKeycloak ? " + Keycloak OIDC" : ""}${includeUi ? " + React 19 UI" : ""}
 cp .env.example .env
 docker compose up -d --build
 \`\`\`
 
 ### Local Endpoints
 ${includeUi ? "- **Operations Console (React 19)**: `http://localhost:3000`\n" : ""}- **Traefik v3 Edge Gateway & API**: \`http://localhost:5000\` (\`/health\`, \`/ready\`, \`/openapi/v1.json\`, \`/api/system/architecture\`)
-${keycloakEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
+${keycloakEndpointLine}${rabbitMqEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
 ${authSection}${receivingQuickstart}${
     mode === "skeleton"
       ? `

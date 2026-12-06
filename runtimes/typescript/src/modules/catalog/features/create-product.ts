@@ -1,10 +1,10 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, isValidUuid } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { CatalogErrors, Product } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreateProductCommand {
@@ -91,17 +91,17 @@ export class CreateProductCommandHandler {
     }
 
     const normalizedSku = command.sku.trim().toUpperCase();
-    return this.deps.db.runInTransaction(async ({ categories, products }) => {
-      const category = await categories.getById(command.categoryId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const category = await tx.getCategory(command.categoryId);
       if (!category) {
         return Result.fail<string>(CatalogErrors.categoryNotFound(command.categoryId));
       }
 
-      if (await products.existsBySku(normalizedSku)) {
+      if (await tx.productExistsBySku(normalizedSku)) {
         return Result.fail<string>(CatalogErrors.duplicateSku(normalizedSku));
       }
 
-      const now = this.deps.clock.utcNow();
+      const now = this.deps.clock();
       const draftResult = Product.createDraft({
         categoryId: command.categoryId,
         sku: normalizedSku,
@@ -127,7 +127,7 @@ export class CreateProductCommandHandler {
         }
       }
 
-      await products.insert(product);
+      await tx.insertProduct(product);
       return Result.ok(product.id);
     });
   }

@@ -1,13 +1,10 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
@@ -25,35 +22,27 @@ public final class CommitDispatchedStock {
     private CommitDispatchedStock() {
     }
 
-    public static record CommitDispatchedStockCommand(UUID orderId, String shipmentNumber) implements ICommand<Void> {
+    public static record CommitDispatchedStockCommand(UUID orderId, String shipmentNumber) {
     }
 
     public static final class CommitDispatchedStockCommandHandler {
-        private final StockRepository stockRepo;
-        private final StockReservationRepository reservationRepo;
-        private final IDateTimeProvider clock;
+                private final Clock clock;
         private final InventoryDb uow;
 
-        public CommitDispatchedStockCommandHandler(
-                StockRepository stockRepo,
-                StockReservationRepository reservationRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
-            this.reservationRepo = reservationRepo;
+        public CommitDispatchedStockCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(CommitDispatchedStockCommand cmd) {
             return uow.inTransaction(() -> {
-                Optional<StockReservation> opt = reservationRepo.getReservationByOrderId(cmd.orderId());
+                Optional<StockReservation> opt = uow.getReservationByOrderId(cmd.orderId());
                 if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
                     return Result.success();
                 }
                 StockReservation resv = opt.get();
                 Instant now = clock.utcNow();
                 List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
-                Map<UUID, StockItem> locked = stockRepo.getByProductIdsForUpdate(ids);
+                Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
                 if (!resv.markCommitted(now)) {
                     return Result.success();
                 }
@@ -61,11 +50,11 @@ public final class CommitDispatchedStock {
                     StockItem item = locked.get(line.productId());
                     if (item != null) {
                         StockMovement mov = item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now);
-                        stockRepo.updateStockItem(item);
-                        stockRepo.insertMovement(mov);
+                        uow.updateStockItem(item);
+                        uow.insertMovement(mov);
                     }
                 }
-                reservationRepo.updateReservation(resv);
+                uow.updateReservation(resv);
                 return Result.success();
             });
         }

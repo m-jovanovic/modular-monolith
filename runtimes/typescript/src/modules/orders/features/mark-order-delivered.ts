@@ -1,5 +1,6 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ShipmentDeliveredIntegrationEvent } from "../../shipments/contracts/index.js";
 
@@ -16,13 +17,13 @@ export class MarkOrderDeliveredCommandHandler {
   ) {}
 
   public async handle(command: MarkOrderDeliveredCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async ({ orders }) => {
-      const order = await orders.getById(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const order = await tx.getOrder(command.orderId);
       if (!order) {
         return Result.ok();
       }
-      order.markDelivered(this.deps.clock.utcNow());
-      await orders.update(order);
+      order.markDelivered(this.deps.clock());
+      await tx.updateOrder(order);
       return Result.ok();
     });
   }

@@ -1,4 +1,5 @@
-import type { DbQueryExecutor, PermissionsResponse } from "../../../common/application/index.js";
+import type { DbQueryExecutor } from "../../../common/database.js";
+import type { PermissionsResponse } from "../../../common/auth/auth.js";
 import { Errors, Result } from "../../../common/domain/index.js";
 
 export interface GetUserPermissionsQuery {

@@ -1,19 +1,20 @@
 import { GetUserQueryHandler } from "./get-user.js";
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidEmail, AppError, type PasswordHasher } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidEmail, AppError } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { Role, User, UserErrors, type UserRegisteredDomainEvent } from "../domain/index.js";
 import { createUserRegisteredIntegrationEvent } from "../contracts/user-registered-integration-event.js";
 
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface RegisterUserCommand {
   readonly email: string;
   readonly password: string;
   readonly firstName: string;
   readonly lastName: string;
-  readonly roleName?: string | null;
 }
 
 export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainError[] {
@@ -43,30 +44,27 @@ export class RegisterUserCommandHandler {
   public constructor(
     private readonly deps: {
   db: UsersDb;
-  passwordHasher: PasswordHasher;
+  passwordHasher: Argon2idPasswordHasher;
   clock: Clock;
 },
   ) {}
 
-  public async handle(command: RegisterUserCommand): Promise<Result<string>> {
+  /** Public self-registration: always a Customer. */
+  public handle(command: RegisterUserCommand): Promise<Result<string>> {
+    return this.handleWithRole(command, Role.Customer);
+  }
+
+  /** Seeder-only path that registers an account with a given role. Never mapped to HTTP. */
+  public async handleWithRole(command: RegisterUserCommand, targetRole: Role): Promise<Result<string>> {
     const failures = validateRegisterUser(command);
     if (failures.length > 0) {
       return Result.fail<string>(Errors.validation(failures));
     }
 
     const normalizedEmail = command.email.trim().toLowerCase();
-    const targetRole =
-      command.roleName && command.roleName.trim().length > 0
-        ? Role.fromName(command.roleName.trim())
-        : Role.Customer;
-
-    if (!targetRole) {
-      return Result.fail<string>(UserErrors.invalidRole(command.roleName ?? ""));
-    }
-
     const passwordHash = await this.deps.passwordHasher.hash(command.password);
-    return this.deps.db.runInTransaction(async (repo) => {
-      if (await repo.existsByEmail(normalizedEmail)) {
+    return this.deps.db.runInTransaction(async (tx) => {
+      if (await tx.userExistsByEmail(normalizedEmail)) {
         return Result.fail<string>(UserErrors.emailAlreadyInUse);
       }
 
@@ -76,14 +74,14 @@ export class RegisterUserCommandHandler {
         lastName: command.lastName,
         passwordHash,
         initialRole: targetRole,
-        createdAtUtc: this.deps.clock.utcNow(),
+        createdAtUtc: this.deps.clock(),
       });
 
       if (createResult.isFailure) {
         return Result.fail<string>(createResult.error);
       }
 
-      await repo.insert(createResult.value);
+      await tx.insertUser(createResult.value);
       return Result.ok(createResult.value.id);
     });
   }

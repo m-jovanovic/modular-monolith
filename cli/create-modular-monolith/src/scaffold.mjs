@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
+import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -138,6 +138,67 @@ Thumbs.db
 `;
 }
 
+export function projectSlug(projectName) {
+  return (
+    projectName
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "modular-monolith"
+  );
+}
+
+function walkFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "target") continue;
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(p, out);
+    else out.push(p);
+  }
+  return out;
+}
+
+function replaceInFile(filePath, from, to, { required = true } = {}) {
+  const text = fs.readFileSync(filePath, "utf8");
+  if (!text.includes(from)) {
+    if (required) {
+      throw new Error(`Project naming failed: '${from}' was not found in '${filePath}'. Update src/scaffold.mjs.`);
+    }
+    return;
+  }
+  fs.writeFileSync(filePath, text.replaceAll(from, to), "utf8");
+}
+
+/** Gives the generated project the chosen name instead of the template's package and module names. */
+function applyProjectIdentity(root, runtime, projectName) {
+  const slug = projectSlug(projectName);
+  switch (runtime) {
+    case "go": {
+      const templateModule = "github.com/m-jovanovic/modular-monolith/runtimes/go";
+      replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${slug}`);
+      for (const file of walkFiles(root).filter((f) => /\.(go|sh|ps1|md|ya?ml)$|Dockerfile$/.test(f))) {
+        replaceInFile(file, templateModule, slug, { required: false });
+      }
+      break;
+    }
+    case "typescript":
+      replaceInFile(path.join(root, "package.json"), '"name": "@modular-monolith/runtime-typescript"', `"name": "${slug}"`);
+      if (fs.existsSync(path.join(root, "package-lock.json"))) {
+        replaceInFile(path.join(root, "package-lock.json"), '"name": "@modular-monolith/runtime-typescript"', `"name": "${slug}"`);
+      }
+      break;
+    case "python":
+      replaceInFile(path.join(root, "pyproject.toml"), 'name = "modular-monolith-python"', `name = "${slug}"`);
+      break;
+    case "java":
+      replaceInFile(path.join(root, "pom.xml"), "<artifactId>modular-monolith</artifactId>", `<artifactId>${slug}</artifactId>`);
+      replaceInFile(path.join(root, "pom.xml"), "<name>Modular Monolith (Java 27)</name>", `<name>${projectName}</name>`);
+      break;
+    default:
+      // .NET and Rust keep their solution/crate names; the project name appears in compose, docs and telemetry.
+      break;
+  }
+}
+
 function writeExecutable(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, "utf8");
@@ -154,6 +215,7 @@ export async function scaffoldProject({
   authMode = "local-jwt",
   oidcProvider = null,
   includeUi = true,
+  eventBus = "in-memory",
   initGit = true,
   fromLocal = null,
   repo = DEFAULT_REPO,
@@ -166,6 +228,9 @@ export async function scaffoldProject({
   }
   if (mode !== "reference" && mode !== "skeleton") {
     throw new Error(`Unknown mode '${mode}'. Expected 'reference' or 'skeleton'.`);
+  }
+  if (!EVENT_BUS_IDS.includes(eventBus)) {
+    throw new Error(`Unknown event bus '${eventBus}'. Expected one of: ${EVENT_BUS_IDS.join(", ")}.`);
   }
   if (authMode !== "local-jwt" && authMode !== "oidc") {
     throw new Error(`Unknown auth mode '${authMode}'. Expected 'local-jwt' or 'oidc'.`);
@@ -299,6 +364,8 @@ export async function scaffoldProject({
       applySkeletonMode(absTarget, runtimeDescriptor.id);
     }
 
+    applyProjectIdentity(absTarget, runtimeDescriptor.id, projectName);
+
     onStep("Configuring Traefik v3 gateway, Grafana OpenTelemetry LGTM, and universal AI agent files...");
     copyCleanDirectory(
       path.join(sourceRoot, "infra", "gateway"),
@@ -369,6 +436,7 @@ export async function scaffoldProject({
         includeUi,
         authMode,
         oidcProvider: oidcProviderDescriptor?.id ?? null,
+        eventBus,
       }),
       "utf8",
     );
@@ -380,6 +448,7 @@ export async function scaffoldProject({
         authMode,
         oidcProvider: oidcProviderDescriptor?.id ?? null,
         includeUi,
+        eventBus,
       }),
       "utf8",
     );
@@ -389,7 +458,7 @@ export async function scaffoldProject({
     fs.mkdirSync(path.join(absTarget, ".github", "workflows"), { recursive: true });
     fs.writeFileSync(
       path.join(absTarget, ".github", "workflows", "ci.yml"),
-      buildCiWorkflow({ runtime: runtimeDescriptor.id, includeUi }),
+      buildCiWorkflow({ runtime: runtimeDescriptor.id, includeUi, eventBus }),
       "utf8",
     );
 
@@ -408,6 +477,7 @@ export async function scaffoldProject({
         includeUi,
         authMode,
         oidcProvider: oidcProviderDescriptor?.id ?? null,
+        eventBus,
       }),
       "utf8",
     );
@@ -438,6 +508,7 @@ export async function scaffoldProject({
       authMode,
       oidcProvider: oidcProviderDescriptor?.id ?? null,
       includeUi,
+      eventBus,
       gitInitialized,
     };
   } finally {

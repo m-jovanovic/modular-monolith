@@ -2,20 +2,22 @@ package io.modularmonolith.unit;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
-import io.modularmonolith.common.application.DeadLetterItem;
-import io.modularmonolith.common.application.EventBusDiagnosticsSnapshot;
-import io.modularmonolith.common.application.IIntegrationEvent;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.TraceContext;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.eventbus.ChannelEventBus;
+import io.modularmonolith.common.eventbus.DeadLetterItem;
+import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
-import io.modularmonolith.common.eventbus.TopicSubscriptionRegistry;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
+import io.modularmonolith.common.eventbus.EventBusSnapshot;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IIntegrationEvent;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
+import io.modularmonolith.common.eventbus.InMemoryEventBus;
+import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.telemetry.TraceContext;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
 import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
@@ -66,7 +68,7 @@ class DomainAndEventBusTests {
     }
 
     @Test
-    void argon2idAndLegacyPbkdf2MatchCanonicalCrossRuntimeVectors() {
+    void argon2idMatchesCanonicalCrossRuntimeVector() {
         Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
         byte[] salt = HexFormat.of().parseHex("000102030405060708090A0B0C0D0E0F");
         String expectedArgon2id =
@@ -76,14 +78,10 @@ class DomainAndEventBusTests {
         assertEquals(expectedArgon2id, encoded);
         assertTrue(hasher.verify("Demo!Admin123", expectedArgon2id));
         assertFalse(hasher.verify("WrongPassword!", expectedArgon2id));
-        assertFalse(hasher.needsRehash(expectedArgon2id));
 
-        // Legacy PBKDF2-HMAC-SHA512 vector stays verifiable for transparent login upgrade
-        String legacyPbkdf2 =
-                "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
-        assertTrue(hasher.verify("Demo!Admin123", legacyPbkdf2));
-        assertFalse(hasher.verify("WrongPassword!", legacyPbkdf2));
-        assertTrue(hasher.needsRehash(legacyPbkdf2));
+        // Only Argon2id hashes verify; anything else is rejected.
+        assertFalse(hasher.verify("Demo!Admin123",
+                "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"));
     }
 
     @Test
@@ -140,7 +138,7 @@ class DomainAndEventBusTests {
     @Test
     void domainAggregatesEnforceLifecyclePricingStockAndCancellationInvariants() {
         assertEquals("order-stock-reserved",
-                TopicSubscriptionRegistry.buildTopicName(OrderStockReservedIntegrationEvent.class));
+                EventBusSubscriptions.buildTopicName(OrderStockReservedIntegrationEvent.class));
 
         Result<Product> zeroPrice = Product.createDraft(
                 UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, 10, 2, NOW);
@@ -215,7 +213,7 @@ class DomainAndEventBusTests {
         List<Integer> betaVals = new CopyOnWriteArrayList<>();
         AtomicInteger flakyRemaining = new AtomicInteger(2);
 
-        TopicSubscriptionRegistry registry = new TopicSubscriptionRegistry();
+        EventBusSubscriptions registry = new EventBusSubscriptions();
         registry.subscribe(AlphaTopicIntegrationEvent.class, "alpha.one", "AlphaConsumerOne",
                 new IIntegrationEventHandler<>() {
                     @Override
@@ -258,48 +256,52 @@ class DomainAndEventBusTests {
                     }
                 });
 
-        Logger eventBusLogger = (Logger) org.slf4j.LoggerFactory.getLogger(ChannelEventBus.class);
+        Logger eventBusLogger = (Logger) org.slf4j.LoggerFactory.getLogger(InMemoryEventBus.class);
         Level prevEventBusLogLevel = eventBusLogger.getLevel();
         eventBusLogger.setLevel(Level.OFF);
-        try (ChannelEventBus bus = new ChannelEventBus(registry, new EventBusOptions(64, 2, 10))) {
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 10));
+        try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 64)) {
+            EventBusDiagnostics diagnostics = new EventBusDiagnostics(bus, registry, dispatcher);
             bus.start();
+            assertEquals("in-memory", bus.transportName());
 
             bus.publish(new UnsubscribedTopicIntegrationEvent(UUID.randomUUID(), NOW));
             assertThrows(IllegalStateException.class,
                     () -> bus.publish(new AlphaTopicIntegrationEvent(UUID.randomUUID(), NOW, "order-42")));
 
-            assertTrue(bus.waitForIdle(Duration.ofSeconds(5)));
+            assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(5)));
 
             assertEquals(List.of("order-42"), alphaOne);
             assertTrue(alphaRecovered.isEmpty());
             assertTrue(betaVals.isEmpty());
 
-            EventBusDiagnosticsSnapshot snap = bus.getSnapshot();
+            EventBusSnapshot snap = diagnostics.snapshot();
+            assertEquals("in-memory", snap.transport());
             assertEquals(2L, snap.totalPublished());
             assertEquals(1L, snap.totalDelivered());
             assertEquals(1L, snap.totalRetried());
             assertEquals(1L, snap.totalDeadLettered());
-            assertEquals(1, snap.deadLetters().size());
+            assertEquals(1, diagnostics.deadLetters().size());
 
-            DeadLetterItem dl = snap.deadLetters().get(0);
+            DeadLetterItem dl = diagnostics.deadLetters().get(0);
             assertEquals("alpha.flaky", dl.subscriptionName());
             assertEquals(2, dl.attempts());
 
-            assertTrue(bus.replayDeadLetter(dl.id()));
-            assertTrue(bus.waitForIdle(Duration.ofSeconds(5)));
+            assertTrue(diagnostics.replayDeadLetter(dl.id()));
+            assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(5)));
 
             assertEquals(List.of("order-42"), alphaRecovered);
             assertEquals(1, alphaOne.size());
-            assertTrue(bus.getSnapshot().deadLetters().isEmpty());
+            assertTrue(diagnostics.deadLetters().isEmpty());
 
             flakyRemaining.set(4);
             var repeated = new AlphaTopicIntegrationEvent(UUID.randomUUID(), NOW, "same-delivery");
             assertThrows(IllegalStateException.class, () -> bus.publish(repeated));
-            var deadLetterId = bus.getSnapshot().deadLetters().getFirst().id();
+            var deadLetterId = diagnostics.deadLetters().getFirst().id();
             assertThrows(IllegalStateException.class, () -> bus.publish(repeated));
-            assertEquals(List.of(deadLetterId), bus.getSnapshot().deadLetters().stream().map(DeadLetterItem::id).toList());
+            assertEquals(List.of(deadLetterId), diagnostics.deadLetters().stream().map(DeadLetterItem::id).toList());
             bus.publish(repeated);
-            assertTrue(bus.getSnapshot().deadLetters().isEmpty());
+            assertTrue(diagnostics.deadLetters().isEmpty());
         } finally {
             eventBusLogger.setLevel(prevEventBusLogLevel);
         }

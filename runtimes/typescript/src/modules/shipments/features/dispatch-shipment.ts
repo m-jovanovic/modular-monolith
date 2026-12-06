@@ -1,10 +1,11 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDispatchedDomainEvent, ShipmentErrors } from "../domain/index.js";
 import { createShipmentDispatchedIntegrationEvent } from "../contracts/shipment-dispatched-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface DispatchShipmentCommand {
@@ -49,16 +50,16 @@ export class DispatchShipmentCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const shipment = await repo.getById(command.shipmentId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const shipment = await tx.getShipment(command.shipmentId);
       if (!shipment) {
         return Result.fail(ShipmentErrors.notFound(command.shipmentId));
       }
-      const res = shipment.dispatch(command.carrier, command.trackingCode, this.deps.clock.utcNow());
+      const res = shipment.dispatch(command.carrier, command.trackingCode, this.deps.clock());
       if (res.isFailure) {
         return res;
       }
-      await repo.update(shipment);
+      await tx.updateShipment(shipment);
       return Result.ok();
     });
   }

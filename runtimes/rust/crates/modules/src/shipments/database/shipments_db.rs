@@ -1,14 +1,16 @@
 use std::sync::atomic::Ordering;
 
 use crate::shipments::domain::{Shipment, ShipmentItem, ShipmentStatus};
-use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
-use modular_monolith_common_infrastructure::{
-    insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
-};
+use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::try_active_module_tx;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::shipments::database::MESSAGING_SQL;
+use crate::shipments::database::SCHEMA;
 
 /// The shipments module database: aggregate persistence and outbox writes.
 pub struct ShipmentsDb {
@@ -150,7 +152,7 @@ impl ShipmentsDb {
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
             write_shipment_update(tx, shipment).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -162,7 +164,7 @@ impl ShipmentsDb {
             .await
             .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
         write_shipment_update(&mut tx, shipment).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;

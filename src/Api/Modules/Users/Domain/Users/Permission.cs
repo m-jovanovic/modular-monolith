@@ -19,6 +19,7 @@ public sealed class Permission
     public static readonly Permission ManageShipments = new("shipments:manage");
 
     public static readonly Permission ReadSystem = new("system:read");
+    public static readonly Permission ManageSystem = new("system:manage");
 
     private Permission()
     {

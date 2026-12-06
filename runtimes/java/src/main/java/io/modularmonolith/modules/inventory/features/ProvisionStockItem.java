@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import java.util.UUID;
 import java.util.function.Function;
@@ -45,32 +43,27 @@ public final class ProvisionStockItem {
             String sku,
             String productName,
             int initialQuantity,
-            int reorderThreshold) implements ICommand<Void> {
+            int reorderThreshold) {
     }
 
     public static final class ProvisionStockItemCommandHandler {
-        private final StockRepository stockRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final InventoryDb uow;
 
-        public ProvisionStockItemCommandHandler(
-                StockRepository stockRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
+        public ProvisionStockItemCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(ProvisionStockItemCommand cmd) {
             return uow.inTransaction(() -> {
-                if (stockRepo.getByProductId(cmd.productId()).isPresent()) {
+                if (uow.getByProductId(cmd.productId()).isPresent()) {
                     return Result.success();
                 }
                 StockItem.ProvisionedStock prov = StockItem.provision(
                         cmd.productId(), cmd.sku(), cmd.productName(), cmd.initialQuantity(), cmd.reorderThreshold(), clock.utcNow());
-                stockRepo.insertStockItem(prov.item());
+                uow.insertStockItem(prov.item());
                 if (prov.initialMovement() != null) {
-                    stockRepo.insertMovement(prov.initialMovement());
+                    uow.insertMovement(prov.initialMovement());
                 }
                 return Result.success();
             });

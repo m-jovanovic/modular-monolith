@@ -3,20 +3,22 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/infrastructure"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders"
@@ -74,55 +76,60 @@ var demoPersonas = []demoPersona{
 }
 
 type App struct {
-	Handler   http.Handler
-	Pool      *pgxpool.Pool
-	Config    infrastructure.Config
-	Clock     infrastructure.SystemClock
-	Cache     *application.Cache
-	Hasher    *infrastructure.Argon2idPasswordHasher
-	JWTMgr    *infrastructure.JWTManager
-	Tracer    *infrastructure.OTLPTracer
-	Registry  *eventbus.TopicSubscriptionRegistry
-	Bus       *eventbus.ChannelEventBus
-	Guard     *presentation.Guard
-	Users     *users.Module
-	Catalog   *catalog.Module
-	Inventory *inventory.Module
-	Orders    *orders.Module
-	Shipments *shipments.Module
+	Handler     http.Handler
+	Pool        *pgxpool.Pool
+	Config      common.Config
+	Cache       *auth.Cache
+	Hasher      *auth.Argon2idPasswordHasher
+	JWTMgr      *auth.JWTManager
+	Tracer      *common.OTLPTracer
+	Bus         eventbus.Bus
+	Diagnostics *eventbus.Diagnostics
+	Guard       *auth.Guard
+	Users       *users.Module
+	Catalog     *catalog.Module
+	Inventory   *inventory.Module
+	Orders      *orders.Module
+	Shipments   *shipments.Module
 }
 
-func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) (*App, error) {
-	clock := infrastructure.NewSystemClock()
-	cache := application.NewCache()
-	hasher := infrastructure.NewArgon2idPasswordHasher()
-	jwtMgr := infrastructure.NewJWTManager(cfg)
-	tracer := infrastructure.NewOTLPTracer(cfg)
+func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, error) {
+	clock := common.Clock(common.SystemClock)
+	cache := auth.NewCache()
+	hasher := auth.NewArgon2idPasswordHasher()
+	jwtMgr := auth.NewJWTManager(cfg)
+	tracer := common.NewOTLPTracer(cfg)
 	tracer.Start(ctx)
 
-	registry := eventbus.NewRegistry()
-	bus := eventbus.NewChannelEventBus(registry, eventbus.Options{
+	subs := eventbus.NewSubscriptions()
+	dispatcher := eventbus.NewDispatcher(eventbus.Options{
 		ChannelCapacity:     cfg.EventBusChannelCapacity,
 		MaxDeliveryAttempts: cfg.EventBusMaxDeliveryAttempts,
 		InitialRetryDelayMs: cfg.EventBusInitialRetryDelayMs,
 	}, tracer)
+	bus, err := eventbus.New(cfg, subs, dispatcher, tracer)
+	if err != nil {
+		return nil, err
+	}
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	outboxOpts := outbox.OptionsFrom(cfg)
 
-	usersMod := users.New(pool, cfg.AuthMode, hasher, jwtMgr, clock, cache, bus, tracer)
-	catMod := catalog.New(pool, clock, bus, tracer)
-	invMod := inventory.New(pool, clock, bus, registry, tracer)
-	ordMod := orders.New(pool, catMod.PublicAPI, clock, bus, registry, tracer)
-	shpMod := shipments.New(pool, clock, bus, registry, tracer)
-	guard := presentation.NewGuard(jwtMgr, usersMod.PermissionService, cache, cfg.OidcAutoProvisionUsers)
+	usersMod := users.New(pool, cfg.AuthMode, hasher, jwtMgr, clock, cache, bus, tracer, outboxOpts)
+	catMod := catalog.New(pool, clock, bus, tracer, outboxOpts)
+	invMod := inventory.New(pool, clock, bus, subs, tracer, outboxOpts)
+	ordMod := orders.New(pool, catMod.PublicAPI, clock, bus, subs, tracer, outboxOpts)
+	shpMod := shipments.New(pool, clock, bus, subs, tracer, outboxOpts)
+	guard := auth.NewGuard(jwtMgr, usersMod.PermissionService, cache, cfg.OidcAutoProvisionUsers)
 
 	if cfg.ApplyMigrationsOnStartup {
-		log.Println("Applying module schema migrations...")
+		slog.Info("applying module schema migrations")
 		if err := applyMigrations(ctx, pool); err != nil {
 			return nil, err
 		}
-		log.Println("Verified strict schema-per-module isolation: 0 tables in 'public' schema.")
+		slog.Info("verified schema-per-module isolation: 0 tables in the public schema")
 	}
 
-	// Freeze routing table and start bounded-channel consumers + per-module outbox processors.
+	// Freeze routing, start the transport's consumers and every module's outbox processor.
 	bus.Start(ctx)
 	usersMod.Outbox.Start(ctx)
 	catMod.Outbox.Start(ctx)
@@ -131,48 +138,48 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg infrastructure.Config) 
 	shpMod.Outbox.Start(ctx)
 
 	if cfg.SeedDemoData {
-		if err := seedDemoWorkspace(ctx, usersMod, catMod, bus); err != nil {
+		if err := seedDemoWorkspace(ctx, usersMod, catMod, diagnostics); err != nil {
 			return nil, err
 		}
 	}
 
-	mux := http.NewServeMux()
-	mapSystemEndpoints(mux, pool, cfg, tracer, bus, guard)
-	usersMod.MapEndpoints(mux, guard)
-	catMod.MapEndpoints(mux, guard)
-	invMod.MapEndpoints(mux, guard)
-	ordMod.MapEndpoints(mux, guard)
-	shpMod.MapEndpoints(mux, guard)
+	router := web.NewRouter()
+	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second)
+	usersMod.MapEndpoints(router, guard, authLimiter)
+	catMod.MapEndpoints(router, guard)
+	invMod.MapEndpoints(router, guard)
+	ordMod.MapEndpoints(router, guard)
+	shpMod.MapEndpoints(router, guard)
+	mapSystemEndpoints(router, pool, cfg, tracer, bus, diagnostics, guard)
 
-	handler := presentation.CORSMiddleware(
+	handler := web.CORSMiddleware(
 		cfg.CorsAllowedOrigins,
-		presentation.TraceAndRecoveryMiddleware(tracer, mux),
+		web.TraceAndRecoveryMiddleware(tracer, router),
 	)
 
 	return &App{
-		Handler:   handler,
-		Pool:      pool,
-		Config:    cfg,
-		Clock:     clock,
-		Cache:     cache,
-		Hasher:    hasher,
-		JWTMgr:    jwtMgr,
-		Tracer:    tracer,
-		Registry:  registry,
-		Bus:       bus,
-		Guard:     guard,
-		Users:     usersMod,
-		Catalog:   catMod,
-		Inventory: invMod,
-		Orders:    ordMod,
-		Shipments: shpMod,
+		Handler:     handler,
+		Pool:        pool,
+		Config:      cfg,
+		Cache:       cache,
+		Hasher:      hasher,
+		JWTMgr:      jwtMgr,
+		Tracer:      tracer,
+		Bus:         bus,
+		Diagnostics: diagnostics,
+		Guard:       guard,
+		Users:       usersMod,
+		Catalog:     catMod,
+		Inventory:   invMod,
+		Orders:      ordMod,
+		Shipments:   shpMod,
 	}, nil
 }
 
 func main() {
-	cfg, err := infrastructure.LoadConfigFromEnv()
+	cfg, err := common.LoadConfigFromEnv()
 	if err != nil {
-		log.Fatalf("configuration error: %v", err)
+		fatal("configuration error", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -180,13 +187,13 @@ func main() {
 
 	pool, err := connectPoolWithRetry(ctx, cfg.DatabaseURL, 20*time.Second)
 	if err != nil {
-		log.Fatalf("database connection failed: %v", err)
+		fatal("database connection failed", err)
 	}
 	defer pool.Close()
 
 	app, err := newApp(ctx, pool, cfg)
 	if err != nil {
-		log.Fatalf("application startup failed: %v", err)
+		fatal("application startup failed", err)
 	}
 
 	srv := &http.Server{
@@ -202,17 +209,22 @@ func main() {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	log.Printf("Go 1.24 Modular Monolith listening on http://0.0.0.0:%s", cfg.Port)
+	slog.Info("modular monolith listening", "runtime", runtime.Version(), "address", srv.Addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("http server error: %v", err)
+		fatal("http server error", err)
 	}
+}
+
+func fatal(msg string, err error) {
+	slog.Error(msg, "error", err)
+	os.Exit(1)
 }
 
 func connectPoolWithRetry(ctx context.Context, dbURL string, maxWait time.Duration) (*pgxpool.Pool, error) {
 	deadline := time.Now().Add(maxWait)
 	var lastErr error
 	for {
-		pool, err := infrastructure.NewPgPool(ctx, dbURL)
+		pool, err := common.NewPgPool(ctx, dbURL)
 		if err == nil {
 			return pool, nil
 		}
@@ -244,14 +256,14 @@ func applyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := shipments.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	return infrastructure.VerifyZeroPublicSchemaTables(ctx, pool)
+	return common.VerifyZeroPublicSchemaTables(ctx, pool)
 }
 
 func seedDemoWorkspace(
 	ctx context.Context,
 	usersMod *users.Module,
 	catMod *catalog.Module,
-	bus *eventbus.ChannelEventBus,
+	diagnostics *eventbus.Diagnostics,
 ) error {
 	demoUsers := make([]users.DemoUser, 0, len(demoPersonas))
 	for _, p := range demoPersonas {
@@ -265,9 +277,13 @@ func seedDemoWorkspace(
 	}
 
 	// Converge initial outbox -> eventbus -> inbox projections before opening HTTP traffic.
-	_ = usersMod.Outbox.ProcessPending(ctx)
-	_ = catMod.Outbox.ProcessPending(ctx)
-	bus.WaitForIdle(ctx, 5*time.Second)
+	if err := usersMod.Outbox.ProcessPending(ctx); err != nil {
+		return err
+	}
+	if err := catMod.Outbox.ProcessPending(ctx); err != nil {
+		return err
+	}
+	diagnostics.WaitForIdle(ctx, 5*time.Second)
 	return nil
 }
 
@@ -295,195 +311,113 @@ func round2(v float64) float64 {
 }
 
 func mapSystemEndpoints(
-	mux *http.ServeMux,
+	router *web.Router,
 	pool *pgxpool.Pool,
-	cfg infrastructure.Config,
-	tracer *infrastructure.OTLPTracer,
-	bus *eventbus.ChannelEventBus,
-	guard *presentation.Guard,
+	cfg common.Config,
+	tracer *common.OTLPTracer,
+	bus eventbus.Bus,
+	diagnostics *eventbus.Diagnostics,
+	guard *auth.Guard,
 ) {
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		presentation.WriteJSON(w, http.StatusOK, healthReport{
+	router.Handle("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		web.WriteJSON(w, http.StatusOK, healthReport{
 			Status:          "Healthy",
 			TotalDurationMs: 0.01,
 			Checks:          make([]readinessCheck, 0),
 		})
 	})
 
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+	router.Handle("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		schemas := []string{"users", "catalog", "inventory", "orders", "shipments"}
+		schemas := []string{users.SchemaName, catalog.SchemaName, inventory.SchemaName, orders.SchemaName, shipments.SchemaName}
 		checks := make([]readinessCheck, 0, len(schemas))
 		overall := "Healthy"
 		httpStatus := http.StatusOK
 
 		for _, sc := range schemas {
 			cStart := time.Now()
-			err := infrastructure.CheckSchemaReady(r.Context(), pool, sc)
-			dur := round2(float64(time.Since(cStart).Microseconds()) / 1000.0)
+			err := common.CheckSchemaReady(r.Context(), pool, sc)
+			check := readinessCheck{
+				Name:       "schema:" + sc,
+				Status:     "Healthy",
+				DurationMs: round2(float64(time.Since(cStart).Microseconds()) / 1000.0),
+			}
 			if err != nil {
 				overall = "Unhealthy"
 				httpStatus = http.StatusServiceUnavailable
 				msg := err.Error()
-				checks = append(checks, readinessCheck{
-					Name:       "schema:" + sc,
-					Status:     "Unhealthy",
-					DurationMs: dur,
-					Error:      &msg,
-				})
-			} else {
-				checks = append(checks, readinessCheck{
-					Name:       "schema:" + sc,
-					Status:     "Healthy",
-					DurationMs: dur,
-					Error:      nil,
-				})
+				check.Status = "Unhealthy"
+				check.Error = &msg
 			}
+			checks = append(checks, check)
 		}
 
-		totalMs := round2(float64(time.Since(start).Microseconds()) / 1000.0)
-		presentation.WriteJSON(w, httpStatus, healthReport{
+		web.WriteJSON(w, httpStatus, healthReport{
 			Status:          overall,
-			TotalDurationMs: totalMs,
+			TotalDurationMs: round2(float64(time.Since(start).Microseconds()) / 1000.0),
 			Checks:          checks,
 		})
 	})
 
-	mux.HandleFunc("GET /api/system/architecture", func(w http.ResponseWriter, _ *http.Request) {
-		var oidcAuth *string
+	// Anonymous: the web console reads the auth mode from here before sign-in. No error text or endpoints.
+	router.Handle("GET /api/system/architecture", func(w http.ResponseWriter, r *http.Request) {
+		var oidcAuthority *string
 		if strings.EqualFold(cfg.AuthMode, "Oidc") && cfg.OidcAuthority != "" {
 			a := cfg.OidcAuthority
-			oidcAuth = &a
+			oidcAuthority = &a
 		}
 
-		modules := []moduleDescriptor{
-			{ModuleName: "Catalog", SchemaName: "catalog", DbContext: "CatalogPostgresStore"},
-			{ModuleName: "Inventory", SchemaName: "inventory", DbContext: "InventoryPostgresStore"},
-			{ModuleName: "Orders", SchemaName: "orders", DbContext: "OrdersPostgresStore"},
-			{ModuleName: "Shipments", SchemaName: "shipments", DbContext: "ShipmentsPostgresStore"},
-			{ModuleName: "Users", SchemaName: "users", DbContext: "UsersPostgresStore"},
-		}
-
-		payload := map[string]any{
+		web.WriteJSON(w, http.StatusOK, map[string]any{
 			"service":            "Modular Monolith",
-			"runtime":            "Go 1.24 (net/http + pgx)",
+			"runtime":            "Go " + strings.TrimPrefix(runtime.Version(), "go") + " (net/http + pgx)",
 			"databaseEngine":     "PostgreSQL 18 (Schema-per-Module)",
-			"messagingTransport": "Go Bounded Channels (chan) Topic Pub/Sub + Transactional Outbox/Inbox",
+			"messagingTransport": bus.TransportName(),
 			"authentication": map[string]any{
 				"mode":               cfg.AuthMode,
-				"authorizationModel": "In-App RBAC",
-				"oidcAuthority":      oidcAuth,
+				"authorizationModel": "In-App RBAC (permissions resolved by the Users module)",
+				"oidcAuthority":      oidcAuthority,
 			},
 			"openTelemetry": map[string]any{
 				"otlpExporterEnabled": tracer.Enabled(),
-				"otlpEndpoint":        tracer.DisplayEndpoint(),
 				"signals":             []string{"Traces", "Metrics", "Logs"},
 			},
-			"modules":  modules,
-			"eventBus": bus.GetSnapshot(),
-		}
-		presentation.WriteJSON(w, http.StatusOK, payload)
+			"modules": []moduleDescriptor{
+				{ModuleName: "Catalog", SchemaName: catalog.SchemaName, DbContext: "CatalogPostgresStore"},
+				{ModuleName: "Inventory", SchemaName: inventory.SchemaName, DbContext: "InventoryPostgresStore"},
+				{ModuleName: "Orders", SchemaName: orders.SchemaName, DbContext: "OrdersPostgresStore"},
+				{ModuleName: "Shipments", SchemaName: shipments.SchemaName, DbContext: "ShipmentsPostgresStore"},
+				{ModuleName: "Users", SchemaName: users.SchemaName, DbContext: "UsersPostgresStore"},
+			},
+			"eventBus": diagnostics.Snapshot(r.Context()),
+		})
 	})
 
-	if cfg.SeedDemoData {
-		mux.HandleFunc("GET /api/system/demo-personas", func(w http.ResponseWriter, _ *http.Request) {
-			presentation.WriteJSON(w, http.StatusOK, demoPersonas)
-		})
-	}
+	router.Handle("GET /api/system/event-bus/dead-letters", guard.RequirePermission(auth.PermSystemRead, func(w http.ResponseWriter, _ *http.Request) {
+		web.WriteJSON(w, http.StatusOK, diagnostics.DeadLetters())
+	}))
 
-	mux.HandleFunc("POST /api/system/event-bus/dead-letters/{id}/replay", guard.RequirePermission("system:read", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+	router.Handle("POST /api/system/event-bus/dead-letters/{id}/replay", guard.RequirePermission(auth.PermSystemManage, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
-		replayed, err := bus.ReplayDeadLetter(r.Context(), id)
-		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
-			return
-		}
-		if !replayed {
+		if !diagnostics.ReplayDeadLetter(r.Context(), id) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	mux.HandleFunc("GET /openapi/v1.json", func(w http.ResponseWriter, _ *http.Request) {
-		presentation.WriteJSON(w, http.StatusOK, buildOpenAPISpec())
-	})
-}
-
-func buildOpenAPISpec() map[string]any {
-	op := func(summary, tag string) map[string]any {
-		return map[string]any{
-			"summary": summary,
-			"tags":    []string{tag},
-			"responses": map[string]any{
-				"200": map[string]any{"description": "Success"},
-			},
+	// Always mapped: an empty list tells the console there is nothing to offer.
+	router.Handle("GET /api/system/demo-personas", func(w http.ResponseWriter, _ *http.Request) {
+		if !cfg.SeedDemoData {
+			web.WriteJSON(w, http.StatusOK, []demoPersona{})
+			return
 		}
-	}
+		web.WriteJSON(w, http.StatusOK, demoPersonas)
+	})
 
-	return map[string]any{
-		"openapi": "3.0.3",
-		"info": map[string]any{
-			"title":       "Modular Monolith API (Go 1.24 Runtime)",
-			"version":     "1.0.0",
-			"description": "Polyglot Modular Monolith HTTP contract with Schema-per-Module PostgreSQL isolation and Go Bounded Channel Pub/Sub.",
-		},
-		"paths": map[string]any{
-			"/health":                   map[string]any{"get": op("Liveness probe", "System")},
-			"/ready":                    map[string]any{"get": op("Readiness probe across 5 PostgreSQL schemas", "System")},
-			"/api/system/architecture":  map[string]any{"get": op("Architecture & EventBus telemetry snapshot", "System")},
-			"/api/system/demo-personas": map[string]any{"get": op("Seeded RBAC demo personas", "System")},
-			"/api/system/event-bus/dead-letters/{id}/replay": map[string]any{"post": op("Replay dead-lettered integration event", "System")},
-
-			"/api/users/register":   map[string]any{"post": op("Register customer account", "Users")},
-			"/api/users/login":      map[string]any{"post": op("Authenticate and issue HS512 JWT", "Users")},
-			"/api/users/me":         map[string]any{"get": op("Get current user profile", "Users")},
-			"/api/users":            map[string]any{"get": op("List all users", "Users")},
-			"/api/users/me/profile": map[string]any{"put": op("Update current user profile", "Users")},
-			"/api/users/{id}/role":  map[string]any{"put": op("Change user RBAC role", "Users")},
-
-			"/api/catalog/categories": map[string]any{
-				"get":  op("List catalog categories", "Catalog"),
-				"post": op("Create catalog category", "Catalog"),
-			},
-			"/api/catalog/products": map[string]any{
-				"get":  op("Search paginated catalog products", "Catalog"),
-				"post": op("Create catalog SKU", "Catalog"),
-			},
-			"/api/catalog/products/{id}": map[string]any{
-				"get": op("Get product by ID", "Catalog"),
-				"put": op("Update product details", "Catalog"),
-			},
-			"/api/catalog/products/{id}/publish":     map[string]any{"post": op("Publish draft product", "Catalog")},
-			"/api/catalog/products/{id}/price":       map[string]any{"put": op("Update product price", "Catalog")},
-			"/api/catalog/products/{id}/discontinue": map[string]any{"post": op("Discontinue product", "Catalog")},
-
-			"/api/inventory/stock":                        map[string]any{"get": op("List warehouse stock items", "Inventory")},
-			"/api/inventory/stock/{productId}":            map[string]any{"get": op("Get stock item by product ID", "Inventory")},
-			"/api/inventory/stock/{productId}/restock":    map[string]any{"post": op("Restock warehouse SKU", "Inventory")},
-			"/api/inventory/stock/{productId}/adjust":     map[string]any{"put": op("Adjust stock quantity and reorder threshold", "Inventory")},
-			"/api/inventory/purchase-orders":              map[string]any{"get": op("List supplier purchase orders", "Inventory"), "post": op("Open supplier purchase order", "Inventory")},
-			"/api/inventory/purchase-orders/{id}/receive": map[string]any{"post": op("Receive supplier delivery", "Inventory")},
-			"/api/inventory/purchase-orders/{id}/cancel":  map[string]any{"post": op("Cancel outstanding purchase order quantity", "Inventory")},
-			"/api/inventory/movements":                    map[string]any{"get": op("List stock ledger movements", "Inventory")},
-
-			"/api/orders": map[string]any{
-				"get":  op("List paginated orders", "Orders"),
-				"post": op("Place B2B purchase order", "Orders"),
-			},
-			"/api/orders/overview":    map[string]any{"get": op("Get orders revenue & status overview", "Orders")},
-			"/api/orders/{id}":        map[string]any{"get": op("Get order by ID", "Orders")},
-			"/api/orders/{id}/cancel": map[string]any{"post": op("Cancel pending or confirmed order", "Orders")},
-
-			"/api/shipments":                    map[string]any{"get": op("List warehouse shipments", "Shipments")},
-			"/api/shipments/{id}":               map[string]any{"get": op("Get shipment by ID", "Shipments")},
-			"/api/shipments/{id}/start-picking": map[string]any{"post": op("Transition shipment to Picking", "Shipments")},
-			"/api/shipments/{id}/pack":          map[string]any{"post": op("Transition shipment to Packed", "Shipments")},
-			"/api/shipments/{id}/dispatch":      map[string]any{"post": op("Dispatch shipment with carrier & tracking", "Shipments")},
-			"/api/shipments/{id}/deliver":       map[string]any{"post": op("Confirm shipment delivery", "Shipments")},
-		},
-	}
+	router.Handle("GET /openapi/v1.json", func(w http.ResponseWriter, _ *http.Request) {
+		web.WriteJSON(w, http.StatusOK, router.OpenAPI("Modular Monolith API (Go runtime)", "1.0.0"))
+	})
 }

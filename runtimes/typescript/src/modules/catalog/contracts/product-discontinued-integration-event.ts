@@ -1,4 +1,4 @@
-import type { IIntegrationEvent } from "../../../common/application/index.js";
+import type { IIntegrationEvent } from "../../../common/event-bus/events.js";
 
 export interface ProductDiscontinuedIntegrationEvent extends IIntegrationEvent {
   readonly eventTypeName: "ProductDiscontinuedIntegrationEvent";

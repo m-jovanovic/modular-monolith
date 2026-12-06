@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type GetOrdersQuery struct {
@@ -29,7 +29,7 @@ func NewGetOrdersHandler(pool *pgxpool.Pool) *GetOrdersHandler {
 	return &GetOrdersHandler{pool: pool}
 }
 
-func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (domain.Result[application.PagedList[OrderResponse]], error) {
+func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (domain.Result[domain.PagedList[OrderResponse]], error) {
 	page := max(query.Page, 1)
 	pageSize := min(max(query.PageSize, 1), 100)
 	customerID := query.CustomerID
@@ -48,10 +48,10 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		  AND ($2::text IS NULL OR o.status = $2)`
 	var totalCount int
 	if err := h.pool.QueryRow(ctx, countSQL, customerID, statusPtr).Scan(&totalCount); err != nil {
-		return domain.Result[application.PagedList[OrderResponse]]{}, err
+		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
 	if totalCount == 0 {
-		return domain.Success(application.NewPagedList(make([]OrderResponse, 0), page, pageSize, 0)), nil
+		return domain.Success(domain.NewPagedList(make([]OrderResponse, 0), page, pageSize, 0)), nil
 	}
 
 	const headsSQL = `
@@ -67,7 +67,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 
 	rows, err := h.pool.Query(ctx, headsSQL, customerID, statusPtr, pageSize, offset)
 	if err != nil {
-		return domain.Result[application.PagedList[OrderResponse]]{}, err
+		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
 	defer rows.Close()
 
@@ -85,7 +85,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 			&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
 			&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
 		); err != nil {
-			return domain.Result[application.PagedList[OrderResponse]]{}, err
+			return domain.Result[domain.PagedList[OrderResponse]]{}, err
 		}
 		r.ID = oid.String()
 		r.CustomerID = cid.String()
@@ -99,10 +99,10 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		heads = append(heads, r)
 	}
 	if err := rows.Err(); err != nil {
-		return domain.Result[application.PagedList[OrderResponse]]{}, err
+		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
 	if len(heads) == 0 {
-		return domain.Success(application.NewPagedList(heads, page, pageSize, totalCount)), nil
+		return domain.Success(domain.NewPagedList(heads, page, pageSize, totalCount)), nil
 	}
 
 	const itemsSQL = `
@@ -113,7 +113,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 
 	iRows, err := h.pool.Query(ctx, itemsSQL, orderIDs)
 	if err != nil {
-		return domain.Result[application.PagedList[OrderResponse]]{}, err
+		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
 	defer iRows.Close()
 
@@ -121,7 +121,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		var oid, iid, pid uuid.UUID
 		var it OrderItemResponse
 		if err := iRows.Scan(&oid, &iid, &pid, &it.SKU, &it.ProductName, &it.Quantity, &it.UnitPrice, &it.LineTotal); err != nil {
-			return domain.Result[application.PagedList[OrderResponse]]{}, err
+			return domain.Result[domain.PagedList[OrderResponse]]{}, err
 		}
 		it.ID = iid.String()
 		it.ProductID = pid.String()
@@ -132,15 +132,15 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		}
 	}
 	if err := iRows.Err(); err != nil {
-		return domain.Result[application.PagedList[OrderResponse]]{}, err
+		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
-	return domain.Success(application.NewPagedList(heads, page, pageSize, totalCount)), nil
+	return domain.Success(domain.NewPagedList(heads, page, pageSize, totalCount)), nil
 }
 
 // GetOrdersEndpoint handles GET /api/orders. Customers without orders:manage only see their own orders.
 func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := presentation.PrincipalFromContext(r.Context())
+		principal, ok := auth.PrincipalFromContext(r.Context())
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -164,9 +164,9 @@ func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 
 		res, err := h.Handle(r.Context(), GetOrdersQuery{CustomerID: customerID, Status: q.Get("status"), Page: page, PageSize: pageSize})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
-		presentation.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }

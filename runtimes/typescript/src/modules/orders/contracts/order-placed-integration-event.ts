@@ -1,4 +1,4 @@
-import type { IIntegrationEvent } from "../../../common/application/index.js";
+import type { IIntegrationEvent } from "../../../common/event-bus/events.js";
 import type { OrderLineItemContract } from "./order-line-item-contract.js";
 
 export interface OrderPlacedIntegrationEvent extends IIntegrationEvent {

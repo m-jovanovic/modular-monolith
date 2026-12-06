@@ -1,9 +1,9 @@
 import { InventoryDb } from "../database/inventory-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, PurchaseOrderErrors, receivePurchaseOrder, validOrderQuantity } from "../domain/index.js";
-import { type Clock, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, isValidUuid } from "../../../common/kernel.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface ReceivePurchaseOrderCommand {
@@ -38,19 +38,19 @@ export class ReceivePurchaseOrderCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo, orders) => {
-      const order = await orders.getForUpdate(command.id);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const order = await tx.getPurchaseOrderForUpdate(command.id);
       if (!order) return Result.fail(PurchaseOrderErrors.notFound);
       const reference = command.receiptReference.trim();
-      const previous = await orders.getReceiptQuantity(order.id, reference);
+      const previous = await tx.getReceiptQuantity(order.id, reference);
       if (previous !== null) {
         return previous === command.quantity ? Result.ok() : Result.fail(PurchaseOrderErrors.duplicateReference);
       }
 
-      const now = this.deps.clock.utcNow();
+      const now = this.deps.clock();
       const updated = receivePurchaseOrder(order, command.quantity, now);
       if (updated.isFailure) return updated;
-      const items = await repo.getByProductIdsForUpdate([order.productId]);
+      const items = await tx.getByProductIdsForUpdate([order.productId]);
       const item = items.get(order.productId);
       if (!item) return Result.fail(InventoryErrors.stockItemNotFound(order.productId));
       if (item.isDiscontinued) return Result.fail(PurchaseOrderErrors.discontinued);
@@ -60,10 +60,10 @@ export class ReceivePurchaseOrderCommandHandler {
       const movement = item.restock(command.quantity, reference, now);
       if (movement.isFailure) return movement;
 
-      await orders.insertReceipt(order.id, reference, command.quantity);
-      await orders.update(updated.value);
-      await repo.updateStockItem(item);
-      await repo.insertMovement(movement.value);
+      await tx.insertReceipt(order.id, reference, command.quantity);
+      await tx.updatePurchaseOrder(updated.value);
+      await tx.updateStockItem(item);
+      await tx.insertMovement(movement.value);
       return Result.ok();
     });
   }

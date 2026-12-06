@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.orders;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
-import io.modularmonolith.modules.orders.database.CustomerRepository;
-import io.modularmonolith.modules.orders.database.OrderRepository;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.features.CancelOrder.CancelOrderCommand;
@@ -53,20 +51,18 @@ public final class OrdersModule {
     private final GetOrdersOverviewQueryHandler getOverviewHandler;
 
     public OrdersModule(
-            CustomerRepository customerRepo,
-            OrderRepository orderRepo,
             OrdersReadQueries readQueries,
             ICatalogPublicApi catalogPublicApi,
-            IDateTimeProvider clock,
+            Clock clock,
             OrdersDb uow) {
-        this.upsertCustomerHandler = new UpsertCustomerCommandHandler(customerRepo, clock, uow);
-        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(customerRepo, uow);
-        this.placeOrderHandler = new PlaceOrderCommandHandler(customerRepo, orderRepo, catalogPublicApi, clock, uow);
-        this.cancelOrderHandler = new CancelOrderCommandHandler(orderRepo, clock, uow);
-        this.confirmStockHandler = new ConfirmOrderStockCommandHandler(orderRepo, clock, uow);
-        this.rejectStockHandler = new RejectOrderStockCommandHandler(orderRepo, clock, uow);
-        this.markShippedHandler = new MarkOrderShippedCommandHandler(orderRepo, clock, uow);
-        this.markDeliveredHandler = new MarkOrderDeliveredCommandHandler(orderRepo, clock, uow);
+        this.upsertCustomerHandler = new UpsertCustomerCommandHandler(clock, uow);
+        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(uow);
+        this.placeOrderHandler = new PlaceOrderCommandHandler(catalogPublicApi, clock, uow);
+        this.cancelOrderHandler = new CancelOrderCommandHandler(clock, uow);
+        this.confirmStockHandler = new ConfirmOrderStockCommandHandler(clock, uow);
+        this.rejectStockHandler = new RejectOrderStockCommandHandler(clock, uow);
+        this.markShippedHandler = new MarkOrderShippedCommandHandler(clock, uow);
+        this.markDeliveredHandler = new MarkOrderDeliveredCommandHandler(clock, uow);
         this.getOrderByIdHandler = new GetOrderByIdQueryHandler(readQueries);
         this.getOrdersHandler = new GetOrdersQueryHandler(readQueries);
         this.getOverviewHandler = new GetOrdersOverviewQueryHandler(readQueries);

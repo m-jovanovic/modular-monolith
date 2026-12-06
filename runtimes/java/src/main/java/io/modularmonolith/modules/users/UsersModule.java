@@ -1,15 +1,15 @@
 package io.modularmonolith.modules.users;
 
-import io.modularmonolith.common.application.ICacheService;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IPermissionService;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.users.database.UsersDb;
+import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommand;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQuery;
@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.UUID;
 
 public final class UsersModule implements IPermissionService {
-    private final UserRepository readQueries;
     private final RegisterUserCommandHandler registerHandler;
     private final ProvisionExternalUserCommandHandler provisionExternalHandler;
     private final LoginUserCommandHandler loginHandler;
@@ -44,32 +43,31 @@ public final class UsersModule implements IPermissionService {
     private final GetUsersQueryHandler getUsersHandler;
     private final GetUserPermissionsQueryHandler getUserPermissionsHandler;
     private final List<IDomainEventHandler<?>> domainEventHandlers;
+    private final UsersDb uow;
 
     public UsersModule(
-            UserRepository userRepo,
-            UserRepository readQueries,
             Argon2idPasswordHasher hasher,
             AppJwtCodec jwtProvider,
-            ICacheService cache,
-            IDateTimeProvider clock,
+            InMemoryCache cache,
+            Clock clock,
             UsersDb uow,
             IEventBus eventBus) {
-        this.readQueries = readQueries;
-        this.registerHandler = new RegisterUserCommandHandler(userRepo, hasher, clock, uow);
-        this.provisionExternalHandler = new ProvisionExternalUserCommandHandler(userRepo, clock, uow);
-        this.loginHandler = new LoginUserCommandHandler(userRepo, readQueries, hasher, jwtProvider, uow);
-        this.updateProfileHandler = new UpdateUserProfileCommandHandler(userRepo, clock, uow);
-        this.changeRoleHandler = new ChangeUserRoleCommandHandler(userRepo, cache, uow);
-        this.getUserHandler = new GetUserQueryHandler(readQueries);
-        this.getUsersHandler = new GetUsersQueryHandler(readQueries);
-        this.getUserPermissionsHandler = new GetUserPermissionsQueryHandler(readQueries);
+        this.uow = uow;
+        this.registerHandler = new RegisterUserCommandHandler(hasher, clock, uow);
+        this.provisionExternalHandler = new ProvisionExternalUserCommandHandler(clock, uow);
+        this.loginHandler = new LoginUserCommandHandler(hasher, jwtProvider, uow);
+        this.updateProfileHandler = new UpdateUserProfileCommandHandler(clock, uow);
+        this.changeRoleHandler = new ChangeUserRoleCommandHandler(cache, uow);
+        this.getUserHandler = new GetUserQueryHandler(uow);
+        this.getUsersHandler = new GetUsersQueryHandler(uow);
+        this.getUserPermissionsHandler = new GetUserPermissionsQueryHandler(uow);
         this.domainEventHandlers = List.of(
                 new UserRegisteredDomainEventHandler(this.getUserHandler, eventBus),
                 new UserProfileUpdatedDomainEventHandler(eventBus));
     }
 
     public boolean isOidcAuthMode() {
-        return readQueries.isOidcAuthMode();
+        return uow.isOidcAuthMode();
     }
 
     public Result<UUID> register(RegisterUserCommand cmd) {
@@ -138,8 +136,8 @@ public final class UsersModule implements IPermissionService {
         return loginHandler;
     }
 
-    public UserRepository readQueries() {
-        return readQueries;
+    public UsersDb readQueries() {
+        return uow;
     }
 
     public RegisterUserCommandHandler registerHandler() {
@@ -152,6 +150,10 @@ public final class UsersModule implements IPermissionService {
 
     /** Registers a demo persona; the host calls this when demo data is enabled. */
     public Result<UUID> registerDemoUser(String email, String password, String firstName, String lastName, String role) {
-        return register(new RegisterUserCommand(email, password, firstName, lastName, role));
+        Role parsed = Role.fromName(role);
+        if (parsed == null) {
+            throw new IllegalArgumentException("Unknown demo role: " + role);
+        }
+        return registerHandler.handle(new RegisterUserCommand(email, password, firstName, lastName), parsed);
     }
 }

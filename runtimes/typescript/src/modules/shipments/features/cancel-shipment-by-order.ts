@@ -1,5 +1,6 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
+import { type Clock, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { OrderCancelledIntegrationEvent } from "../../orders/contracts/index.js";
 
@@ -16,19 +17,19 @@ export class CancelShipmentByOrderCommandHandler {
   ) {}
 
   public async handle(command: CancelShipmentByOrderCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (repo) => {
-      await repo.lockOrder(command.orderId);
-      await repo.recordCancellation(command.orderId);
-      const shipment = await repo.getByOrderId(command.orderId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockOrder(command.orderId);
+      await tx.recordCancellation(command.orderId);
+      const shipment = await tx.getShipmentByOrderId(command.orderId);
       if (!shipment) {
         return Result.ok();
       }
-      const res = shipment.cancelBeforeDispatch(this.deps.clock.utcNow());
+      const res = shipment.cancelBeforeDispatch(this.deps.clock());
       if (res.isFailure) {
         // Preserve warehouse integrity if already dispatched/delivered
         return Result.ok();
       }
-      await repo.update(shipment);
+      await tx.updateShipment(shipment);
       return Result.ok();
     });
   }

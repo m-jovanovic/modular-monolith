@@ -27,6 +27,8 @@ async def pool_stage_event(pool: Any, schema: str, event_type: str, event_id: UU
 
 TEST_DB_URL = os.environ.get("APP_TEST_DATABASE_URL", "").strip()
 SKIP_REASON = "Set APP_TEST_DATABASE_URL to run PostgreSQL-backed integration tests."
+TEST_EVENT_BUS = "RabbitMq" if os.environ.get("APP_TEST_EVENT_BUS", "").strip().lower() == "rabbitmq" else "InMemory"
+TEST_RABBITMQ_URL = os.environ.get("APP_TEST_RABBITMQ_URL", "amqp://guest:guest@localhost:5672/").strip()
 
 
 def _make_settings(
@@ -38,7 +40,7 @@ def _make_settings(
     oidc_require_https_metadata: bool = True,
     oidc_auto_provision: bool = True,
 ) -> Any:
-    from modular_monolith.common.infrastructure import AppSettings
+    from modular_monolith.common.config import AppSettings
 
     return AppSettings(
         port=8080,
@@ -60,6 +62,10 @@ def _make_settings(
         event_bus_channel_capacity=256,
         event_bus_max_delivery_attempts=3,
         event_bus_initial_retry_delay_ms=10,
+        event_bus_transport=TEST_EVENT_BUS,
+        rabbitmq_connection_string=TEST_RABBITMQ_URL,
+        outbox_retry_delay_seconds=0,
+        auth_rate_limit_permits=10000,
         cors_allowed_origins=["http://localhost:3000"],
         otel_service_name="ModularMonolith.Api.Test",
         otlp_endpoint=None,
@@ -93,12 +99,7 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
         from pydantic import BaseModel
 
         from modular_monolith.common.domain import Error, ValidationError, utc_now
-        from modular_monolith.common.presentation import (
-            format_utc,
-            problem_response,
-            register_exception_handlers,
-            to_money,
-        )
+        from modular_monolith.common.web import format_utc, problem_response, register_exception_handlers, to_money
 
         self.assertIsNone(format_utc(None))
         naive = datetime(2026, 1, 2, 3, 4, 5)
@@ -336,7 +337,24 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
         )
         self.assertEqual(404, r_dl_404.status_code)
-        self.assertEqual("EventBus.DeadLetterNotFound", r_dl_404.json()["title"])
+        self.assertEqual(
+            404,
+            self.client.post(
+                "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
+            ).status_code,
+        )
+
+        # The anonymous architecture view is redacted; dead letters need system:read.
+        self.assertEqual("rabbitmq" if TEST_EVENT_BUS == "RabbitMq" else "in-memory", arch["eventBus"]["transport"])
+        self.assertNotIn("otlpEndpoint", json.dumps(arch))
+        self.assertNotIn("deadLetters", arch["eventBus"])
+        self.assertEqual(401, self.client.get("/api/system/event-bus/dead-letters").status_code)
+        self.assertEqual(
+            403, self.client.get("/api/system/event-bus/dead-letters", headers=self.buyer_headers).status_code
+        )
+        r_dead = self.client.get("/api/system/event-bus/dead-letters", headers=self.admin_headers)
+        self.assertEqual(200, r_dead.status_code)
+        self.assertEqual([], r_dead.json())
 
     def test_02_users_auth_rbac_profile_and_role_management(self) -> None:
         # Auth edge cases -> 401
@@ -1351,23 +1369,33 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
         from modular_monolith.api.main import _seed_demo_workspace
-        from modular_monolith.common.application import ExternalIdentityInfo, SystemClock
-        from modular_monolith.common.domain import DomainEvent, utc_now
-        from modular_monolith.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
-        from modular_monolith.common.infrastructure import (
+        from modular_monolith.common.auth import (
+            Argon2idPasswordHasher,
+            ExternalIdentityInfo,
             Hs512JwtProvider,
             InMemoryCacheService,
+        )
+        from modular_monolith.common.database import (
             PostgresQueryExecutor,
             check_schemas_readiness,
             create_async_pool,
             verify_zero_public_schema_tables,
         )
+        from modular_monolith.common.domain import DomainEvent, utc_now
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+        from modular_monolith.common.inbox import idempotent
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+        from modular_monolith.common.serialization import encode
+        from modular_monolith.common.web import FixedWindowRateLimiter
         from modular_monolith.modules.catalog import build_catalog_module
         from modular_monolith.modules.catalog.database.migrations import apply_catalog_migrations
         from modular_monolith.modules.inventory import build_inventory_module
         from modular_monolith.modules.inventory.database.migrations import apply_inventory_migrations
-        from modular_monolith.modules.inventory.database.stock_repository import StockRepository
         from modular_monolith.modules.inventory.domain import StockItem
+        from modular_monolith.modules.inventory.domain.reservations.order_stock_reserved_domain_event import (
+            OrderStockReservedDomainEvent,
+        )
         from modular_monolith.modules.inventory.features.commit_dispatched_stock import (
             CommitDispatchedStockCommand,
             CommitDispatchedStockCommandHandler,
@@ -1390,9 +1418,10 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             ReserveOrderStockLine,
         )
         from modular_monolith.modules.orders import build_orders_module
-        from modular_monolith.modules.orders.database.customer_repository import CustomerRepository
         from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
-        from modular_monolith.modules.orders.database.order_repository import OrderRepository
+        from modular_monolith.modules.orders.domain.orders.order_cancelled_domain_event import (
+            OrderCancelledDomainEvent,
+        )
         from modular_monolith.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
         from modular_monolith.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
         from modular_monolith.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
@@ -1411,7 +1440,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         )
         from modular_monolith.modules.shipments import build_shipments_module
         from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
-        from modular_monolith.modules.shipments.database.shipment_repository import ShipmentRepository
         from modular_monolith.modules.shipments.domain import ShipmentItemInput
         from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
             CancelShipmentByOrderCommandHandler,
@@ -1423,8 +1451,13 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.users import build_users_module
         from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
         from modular_monolith.modules.users.database.migrations import apply_users_migrations
-        from modular_monolith.modules.users.features.login_user import LoginUserCommand
-        from modular_monolith.modules.users.features.provision_external_user import ProvisionExternalUserCommand
+        from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
+        from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
+        from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
+        from modular_monolith.modules.users.features.provision_external_user import (
+            ProvisionExternalUserCommand,
+            ProvisionExternalUserCommandHandler,
+        )
         from modular_monolith.modules.users.features.register_user import RegisterUserCommand
 
         @dataclass(frozen=True)
@@ -1468,24 +1501,40 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             qe = PostgresQueryExecutor(pool)
             self.assertIsNone(await qe.fetch_val("SELECT id FROM users.users WHERE id = %s", (uuid4(),)))
 
-            clock = SystemClock()
+            clock = system_clock
             cache = InMemoryCacheService()
             jwt = Hs512JwtProvider(cfg.jwt_issuer, cfg.jwt_audience, cfg.jwt_secret_key, 60)
-            registry = TopicSubscriptionRegistry()
-            bus = ChannelEventBus(registry, channel_capacity=64, max_delivery_attempts=2, initial_retry_delay_ms=5)
+            runtime = create_event_bus(
+                EventBusConfig(
+                    transport=cfg.event_bus_transport,
+                    options=EventBusOptions(channel_capacity=64, max_delivery_attempts=2, initial_retry_delay_ms=5),
+                    rabbitmq=RabbitMqOptions(connection_string=cfg.rabbitmq_connection_string),
+                )
+            )
+            bus, subs, diagnostics = runtime.bus, runtime.subscriptions, runtime.diagnostics
+            outbox_options = OutboxOptions(max_attempts=2, retry_delay_seconds=0)
+            limiter = FixedWindowRateLimiter(10000, 60)
 
-            users_app, users_db, perm_svc = build_users_module(pool, qe, bus, cache, clock, cfg, jwt)
-            catalog_app, catalog_db, catalog_api = build_catalog_module(pool, qe, bus, clock)
-            _inv_app, inv_db = build_inventory_module(pool, qe, bus, registry, clock)
-            _orders_app, orders_db = build_orders_module(pool, qe, catalog_api, bus, registry, clock)
-            _ship_app, ship_db = build_shipments_module(pool, qe, bus, registry, clock)
+            users_app = build_users_module(pool, qe, bus, cache, clock, cfg, jwt, outbox_options, limiter)
+            catalog_app = build_catalog_module(pool, qe, bus, clock, outbox_options)
+            inv_app = build_inventory_module(pool, qe, bus, subs, clock, outbox_options)
+            orders_app = build_orders_module(pool, qe, catalog_app.public_api, bus, subs, clock, outbox_options)
+            ship_app = build_shipments_module(pool, qe, bus, subs, clock, outbox_options)
+            users_db, inv_db, orders_db, ship_db = users_app.db, inv_app.db, orders_app.db, ship_app.db
 
             await bus.start()
             self.addAsyncCleanup(bus.stop)
 
-            # Seed workspace twice to cover idempotent early return
+            # Seed workspace twice to cover idempotent early return; unknown roles are a programming error.
             await _seed_demo_workspace(users_app, catalog_app)
             await _seed_demo_workspace(users_app, catalog_app)
+            with self.assertRaises(ValueError):
+                await users_app.seed_user(
+                    RegisterUserCommand(
+                        email="nobody@example.com", password="Demo!User123", first_name="A", last_name="B"
+                    ),
+                    "NonExistentRole",
+                )
 
             # ModuleDatabase require_scope outside transaction & nested transaction_scope
             with self.assertRaises(RuntimeError):
@@ -1502,155 +1551,142 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                     scope.track(dummy_entity)
                     await inv_db.save_changes()
 
-            # Unknown events remain pending with a diagnostic for recovery.
-            unknown_outbox_id = uuid4()
-            async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc) "
-                    "VALUES (%s, %s, %s::jsonb, NULL, %s)",
-                    (unknown_outbox_id, "ModularMonolith.Unknown.DomainEvent", "{}", utc_now()),
+            # A failing outbox row is retried with a delay, then parked once it reaches max attempts.
+            # Unversioned wire types are rejected: only "<ClassName>.v1" is accepted.
+            users_outbox = OutboxProcessor(users_db, outbox_options)
+            unversioned_id = uuid4()
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) "
+                    "VALUES (%s, 'UserRegisteredDomainEvent', '{}'::jsonb, '2000-01-01')",
+                    (unversioned_id,),
                 )
-            with self.assertLogs("modular_monolith.infrastructure", level="ERROR") as outbox_logs:
-                await users_db._process_outbox_batch()
-            self.assertTrue(any("Unknown outbox event type" in line for line in outbox_logs.output))
+            with self.assertLogs("modular_monolith.outbox", level="WARNING"):
+                await users_outbox.process_batch()
             row = await qe.fetch_one(
-                "SELECT processed_on_utc, error FROM users.outbox_messages WHERE id = %s",
-                (unknown_outbox_id,),
+                "SELECT processed_on_utc, error, attempt_count, next_attempt_on_utc "
+                "FROM users.outbox_messages WHERE id = %s",
+                (unversioned_id,),
             )
-            self.assertIsNotNone(row)
             assert row is not None
             self.assertIsNone(row["processed_on_utc"])
-            self.assertIn("Unknown outbox event type", str(row["error"]))
-            async with pool.connection() as conn:
-                await conn.execute("DELETE FROM users.outbox_messages WHERE id = %s", (unknown_outbox_id,))
-
-            # A committed cancellation from another runtime must survive a late stock event.
-            order_id = uuid4()
-            legacy_event_id = uuid4()
-            await pool_stage_event(
-                pool,
-                "orders",
-                "Orders.OrderCancelledDomainEvent",
-                legacy_event_id,
-                {"OrderId": str(order_id), "OrderNumber": "TEST-ORDER", "Reason": "Early cancel"},
+            self.assertEqual(1, row["attempt_count"])
+            self.assertIsNotNone(row["next_attempt_on_utc"])
+            self.assertIn("Unsupported outbox event type", str(row["error"]))
+            with self.assertLogs("modular_monolith.outbox", level="ERROR") as parked_logs:
+                await users_outbox.process_pending()
+            self.assertTrue(any("stays parked" in line for line in parked_logs.output))
+            self.assertEqual(
+                2,
+                await qe.fetch_val("SELECT attempt_count FROM users.outbox_messages WHERE id = %s", (unversioned_id,)),
             )
-            poison_ids = [uuid4() for _ in range(orders_db.BATCH_SIZE + 1)]
+            await users_outbox.process_pending()  # parked rows are no longer claimed
+            self.assertEqual(
+                2,
+                await qe.fetch_val("SELECT attempt_count FROM users.outbox_messages WHERE id = %s", (unversioned_id,)),
+            )
             async with pool.connection() as conn:
-                await conn.execute(
-                    "INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error) "
-                    "SELECT id,'UnknownDomainEvent','{}'::jsonb,'2000-01-01',now(),'legacy failure' "
-                    "FROM unnest(%s::uuid[]) AS id",
-                    (poison_ids,),
-                )
-                await conn.execute(
-                    "UPDATE orders.outbox_messages SET processed_on_utc=now(),error='legacy failure' WHERE id=%s",
-                    (legacy_event_id,),
-                )
-            with self.assertLogs("modular_monolith.infrastructure", level="ERROR"):
-                await orders_db._process_pending()
-            async with pool.connection() as conn:
-                await conn.execute("DELETE FROM orders.outbox_messages WHERE id=ANY(%s::uuid[])", (poison_ids,))
+                await conn.execute("DELETE FROM users.outbox_messages WHERE id = %s", (unversioned_id,))
+
+            # A committed cancellation must survive a late stock reservation event.
+            order_id = uuid4()
+            cancelled = OrderCancelledDomainEvent(order_id=order_id, order_number="TEST-ORDER", reason="Early cancel")
+            await pool_stage_event(pool, "orders", "OrderCancelledDomainEvent.v1", cancelled.id, encode(cancelled))
+            await orders_app.outbox.process_pending()
+            self.assertTrue(await diagnostics.wait_for_idle(15))
             self.assertIsNotNone(
                 await qe.fetch_one("SELECT order_id FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
             )
             self.assertIsNotNone(
                 await qe.fetch_one("SELECT order_id FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,))
             )
-            owner = uuid4()
-            await pool_stage_event(
-                pool,
-                "inventory",
-                "OrderStockReservedDomainEvent.v1",
-                uuid4(),
-                {
-                    "orderId": str(order_id),
-                    "customerId": str(owner),
-                    "orderNumber": "TEST-ORDER",
-                    "recipientName": "Sam",
-                    "shippingStreet": "10 Main",
-                    "shippingCity": "Leeds",
-                    "shippingCountry": "UK",
-                    "shippingPostalCode": "LS1",
-                    "reservedItems": [],
-                },
+            reserved = OrderStockReservedDomainEvent(
+                order_id=order_id,
+                order_number="TEST-ORDER",
+                recipient_name="Sam",
+                shipping_street="10 Main",
+                shipping_city="Leeds",
+                shipping_country="UK",
+                shipping_postal_code="LS1",
+                reserved_items=(),
+                customer_id=uuid4(),
             )
-            await inv_db._process_outbox_batch()
-            head = await qe.fetch_one(
-                "SELECT status, customer_id FROM shipments.shipments WHERE order_id = %s", (order_id,)
-            )
-            self.assertEqual({"status": "Cancelled", "customer_id": owner}, head)
+            await pool_stage_event(pool, "inventory", "OrderStockReservedDomainEvent.v1", reserved.id, encode(reserved))
+            await inv_app.outbox.process_pending()
+            self.assertTrue(await diagnostics.wait_for_idle(15))
+            self.assertIsNone(await qe.fetch_one("SELECT id FROM shipments.shipments WHERE order_id = %s", (order_id,)))
+            self.assertEqual([], diagnostics.dead_letters())
 
-            # wrap_inbox_handler idempotency: second call with same event id does not invoke inner handler
+            # Claim-first inbox: concurrent duplicates run the handler once, and so does a redelivery.
             calls = 0
 
             async def _inner(_ev: Any) -> None:
                 nonlocal calls
                 calls += 1
+                await asyncio.sleep(0.05)
 
-            wrapped = inv_db.wrap_inbox_handler(
-                "Test.IdempotentConsumer",
-                lambda ev: {"id": str(ev.id)},
-                _inner,
-                "test.idempotent",
-            )
+            wrapped = idempotent(inv_db, "inventory.test-idempotent", _inner)
             ev = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
             await asyncio.gather(wrapped(ev), wrapped(ev))
-            self.assertEqual(1, calls)
-            async with pool.connection() as conn:
-                await conn.execute(
-                    "UPDATE inventory.inbox_message_consumers SET name = %s WHERE inbox_message_id = %s AND name = %s",
-                    ("ModularMonolith.Modules.Inventory.IdempotentConsumer", ev.id, "test.idempotent"),
-                )
             await wrapped(ev)
             self.assertEqual(1, calls)
 
-            # Users edge cases: invalid role, deactivated user login, external user provisioning/linking
-            bad_role = await users_app.register_user(
-                RegisterUserCommand(
-                    email=f"badrole-{uuid4().hex[:6]}@example.com",
-                    password="Demo!User123",
-                    first_name="A",
-                    last_name="B",
-                    role_name="NonExistentRole",
-                )
-            )
-            self.assertEqual("Users.InvalidRole", bad_role.error.code)
-            self.assertTrue((await users_app.get_user(uuid4())).is_failure)
+            # A failing handler rolls back its receipt, so the next delivery runs it again.
+            failures = 0
 
-            # Deactivated user cannot login
+            async def _flaky(_ev: Any) -> None:
+                nonlocal failures
+                failures += 1
+                if failures == 1:
+                    raise RuntimeError("transient")
+
+            flaky = idempotent(inv_db, "inventory.test-flaky", _flaky)
+            ev2 = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
+            with self.assertRaises(RuntimeError):
+                await flaky(ev2)
+            await flaky(ev2)
+            await flaky(ev2)
+            self.assertEqual(2, failures)
+
+            # Users edge cases: deactivated user login, external user provisioning/linking
+            get_perms_q = GetUserPermissionsQueryHandler(qe)
+            login = users_db.transactional(
+                LoginUserCommandHandler(Argon2idPasswordHasher(), jwt, get_perms_q, users_db).handle
+            )
+            provision = users_db.transactional(ProvisionExternalUserCommandHandler(clock, users_db).handle)
+            register = users_db.transactional(users_app.register_user.handle)
+            self.assertTrue((await GetUserQueryHandler(qe).handle(uuid4())).is_failure)
+
             deact_email = f"deact-{uuid4().hex[:6]}@example.com"
-            deact_res = await users_app.register_user(
+            deact_res = await register(
                 RegisterUserCommand(email=deact_email, password="Demo!User123", first_name="D", last_name="U")
             )
             self.assertTrue(deact_res.is_success)
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("UPDATE users.users SET is_active = FALSE WHERE id = %s", (deact_res.value,))
-            deact_login = await users_app.login_user(LoginUserCommand(email=deact_email, password="Demo!User123"))
+            deact_login = await login(LoginUserCommand(email=deact_email, password="Demo!User123"))
             self.assertEqual("Users.Deactivated", deact_login.error.code)
 
-            # ProvisionExternalUserCommand: validation failure, link by email, idempotent by identity_id
-            bad_prov = await users_app.provision_external_user(
+            bad_prov = await provision(
                 ProvisionExternalUserCommand(identity_id="", email="", first_name="", last_name="")
             )
             self.assertTrue(bad_prov.is_failure)
 
             link_email = f"link-{uuid4().hex[:6]}@example.com"
-            link_reg = await users_app.register_user(
+            link_reg = await register(
                 RegisterUserCommand(email=link_email, password="Demo!User123", first_name="Link", last_name="Me")
             )
             self.assertTrue(link_reg.is_success)
             ext_sub = f"ext-link-{uuid4().hex[:8]}"
-            linked = await users_app.provision_external_user(
-                ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
-            )
-            self.assertTrue(linked.is_failure)
-            # Repeated collisions remain denied and keep the original identity unchanged.
-            linked_again = await users_app.provision_external_user(
-                ProvisionExternalUserCommand(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
-            )
-            self.assertTrue(linked_again.is_failure)
+            for _ in range(2):  # repeated collisions remain denied and keep the original identity unchanged
+                linked = await provision(
+                    ProvisionExternalUserCommand(
+                        identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me"
+                    )
+                )
+                self.assertTrue(linked.is_failure)
 
-            # Permission service: existing non-cached external user + failed external provisioning
+            perm_svc = users_app.permission_service
             ext_perms = await perm_svc.get_or_provision_external_user(
                 ExternalIdentityInfo(identity_id=ext_sub, email=link_email, first_name="Link", last_name="Me")
             )
@@ -1660,75 +1696,60 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(bad_ext_perms.is_failure)
 
-            # Inventory repository & handler edge cases
-            stock_repo = StockRepository(inv_db)
-            prov_h = ProvisionStockItemCommandHandler(stock_repo, clock, inv_db)
-            resv_h = ReserveOrderStockCommandHandler(stock_repo, clock, inv_db)
-            rel_h = ReleaseOrderStockCommandHandler(stock_repo, clock, inv_db)
-            com_h = CommitDispatchedStockCommandHandler(stock_repo, clock, inv_db)
-            disc_h = MarkStockDiscontinuedCommandHandler(stock_repo, clock, inv_db)
+            # Inventory handler edge cases
+            prov_h = ProvisionStockItemCommandHandler(clock, inv_db)
+            resv_h = ReserveOrderStockCommandHandler(clock, inv_db)
+            rel_h = ReleaseOrderStockCommandHandler(clock, inv_db)
+            com_h = CommitDispatchedStockCommandHandler(clock, inv_db)
+            disc_h = MarkStockDiscontinuedCommandHandler(clock, inv_db)
 
             p_id = uuid4()
             async with inv_db.transaction_scope():
-                self.assertEqual({}, await stock_repo.get_by_product_ids_for_update([]))
+                self.assertEqual({}, await inv_db.get_by_product_ids_for_update([]))
                 await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
                 # Idempotent second provision
                 await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
 
             # Direct update when row_version is None + optimistic concurrency xmin failure
             async with inv_db.transaction_scope():
-                item = await stock_repo.get_by_product_id(p_id)
+                item = await inv_db.get_by_product_id(p_id)
                 assert item is not None
                 item.row_version = None
-                stock_repo.update_stock_item(item)
+                inv_db.update_stock_item(item)
                 await inv_db.save_changes()
                 self.assertIsNotNone(item.row_version)
 
             with self.assertRaises(RuntimeError):
                 async with inv_db.transaction_scope():
-                    stale = await stock_repo.get_by_product_id(p_id)
+                    stale = await inv_db.get_by_product_id(p_id)
                     assert stale is not None
                     stale.row_version = "1"
-                    stock_repo.update_stock_item(stale)
+                    inv_db.update_stock_item(stale)
                     await inv_db.save_changes()
 
             # Reserve unprovisioned SKU -> creates rejected reservation; second call is idempotent
             rej_order_id = uuid4()
+            reserve_cmd = ReserveOrderStockCommand(
+                order_id=rej_order_id,
+                order_number=f"ORD-UNP-{rej_order_id.hex[:6]}",
+                recipient_name="Test",
+                shipping_street="1 St",
+                shipping_city="City",
+                shipping_country="US",
+                shipping_postal_code="10001",
+                lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
+            )
             async with inv_db.transaction_scope():
-                await resv_h.handle(
-                    ReserveOrderStockCommand(
-                        order_id=rej_order_id,
-                        order_number=f"ORB-UNP-{rej_order_id.hex[:6]}",
-                        recipient_name="Test",
-                        shipping_street="1 St",
-                        shipping_city="City",
-                        shipping_country="US",
-                        shipping_postal_code="10001",
-                        lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
-                    )
-                )
-                await resv_h.handle(
-                    ReserveOrderStockCommand(
-                        order_id=rej_order_id,
-                        order_number=f"ORB-UNP-{rej_order_id.hex[:6]}",
-                        recipient_name="Test",
-                        shipping_street="1 St",
-                        shipping_city="City",
-                        shipping_country="US",
-                        shipping_postal_code="10001",
-                        lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
-                    )
-                )
+                await resv_h.handle(reserve_cmd)
+                await resv_h.handle(reserve_cmd)
                 # Release & Commit on rejected / missing reservation are no-ops
-                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORB-UNP"))
+                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP"))
                 await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
                 await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
 
             # Orders handler edge cases
-            cust_repo = CustomerRepository(orders_db)
-            ord_repo = OrderRepository(orders_db)
-            upsert_cust = UpsertCustomerCommandHandler(cust_repo, clock, orders_db)
-            place_ord = PlaceOrderCommandHandler(cust_repo, ord_repo, catalog_api, clock, orders_db)
+            upsert_cust = UpsertCustomerCommandHandler(clock, orders_db)
+            place_ord = PlaceOrderCommandHandler(catalog_app.public_api, clock, orders_db)
             missing_cust = uuid4()
             async with orders_db.transaction_scope():
                 # No fallback email -> CustomerNotFound
@@ -1767,23 +1788,22 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2"))
 
                 # Missing order no-ops & missing user profile update no-op
-                await ConfirmOrderStockCommandHandler(ord_repo, clock, orders_db).handle(uuid4())
-                await RejectOrderStockCommandHandler(ord_repo, clock, orders_db).handle(uuid4(), "none")
-                await MarkOrderShippedCommandHandler(ord_repo, clock, orders_db).handle(uuid4(), "UPS", "T1")
-                await MarkOrderDeliveredCommandHandler(ord_repo, clock, orders_db).handle(uuid4())
-                await UserProfileUpdatedIntegrationEventHandler(cust_repo, orders_db).handle(
+                await ConfirmOrderStockCommandHandler(clock, orders_db).handle(uuid4())
+                await RejectOrderStockCommandHandler(clock, orders_db).handle(uuid4(), "none")
+                await MarkOrderShippedCommandHandler(clock, orders_db).handle(uuid4(), "UPS", "T1")
+                await MarkOrderDeliveredCommandHandler(clock, orders_db).handle(uuid4())
+                await UserProfileUpdatedIntegrationEventHandler(orders_db).handle(
                     UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "X", "Y")
                 )
 
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
-            ship_repo = ShipmentRepository(ship_db)
-            create_ship_h = CreateShipmentForOrderCommandHandler(ship_repo, clock, ship_db)
-            cancel_ship_h = CancelShipmentByOrderCommandHandler(ship_repo, clock, ship_db)
+            create_ship_h = CreateShipmentForOrderCommandHandler(clock, ship_db)
+            cancel_ship_h = CancelShipmentByOrderCommandHandler(clock, ship_db)
             so_id = uuid4()
             async with ship_db.transaction_scope():
                 cmd = CreateShipmentForOrderCommand(
                     order_id=so_id,
-                    order_number=f"ORB-SHP-{so_id.hex[:6]}",
+                    order_number=f"ORD-SHP-{so_id.hex[:6]}",
                     recipient_name="Alice",
                     shipping_street="1 St",
                     shipping_city="Austin",
@@ -1795,10 +1815,10 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 s2 = await create_ship_h.handle(cmd)
                 self.assertEqual(s1.value, s2.value)
                 await cancel_ship_h.handle(uuid4())
-                ship_obj = await ship_repo.get_by_order_id(so_id)
+                ship_obj = await ship_db.get_shipment_by_order_id(so_id)
                 assert ship_obj is not None
                 ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())
-                ship_repo.update(ship_obj)
+                ship_db.update_shipment(ship_obj)
                 await ship_db.save_changes()
                 # Cancel after dispatch is a graceful no-op
                 self.assertTrue((await cancel_ship_h.handle(so_id)).is_success)

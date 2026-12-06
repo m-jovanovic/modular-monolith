@@ -1,10 +1,10 @@
 import type { StockItemResponse } from "./stock-row.js";
-import type { DbQueryExecutor } from "../../../common/application/index.js";
+import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 export type { StockItemResponse } from "./stock-row.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface GetStockItemsQuery {
   readonly lowStockOnly: boolean;

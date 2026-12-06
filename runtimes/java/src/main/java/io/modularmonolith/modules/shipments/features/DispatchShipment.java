@@ -1,28 +1,25 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDispatchedDomainEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The DispatchShipment use case: its request types, handler, endpoint and event handlers. */
 public final class DispatchShipment {
@@ -32,19 +29,14 @@ public final class DispatchShipment {
     public static record DispatchShipmentCommand(
             UUID shipmentId,
             String carrier,
-            String trackingCode) implements ICommand<Void> {
+            String trackingCode) {
     }
 
     public static final class DispatchShipmentCommandHandler {
-        private final ShipmentRepository shipmentRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final ShipmentsDb uow;
 
-        public DispatchShipmentCommandHandler(
-                ShipmentRepository shipmentRepo,
-                IDateTimeProvider clock,
-                ShipmentsDb uow) {
-            this.shipmentRepo = shipmentRepo;
+        public DispatchShipmentCommandHandler(Clock clock, ShipmentsDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -58,7 +50,7 @@ public final class DispatchShipment {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Shipment> opt = shipmentRepo.getById(cmd.shipmentId());
+                Optional<Shipment> opt = uow.getById(cmd.shipmentId());
                 if (opt.isEmpty()) {
                     return Result.failure(ShipmentErrors.notFound(cmd.shipmentId()));
                 }
@@ -67,7 +59,7 @@ public final class DispatchShipment {
                 if (r.isFailure()) {
                     return r;
                 }
-                shipmentRepo.update(s);
+                uow.update(s);
                 return Result.success();
             });
         }
@@ -93,31 +85,22 @@ public final class DispatchShipment {
         }
     }
 
-    @Configuration
-    public static class DispatchShipmentEndpoint {
+    @RestController
+    public static final class DispatchShipmentEndpoint {
         public record DispatchPayload(String carrier, String trackingCode) {
         }
 
-        @Bean
-        public RouterFunction<ServerResponse> dispatchShipmentRoute(
-                DispatchShipmentCommandHandler dispatchHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .POST("/api/shipments/{id}/dispatch", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "shipments:manage", (r, u) -> {
-                                UUID id = AppFunctionalRoutes.pathUuid(r, "id");
-                                DispatchPayload body = readRequiredBody(r, DispatchPayload.class);
-                                return AppFunctionalRoutes.noContent(dispatchHandler.handle(new DispatchShipmentCommand(id, body.carrier(), body.trackingCode())));
-                            }))
-                    .build();
+        private final DispatchShipmentCommandHandler dispatchHandler;
+
+        public DispatchShipmentEndpoint(DispatchShipmentCommandHandler dispatchHandler) {
+            this.dispatchHandler = dispatchHandler;
         }
 
-        private static <T> T readRequiredBody(ServerRequest req, Class<T> type) {
-            try {
-                return req.body(type);
-            } catch (Exception ex) {
-                throw new IllegalArgumentException("Malformed JSON body.", ex);
-            }
+        @PostMapping("/api/shipments/{id}/dispatch")
+        @RequirePermission("shipments:manage")
+        public ResponseEntity<Object> dispatch(@PathVariable UUID id, @RequestBody DispatchPayload body) {
+            return ApiResults.noContent(dispatchHandler.handle(
+                    new DispatchShipmentCommand(id, body.carrier(), body.trackingCode())));
         }
     }
 }

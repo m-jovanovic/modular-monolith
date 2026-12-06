@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
@@ -18,10 +18,10 @@ type ReleaseOrderStockCommand struct {
 
 type ReleaseOrderStockHandler struct {
 	db    *database.DB
-	clock application.Clock
+	clock common.Clock
 }
 
-func NewReleaseOrderStockHandler(db *database.DB, clock application.Clock) *ReleaseOrderStockHandler {
+func NewReleaseOrderStockHandler(db *database.DB, clock common.Clock) *ReleaseOrderStockHandler {
 	return &ReleaseOrderStockHandler{db: db, clock: clock}
 }
 

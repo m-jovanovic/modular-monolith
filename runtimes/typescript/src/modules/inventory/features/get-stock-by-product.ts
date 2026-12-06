@@ -1,10 +1,11 @@
-import { type DbQueryExecutor, isValidUuid } from "../../../common/application/index.js";
+import { type DbQueryExecutor } from "../../../common/database.js";
+import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { InventoryErrors } from "../domain/index.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 import type { StockItemResponse } from "./get-stock-items.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
 
 export interface GetStockByProductQuery {
   readonly productId: string;

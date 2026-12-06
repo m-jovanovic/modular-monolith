@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/application"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/presentation"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
@@ -20,10 +20,10 @@ type ChangeUserRoleCommand struct {
 
 type ChangeUserRoleHandler struct {
 	db    *database.DB
-	cache *application.Cache
+	cache *auth.Cache
 }
 
-func NewChangeUserRoleHandler(db *database.DB, cache *application.Cache) *ChangeUserRoleHandler {
+func NewChangeUserRoleHandler(db *database.DB, cache *auth.Cache) *ChangeUserRoleHandler {
 	return &ChangeUserRoleHandler{db: db, cache: cache}
 }
 
@@ -67,14 +67,14 @@ type changeRoleRequest struct {
 
 func ChangeUserRoleEndpoint(h *ChangeUserRoleHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := presentation.ParsePathUUID(w, r, "id")
+		id, ok := web.ParsePathUUID(w, r, "id")
 		if !ok {
 			return
 		}
 
 		var req changeRoleRequest
-		if verr, ok := presentation.DecodeJSON(r, &req); !ok {
-			presentation.WriteProblem(w, verr)
+		if verr, ok := web.DecodeJSON(r, &req); !ok {
+			web.WriteProblem(w, verr)
 			return
 		}
 
@@ -83,11 +83,11 @@ func ChangeUserRoleEndpoint(h *ChangeUserRoleHandler) http.HandlerFunc {
 			RoleName: req.RoleName,
 		})
 		if err != nil {
-			presentation.WriteUnexpectedError(w, err)
+			web.WriteUnexpectedError(w, err)
 			return
 		}
 		if res.IsFailure() {
-			presentation.WriteProblem(w, res.Error())
+			web.WriteProblem(w, res.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

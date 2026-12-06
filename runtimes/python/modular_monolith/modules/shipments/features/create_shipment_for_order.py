@@ -3,11 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import AppException, Clock
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.inventory.contracts import OrderStockReservedIntegrationEvent
-from modular_monolith.modules.shipments.database.shipment_repository import ShipmentRepository
+from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
 from modular_monolith.modules.shipments.domain import Shipment, ShipmentItemInput
 
 
@@ -25,14 +24,15 @@ class CreateShipmentForOrderCommand:
 
 
 class CreateShipmentForOrderCommandHandler:
-    def __init__(self, repo: ShipmentRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: ShipmentsDb) -> None:
         self._clock = clock
         self._db = db
 
     async def handle(self, command: CreateShipmentForOrderCommand) -> Result[UUID]:
-        await self._repo.lock_order(command.order_id)
-        existing = await self._repo.get_by_order_id(command.order_id)
+        await self._db.lock_order(command.order_id)
+        if await self._db.is_order_cancelled(command.order_id):
+            return Result.success(UUID(int=0))
+        existing = await self._db.get_shipment_by_order_id(command.order_id)
         if existing is not None:
             return Result.success(existing.id)
 
@@ -45,11 +45,9 @@ class CreateShipmentForOrderCommandHandler:
             shipping_country=command.shipping_country,
             shipping_postal_code=command.shipping_postal_code,
             items=command.items,
-            utc_now=self._clock.now_utc(),
+            utc_now=self._clock(),
         )
-        if await self._repo.is_order_cancelled(command.order_id):
-            shipment.cancel_before_dispatch(self._clock.now_utc())
-        self._repo.insert(shipment, command.customer_id)
+        self._db.insert_shipment(shipment, command.customer_id)
         await self._db.save_changes()
         return Result.success(shipment.id)
 
