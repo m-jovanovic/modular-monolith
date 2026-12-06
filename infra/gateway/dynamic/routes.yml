@@ -16,7 +16,7 @@ http:
 
     catalog-router:
       entryPoints: [web]
-      rule: "Path(`/api/categories`) || PathPrefix(`/api/categories/`) || Path(`/api/products`) || PathPrefix(`/api/products/`)"
+      rule: "Path(`/api/catalog`) || PathPrefix(`/api/catalog/`)"
       priority: 100
       middlewares: [catalog-header]
       service: catalog-service

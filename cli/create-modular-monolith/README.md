@@ -12,9 +12,9 @@
 
 Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`**—promoted cleanly to your project root with **zero unused runtimes**:
 
-- **Strict Bounded Context Isolation** (`Domain`, `Application`, `Presentation`, `Infrastructure`, `IntegrationEvents`) enforced by native compiler & AST/ArchUnit/NetArchTest guardrails
+- **Strict Bounded Context Isolation**: every module has `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case) and `Database`, and other modules may only use its `Contracts`. Enforced by native architecture tests (NetArchTest, a Rust test crate, `go/ast`, the TypeScript compiler API, Python `ast`, ArchUnit)
 - **PostgreSQL 18 Schema-per-Module** (`0` tables in `public`, static `<schema>.<table>` SQL scanner)
-- **Bounded-Channel Topic Pub/Sub** (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, `BoundedAsyncChannel`, `asyncio.Queue`, `LinkedBlockingQueue`) + Transactional Outbox & Idempotent Inbox
+- **Topic Pub/Sub Event Bus**: in-memory bounded channels by default (`System.Threading.Channels`, `tokio::sync::mpsc`, Go `chan`, `BoundedAsyncChannel`, `asyncio.Queue`, `LinkedBlockingQueue`) or RabbitMQ with `--event-bus rabbitmq`, fed by a transactional outbox (`FOR UPDATE SKIP LOCKED`) and consumed through a claim-first idempotent inbox
 - **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/`) for zero-downtime module extraction
 - **Grafana OpenTelemetry Stack (`grafana/otel-lgtm`)** on `:3001` (`OTLP :4317/:4318`) with **Grafana MCP (`.mcp.json`)** + zero-auth HTTP query skill
 - **Universal AI Agent Compatibility** (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, and `.agents/skills/*/SKILL.md`) — works out of the box with Claude Code, Cursor, Codex, Antigravity, Windsurf, Zed, and OpenCode
