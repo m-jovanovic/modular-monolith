@@ -11,15 +11,15 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common_application::publish_integration_event;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -36,7 +36,7 @@ pub struct UpdateUserProfileHandler;
 impl UpdateUserProfileHandler {
     pub async fn handle(
         db: &UsersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: UpdateUserProfileCommand,
     ) -> AppResult<()> {
         let mut v = Validator::new();
@@ -99,7 +99,7 @@ pub(crate) async fn update_profile(
     };
     match UpdateUserProfileHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         UpdateUserProfileCommand {
             user_id: principal.user_id,
             first_name: req.first_name,

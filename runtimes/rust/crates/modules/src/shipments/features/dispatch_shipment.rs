@@ -11,17 +11,17 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common_application::publish_integration_event;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::parse_uuid_param;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
-use modular_monolith_common_presentation::RawIdPath;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_uuid_param;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
+use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,7 +38,7 @@ pub struct DispatchShipmentHandler;
 impl DispatchShipmentHandler {
     pub async fn handle(
         db: &ShipmentsDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: DispatchShipmentCommand,
     ) -> AppResult<()> {
         let mut v = Validator::new();
@@ -107,7 +107,7 @@ pub(crate) async fn dispatch_shipment(
     };
     match DispatchShipmentHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         DispatchShipmentCommand {
             shipment_id: id,
             carrier: req.carrier,

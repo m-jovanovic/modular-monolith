@@ -162,6 +162,80 @@ mod tests {
     }
 
     #[test]
+    fn shared_code_is_one_common_crate_split_by_concern() {
+        let manifests = load_all_crate_manifests();
+        let common: Vec<&str> = manifests
+            .iter()
+            .map(|m| m.name.as_str())
+            .filter(|n| n.starts_with("modular-monolith-common"))
+            .collect();
+        assert_eq!(
+            common,
+            vec!["modular-monolith-common"],
+            "Shared code lives in one crate, split into modules by concern"
+        );
+        let src = workspace_root().join("crates/common/src");
+        for concern in [
+            "auth",
+            "database",
+            "domain",
+            "inbox",
+            "kernel",
+            "module",
+            "outbox",
+            "telemetry",
+            "web",
+        ] {
+            assert!(
+                src.join(format!("{concern}.rs")).exists(),
+                "crates/common/src/{concern}.rs is missing"
+            );
+        }
+        assert!(
+            src.join("event_bus/mod.rs").exists(),
+            "crates/common/src/event_bus/ is missing"
+        );
+    }
+
+    #[test]
+    fn common_declares_traits_only_for_seams_with_several_implementations() {
+        // EventBus has an in-memory and a RabbitMQ implementation; IntegrationEvent is implemented
+        // by every contract event. Anything else is a concrete type.
+        const ALLOWED: &[&str] = &["EventBus", "IntegrationEvent"];
+        let trait_re =
+            Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)").expect("trait regex");
+        let mut files = Vec::new();
+        collect_rs_files(&workspace_root().join("crates/common/src"), &mut files);
+        for file in files {
+            let code = code_only(&fs::read_to_string(&file).expect("read"));
+            for cap in trait_re.captures_iter(&code) {
+                assert!(
+                    ALLOWED.contains(&&cap[1]),
+                    "{} declares trait '{}'; only {ALLOWED:?} are shared seams",
+                    file.display(),
+                    &cap[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn modules_declare_no_repository_or_application_service_types() {
+        let type_re = Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|trait)\s+(\w*(?:Repository|ApplicationService|UnitOfWork)\w*)")
+            .expect("type regex");
+        for &module in MODULES {
+            for (rel, source) in module_files(module) {
+                if let Some(cap) = type_re.captures(&code_only(&source)) {
+                    panic!(
+                        "{rel} declares '{}': use cases talk to the module database directly",
+                        &cap[1]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_module_has_only_contracts_domain_features_database_and_a_root() {
         for &module in MODULES {
             let dir = modules_src().join(module);
@@ -246,10 +320,12 @@ mod tests {
                             "sqlx::",
                             "axum::",
                             "tokio::",
-                            "modular_monolith_common_infrastructure",
-                            "modular_monolith_common_presentation",
-                            "modular_monolith_common_event_bus",
-                            "modular_monolith_common_application",
+                            "modular_monolith_common::database",
+                            "modular_monolith_common::web",
+                            "modular_monolith_common::event_bus",
+                            "modular_monolith_common::outbox",
+                            "modular_monolith_common::inbox",
+                            "modular_monolith_common::module",
                         ] {
                             if code.contains(token) {
                                 bad.push(token);
@@ -271,8 +347,10 @@ mod tests {
                         for token in [
                             "sqlx::",
                             "axum::",
-                            "modular_monolith_common_infrastructure",
-                            "modular_monolith_common_presentation",
+                            "modular_monolith_common::database",
+                            "modular_monolith_common::web",
+                            "modular_monolith_common::outbox",
+                            "modular_monolith_common::inbox",
                         ] {
                             if code.contains(token) {
                                 bad.push(token);
@@ -285,8 +363,7 @@ mod tests {
                     }
                     "database" => {
                         let mut bad = Vec::new();
-                        if code.contains("axum::")
-                            || code.contains("modular_monolith_common_presentation")
+                        if code.contains("axum::") || code.contains("modular_monolith_common::web")
                         {
                             bad.push("HTTP");
                         }

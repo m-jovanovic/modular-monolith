@@ -8,12 +8,12 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::require_permission;
-use modular_monolith_common_presentation::ApiJson;
-use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiJson;
+use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub struct OpenPurchaseOrderHandler;
 impl OpenPurchaseOrderHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         product_id: Uuid,
         supplier: &str,
         quantity: i32,
@@ -61,7 +61,7 @@ pub(crate) async fn open_purchase_order(
 
     match OpenPurchaseOrderHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         req.product_id,
         &req.supplier,
         req.quantity,

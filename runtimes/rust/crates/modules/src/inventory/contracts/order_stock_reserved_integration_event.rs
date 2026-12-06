@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use modular_monolith_common_application::IntegrationEvent;
-use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common::domain::iso_utc;
+use modular_monolith_common::event_bus::IntegrationEvent;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

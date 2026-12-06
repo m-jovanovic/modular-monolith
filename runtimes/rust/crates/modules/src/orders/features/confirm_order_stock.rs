@@ -1,17 +1,13 @@
 use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::orders::database::OrdersDb;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct ConfirmOrderStockHandler;
 
 impl ConfirmOrderStockHandler {
-    pub async fn handle(
-        db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
-        order_id: Uuid,
-    ) -> AppResult<()> {
+    pub async fn handle(db: &OrdersDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
         let Some(mut order) = db.get_order_by_id(order_id).await? else {
             return Ok(());
         };
@@ -26,7 +22,7 @@ pub struct OrderStockReservedIntegrationEventHandler;
 impl OrderStockReservedIntegrationEventHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderStockReservedIntegrationEvent,
     ) -> AppResult<()> {
         ConfirmOrderStockHandler::handle(db, clock, ev.order_id).await

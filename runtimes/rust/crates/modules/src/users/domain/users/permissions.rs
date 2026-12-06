@@ -10,3 +10,4 @@ pub const MANAGE_ORDERS: &str = "orders:manage";
 pub const READ_SHIPMENTS: &str = "shipments:read";
 pub const MANAGE_SHIPMENTS: &str = "shipments:manage";
 pub const READ_SYSTEM: &str = "system:read";
+pub const MANAGE_SYSTEM: &str = "system:manage";

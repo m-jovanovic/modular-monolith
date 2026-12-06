@@ -1,4 +1,4 @@
-use modular_monolith_common_domain::AppError;
+use modular_monolith_common::domain::AppError;
 use uuid::Uuid;
 
 pub struct InventoryErrors;

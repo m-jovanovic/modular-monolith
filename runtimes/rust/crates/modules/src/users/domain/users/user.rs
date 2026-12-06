@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
-use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use uuid::Uuid;
 
 use super::{Role, UserProfileUpdatedDomainEvent, UserRegisteredDomainEvent};

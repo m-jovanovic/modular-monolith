@@ -1,14 +1,16 @@
 use std::sync::atomic::Ordering;
 
 use crate::catalog::domain::{CatalogErrors, Category, Product, ProductStatus};
-use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
-use modular_monolith_common_infrastructure::{
-    insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
-};
+use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::try_active_module_tx;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::catalog::database::MESSAGING_SQL;
+use crate::catalog::database::SCHEMA;
 
 /// The catalog module database: aggregate persistence and outbox writes.
 pub struct CatalogDb {
@@ -120,7 +122,7 @@ impl CatalogDb {
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
             write_product_insert(tx, product).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -132,7 +134,7 @@ impl CatalogDb {
             .await
             .map_err(|e| AppError::failure("Catalog.BeginTx", e.to_string()))?;
         write_product_insert(&mut tx, product).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Catalog.CommitTx", e.to_string()))?;
@@ -153,7 +155,7 @@ impl CatalogDb {
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
             write_product_update(tx, product).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -165,7 +167,7 @@ impl CatalogDb {
             .await
             .map_err(|e| AppError::failure("Catalog.BeginTx", e.to_string()))?;
         write_product_update(&mut tx, product).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Catalog.CommitTx", e.to_string()))?;

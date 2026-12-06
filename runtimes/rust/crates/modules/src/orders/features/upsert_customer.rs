@@ -1,8 +1,8 @@
 use crate::orders::database::OrdersDb;
 use crate::orders::domain::Customer;
 use crate::users::contracts::UserRegisteredIntegrationEvent;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct UpsertCustomerHandler;
@@ -10,7 +10,7 @@ pub struct UpsertCustomerHandler;
 impl UpsertCustomerHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         customer_id: Uuid,
         email: &str,
         first_name: &str,
@@ -32,7 +32,7 @@ pub struct UserRegisteredIntegrationEventHandler;
 impl UserRegisteredIntegrationEventHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: UserRegisteredIntegrationEvent,
     ) -> AppResult<()> {
         UpsertCustomerHandler::handle(

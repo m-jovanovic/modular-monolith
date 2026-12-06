@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use crate::catalog::contracts::{CatalogPublicApi, ProductSnapshot};
 use async_trait::async_trait;
-use modular_monolith_common_domain::{AppError, AppResult};
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 

@@ -6,26 +6,10 @@ pub mod database;
 pub mod domain;
 pub mod features;
 
-use std::sync::Arc;
-
-use async_trait::async_trait;
-use axum::routing::{get, post};
-use axum::Router;
-use chrono::{DateTime, Utc};
-use modular_monolith_common_application::{DateTimeProvider, EventBus, SpanSink};
-use modular_monolith_common_domain::{AppError, AppResult};
-use modular_monolith_common_event_bus::{SubscriptionRegistrar, TypedIntegrationEventHandler};
-use modular_monolith_common_infrastructure::{
-    spawn_module_outbox_processor, IdempotentInboxHandler, ModuleOutboxDispatcher,
-    OutboxActivityTracker, OutboxWakeupSignal, RegisteredModuleSchema,
-};
-use sqlx::PgPool;
-use tokio::task::JoinHandle;
-use uuid::Uuid;
-
 use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
-use database::{lock_order_and_track_cancellation, ShipmentsDb, MESSAGING_SQL};
+use database::SCHEMA;
+use database::{lock_order_and_track_cancellation, ShipmentsDb};
 use domain::{ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent};
 use features::cancel_shipment_by_order::OrderCancelledIntegrationEventHandler;
 use features::confirm_shipment_delivery::{confirm_delivery, ShipmentDeliveredDomainEventHandler};
@@ -35,6 +19,19 @@ use features::get_shipment_by_id::get_shipment_by_id;
 use features::get_shipments::get_shipments;
 use features::mark_shipment_packed::mark_packed;
 use features::start_shipment_picking::start_picking;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::database::RegisteredModuleSchema;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::inbox::Inbox;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::module::ModuleContext;
+use modular_monolith_common::outbox::OutboxProcessor;
+use modular_monolith_common::outbox::OutboxRoutes;
+use modular_monolith_common::web::ApiRouter;
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 pub use database::migrate_shipments_schema;
 
@@ -42,171 +39,130 @@ pub use database::migrate_shipments_schema;
 pub struct ShipmentsModule {
     pub db: ShipmentsDb,
     pub pool: PgPool,
-    pub clock: Arc<dyn DateTimeProvider>,
+    pub clock: Clock,
     pub event_bus: Arc<dyn EventBus>,
-    span_sink: Option<Arc<dyn SpanSink>>,
+    outbox: OnceLock<Arc<OutboxProcessor>>,
+}
+
+fn lock_failed(error: String) -> AppError {
+    AppError::failure("Shipments.OrderLock", error)
 }
 
 impl ShipmentsModule {
-    pub fn new(
-        pool: PgPool,
-        clock: Arc<dyn DateTimeProvider>,
-        event_bus: Arc<dyn EventBus>,
-        span_sink: Option<Arc<dyn SpanSink>>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    pub fn new(ctx: &ModuleContext) -> Arc<Self> {
+        let wakeup = OutboxWakeupSignal::new();
+        let module = Arc::new(Self {
             db: ShipmentsDb {
-                pool: pool.clone(),
-                wakeup: OutboxWakeupSignal::new(),
+                pool: ctx.pool.clone(),
+                wakeup: wakeup.clone(),
             },
-            pool,
-            clock,
-            event_bus,
-            span_sink,
-        })
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            event_bus: Arc::clone(&ctx.event_bus),
+            outbox: OnceLock::new(),
+        });
+        module.subscribe(ctx, &wakeup);
+
+        let mut routes = OutboxRoutes::default();
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ShipmentDispatchedDomainEvent::EVENT_TYPE,
+            "ShipmentDispatchedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    ShipmentDispatchedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ShipmentDeliveredDomainEvent::EVENT_TYPE,
+            "ShipmentDeliveredDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    ShipmentDeliveredDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+            ctx.pool.clone(),
+            SCHEMA,
+            "ShipmentsDbContext",
+            routes,
+            wakeup,
+            ctx.outbox_options,
+            ctx.span_sink.clone(),
+        )));
+        module
     }
 
-    pub fn router(self: &Arc<Self>) -> Router {
-        Router::new()
-            .route("/api/shipments", get(get_shipments))
-            .route("/api/shipments/{id}", get(get_shipment_by_id))
-            .route("/api/shipments/{id}/start-picking", post(start_picking))
-            .route("/api/shipments/{id}/pack", post(mark_packed))
-            .route("/api/shipments/{id}/dispatch", post(dispatch_shipment))
-            .route("/api/shipments/{id}/deliver", post(confirm_delivery))
+    fn subscribe(self: &Arc<Self>, ctx: &ModuleContext, wakeup: &OutboxWakeupSignal) {
+        let inbox = Inbox::new(
+            ctx.pool.clone(),
+            SCHEMA,
+            wakeup.clone(),
+            ctx.span_sink.clone(),
+        );
+        let subs = ctx.subscriptions.as_ref();
+
+        let m = Arc::clone(self);
+        inbox.subscribe(
+            subs,
+            "shipments.order-stock-reserved",
+            "OrderStockReservedIntegrationEventHandler",
+            move |event: OrderStockReservedIntegrationEvent| {
+                let m = Arc::clone(&m);
+                async move {
+                    // A late reservation never creates a shipment for an order that was already cancelled.
+                    if lock_order_and_track_cancellation(event.order_id, false)
+                        .await
+                        .map_err(lock_failed)?
+                    {
+                        return Ok(());
+                    }
+                    OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                }
+            },
+        );
+        let m = Arc::clone(self);
+        inbox.subscribe(
+            subs,
+            "shipments.order-cancelled",
+            "OrderCancelledIntegrationEventHandler",
+            move |event: OrderCancelledIntegrationEvent| {
+                let m = Arc::clone(&m);
+                async move {
+                    lock_order_and_track_cancellation(event.order_id, true)
+                        .await
+                        .map_err(lock_failed)?;
+                    OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                }
+            },
+        );
+    }
+
+    pub fn router(self: &Arc<Self>) -> ApiRouter {
+        ApiRouter::new()
+            .get("/api/shipments", get_shipments)
+            .get("/api/shipments/{id}", get_shipment_by_id)
+            .post("/api/shipments/{id}/start-picking", start_picking)
+            .post("/api/shipments/{id}/pack", mark_packed)
+            .post("/api/shipments/{id}/dispatch", dispatch_shipment)
+            .post("/api/shipments/{id}/deliver", confirm_delivery)
             .with_state(Arc::clone(self))
     }
 
-    pub fn register_subscriptions(self: &Arc<Self>, registrar: &mut SubscriptionRegistrar) {
-        registrar.subscribe::<OrderStockReservedIntegrationEvent, _>(
-            "shipments.order-stock-reserved",
-            "IdempotentOrderStockReservedIntegrationEventHandler",
-            self.inbox(
-                "shipments.order-stock-reserved",
-                OrderStockReservedConsumer(Arc::clone(self)),
-            ),
-        );
-        registrar.subscribe::<OrderCancelledIntegrationEvent, _>(
-            "shipments.order-cancelled",
-            "IdempotentOrderCancelledIntegrationEventHandler",
-            self.inbox(
-                "shipments.order-cancelled",
-                OrderCancelledConsumer(Arc::clone(self)),
-            ),
-        );
-    }
-
-    fn inbox<E, H>(&self, consumer: &'static str, handler: H) -> Arc<IdempotentInboxHandler<E, H>> {
-        IdempotentInboxHandler::new(
-            self.pool.clone(),
-            MESSAGING_SQL,
-            self.db.wakeup.clone(),
-            consumer,
-            Arc::new(handler),
-            self.span_sink.clone(),
-        )
-    }
-
-    pub fn start_outbox(
-        self: &Arc<Self>,
-        outbox_tracker: Arc<OutboxActivityTracker>,
-    ) -> JoinHandle<()> {
-        spawn_module_outbox_processor(
-            self.pool.clone(),
-            MESSAGING_SQL,
-            self.db.wakeup.clone(),
-            outbox_tracker,
-            Arc::new(OutboxDispatcher(Arc::clone(self))),
-            self.span_sink.clone(),
-        )
+    pub fn outbox(&self) -> Arc<OutboxProcessor> {
+        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {
         RegisteredModuleSchema {
             module_name: "Shipments".into(),
-            schema_name: "shipments".into(),
+            schema_name: SCHEMA.into(),
             db_context: "ShipmentsDbContext".into(),
         }
     }
-}
-
-struct OrderStockReservedConsumer(Arc<ShipmentsModule>);
-
-#[async_trait]
-impl TypedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
-    for OrderStockReservedConsumer
-{
-    async fn handle(&self, event: OrderStockReservedIntegrationEvent) -> Result<(), String> {
-        // A late reservation must never create a shipment for an order that was already cancelled.
-        if lock_order_and_track_cancellation(event.order_id, false).await? {
-            return Ok(());
-        }
-        OrderStockReservedIntegrationEventHandler::handle(&self.0.db, self.0.clock.as_ref(), event)
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
-
-struct OrderCancelledConsumer(Arc<ShipmentsModule>);
-
-#[async_trait]
-impl TypedIntegrationEventHandler<OrderCancelledIntegrationEvent> for OrderCancelledConsumer {
-    async fn handle(&self, event: OrderCancelledIntegrationEvent) -> Result<(), String> {
-        lock_order_and_track_cancellation(event.order_id, true).await?;
-        OrderCancelledIntegrationEventHandler::handle(&self.0.db, self.0.clock.as_ref(), event)
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
-
-struct OutboxDispatcher(Arc<ShipmentsModule>);
-
-#[async_trait]
-impl ModuleOutboxDispatcher for OutboxDispatcher {
-    fn handlers_for(&self, event_type: &str) -> Vec<&'static str> {
-        match event_type {
-            ShipmentDispatchedDomainEvent::EVENT_TYPE => {
-                vec!["ShipmentDispatchedDomainEventHandler"]
-            }
-            ShipmentDeliveredDomainEvent::EVENT_TYPE => vec!["ShipmentDeliveredDomainEventHandler"],
-            _ => Vec::new(),
-        }
-    }
-
-    async fn dispatch(
-        &self,
-        handler_name: &str,
-        event_id: Uuid,
-        _event_type: &str,
-        occurred_on_utc: DateTime<Utc>,
-        content: &serde_json::Value,
-    ) -> AppResult<()> {
-        let bus = self.0.event_bus.as_ref();
-        match handler_name {
-            "ShipmentDispatchedDomainEventHandler" => {
-                ShipmentDispatchedDomainEventHandler::handle(
-                    bus,
-                    event_id,
-                    occurred_on_utc,
-                    deserialize(content)?,
-                )
-                .await
-            }
-            "ShipmentDeliveredDomainEventHandler" => {
-                ShipmentDeliveredDomainEventHandler::handle(
-                    bus,
-                    event_id,
-                    occurred_on_utc,
-                    deserialize(content)?,
-                )
-                .await
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-fn deserialize<T: serde::de::DeserializeOwned>(content: &serde_json::Value) -> AppResult<T> {
-    serde_json::from_value(content.clone())
-        .map_err(|e| AppError::failure("Outbox.Deserialize", e.to_string()))
 }

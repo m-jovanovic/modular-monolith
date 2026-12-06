@@ -1,7 +1,7 @@
 use crate::orders::database::OrdersDb;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct MarkOrderShippedHandler;
@@ -9,7 +9,7 @@ pub struct MarkOrderShippedHandler;
 impl MarkOrderShippedHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         order_id: Uuid,
         carrier: &str,
         tracking_code: &str,
@@ -28,7 +28,7 @@ pub struct ShipmentDispatchedIntegrationEventHandler;
 impl ShipmentDispatchedIntegrationEventHandler {
     pub async fn handle(
         db: &OrdersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: ShipmentDispatchedIntegrationEvent,
     ) -> AppResult<()> {
         MarkOrderShippedHandler::handle(db, clock, ev.order_id, &ev.carrier, &ev.tracking_code)

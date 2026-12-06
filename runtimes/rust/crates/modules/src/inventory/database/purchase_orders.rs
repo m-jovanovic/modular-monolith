@@ -1,6 +1,7 @@
 use crate::inventory::domain::{InventoryErrors, PurchaseOrder, PurchaseReceipt};
 use chrono::{DateTime, Utc};
-use modular_monolith_common_domain::{AppError, AppResult};
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 

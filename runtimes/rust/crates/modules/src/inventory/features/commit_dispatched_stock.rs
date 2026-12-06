@@ -2,8 +2,8 @@ use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
 use crate::inventory::domain::StockItem;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 pub struct CommitDispatchedStockHandler;
@@ -11,7 +11,7 @@ pub struct CommitDispatchedStockHandler;
 impl CommitDispatchedStockHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         order_id: Uuid,
         shipment_number: &str,
     ) -> AppResult<()> {
@@ -58,7 +58,7 @@ pub struct ShipmentDispatchedIntegrationEventHandler;
 impl ShipmentDispatchedIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: ShipmentDispatchedIntegrationEvent,
     ) -> AppResult<()> {
         CommitDispatchedStockHandler::handle(db, clock, ev.order_id, &ev.shipment_number).await

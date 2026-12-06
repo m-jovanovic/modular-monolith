@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
-use modular_monolith_common_domain::{AppResult, DomainEventEnvelope};
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use uuid::Uuid;
 
 use crate::inventory::domain::InventoryErrors;
