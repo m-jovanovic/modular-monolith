@@ -1,15 +1,12 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.database.CategoryRepository;
-import io.modularmonolith.modules.catalog.database.ProductRepository;
 import io.modularmonolith.modules.catalog.domain.categories.CategoryErrors;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
@@ -40,24 +37,16 @@ public final class CreateProduct {
             int weightGrams,
             int initialStockQuantity,
             int reorderThreshold,
-            boolean publishImmediately) implements ICommand<UUID> {
+            boolean publishImmediately) {
     }
 
     public static final class CreateProductCommandHandler {
         private static final Pattern CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9-]+$");
 
-        private final CategoryRepository categoryRepo;
-        private final ProductRepository productRepo;
-        private final IDateTimeProvider clock;
+                private final Clock clock;
         private final CatalogDb uow;
 
-        public CreateProductCommandHandler(
-                CategoryRepository categoryRepo,
-                ProductRepository productRepo,
-                IDateTimeProvider clock,
-                CatalogDb uow) {
-            this.categoryRepo = categoryRepo;
-            this.productRepo = productRepo;
+        public CreateProductCommandHandler(Clock clock, CatalogDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -82,10 +71,10 @@ public final class CreateProduct {
 
             String normalizedSku = cmd.sku().trim().toUpperCase(Locale.ROOT);
             return uow.inTransaction(() -> {
-                if (categoryRepo.getCategoryById(cmd.categoryId()).isEmpty()) {
+                if (uow.getCategoryById(cmd.categoryId()).isEmpty()) {
                     return Result.failure(CategoryErrors.notFound(cmd.categoryId()));
                 }
-                if (productRepo.existsBySku(normalizedSku)) {
+                if (uow.existsBySku(normalizedSku)) {
                     return Result.failure(ProductErrors.duplicateSku(normalizedSku));
                 }
 
@@ -113,7 +102,7 @@ public final class CreateProduct {
                     }
                 }
 
-                productRepo.insert(product);
+                uow.insert(product);
                 return Result.success(product.id());
             });
         }

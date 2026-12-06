@@ -24,6 +24,9 @@
         <nimbus.jose.version>10.11</nimbus.jose.version>
         <bouncycastle.version>1.87</bouncycastle.version>
         <jacoco.version>0.8.16</jacoco.version>
+        <!-- Integration tests: override with -Dtest.eventBus=RabbitMq -Dtest.rabbitMqUrl=amqp://... -->
+        <test.eventBus>InMemory</test.eventBus>
+        <test.rabbitMqUrl>amqp://guest:guest@localhost:5672/</test.rabbitMqUrl>
     </properties>
 
     <dependencies>
@@ -39,6 +42,11 @@
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.rabbitmq</groupId>
+            <artifactId>amqp-client</artifactId>
+            <version>5.38.0</version>
         </dependency>
         <dependency>
             <groupId>com.nimbusds</groupId>
@@ -92,6 +100,9 @@
                     <environmentVariables>
                         <ASPNETCORE_ENVIRONMENT>Development</ASPNETCORE_ENVIRONMENT>
                         <DATABASE_SEED_DEMO_DATA>true</DATABASE_SEED_DEMO_DATA>
+                        <RateLimiting__AuthPermitLimit>10000</RateLimiting__AuthPermitLimit>
+                        <EventBus__Transport>${test.eventBus}</EventBus__Transport>
+                        <EventBus__RabbitMq__ConnectionString>${test.rabbitMqUrl}</EventBus__RabbitMq__ConnectionString>
                     </environmentVariables>
                     <argLine>@{argLine} -XX:+EnableDynamicAgentLoading</argLine>
                 </configuration>

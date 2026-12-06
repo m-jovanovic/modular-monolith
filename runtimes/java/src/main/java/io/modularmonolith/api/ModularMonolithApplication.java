@@ -1,9 +1,8 @@
 package io.modularmonolith.api;
 
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.infrastructure.CommonInfrastructureConfiguration;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.presentation.AuthAndTraceInterceptor;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.auth.RequestAuthenticator;
+import io.modularmonolith.common.web.AuthAndTraceInterceptor;
 import io.modularmonolith.modules.catalog.CatalogModuleConfiguration;
 import io.modularmonolith.modules.inventory.InventoryModuleConfiguration;
 import io.modularmonolith.modules.orders.OrdersModuleConfiguration;
@@ -19,7 +18,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @SpringBootApplication(scanBasePackages = {
     "io.modularmonolith.api",
-    "io.modularmonolith.common.presentation",
+    "io.modularmonolith.common.web",
     "io.modularmonolith.modules.users.features",
     "io.modularmonolith.modules.catalog.features",
     "io.modularmonolith.modules.inventory.features",
@@ -43,7 +42,7 @@ public class ModularMonolithApplication {
     @Bean
     public WebMvcConfigurer appWebMvcConfigurer(
             AppEnvironmentConfig config,
-            IRequestAuthenticator authenticator) {
+            RequestAuthenticator authenticator) {
         return new WebMvcConfigurer() {
             @Override
             public void addInterceptors(InterceptorRegistry registry) {

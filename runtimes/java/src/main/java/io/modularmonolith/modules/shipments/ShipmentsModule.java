@@ -1,10 +1,9 @@
 package io.modularmonolith.modules.shipments;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommand;
@@ -40,16 +39,15 @@ public final class ShipmentsModule {
     private final GetShipmentByIdQueryHandler getShipmentByIdHandler;
 
     public ShipmentsModule(
-            ShipmentRepository shipmentRepo,
             ShipmentsReadQueries readQueries,
-            IDateTimeProvider clock,
+            Clock clock,
             ShipmentsDb uow) {
-        this.createShipmentHandler = new CreateShipmentForOrderCommandHandler(shipmentRepo, clock, uow);
-        this.startPickingHandler = new StartShipmentPickingCommandHandler(shipmentRepo, clock, uow);
-        this.markPackedHandler = new MarkShipmentPackedCommandHandler(shipmentRepo, clock, uow);
-        this.dispatchHandler = new DispatchShipmentCommandHandler(shipmentRepo, clock, uow);
-        this.confirmDeliveryHandler = new ConfirmShipmentDeliveryCommandHandler(shipmentRepo, clock, uow);
-        this.cancelByOrderHandler = new CancelShipmentByOrderCommandHandler(shipmentRepo, clock, uow);
+        this.createShipmentHandler = new CreateShipmentForOrderCommandHandler(clock, uow);
+        this.startPickingHandler = new StartShipmentPickingCommandHandler(clock, uow);
+        this.markPackedHandler = new MarkShipmentPackedCommandHandler(clock, uow);
+        this.dispatchHandler = new DispatchShipmentCommandHandler(clock, uow);
+        this.confirmDeliveryHandler = new ConfirmShipmentDeliveryCommandHandler(clock, uow);
+        this.cancelByOrderHandler = new CancelShipmentByOrderCommandHandler(clock, uow);
         this.getShipmentsHandler = new GetShipmentsQueryHandler(readQueries);
         this.getShipmentByIdHandler = new GetShipmentByIdQueryHandler(readQueries);
     }

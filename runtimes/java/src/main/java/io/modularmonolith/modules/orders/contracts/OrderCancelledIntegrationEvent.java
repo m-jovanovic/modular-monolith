@@ -1,6 +1,6 @@
 package io.modularmonolith.modules.orders.contracts;
 
-import io.modularmonolith.common.application.IIntegrationEvent;
+import io.modularmonolith.common.eventbus.IIntegrationEvent;
 import java.time.Instant;
 import java.util.UUID;
 

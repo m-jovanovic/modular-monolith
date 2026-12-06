@@ -1,6 +1,6 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.PurchaseOrderResponse;
 import java.util.List;

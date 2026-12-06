@@ -1,19 +1,18 @@
 package io.modularmonolith.unit;
 
 import io.modularmonolith.api.DemoPersonasCatalog;
-import io.modularmonolith.api.SystemHttpRouter;
+import io.modularmonolith.api.SystemEndpoints;
 import io.modularmonolith.api.WorkspaceBootstrap;
-import io.modularmonolith.common.application.ICacheService;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IEventBusDiagnostics;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
+import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
+import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
@@ -24,9 +23,6 @@ import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrat
 import io.modularmonolith.modules.inventory.contracts.ReservedOrderLineContract;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
-import io.modularmonolith.modules.inventory.database.StockRepository;
-import io.modularmonolith.modules.inventory.database.StockReservationRepository;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservedLineSnapshot;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
@@ -61,7 +57,6 @@ import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
-import io.modularmonolith.modules.users.database.UserRepository;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Permission;
 import io.modularmonolith.modules.users.domain.users.Role;
@@ -71,7 +66,6 @@ import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.GetUser.GetCurrentUserEndpoint;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserEndpoint;
-import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserCommand;
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileEndpoint;
 import java.math.BigDecimal;
@@ -86,9 +80,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -254,19 +246,18 @@ class DomainAndFacadeUnitTests {
 
     @Test
     void usersOidcAuthAndDeactivatedUserAndEndpointGuardsWork() {
-        UserRepository userRepo = mock(UserRepository.class);
-        UserRepository readQueries = mock(UserRepository.class);
         Argon2idPasswordHasher hasher = mock(Argon2idPasswordHasher.class);
         AppJwtCodec jwtProvider = mock(AppJwtCodec.class);
-        ICacheService cache = mock(ICacheService.class);
-        IDateTimeProvider clock = () -> NOW;
+        InMemoryCache cache = mock(InMemoryCache.class);
+        Clock clock = Clock.fixed(NOW);
         UsersDb uow = mock(UsersDb.class);
+        UsersDb userRepo = uow;
+        UsersDb readQueries = uow;
         when(uow.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
         IEventBus bus = mock(IEventBus.class);
 
         when(readQueries.isOidcAuthMode()).thenReturn(true);
-        UsersModule facade = new UsersModule(
-                userRepo, readQueries, hasher, jwtProvider, cache, clock, uow, bus);
+        UsersModule facade = new UsersModule(hasher, jwtProvider, cache, clock, uow, bus);
 
         RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(facade.readQueries(), facade.registerHandler());
         LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(facade.readQueries(), facade.loginHandler());
@@ -285,20 +276,9 @@ class DomainAndFacadeUnitTests {
         assertEquals(UserErrors.DEACTIVATED,
                 facade.authenticateLocal(new LoginUserCommand("off@example.com", "Password!1")).error());
 
-        // Transparent legacy PBKDF2 -> Argon2id password hash upgrade on login
-        User legacyUser = User.rehydrate(
-                UUID.randomUUID(), "legacy@example.com", "Leg", "Acy", "legacy-hash", "legacy-id", true, NOW, List.of(Role.CUSTOMER));
-        when(userRepo.getByEmail("legacy@example.com")).thenReturn(Optional.of(legacyUser));
-        when(hasher.verify("Password!1", "legacy-hash")).thenReturn(true);
-        when(hasher.needsRehash("legacy-hash")).thenReturn(true);
-        when(hasher.hash("Password!1")).thenReturn("$argon2id$v=19$m=19456,t=2,p=1$upgraded$hash");
-        when(jwtProvider.createToken(legacyUser.id(), "legacy-id", "legacy@example.com", List.of("Customer"))).thenReturn("tok");
-        when(readQueries.findActivePermissions("legacy-id")).thenReturn(Optional.empty());
-        assertTrue(facade.authenticateLocal(new LoginUserCommand("legacy@example.com", "Password!1")).isSuccess());
-        assertEquals("$argon2id$v=19$m=19456,t=2,p=1$upgraded$hash", legacyUser.passwordHash());
-
-        // Invalid role on register
-        assertTrue(facade.register(new RegisterUserCommand("x@example.com", "Password!1", "X", "Y", "BogusRole")).isFailure());
+        // Demo seeding rejects an unknown role; public registration has no role field.
+        assertThrows(IllegalArgumentException.class,
+                () -> facade.registerDemoUser("x@example.com", "Password!1", "X", "Y", "BogusRole"));
 
         // Missing user in UserRegisteredDomainEvent handler throws AppException
         UUID missingUserId = UUID.randomUUID();
@@ -318,8 +298,6 @@ class DomainAndFacadeUnitTests {
     @Test
     void integrationEventHandlersThrowAppExceptionOnFailureAndSystemGuardsDetectIssues() throws Exception {
         // Inventory handlers failure paths
-        StockRepository stockRepo = mock(StockRepository.class);
-        StockReservationRepository reservationRepo = mock(StockReservationRepository.class);
         InventoryReadQueries invRead = mock(InventoryReadQueries.class);
         InventoryDb invUow = mock(InventoryDb.class);
         when(invUow.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
@@ -389,8 +367,7 @@ class DomainAndFacadeUnitTests {
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
 
         // Verify unused helper references compile cleanly
-        assertNotNull(new InventoryModule(stockRepo, reservationRepo, mock(PurchaseOrderRepository.class),
-                invRead, () -> NOW, invUow));
+        assertNotNull(new InventoryModule(invRead, Clock.fixed(NOW), invUow));
         assertEquals(4, DemoPersonasCatalog.ALL.size());
 
         // WorkspaceBootstrap public schema leak detection
@@ -398,7 +375,7 @@ class DomainAndFacadeUnitTests {
         when(mockJdbc.queryForList(anyString(), eq(String.class))).thenReturn(List.of("leaked_table"));
         assertThrows(IllegalStateException.class, () -> WorkspaceBootstrap.verifyZeroPublicSchemaTables(mockJdbc));
 
-        // SystemHttpRouter readiness unhealthy & exception branches
+        // SystemEndpoints readiness unhealthy & exception branches
         JdbcTemplate unhealthyJdbc = mock(JdbcTemplate.class);
         when(unhealthyJdbc.queryForObject(anyString(), eq(Boolean.class), eq("users"))).thenReturn(Boolean.FALSE);
         when(unhealthyJdbc.queryForObject(anyString(), eq(Boolean.class), eq("catalog")))
@@ -407,15 +384,12 @@ class DomainAndFacadeUnitTests {
         when(unhealthyJdbc.queryForObject(anyString(), eq(Boolean.class), eq("orders"))).thenReturn(Boolean.TRUE);
         when(unhealthyJdbc.queryForObject(anyString(), eq(Boolean.class), eq("shipments"))).thenReturn(Boolean.TRUE);
 
-        SystemHttpRouter router = new SystemHttpRouter();
-        RouterFunction<ServerResponse> fn = router.systemEndpoints(
+        SystemEndpoints system = new SystemEndpoints(
                 new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")),
                 unhealthyJdbc,
                 List.of(),
-                mock(IEventBusDiagnostics.class),
-                mock(IRequestAuthenticator.class));
-        ServerRequest readyReq = ServerRequest.create(new MockHttpServletRequest("GET", "/ready"), List.of());
-        ServerResponse readyRes = fn.route(readyReq).orElseThrow().handle(readyReq);
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, readyRes.statusCode());
+                mock(EventBusDiagnostics.class),
+                mock(RequestMappingHandlerMapping.class));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, system.ready().getStatusCode());
     }
 }

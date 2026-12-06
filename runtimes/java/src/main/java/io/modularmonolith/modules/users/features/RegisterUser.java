@@ -1,17 +1,15 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.AppException;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
-import io.modularmonolith.modules.users.database.UserRepository;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
@@ -38,27 +36,26 @@ public final class RegisterUser {
             String email,
             String password,
             String firstName,
-            String lastName,
-            String roleName) implements ICommand<UUID> {
+            String lastName) {
     }
 
     public static final class RegisterUserCommandHandler {
-        private final UserRepository userRepo;
         private final Argon2idPasswordHasher hasher;
-        private final IDateTimeProvider clock;
+        private final Clock clock;
         private final UsersDb uow;
 
-        public RegisterUserCommandHandler(
-                UserRepository userRepo,
-                Argon2idPasswordHasher hasher,
-                IDateTimeProvider clock,
-                UsersDb uow) {
-            this.userRepo = userRepo;
+        public RegisterUserCommandHandler(Argon2idPasswordHasher hasher, Clock clock, UsersDb uow) {
             this.hasher = hasher;
             this.clock = clock;
             this.uow = uow;
         }
+        /** Public registration: every self-registered account is a Customer. */
         public Result<UUID> handle(RegisterUserCommand cmd) {
+            return handle(cmd, Role.CUSTOMER);
+        }
+
+        /** Registers an account with an explicit role; used only by demo seeding. */
+        public Result<UUID> handle(RegisterUserCommand cmd, Role role) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notBlank("Email", cmd.email()).email("Email", cmd.email()).maxLength("Email", cmd.email(), 256)
                     .notBlank("Password", cmd.password()).minLength("Password", cmd.password(), 8).maxLength("Password", cmd.password(), 128)
@@ -70,23 +67,16 @@ public final class RegisterUser {
             }
 
             String normalizedEmail = cmd.email().trim().toLowerCase(Locale.ROOT);
-            Role role = (cmd.roleName() == null || cmd.roleName().isBlank())
-                    ? Role.CUSTOMER
-                    : Role.fromName(cmd.roleName());
-            if (role == null) {
-                return Result.failure(UserErrors.invalidRole(cmd.roleName()));
-            }
-
             String pwdHash = hasher.hash(cmd.password());
             return uow.inTransaction(() -> {
-                if (userRepo.existsByEmail(normalizedEmail)) {
+                if (uow.existsByEmail(normalizedEmail)) {
                     return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
                 }
                 Result<User> created = User.create(normalizedEmail, cmd.firstName(), cmd.lastName(), pwdHash, role, clock.utcNow());
                 if (created.isFailure()) {
                     return Result.failure(created.error());
                 }
-                userRepo.insert(created.value());
+                uow.insert(created.value());
                 return Result.success(created.value().id());
             });
         }
@@ -123,11 +113,10 @@ public final class RegisterUser {
         public record RegisterPayload(String email, String password, String firstName, String lastName) {
         }
 
-        private final UserRepository readQueries;
-
+        private final UsersDb readQueries;
         private final RegisterUserCommandHandler registerHandler;
 
-        public RegisterUserEndpoint(UserRepository readQueries, RegisterUserCommandHandler registerHandler) {
+        public RegisterUserEndpoint(UsersDb readQueries, RegisterUserCommandHandler registerHandler) {
             this.readQueries = readQueries;
             this.registerHandler = registerHandler;
         }
@@ -138,7 +127,7 @@ public final class RegisterUser {
                 return ApiResults.problem(UserErrors.LOCAL_AUTH_DISABLED_REGISTER);
             }
             Result<UUID> res = registerHandler.handle(new RegisterUserCommand(
-                    body.email(), body.password(), body.firstName(), body.lastName(), null));
+                    body.email(), body.password(), body.firstName(), body.lastName()));
             return res.match(
                     id -> ApiResults.created("/api/users/" + id, Map.of("userId", id)),
                     ApiResults::problem);

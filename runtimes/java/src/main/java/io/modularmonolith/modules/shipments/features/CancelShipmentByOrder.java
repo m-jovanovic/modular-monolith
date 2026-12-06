@@ -1,12 +1,10 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import java.util.Optional;
@@ -18,34 +16,29 @@ public final class CancelShipmentByOrder {
     private CancelShipmentByOrder() {
     }
 
-    public static record CancelShipmentByOrderCommand(UUID orderId) implements ICommand<Void> {
+    public static record CancelShipmentByOrderCommand(UUID orderId) {
     }
 
     public static final class CancelShipmentByOrderCommandHandler {
-        private final ShipmentRepository shipmentRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final ShipmentsDb uow;
 
-        public CancelShipmentByOrderCommandHandler(
-                ShipmentRepository shipmentRepo,
-                IDateTimeProvider clock,
-                ShipmentsDb uow) {
-            this.shipmentRepo = shipmentRepo;
+        public CancelShipmentByOrderCommandHandler(Clock clock, ShipmentsDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(CancelShipmentByOrderCommand cmd) {
             return uow.inTransaction(() -> {
-                shipmentRepo.lockOrder(cmd.orderId());
-                shipmentRepo.recordCancellation(cmd.orderId());
-                Optional<Shipment> opt = shipmentRepo.getByOrderId(cmd.orderId());
+                uow.lockOrder(cmd.orderId());
+                uow.recordCancellation(cmd.orderId());
+                Optional<Shipment> opt = uow.getByOrderId(cmd.orderId());
                 if (opt.isEmpty()) {
                     return Result.success();
                 }
                 Shipment s = opt.get();
                 Result<Void> r = s.cancelBeforeDispatch(clock.utcNow());
                 if (r.isSuccess()) {
-                    shipmentRepo.update(s);
+                    uow.update(s);
                 }
                 return Result.success();
             });

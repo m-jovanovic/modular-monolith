@@ -1,13 +1,12 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.IPermissionService;
-import io.modularmonolith.common.application.IQuery;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.AppAuthContext;
-import io.modularmonolith.common.presentation.RequirePermission;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.database.UserRow;
+import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
@@ -23,13 +22,13 @@ public final class GetUser {
     private GetUser() {
     }
 
-    public static record GetUserQuery(UUID userId) implements IQuery<UserResponse> {
+    public static record GetUserQuery(UUID userId) {
     }
 
     public static final class GetUserQueryHandler {
-        private final UserRepository readQueries;
+        private final UsersDb readQueries;
 
-        public GetUserQueryHandler(UserRepository readQueries) {
+        public GetUserQueryHandler(UsersDb readQueries) {
             this.readQueries = readQueries;
         }
         public Result<UserResponse> handle(GetUserQuery query) {

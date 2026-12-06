@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
@@ -36,24 +34,15 @@ public final class LoginUser {
             List<String> permissions) {
     }
 
-    public static record LoginUserCommand(String email, String password) implements ICommand<AuthTokenResponse> {
+    public static record LoginUserCommand(String email, String password) {
     }
 
     public static final class LoginUserCommandHandler {
-        private final UserRepository userRepo;
-        private final UserRepository readQueries;
-        private final Argon2idPasswordHasher hasher;
+                private final Argon2idPasswordHasher hasher;
         private final AppJwtCodec jwtProvider;
         private final UsersDb uow;
 
-        public LoginUserCommandHandler(
-                UserRepository userRepo,
-                UserRepository readQueries,
-                Argon2idPasswordHasher hasher,
-                AppJwtCodec jwtProvider,
-                UsersDb uow) {
-            this.userRepo = userRepo;
-            this.readQueries = readQueries;
+        public LoginUserCommandHandler(Argon2idPasswordHasher hasher, AppJwtCodec jwtProvider, UsersDb uow) {
             this.hasher = hasher;
             this.jwtProvider = jwtProvider;
             this.uow = uow;
@@ -68,7 +57,7 @@ public final class LoginUser {
             }
 
             String email = cmd.email().trim().toLowerCase(Locale.ROOT);
-            Optional<User> found = userRepo.getByEmail(email);
+            Optional<User> found = uow.getByEmail(email);
             if (found.isEmpty()) {
                 hasher.verifyDummy(cmd.password());
                 return Result.failure(UserErrors.INVALID_CREDENTIALS);
@@ -84,18 +73,10 @@ public final class LoginUser {
             if (!user.isActive()) {
                 return Result.failure(UserErrors.DEACTIVATED);
             }
-            if (hasher.needsRehash(user.passwordHash())) {
-                String upgraded = hasher.hash(cmd.password());
-                uow.inTransaction(() -> {
-                    user.upgradePasswordHash(upgraded);
-                    userRepo.update(user);
-                    return null;
-                });
-            }
 
             List<String> roles = user.roles().stream().map(Role::name).sorted().toList();
             String token = jwtProvider.createToken(user.id(), user.identityId(), user.email(), roles);
-            List<String> perms = readQueries.findActivePermissions(user.identityId())
+            List<String> perms = uow.findActivePermissions(user.identityId())
                     .map(p -> p.permissions().stream().sorted().toList())
                     .orElse(List.of());
 
@@ -109,11 +90,10 @@ public final class LoginUser {
         public record LoginPayload(String email, String password) {
         }
 
-        private final UserRepository readQueries;
-
+        private final UsersDb readQueries;
         private final LoginUserCommandHandler loginHandler;
 
-        public LoginUserEndpoint(UserRepository readQueries, LoginUserCommandHandler loginHandler) {
+        public LoginUserEndpoint(UsersDb readQueries, LoginUserCommandHandler loginHandler) {
             this.readQueries = readQueries;
             this.loginHandler = loginHandler;
         }

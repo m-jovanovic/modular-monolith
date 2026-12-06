@@ -1,6 +1,6 @@
 package io.modularmonolith.modules.orders.database;
 
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.PagedList;
 import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.Connection;

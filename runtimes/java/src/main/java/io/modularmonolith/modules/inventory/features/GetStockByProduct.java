@@ -1,8 +1,7 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IQuery;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.features.GetStockItems.StockItemResponse;
@@ -17,7 +16,7 @@ public final class GetStockByProduct {
     private GetStockByProduct() {
     }
 
-    public static record GetStockByProductQuery(UUID productId) implements IQuery<StockItemResponse> {
+    public static record GetStockByProductQuery(UUID productId) {
     }
 
     public static final class GetStockByProductQueryHandler {

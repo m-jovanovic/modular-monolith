@@ -1,46 +1,38 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.contracts.ShipmentDeliveredIntegrationEvent;
-import io.modularmonolith.modules.shipments.database.ShipmentRepository;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDeliveredDomainEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The ConfirmShipmentDelivery use case: its request types, handler, endpoint and event handlers. */
 public final class ConfirmShipmentDelivery {
     private ConfirmShipmentDelivery() {
     }
 
-    public static record ConfirmShipmentDeliveryCommand(UUID shipmentId) implements ICommand<Void> {
+    public static record ConfirmShipmentDeliveryCommand(UUID shipmentId) {
     }
 
     public static final class ConfirmShipmentDeliveryCommandHandler {
-        private final ShipmentRepository shipmentRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final ShipmentsDb uow;
 
-        public ConfirmShipmentDeliveryCommandHandler(
-                ShipmentRepository shipmentRepo,
-                IDateTimeProvider clock,
-                ShipmentsDb uow) {
-            this.shipmentRepo = shipmentRepo;
+        public ConfirmShipmentDeliveryCommandHandler(Clock clock, ShipmentsDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -51,7 +43,7 @@ public final class ConfirmShipmentDelivery {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Shipment> opt = shipmentRepo.getById(cmd.shipmentId());
+                Optional<Shipment> opt = uow.getById(cmd.shipmentId());
                 if (opt.isEmpty()) {
                     return Result.failure(ShipmentErrors.notFound(cmd.shipmentId()));
                 }
@@ -60,7 +52,7 @@ public final class ConfirmShipmentDelivery {
                 if (r.isFailure()) {
                     return r;
                 }
-                shipmentRepo.update(s);
+                uow.update(s);
                 return Result.success();
             });
         }
@@ -86,18 +78,18 @@ public final class ConfirmShipmentDelivery {
         }
     }
 
-    @Configuration
-    public static class ConfirmShipmentDeliveryEndpoint {
+    @RestController
+    public static final class ConfirmShipmentDeliveryEndpoint {
+        private final ConfirmShipmentDeliveryCommandHandler confirmDeliveryHandler;
 
-        @Bean
-        public RouterFunction<ServerResponse> confirmShipmentDeliveryRoute(
-                ConfirmShipmentDeliveryCommandHandler confirmDeliveryHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .POST("/api/shipments/{id}/deliver", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "shipments:manage", (r, u) ->
-                                    AppFunctionalRoutes.noContent(confirmDeliveryHandler.handle(new ConfirmShipmentDeliveryCommand(AppFunctionalRoutes.pathUuid(r, "id"))))))
-                    .build();
+        public ConfirmShipmentDeliveryEndpoint(ConfirmShipmentDeliveryCommandHandler confirmDeliveryHandler) {
+            this.confirmDeliveryHandler = confirmDeliveryHandler;
+        }
+
+        @PostMapping("/api/shipments/{id}/deliver")
+        @RequirePermission("shipments:manage")
+        public ResponseEntity<Object> handle(@PathVariable UUID id) {
+            return ApiResults.noContent(confirmDeliveryHandler.handle(new ConfirmShipmentDeliveryCommand(id)));
         }
     }
 }

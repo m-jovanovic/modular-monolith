@@ -1,14 +1,12 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.database.CategoryRepository;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.categories.CategoryErrors;
 import java.util.Locale;
@@ -26,21 +24,16 @@ public final class CreateCategory {
     private CreateCategory() {
     }
 
-    public static record CreateCategoryCommand(String slug, String name, String description) implements ICommand<UUID> {
+    public static record CreateCategoryCommand(String slug, String name, String description) {
     }
 
     public static final class CreateCategoryCommandHandler {
         private static final Pattern CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9-]+$");
 
-        private final CategoryRepository categoryRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final CatalogDb uow;
 
-        public CreateCategoryCommandHandler(
-                CategoryRepository categoryRepo,
-                IDateTimeProvider clock,
-                CatalogDb uow) {
-            this.categoryRepo = categoryRepo;
+        public CreateCategoryCommandHandler(Clock clock, CatalogDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -58,14 +51,14 @@ public final class CreateCategory {
 
             String normalizedSlug = cmd.slug().trim().toLowerCase(Locale.ROOT);
             return uow.inTransaction(() -> {
-                if (categoryRepo.existsBySlug(normalizedSlug)) {
+                if (uow.existsBySlug(normalizedSlug)) {
                     return Result.failure(CategoryErrors.SLUG_EXISTS);
                 }
                 Result<Category> created = Category.create(normalizedSlug, cmd.name(), desc, clock.utcNow());
                 if (created.isFailure()) {
                     return Result.failure(created.error());
                 }
-                categoryRepo.insert(created.value());
+                uow.insert(created.value());
                 return Result.success(created.value().id());
             });
         }

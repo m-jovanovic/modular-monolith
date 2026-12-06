@@ -124,10 +124,12 @@ class ArchitectureAndSchemaTests {
         noClasses()
                 .that().resideInAnyPackage("io.modularmonolith.common.domain..", "io.modularmonolith.modules..domain..")
                 .should().dependOnClassesThat().resideInAnyPackage(
-                        "io.modularmonolith.common.application..",
+                        "io.modularmonolith.common.auth..",
                         "io.modularmonolith.common.eventbus..",
-                        "io.modularmonolith.common.presentation..",
-                        "io.modularmonolith.common.infrastructure..",
+                        "io.modularmonolith.common.outbox..",
+                        "io.modularmonolith.common.inbox..",
+                        "io.modularmonolith.common.telemetry..",
+                        "io.modularmonolith.common.web..",
                         "io.modularmonolith.modules.*",
                         "io.modularmonolith.modules..features..",
                         "io.modularmonolith.modules..database..",
@@ -146,7 +148,6 @@ class ArchitectureAndSchemaTests {
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "io.modularmonolith.modules.*",
                         "io.modularmonolith.api..",
-                        "io.modularmonolith.common.eventbus..",
                         "org.springframework.jdbc..",
                         "java.sql..",
                         "javax.sql..")
@@ -161,7 +162,7 @@ class ArchitectureAndSchemaTests {
                         "io.modularmonolith.modules.*",
                         "io.modularmonolith.modules..features..",
                         "io.modularmonolith.api..",
-                        "io.modularmonolith.common.presentation..",
+                        "io.modularmonolith.common.web..",
                         "org.springframework.web..",
                         "jakarta.servlet..")
                 .check(importedClasses);
@@ -183,6 +184,57 @@ class ArchitectureAndSchemaTests {
                 .and().resideOutsideOfPackage("io.modularmonolith.modules..features..")
                 .should().dependOnClassesThat().resideInAnyPackage("org.springframework.web..", "jakarta.servlet..")
                 .check(importedClasses);
+    }
+
+    private static final java.util.Set<String> ALLOWED_COMMON_SEAMS = java.util.Set.of(
+            // Implemented by two transports (in-memory, RabbitMQ).
+            "io.modularmonolith.common.eventbus.IEventBus",
+            // Implemented by the modules.
+            "io.modularmonolith.common.eventbus.IIntegrationEvent",
+            "io.modularmonolith.common.eventbus.IIntegrationEventHandler",
+            "io.modularmonolith.common.domain.IDomainEvent",
+            "io.modularmonolith.common.outbox.IDomainEventHandler",
+            "io.modularmonolith.common.auth.IPermissionService",
+            "io.modularmonolith.common.ModuleSchemaMigration",
+            // No-op and OTLP exporters.
+            "io.modularmonolith.common.telemetry.TraceContext$Exporter");
+
+    @Test
+    void interfacesOnlyExistInContractsOrAsCommonSeams() {
+        List<String> offenders = importedClasses.stream()
+                .filter(c -> c.isInterface() && !c.isAnnotation())
+                .map(c -> c.getName())
+                .filter(name -> !name.matches("io\\.modularmonolith\\.modules\\.\\w+\\.contracts\\..*"))
+                .filter(name -> !ALLOWED_COMMON_SEAMS.contains(name))
+                .sorted()
+                .toList();
+        assertTrue(offenders.isEmpty(),
+                "Interfaces are only allowed in a module's contracts or as common seams with several implementations: "
+                        + offenders);
+    }
+
+    @Test
+    void noRepositoryServiceOrUnitOfWorkClasses() {
+        List<String> offenders = importedClasses.stream()
+                .map(c -> c.getSimpleName())
+                .filter(n -> n.endsWith("Repository") || n.endsWith("ApplicationService") || n.endsWith("UnitOfWork"))
+                .sorted()
+                .toList();
+        assertTrue(offenders.isEmpty(), "Use the module database class directly, found: " + offenders);
+    }
+
+    @Test
+    void commonIsOrganizedByConcern() throws IOException {
+        Path commonDir = Path.of("src", "main", "java", "io", "modularmonolith", "common");
+        List<String> allowed = List.of("auth", "domain", "eventbus", "inbox", "outbox", "telemetry", "web");
+        try (Stream<Path> children = Files.list(commonDir)) {
+            List<String> unexpected = children
+                    .filter(Files::isDirectory)
+                    .map(p -> p.getFileName().toString())
+                    .filter(name -> !allowed.contains(name))
+                    .toList();
+            assertTrue(unexpected.isEmpty(), "Unexpected packages in common: " + unexpected);
+        }
     }
 
     @ParameterizedTest

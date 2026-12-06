@@ -1,11 +1,9 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
+import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.modules.orders.database.CustomerRepository;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
@@ -22,33 +20,28 @@ public final class UpsertCustomer {
             UUID customerId,
             String email,
             String firstName,
-            String lastName) implements ICommand<Void> {
+            String lastName) {
     }
 
     public static final class UpsertCustomerCommandHandler {
-        private final CustomerRepository customerRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final OrdersDb uow;
 
-        public UpsertCustomerCommandHandler(
-                CustomerRepository customerRepo,
-                IDateTimeProvider clock,
-                OrdersDb uow) {
-            this.customerRepo = customerRepo;
+        public UpsertCustomerCommandHandler(Clock clock, OrdersDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
         public Result<Void> handle(UpsertCustomerCommand cmd) {
             return uow.inTransaction(() -> {
-                Optional<Customer> opt = customerRepo.getCustomerById(cmd.customerId());
+                Optional<Customer> opt = uow.getCustomerById(cmd.customerId());
                 if (opt.isEmpty()) {
                     Customer created = Customer.create(
                             cmd.customerId(), cmd.email(), cmd.firstName(), cmd.lastName(), clock.utcNow());
-                    customerRepo.insert(created);
+                    uow.insert(created);
                 } else {
                     Customer existing = opt.get();
                     existing.updateName(cmd.firstName(), cmd.lastName());
-                    customerRepo.update(existing);
+                    uow.update(existing);
                 }
                 return Result.success();
             });

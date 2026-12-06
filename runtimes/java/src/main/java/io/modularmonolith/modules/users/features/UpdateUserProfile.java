@@ -1,18 +1,16 @@
 package io.modularmonolith.modules.users.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IPermissionService;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.AppAuthContext;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
-import io.modularmonolith.modules.users.database.UserRepository;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
@@ -31,19 +29,14 @@ public final class UpdateUserProfile {
     private UpdateUserProfile() {
     }
 
-    public static record UpdateUserProfileCommand(UUID userId, String firstName, String lastName) implements ICommand<Void> {
+    public static record UpdateUserProfileCommand(UUID userId, String firstName, String lastName) {
     }
 
     public static final class UpdateUserProfileCommandHandler {
-        private final UserRepository userRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final UsersDb uow;
 
-        public UpdateUserProfileCommandHandler(
-                UserRepository userRepo,
-                IDateTimeProvider clock,
-                UsersDb uow) {
-            this.userRepo = userRepo;
+        public UpdateUserProfileCommandHandler(Clock clock, UsersDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -58,7 +51,7 @@ public final class UpdateUserProfile {
             }
 
             return uow.inTransaction(() -> {
-                Optional<User> opt = userRepo.getById(cmd.userId());
+                Optional<User> opt = uow.getById(cmd.userId());
                 if (opt.isEmpty()) {
                     return Result.failure(UserErrors.notFound(cmd.userId()));
                 }
@@ -67,7 +60,7 @@ public final class UpdateUserProfile {
                 if (updated.isFailure()) {
                     return updated;
                 }
-                userRepo.update(user);
+                uow.update(user);
                 return Result.success();
             });
         }

@@ -1,50 +1,45 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
-import io.modularmonolith.modules.orders.database.OrderRepository;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderCancelledDomainEvent;
 import io.modularmonolith.modules.orders.domain.orders.OrderErrors;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The CancelOrder use case: its request types, handler, endpoint and event handlers. */
 public final class CancelOrder {
     private CancelOrder() {
     }
 
-    public static record CancelOrderCommand(UUID orderId, String reason, UUID customerId) implements ICommand<Void> {
+    public static record CancelOrderCommand(UUID orderId, String reason, UUID customerId) {
         public CancelOrderCommand(UUID orderId, String reason) {
             this(orderId, reason, null);
         }
     }
 
     public static final class CancelOrderCommandHandler {
-        private final OrderRepository orderRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final OrdersDb uow;
 
-        public CancelOrderCommandHandler(
-                OrderRepository orderRepo,
-                IDateTimeProvider clock,
-                OrdersDb uow) {
-            this.orderRepo = orderRepo;
+        public CancelOrderCommandHandler(Clock clock, OrdersDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -58,7 +53,7 @@ public final class CancelOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Order> opt = orderRepo.getOrderById(cmd.orderId());
+                Optional<Order> opt = uow.getOrderById(cmd.orderId());
                 if (opt.isEmpty() || (cmd.customerId() != null && !cmd.customerId().equals(opt.get().customerId()))) {
                     return Result.failure(OrderErrors.notFound(cmd.orderId()));
                 }
@@ -67,7 +62,7 @@ public final class CancelOrder {
                 if (res.isFailure()) {
                     return res;
                 }
-                orderRepo.update(order);
+                uow.update(order);
                 return Result.success();
             });
         }
@@ -92,39 +87,25 @@ public final class CancelOrder {
         }
     }
 
-    @Configuration
-    public static class CancelOrderEndpoint {
+    @RestController
+    public static final class CancelOrderEndpoint {
         public record CancelPayload(String reason) {
         }
 
-        @Bean
-        public RouterFunction<ServerResponse> cancelOrderRoute(
-                CancelOrderCommandHandler cancelOrderHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .POST("/api/orders/{id}/cancel", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "orders:create", (r, u) -> {
-                                UUID id = AppFunctionalRoutes.pathUuid(r, "id");
-                                CancelPayload payload = readOptionalBody(r, CancelPayload.class);
-                                String reason = (payload != null && payload.reason() != null)
-                                        ? payload.reason()
-                                        : "Cancelled via API";
-                                return AppFunctionalRoutes.noContent(cancelOrderHandler.handle(new CancelOrderCommand(id, reason,
-                                        u.permissions().contains("orders:manage") ? null : u.userId())));
-                            }))
-                    .build();
+        private final CancelOrderCommandHandler cancelOrderHandler;
+
+        public CancelOrderEndpoint(CancelOrderCommandHandler cancelOrderHandler) {
+            this.cancelOrderHandler = cancelOrderHandler;
         }
 
-        private static <T> T readOptionalBody(ServerRequest req, Class<T> type) {
-            try {
-                long len = req.headers().contentLength().orElse(-1L);
-                if (len == 0L) {
-                    return null;
-                }
-                return req.body(type);
-            } catch (Exception ex) {
-                return null;
-            }
+        @PostMapping("/api/orders/{id}/cancel")
+        @RequirePermission("orders:create")
+        public ResponseEntity<Object> cancel(
+                HttpServletRequest req, @PathVariable UUID id, @RequestBody(required = false) CancelPayload payload) {
+        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            String reason = payload != null && payload.reason() != null ? payload.reason() : "Cancelled via API";
+            return ApiResults.noContent(cancelOrderHandler.handle(new CancelOrderCommand(
+                    id, reason, caller.permissions().contains("orders:manage") ? null : caller.userId())));
         }
     }
 }

@@ -1,10 +1,8 @@
 package io.modularmonolith.modules.orders.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IIntegrationEventHandler;
-import io.modularmonolith.common.application.AppException;
+import io.modularmonolith.common.AppException;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.modules.orders.database.CustomerRepository;
+import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
 import java.util.UUID;
@@ -15,23 +13,20 @@ public final class UpdateCustomerProfile {
     private UpdateCustomerProfile() {
     }
 
-    public static record UpdateCustomerProfileCommand(UUID customerId, String firstName, String lastName)
-            implements ICommand<Void> {
+    public static record UpdateCustomerProfileCommand(UUID customerId, String firstName, String lastName) {
     }
 
     public static final class UpdateCustomerProfileCommandHandler {
-        private final CustomerRepository customerRepo;
         private final OrdersDb uow;
 
-        public UpdateCustomerProfileCommandHandler(CustomerRepository customerRepo, OrdersDb uow) {
-            this.customerRepo = customerRepo;
+        public UpdateCustomerProfileCommandHandler(OrdersDb uow) {
             this.uow = uow;
         }
         public Result<Void> handle(UpdateCustomerProfileCommand cmd) {
             return uow.inTransaction(() -> {
-                customerRepo.getCustomerById(cmd.customerId()).ifPresent(c -> {
+                uow.getCustomerById(cmd.customerId()).ifPresent(c -> {
                     c.updateName(cmd.firstName(), cmd.lastName());
-                    customerRepo.update(c);
+                    uow.update(c);
                 });
                 return Result.success();
             });

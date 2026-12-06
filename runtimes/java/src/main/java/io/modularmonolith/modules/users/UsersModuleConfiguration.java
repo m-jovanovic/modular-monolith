@@ -1,19 +1,18 @@
 package io.modularmonolith.modules.users;
 
-import io.modularmonolith.common.application.ICacheService;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.infrastructure.Argon2idPasswordHasher;
-import io.modularmonolith.common.infrastructure.ModuleOutboxSupport;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.AppEnvironmentConfig;
-import io.modularmonolith.common.infrastructure.AppJwtCodec;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.RegisteredModuleSchema;
-import io.modularmonolith.modules.users.database.UserRepository;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.RegisteredModuleSchema;
+import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
+import io.modularmonolith.common.auth.InMemoryCache;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.database.UsersSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.UserProfileUpdatedDomainEvent;
@@ -56,43 +55,42 @@ public class UsersModuleConfiguration {
             AppEnvironmentConfig config,
             Argon2idPasswordHasher argon2Hasher,
             AppJwtCodec jwtCodec,
-            ICacheService cacheService,
-            IDateTimeProvider dateTimeProvider,
+            InMemoryCache cacheService,
+            Clock dateTimeProvider,
             IEventBus eventBus) {
         outboxSerializer.registerDomainEvent(UserRegisteredDomainEvent.class);
         outboxSerializer.registerDomainEvent(UserProfileUpdatedDomainEvent.class);
 
         ModuleOutboxSupport outboxSupport = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, usersOutboxSignal, UsersSchemaMigration.MESSAGING_SQL);
-        UserRepository store = new UserRepository(jdbcTemplate, outboxSupport, config);
+                jdbcTemplate, outboxSerializer, usersOutboxSignal, UsersSchemaMigration.SCHEMA);
 
         return new UsersModule(
-                store,
-                store,
                 argon2Hasher,
                 jwtCodec,
                 cacheService,
                 dateTimeProvider,
-                new UsersDb(transactionTemplate),
+                new UsersDb(jdbcTemplate, transactionTemplate, outboxSupport, config),
                 eventBus);
     }
 
     @Bean(destroyMethod = "close")
-    public ModuleOutboxWorker usersOutboxWorker(
+    public OutboxProcessor usersOutboxWorker(
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal usersOutboxSignal,
             OutboxSerializer outboxSerializer,
             OutboxActivityTracker activityTracker,
             UsersModule usersFacade) {
-        return new ModuleOutboxWorker(
+        return new OutboxProcessor(
+                UsersSchemaMigration.SCHEMA,
                 "UsersDbContext",
                 jdbcTemplate,
                 transactionTemplate,
                 usersOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                UsersSchemaMigration.MESSAGING_SQL,
+                config.outboxOptions(),
                 usersFacade.domainEventHandlers());
     }
 
@@ -117,7 +115,7 @@ public class UsersModuleConfiguration {
     }
 
     @Bean
-    public UserRepository usersReadQueries(UsersModule module) {
+    public UsersDb usersReadQueries(UsersModule module) {
         return module.readQueries();
     }
 

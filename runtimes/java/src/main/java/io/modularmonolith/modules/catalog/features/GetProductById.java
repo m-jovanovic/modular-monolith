@@ -1,8 +1,7 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.IQuery;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
 import io.modularmonolith.modules.catalog.database.ProductRow;
 import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
@@ -19,7 +18,7 @@ public final class GetProductById {
     private GetProductById() {
     }
 
-    public static record GetProductByIdQuery(UUID productId) implements IQuery<ProductResponse> {
+    public static record GetProductByIdQuery(UUID productId) {
     }
 
     public static final class GetProductByIdQueryHandler {

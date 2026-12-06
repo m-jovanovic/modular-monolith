@@ -1,6 +1,6 @@
 package io.modularmonolith.modules.catalog.database;
 
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.PagedList;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;

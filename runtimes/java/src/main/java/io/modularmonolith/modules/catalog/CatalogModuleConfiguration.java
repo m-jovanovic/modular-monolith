@@ -1,21 +1,20 @@
 package io.modularmonolith.modules.catalog;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.infrastructure.ModuleOutboxSupport;
-import io.modularmonolith.common.infrastructure.ModuleOutboxWorker;
-import io.modularmonolith.common.infrastructure.ModuleSchemaMigration;
-import io.modularmonolith.common.infrastructure.OutboxActivityTracker;
-import io.modularmonolith.common.infrastructure.OutboxSerializer;
-import io.modularmonolith.common.infrastructure.OutboxWakeupSignal;
-import io.modularmonolith.common.infrastructure.RegisteredModuleSchema;
+import io.modularmonolith.common.AppEnvironmentConfig;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.RegisteredModuleSchema;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
+import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
 import io.modularmonolith.modules.catalog.database.CatalogPublicApiJdbc;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
 import io.modularmonolith.modules.catalog.database.CatalogSchemaMigration;
-import io.modularmonolith.modules.catalog.database.CategoryRepository;
-import io.modularmonolith.modules.catalog.database.ProductRepository;
 import io.modularmonolith.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
 import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
 import io.modularmonolith.modules.catalog.domain.products.ProductPublishedDomainEvent;
@@ -62,40 +61,40 @@ public class CatalogModuleConfiguration {
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal catalogOutboxSignal,
-            IDateTimeProvider dateTimeProvider,
+            Clock dateTimeProvider,
             IEventBus eventBus) {
         outboxSerializer.registerDomainEvent(ProductPublishedDomainEvent.class);
         outboxSerializer.registerDomainEvent(ProductPriceUpdatedDomainEvent.class);
         outboxSerializer.registerDomainEvent(ProductDiscontinuedDomainEvent.class);
 
         ModuleOutboxSupport outboxSupport = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, catalogOutboxSignal, CatalogSchemaMigration.MESSAGING_SQL);
+                jdbcTemplate, outboxSerializer, catalogOutboxSignal, CatalogSchemaMigration.SCHEMA);
 
         return new CatalogModule(
-                new CategoryRepository(jdbcTemplate, outboxSupport),
-                new ProductRepository(jdbcTemplate, outboxSupport),
                 new CatalogReadQueries(jdbcTemplate),
                 dateTimeProvider,
-                new CatalogDb(transactionTemplate),
+                new CatalogDb(jdbcTemplate, transactionTemplate, outboxSupport),
                 eventBus);
     }
 
     @Bean(destroyMethod = "close")
-    public ModuleOutboxWorker catalogOutboxWorker(
+    public OutboxProcessor catalogOutboxWorker(
+            AppEnvironmentConfig config,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal catalogOutboxSignal,
             OutboxSerializer outboxSerializer,
             OutboxActivityTracker activityTracker,
             CatalogModule catalogFacade) {
-        return new ModuleOutboxWorker(
+        return new OutboxProcessor(
+                CatalogSchemaMigration.SCHEMA,
                 "CatalogDbContext",
                 jdbcTemplate,
                 transactionTemplate,
                 catalogOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                CatalogSchemaMigration.MESSAGING_SQL,
+                config.outboxOptions(),
                 catalogFacade.domainEventHandlers());
     }
 

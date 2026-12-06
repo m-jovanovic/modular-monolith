@@ -1,25 +1,26 @@
 package io.modularmonolith.modules.shipments.features;
 
-import io.modularmonolith.common.application.IQuery;
-import io.modularmonolith.common.application.IRequestAuthenticator;
+import io.modularmonolith.common.auth.AppAuthContext;
+import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.ShipmentResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The GetShipments use case: its request types, handler, endpoint and event handlers. */
 public final class GetShipments {
     private GetShipments() {
     }
 
-    public static record GetShipmentsQuery(String status, UUID customerId) implements IQuery<List<ShipmentResponse>> {
+    public static record GetShipmentsQuery(String status, UUID customerId) {
     }
 
     public static final class GetShipmentsQueryHandler {
@@ -36,18 +37,20 @@ public final class GetShipments {
         }
     }
 
-    @Configuration
-    public static class GetShipmentsEndpoint {
+    @RestController
+    public static final class GetShipmentsEndpoint {
+        private final GetShipmentsQueryHandler getShipmentsHandler;
 
-        @Bean
-        public RouterFunction<ServerResponse> getShipmentsRoute(
-                GetShipmentsQueryHandler getShipmentsHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .GET("/api/shipments", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "shipments:read", (r, u) ->
-                                    AppFunctionalRoutes.ok(getShipmentsHandler.handle(new GetShipmentsQuery(r.param("status").orElse(null), u.permissions().contains("shipments:manage") ? null : u.userId())))))
-                    .build();
+        public GetShipmentsEndpoint(GetShipmentsQueryHandler getShipmentsHandler) {
+            this.getShipmentsHandler = getShipmentsHandler;
+        }
+
+        @GetMapping("/api/shipments")
+        @RequirePermission("shipments:read")
+        public ResponseEntity<Object> list(HttpServletRequest req, @RequestParam(required = false) String status) {
+        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            return ApiResults.ok(getShipmentsHandler.handle(new GetShipmentsQuery(
+                    status, caller.permissions().contains("shipments:manage") ? null : caller.userId())));
         }
     }
 }

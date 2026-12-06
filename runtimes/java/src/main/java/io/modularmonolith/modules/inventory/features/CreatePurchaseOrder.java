@@ -1,13 +1,11 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
-import io.modularmonolith.common.presentation.RequirePermission;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.PurchaseOrderRepository;
-import io.modularmonolith.modules.inventory.database.StockRepository;
 import io.modularmonolith.modules.inventory.domain.purchaseorders.PurchaseOrder;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
@@ -28,8 +26,7 @@ public final class CreatePurchaseOrder {
     public static record CreatePurchaseOrderCommand(UUID productId, String supplier, int quantity) {
     }
 
-    public static record CreatePurchaseOrderHandler(PurchaseOrderRepository orders, StockRepository stock,
-                                             IDateTimeProvider clock, InventoryDb uow) {
+    public static record CreatePurchaseOrderHandler(Clock clock, InventoryDb uow) {
         public Result<UUID> handle(CreatePurchaseOrderCommand cmd) {
             String supplier = cmd.supplier() == null ? "" : cmd.supplier().strip();
             var err = ValidationSupport.create().notEmptyUuid("ProductId", cmd.productId())
@@ -39,7 +36,7 @@ public final class CreatePurchaseOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                StockItem item = stock.getByProductIdsForUpdate(List.of(cmd.productId())).get(cmd.productId());
+                StockItem item = uow.getByProductIdsForUpdate(List.of(cmd.productId())).get(cmd.productId());
                 if (item == null) {
                     return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
                 }
@@ -47,7 +44,7 @@ public final class CreatePurchaseOrder {
                     return Result.failure(PurchaseOrder.DISCONTINUED);
                 }
                 PurchaseOrder order = PurchaseOrder.open(item.productId(), supplier, cmd.quantity(), clock.utcNow());
-                orders.insert(order);
+                uow.insert(order);
                 return Result.success(order.id());
             });
         }

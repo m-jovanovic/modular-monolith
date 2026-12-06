@@ -1,9 +1,8 @@
 package io.modularmonolith.modules.catalog.features;
 
-import io.modularmonolith.common.application.IQuery;
-import io.modularmonolith.common.application.PagedList;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
-import io.modularmonolith.common.presentation.ApiResults;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
 import io.modularmonolith.modules.catalog.database.ProductRow;
 import io.modularmonolith.modules.catalog.features.GetProductById.ProductResponse;
@@ -24,7 +23,7 @@ public final class SearchProducts {
             UUID categoryId,
             String status,
             int page,
-            int pageSize) implements IQuery<PagedList<ProductResponse>> {
+            int pageSize) {
     }
 
     public static final class SearchProductsQueryHandler {

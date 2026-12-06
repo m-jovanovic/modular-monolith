@@ -1,29 +1,26 @@
 package io.modularmonolith.modules.inventory.features;
 
-import io.modularmonolith.common.application.ICommand;
-import io.modularmonolith.common.application.IDateTimeProvider;
-import io.modularmonolith.common.application.IDomainEventHandler;
-import io.modularmonolith.common.application.IEventBus;
-import io.modularmonolith.common.application.IRequestAuthenticator;
-import io.modularmonolith.common.application.ValidationSupport;
+import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.ValidationSupport;
+import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
-import io.modularmonolith.common.presentation.AppFunctionalRoutes;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.contracts.LowStockDetectedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.database.StockRepository;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.web.servlet.function.RouterFunction;
-import org.springframework.web.servlet.function.RouterFunctions;
-import org.springframework.web.servlet.function.ServerRequest;
-import org.springframework.web.servlet.function.ServerResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
 
 /** The AdjustStock use case: its request types, handler, endpoint and event handlers. */
 public final class AdjustStock {
@@ -34,19 +31,14 @@ public final class AdjustStock {
             UUID productId,
             int quantityDelta,
             Integer reorderThreshold,
-            String reason) implements ICommand<Void> {
+            String reason) {
     }
 
     public static final class AdjustStockCommandHandler {
-        private final StockRepository stockRepo;
-        private final IDateTimeProvider clock;
+            private final Clock clock;
         private final InventoryDb uow;
 
-        public AdjustStockCommandHandler(
-                StockRepository stockRepo,
-                IDateTimeProvider clock,
-                InventoryDb uow) {
-            this.stockRepo = stockRepo;
+        public AdjustStockCommandHandler(Clock clock, InventoryDb uow) {
             this.clock = clock;
             this.uow = uow;
         }
@@ -59,7 +51,7 @@ public final class AdjustStock {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<StockItem> opt = stockRepo.getByProductId(cmd.productId());
+                Optional<StockItem> opt = uow.getByProductId(cmd.productId());
                 if (opt.isEmpty()) {
                     return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
                 }
@@ -68,8 +60,8 @@ public final class AdjustStock {
                 if (res.isFailure()) {
                     return Result.failure(res.error());
                 }
-                stockRepo.updateStockItem(item);
-                stockRepo.insertMovement(res.value());
+                uow.updateStockItem(item);
+                uow.insertMovement(res.value());
                 return Result.success();
             });
         }
@@ -95,32 +87,22 @@ public final class AdjustStock {
         }
     }
 
-    @Configuration
-    public static class AdjustStockEndpoint {
+    @RestController
+    public static final class AdjustStockEndpoint {
         public record AdjustPayload(int quantityDelta, Integer reorderThreshold, String reason) {
         }
 
-        @Bean
-        public RouterFunction<ServerResponse> adjustStockRoute(
-                AdjustStockCommandHandler adjustHandler,
-                IRequestAuthenticator auth) {
-            return RouterFunctions.route()
-                    .PUT("/api/inventory/stock/{productId}/adjust", req ->
-                            AppFunctionalRoutes.guarded(req, auth, "inventory:modify", (r, u) -> {
-                                UUID productId = AppFunctionalRoutes.pathUuid(r, "productId");
-                                AdjustPayload body = readBody(r, AdjustPayload.class);
-                                return AppFunctionalRoutes.noContent(adjustHandler.handle(new AdjustStockCommand(
-                                        productId, body.quantityDelta(), body.reorderThreshold(), body.reason())));
-                            }))
-                    .build();
+        private final AdjustStockCommandHandler adjustHandler;
+
+        public AdjustStockEndpoint(AdjustStockCommandHandler adjustHandler) {
+            this.adjustHandler = adjustHandler;
         }
 
-        private static <T> T readBody(ServerRequest req, Class<T> type) {
-            try {
-                return req.body(type);
-            } catch (Exception ex) {
-                throw new IllegalArgumentException("Malformed JSON body.", ex);
-            }
+        @PutMapping("/api/inventory/stock/{productId}/adjust")
+        @RequirePermission("inventory:modify")
+        public ResponseEntity<Object> adjust(@PathVariable UUID productId, @RequestBody AdjustPayload body) {
+            return ApiResults.noContent(adjustHandler.handle(new AdjustStockCommand(
+                    productId, body.quantityDelta(), body.reorderThreshold(), body.reason())));
         }
     }
 }
