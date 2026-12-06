@@ -1,9 +1,8 @@
 use crate::users::domain::permissions;
-use modular_monolith_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
 use sqlx::PgPool;
 
-pub(crate) const MESSAGING_SQL: ModuleMessagingSql =
-    define_module_messaging_sql!("users", "UsersDbContext");
+/// The schema this module owns; every table it touches lives here.
+pub(crate) const SCHEMA: &str = "users";
 
 const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE SCHEMA IF NOT EXISTS users",
@@ -69,6 +68,9 @@ const MIGRATION_STATEMENTS: &[&str] = &[
         PRIMARY KEY (user_id, role_name)
     )"#,
     "CREATE INDEX IF NOT EXISTS ix_user_roles_role_name ON users.user_roles (role_name)",
+    // 20261206083815_OutboxRetries: bounded outbox retries with a backoff timestamp.
+    "ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0",
+    "ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL",
 ];
 
 pub async fn migrate_users_schema(pool: &PgPool) -> Result<(), String> {
@@ -92,6 +94,7 @@ pub async fn migrate_users_schema(pool: &PgPool) -> Result<(), String> {
         permissions::READ_SHIPMENTS,
         permissions::MANAGE_SHIPMENTS,
         permissions::READ_SYSTEM,
+        permissions::MANAGE_SYSTEM,
     ];
     for code in all_permissions {
         sqlx::query(
@@ -164,7 +167,7 @@ pub async fn migrate_users_schema(pool: &PgPool) -> Result<(), String> {
     }
 
     sqlx::query(
-        "INSERT INTO users.schema_migrations (version) VALUES ('20261202105234_InitialCreate') ON CONFLICT (version) DO NOTHING",
+        "INSERT INTO users.schema_migrations (version) VALUES ('20261202105234_InitialCreate'), ('20261206083815_OutboxRetries') ON CONFLICT (version) DO NOTHING",
     )
     .execute(pool)
     .await

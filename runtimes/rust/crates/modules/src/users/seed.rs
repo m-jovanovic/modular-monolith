@@ -1,3 +1,4 @@
+use crate::users::domain::Role;
 use crate::users::features::register_user::{RegisterUserCommand, RegisterUserHandler};
 use crate::users::UsersModule;
 
@@ -14,16 +15,18 @@ impl UsersModule {
     /// Registers the demo users; existing accounts are left untouched.
     pub async fn seed_demo_users(&self, users: &[DemoUser<'_>]) {
         for user in users {
-            let _ = RegisterUserHandler::handle(
+            let role = Role::from_name(user.role)
+                .unwrap_or_else(|| panic!("Unknown seed role '{}'", user.role));
+            let _ = RegisterUserHandler::handle_with_role(
                 &self.db,
-                self.clock.as_ref(),
+                &self.clock,
                 RegisterUserCommand {
                     email: user.email.to_string(),
                     password: user.password.to_string(),
                     first_name: user.first_name.to_string(),
                     last_name: user.last_name.to_string(),
-                    role_name: Some(user.role.to_string()),
                 },
+                role,
             )
             .await;
         }

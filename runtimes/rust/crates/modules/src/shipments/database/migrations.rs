@@ -1,8 +1,7 @@
-use modular_monolith_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
 use sqlx::PgPool;
 
-pub(crate) const MESSAGING_SQL: ModuleMessagingSql =
-    define_module_messaging_sql!("shipments", "ShipmentsDbContext");
+/// The schema this module owns; every table it touches lives here.
+pub(crate) const SCHEMA: &str = "shipments";
 
 const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE SCHEMA IF NOT EXISTS shipments",
@@ -71,6 +70,9 @@ const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY)",
     "ALTER TABLE shipments.shipments ADD COLUMN IF NOT EXISTS customer_id uuid",
     "CREATE INDEX IF NOT EXISTS ix_shipments_customer_id ON shipments.shipments (customer_id)",
+    // 20261206083833_OutboxRetries: bounded outbox retries with a backoff timestamp.
+    "ALTER TABLE shipments.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0",
+    "ALTER TABLE shipments.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL",
 ];
 
 pub async fn migrate_shipments_schema(pool: &PgPool) -> Result<(), String> {
@@ -81,7 +83,7 @@ pub async fn migrate_shipments_schema(pool: &PgPool) -> Result<(), String> {
             .map_err(|e| format!("Shipments DDL failed: {e}"))?;
     }
     sqlx::query(
-        "INSERT INTO shipments.schema_migrations (version) VALUES ('20261202105313_InitialCreate') ON CONFLICT (version) DO NOTHING",
+        "INSERT INTO shipments.schema_migrations (version) VALUES ('20261202105313_InitialCreate'), ('20261206083833_OutboxRetries') ON CONFLICT (version) DO NOTHING",
     )
     .execute(pool)
     .await

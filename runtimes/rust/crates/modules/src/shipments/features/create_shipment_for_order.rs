@@ -2,8 +2,8 @@ use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::shipments::database::ShipmentsDb;
 use crate::shipments::domain::Shipment;
 use crate::shipments::domain::ShipmentItemInput;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -24,7 +24,7 @@ pub struct CreateShipmentForOrderHandler;
 impl CreateShipmentForOrderHandler {
     pub async fn handle(
         db: &ShipmentsDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: CreateShipmentForOrderCommand,
     ) -> AppResult<Uuid> {
         if let Some(existing) = db.get_shipment_by_order(cmd.order_id).await? {
@@ -51,7 +51,7 @@ pub struct OrderStockReservedIntegrationEventHandler;
 impl OrderStockReservedIntegrationEventHandler {
     pub async fn handle(
         db: &ShipmentsDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderStockReservedIntegrationEvent,
     ) -> AppResult<()> {
         let items = ev

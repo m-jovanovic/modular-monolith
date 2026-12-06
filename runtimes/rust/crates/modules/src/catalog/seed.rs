@@ -18,7 +18,7 @@ impl CatalogModule {
 
         let compute_cat = CreateCategoryHandler::handle(
             &self.db,
-            self.clock.as_ref(),
+            &self.clock,
             CreateCategoryCommand {
                 slug: "compute-nodes".into(),
                 name: "Compute & Rack Nodes".into(),
@@ -29,7 +29,7 @@ impl CatalogModule {
 
         let network_cat = CreateCategoryHandler::handle(
             &self.db,
-            self.clock.as_ref(),
+            &self.clock,
             CreateCategoryCommand {
                 slug: "optical-networking".into(),
                 name: "Optical Networking".into(),
@@ -41,7 +41,7 @@ impl CatalogModule {
 
         let edge_cat = CreateCategoryHandler::handle(
             &self.db,
-            self.clock.as_ref(),
+            &self.clock,
             CreateCategoryCommand {
                 slug: "industrial-edge".into(),
                 name: "Industrial Edge Gateways".into(),
@@ -54,7 +54,7 @@ impl CatalogModule {
         if let Ok(cat_id) = compute_cat {
             let _ = CreateProductHandler::handle(
                 &self.db,
-                self.clock.as_ref(),
+                &self.clock,
                 CreateProductCommand {
                     category_id: cat_id,
                     sku: "SRV-BLADE-X2".into(),
@@ -73,7 +73,7 @@ impl CatalogModule {
 
             let _ = CreateProductHandler::handle(
                 &self.db,
-                self.clock.as_ref(),
+                &self.clock,
                 CreateProductCommand {
                     category_id: cat_id,
                     sku: "GPU-MOD-H200".into(),
@@ -95,7 +95,7 @@ impl CatalogModule {
         if let Ok(cat_id) = network_cat {
             let _ = CreateProductHandler::handle(
                 &self.db,
-                self.clock.as_ref(),
+                &self.clock,
                 CreateProductCommand {
                     category_id: cat_id,
                     sku: "SW-TOR-400G".into(),
@@ -115,7 +115,7 @@ impl CatalogModule {
             let _ =
                 CreateProductHandler::handle(
                     &self.db,
-                    self.clock.as_ref(),
+                    &self.clock,
                     CreateProductCommand {
                         category_id: cat_id,
                         sku: "OPT-QSFP-DD".into(),
@@ -137,7 +137,7 @@ impl CatalogModule {
         if let Ok(cat_id) = edge_cat {
             let _ = CreateProductHandler::handle(
                 &self.db,
-                self.clock.as_ref(),
+                &self.clock,
                 CreateProductCommand {
                     category_id: cat_id,
                     sku: "EDG-GW-PRO".into(),
@@ -155,7 +155,7 @@ impl CatalogModule {
             )
             .await;
 
-            let _ = CreateProductHandler::handle(&self.db, self.clock.as_ref(), CreateProductCommand {
+            let _ = CreateProductHandler::handle(&self.db, &self.clock, CreateProductCommand {
                     category_id: cat_id,
                     sku: "EDG-NPU-MINI".into(),
                     name: "Compact Vision Edge Unit (Draft)".into(),

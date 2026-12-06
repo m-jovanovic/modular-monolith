@@ -4,14 +4,16 @@ use std::sync::atomic::Ordering;
 use crate::inventory::domain::{
     ReservationStatus, StockItem, StockMovement, StockReservation, StockReservationLine,
 };
-use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
-use modular_monolith_common_infrastructure::{
-    insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
-};
+use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::try_active_module_tx;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::inventory::database::MESSAGING_SQL;
+use crate::inventory::database::SCHEMA;
 
 /// The inventory module database: aggregate persistence and outbox writes.
 pub struct InventoryDb {
@@ -183,7 +185,7 @@ impl InventoryDb {
             if let Some(m) = movement {
                 write_movement_insert(tx, m).await?;
             }
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -198,7 +200,7 @@ impl InventoryDb {
         if let Some(m) = movement {
             write_movement_insert(&mut tx, m).await?;
         }
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
@@ -227,7 +229,7 @@ impl InventoryDb {
                 write_movement_insert(tx, mov).await?;
             }
             write_reservation_insert(tx, reservation).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -245,7 +247,7 @@ impl InventoryDb {
             write_movement_insert(&mut tx, mov).await?;
         }
         write_reservation_insert(&mut tx, reservation).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
@@ -274,7 +276,7 @@ impl InventoryDb {
                 write_movement_insert(tx, mov).await?;
             }
             write_reservation_status_update(tx, reservation).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -292,7 +294,7 @@ impl InventoryDb {
             write_movement_insert(&mut tx, mov).await?;
         }
         write_reservation_status_update(&mut tx, reservation).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;

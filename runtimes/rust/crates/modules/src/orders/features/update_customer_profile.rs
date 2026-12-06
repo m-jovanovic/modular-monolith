@@ -1,6 +1,6 @@
 use crate::orders::database::OrdersDb;
 use crate::users::contracts::UserProfileUpdatedIntegrationEvent;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
 use uuid::Uuid;
 
 pub struct UpdateCustomerProfileHandler;

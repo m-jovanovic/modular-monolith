@@ -1,14 +1,16 @@
 use std::sync::atomic::Ordering;
 
 use crate::orders::domain::{Customer, Order, OrderItem, OrderStatus};
-use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
-use modular_monolith_common_infrastructure::{
-    insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
-};
+use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::try_active_module_tx;
+use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::DomainEventEnvelope;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::orders::database::MESSAGING_SQL;
+use crate::orders::database::SCHEMA;
 
 /// The orders module database: aggregate persistence and outbox writes.
 pub struct OrdersDb {
@@ -170,7 +172,7 @@ impl OrdersDb {
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
             write_order_insert(tx, new_customer, order).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -182,7 +184,7 @@ impl OrdersDb {
             .await
             .map_err(|e| AppError::failure("Orders.BeginTx", e.to_string()))?;
         write_order_insert(&mut tx, new_customer, order).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Orders.CommitTx", e.to_string()))?;
@@ -203,7 +205,7 @@ impl OrdersDb {
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
             write_order_update(tx, order).await?;
-            if insert_outbox_events_in_tx(tx, &MESSAGING_SQL, events).await? {
+            if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
             return Ok(());
@@ -215,7 +217,7 @@ impl OrdersDb {
             .await
             .map_err(|e| AppError::failure("Orders.BeginTx", e.to_string()))?;
         write_order_update(&mut tx, order).await?;
-        let wrote = insert_outbox_events_in_tx(&mut tx, &MESSAGING_SQL, events).await?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::failure("Orders.CommitTx", e.to_string()))?;

@@ -11,10 +11,10 @@ use crate::inventory::domain::StockReservation;
 use crate::orders::contracts::OrderPlacedIntegrationEvent;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common_application::publish_integration_event;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -43,7 +43,7 @@ pub struct ReserveOrderStockHandler;
 impl ReserveOrderStockHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: ReserveOrderStockCommand,
     ) -> AppResult<()> {
         if db
@@ -145,7 +145,7 @@ pub struct OrderPlacedIntegrationEventHandler;
 impl OrderPlacedIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         ev: OrderPlacedIntegrationEvent,
     ) -> AppResult<()> {
         let lines = ev

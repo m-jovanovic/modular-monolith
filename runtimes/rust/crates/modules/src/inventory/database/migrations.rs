@@ -1,8 +1,7 @@
-use modular_monolith_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
 use sqlx::PgPool;
 
-pub(crate) const MESSAGING_SQL: ModuleMessagingSql =
-    define_module_messaging_sql!("inventory", "InventoryDbContext");
+/// The schema this module owns; every table it touches lives here.
+pub(crate) const SCHEMA: &str = "inventory";
 
 const MIGRATION_STATEMENTS: &[&str] = &[
     "CREATE SCHEMA IF NOT EXISTS inventory",
@@ -107,6 +106,9 @@ const MIGRATION_STATEMENTS: &[&str] = &[
     quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
     PRIMARY KEY (purchase_order_id, receipt_reference)
 )"#,
+    // 20261206083824_OutboxRetries: bounded outbox retries with a backoff timestamp.
+    "ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0",
+    "ALTER TABLE inventory.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL",
 ];
 
 pub async fn migrate_inventory_schema(pool: &PgPool) -> Result<(), String> {
@@ -117,7 +119,7 @@ pub async fn migrate_inventory_schema(pool: &PgPool) -> Result<(), String> {
             .map_err(|e| format!("Inventory DDL failed: {e}"))?;
     }
     sqlx::query(
-        "INSERT INTO inventory.schema_migrations (version) VALUES ('20261202105254_InitialCreate'), ('20261204143824_SupplierPurchaseOrders') ON CONFLICT (version) DO NOTHING",
+        "INSERT INTO inventory.schema_migrations (version) VALUES ('20261202105254_InitialCreate'), ('20261204143824_SupplierPurchaseOrders'), ('20261206083824_OutboxRetries') ON CONFLICT (version) DO NOTHING",
     )
     .execute(pool)
     .await

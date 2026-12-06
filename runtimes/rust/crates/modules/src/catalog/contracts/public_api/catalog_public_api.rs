@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::domain::AppResult;
 use uuid::Uuid;
 
 use crate::catalog::contracts::public_api::ProductSnapshot;

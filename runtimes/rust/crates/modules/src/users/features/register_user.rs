@@ -14,14 +14,14 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common_application::publish_integration_event;
-use modular_monolith_common_application::DateTimeProvider;
-use modular_monolith_common_application::EventBus;
-use modular_monolith_common_application::Validator;
-use modular_monolith_common_domain::AppResult;
-use modular_monolith_common_infrastructure::hash_password;
-use modular_monolith_common_presentation::api_problem;
-use modular_monolith_common_presentation::ApiJson;
+use modular_monolith_common::auth::hash_password;
+use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_common::kernel::Validator;
+use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::ApiJson;
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -33,16 +33,23 @@ pub struct RegisterUserCommand {
     pub password: String,
     pub first_name: String,
     pub last_name: String,
-    pub role_name: Option<String>,
 }
 
 pub struct RegisterUserHandler;
 
 impl RegisterUserHandler {
-    pub async fn handle(
+    /// Public self-registration: every account starts as a `Customer`.
+    pub async fn handle(db: &UsersDb, clock: &Clock, cmd: RegisterUserCommand) -> AppResult<Uuid> {
+        Self::handle_with_role(db, clock, cmd, Role::Customer).await
+    }
+
+    /// Registers an account with a given role. Only the development seeder calls this; it is not
+    /// reachable over HTTP.
+    pub(crate) async fn handle_with_role(
         db: &UsersDb,
-        clock: &dyn DateTimeProvider,
+        clock: &Clock,
         cmd: RegisterUserCommand,
+        target_role: Role,
     ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_empty(&cmd.email, "Email");
@@ -61,13 +68,6 @@ impl RegisterUserHandler {
         if db.exists_by_email(&normalized_email).await? {
             return Err(UserErrors::email_already_in_use());
         }
-
-        let target_role = match cmd.role_name.as_deref().map(str::trim) {
-            None | Some("") => Role::Customer,
-            Some(role_str) => {
-                Role::from_name(role_str).ok_or_else(|| UserErrors::invalid_role(role_str))?
-            }
-        };
 
         let password_hash = hash_password(&cmd.password);
         let mut user = User::create(
@@ -132,13 +132,12 @@ pub(crate) async fn register_user(
     }
     match RegisterUserHandler::handle(
         &module.db,
-        module.clock.as_ref(),
+        &module.clock,
         RegisterUserCommand {
             email: req.email,
             password: req.password,
             first_name: req.first_name,
             last_name: req.last_name,
-            role_name: None,
         },
     )
     .await

@@ -1,6 +1,6 @@
-use modular_monolith_common_application::PermissionsResponse;
-use modular_monolith_common_domain::AppError;
-use modular_monolith_common_domain::AppResult;
+use modular_monolith_common::auth::PermissionsResponse;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::AppResult;
 use sqlx::PgPool;
 use sqlx::Row;
 use uuid::Uuid;
