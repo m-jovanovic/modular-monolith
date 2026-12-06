@@ -5,19 +5,22 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
-import { type IIntegrationEvent, getSpanExporter, setSpanExporter } from "../src/common/application/index.js";
+import { type IIntegrationEvent } from "../src/common/event-bus/events.js";
+import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { newUuid } from "../src/common/domain/index.js";
-import {
-  HmacJwtProvider,
-  createIdempotentIntegrationEventHandler,
-  createPgPool,
-  loadAppConfig,
-  parseDatabaseConnection,
-  runInSchemaTransaction,
-  verifyZeroPublicSchemaTables,
-} from "../src/common/infrastructure/index.js";
+import { HmacJwtProvider } from "../src/common/auth/jwt.js";
+import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
+import { createPgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
+// Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
+const TEST_TRANSPORT_ENV: Record<string, string> = {
+  EventBus__Transport: process.env["APP_TEST_EVENT_BUS"]?.trim() || "InMemory",
+  EventBus__RabbitMq__ConnectionString: process.env["APP_TEST_RABBITMQ_URL"]?.trim() || "amqp://guest:guest@localhost:5672/",
+  Outbox__RetryDelaySeconds: "0",
+  RateLimiting__AuthPermitLimit: "10000",
+};
 
 async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -28,7 +31,7 @@ async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_00
     for (const processor of runtime.outboxProcessors) {
       processed += await processor.processBatch();
     }
-    const busIdle = await runtime.eventBus.waitForIdle(100);
+    const busIdle = await runtime.eventBusDiagnostics.waitForIdle(100);
     if (processed === 0 && busIdle) {
       consecutiveIdle += 1;
       if (consecutiveIdle >= 2) {
@@ -112,6 +115,7 @@ describe(
 
     before(async () => {
       const config = loadAppConfig({
+        ...TEST_TRANSPORT_ENV,
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "true",
         ASPNETCORE_ENVIRONMENT: "Development",
@@ -1600,62 +1604,63 @@ describe(
       assert.ok(buyerUserId.length > 0);
     });
 
-    it("recovers historical failed rows behind a full batch of unreadable events", async () => {
-      const poisonIds = Array.from({ length: 26 }, newUuid);
-      const orderId = newUuid();
+    it("retries a failed outbox row, rejects unversioned types, and honors an early cancellation", async () => {
       const eventId = newUuid();
-      try {
-        await runtime.pool.query(
-          `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
-           SELECT id,'UnknownDomainEvent','{}'::jsonb,'2000-01-01',now(),'legacy failure' FROM unnest($1::uuid[]) AS id`,
-          [poisonIds],
-        );
-        await runtime.pool.query(
-          `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,processed_on_utc,error)
-           VALUES ($1,'OrderCancelledDomainEvent',$2::jsonb,now(),now(),'legacy failure')`,
-          [eventId, JSON.stringify({ orderId, orderNumber: "FIXTURE", reason: "Cancelled" })],
-        );
-        await Promise.all(runtime.outboxProcessors.map(p => p.processPending()));
-        const recovered = await runtime.pool.query(
-          "SELECT error FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NOT NULL", [eventId],
-        );
-        assert.deepEqual(recovered.rows, [{ error: null }]);
-        const receipt = await runtime.pool.query(
-          "SELECT 1 FROM shipments.cancelled_orders WHERE order_id=$1", [orderId],
-        );
-        assert.equal(receipt.rowCount, 1);
-      } finally {
-        await runtime.pool.query("DELETE FROM orders.outbox_messages WHERE id=ANY($1::uuid[])", [poisonIds]);
-      }
-    });
-
-    it("honors an early cancellation across legacy and versioned runtime outbox records", async () => {
       const orderId = newUuid();
-      const orderNumber = "ORB-FIXTURE";
-      async function stage(schema: "orders" | "inventory", eventType: string, body: Record<string, unknown>) {
-        await runtime.pool.query(
-          `INSERT INTO ${schema}.outbox_messages (id,type,content,occurred_on_utc) VALUES ($1,$2,$3::jsonb,now())`,
-          [newUuid(), eventType, JSON.stringify(body)],
-        );
+      const occurredOnUtc = new Date().toISOString();
+      await runtime.pool.query(
+        `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc,error,attempt_count,next_attempt_on_utc)
+         VALUES ($1,'OrderCancelledDomainEvent.v1',$2::jsonb,now(),'Failed dispatch',1,now() - interval '1 second')`,
+        [eventId, JSON.stringify({ id: eventId, occurredOnUtc, orderId, orderNumber: "RECOVERY", reason: "Cancelled" })],
+      );
+      // Only "<Name>.v1" types are dispatched: an old namespaced type is a failure, not an alias.
+      const legacyId = newUuid();
+      await runtime.pool.query(
+        `INSERT INTO orders.outbox_messages (id,type,content,occurred_on_utc)
+         VALUES ($1,'ModularMonolith.Modules.Orders.Domain.Orders.OrderCancelledDomainEvent','{}'::jsonb,now())`,
+        [legacyId],
+      );
+      try {
         await drainAsyncPipeline(runtime);
+        const legacy = await runtime.pool.query<{ error: string; attempt_count: number }>(
+          "SELECT error, attempt_count FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NULL",
+          [legacyId],
+        );
+        assert.equal(legacy.rowCount, 1);
+        assert.match(legacy.rows[0]!.error, /Unsupported outbox event type/);
+        assert.ok(legacy.rows[0]!.attempt_count >= 1);
+
+        const delivered = await runtime.pool.query(
+          `SELECT 1 FROM orders.outbox_messages
+            WHERE id=$1 AND processed_on_utc IS NOT NULL AND error IS NULL AND next_attempt_on_utc IS NULL
+              AND EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1)
+              AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)`,
+          [eventId],
+        );
+        assert.equal(delivered.rowCount, 1, "The retried row must be delivered once to both consumers");
+
+        const snapshot = {
+          id: newUuid(), occurredOnUtc: new Date(), orderId, orderNumber: "RECOVERY", customerId: buyerUserId,
+          shippingStreet: "100 Main", shippingCity: "Leeds", shippingCountry: "UK", shippingPostalCode: "LS1",
+        };
+        await runtime.eventBus.publish({
+          ...snapshot, eventTypeName: "OrderPlacedIntegrationEvent", customerName: "Buyer",
+          customerEmail: "buyer@example.test", items: [],
+        });
+        await runtime.eventBus.publish({
+          ...snapshot, id: newUuid(), eventTypeName: "OrderStockReservedIntegrationEvent",
+          recipientName: "Buyer", reservedItems: [],
+        });
+        await drainAsyncPipeline(runtime);
+        const late = await runtime.pool.query<{ count: string }>(
+          `SELECT ((SELECT count(*) FROM inventory.stock_reservations WHERE order_id=$1)
+                 + (SELECT count(*) FROM shipments.shipments WHERE order_id=$1))::text AS count`,
+          [orderId],
+        );
+        assert.equal(late.rows[0]!.count, "0", "A late reservation or shipment must not be created");
+      } finally {
+        await runtime.pool.query("DELETE FROM orders.outbox_messages WHERE id=$1", [legacyId]);
       }
-      await stage("orders", "ModularMonolith.Modules.Orders.Domain.Orders.OrderCancelledDomainEvent", {
-        OrderId: orderId, OrderNumber: orderNumber, Reason: "Cancelled before fulfillment",
-      });
-      const snapshot = {
-        orderId, orderNumber, customerId: buyerUserId, shippingStreet: "100 Main", shippingCity: "Leeds",
-        shippingCountry: "UK", shippingPostalCode: "LS1",
-      };
-      await stage("orders", "OrderPlacedDomainEvent.v1", {
-        ...snapshot, customerName: "Buyer", customerEmail: "buyer@example.test", items: [],
-      });
-      await stage("inventory", "OrderStockReservedDomainEvent", {
-        ...snapshot, recipientName: "Buyer", reservedItems: [],
-      });
-      const reservation = await runtime.pool.query("SELECT id FROM inventory.stock_reservations WHERE order_id=$1", [orderId]);
-      assert.equal(reservation.rowCount, 0);
-      const shipment = await runtime.pool.query("SELECT status, customer_id FROM shipments.shipments WHERE order_id=$1", [orderId]);
-      assert.deepEqual(shipment.rows, [{ status: "Cancelled", customer_id: buyerUserId }]);
     });
 
     it("OIDC mode JIT provisions external users, rejects email collisions, disables local auth, and exercises OTLP + DB helpers", async () => {
@@ -1700,6 +1705,7 @@ describe(
 
       const prevExporter = getSpanExporter();
       const oidcConfig = loadAppConfig({
+        ...TEST_TRANSPORT_ENV,
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "false",
         Database__SeedDemoData: "false",
@@ -1814,7 +1820,7 @@ describe(
         const idempotentHandler = createIdempotentIntegrationEventHandler<DummyEvent>({
           pool: oidcRuntime.pool,
           schemaName: "orders",
-          subscriptionName: "test.idempotent",
+          consumerName: "test.idempotent",
           innerHandler: {
             handlerTypeName: "TestIdempotentConsumer",
             async handle() {
@@ -1829,13 +1835,8 @@ describe(
         };
         await Promise.all([idempotentHandler.handle(dummyEvent), idempotentHandler.handle(dummyEvent)]);
         assert.equal(innerInvocations, 1, "Concurrent deliveries must run the subscriber once");
-        const legacyReceipt = await oidcRuntime.pool.query(
-          "UPDATE orders.inbox_message_consumers SET name = $1 WHERE inbox_message_id = $2 AND name = $3",
-          ["ModularMonolith.Modules.Orders.TestIdempotentConsumer", dummyEvent.id, "test.idempotent"],
-        );
-        assert.equal(legacyReceipt.rowCount, 1);
         await idempotentHandler.handle(dummyEvent);
-        assert.equal(innerInvocations, 1, "A persisted legacy receipt must survive a runtime switch");
+        assert.equal(innerInvocations, 1, "A redelivery after commit must be skipped by the consumer receipt");
 
         let afterCommitCalled = false;
         await runInSchemaTransaction(oidcRuntime.pool, "orders", async (tx1) => {

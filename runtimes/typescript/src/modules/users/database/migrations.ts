@@ -1,4 +1,5 @@
-import { applyModuleSchemaMigration, type PgPool, type PgPoolClient } from "../../../common/infrastructure/index.js";
+import { applyModuleSchemaMigration } from "../../../common/migration.js";
+import { type PgPool, type PgPoolClient } from "../../../common/database.js";
 import { ALL_PERMISSIONS, ROLE_PERMISSION_GRANTS, type RoleName } from "../domain/index.js";
 import { USERS_SCHEMA } from "./schema.js";
 
@@ -69,5 +70,12 @@ export async function migrateUsersModule(pool: PgPool): Promise<void> {
         }
       }
     },
+  });
+  // Bounded outbox retries: attempt_count + next_attempt_on_utc (columns come from the common outbox DDL).
+  await applyModuleSchemaMigration({
+    pool,
+    schemaName: USERS_SCHEMA,
+    version: "20261206083815_OutboxRetries",
+    domainDdlSql: "",
   });
 }

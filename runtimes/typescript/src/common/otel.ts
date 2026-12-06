@@ -1,4 +1,4 @@
-import type { RecordedSpan, SpanExporter } from "../application/index.js";
+import type { RecordedSpan, SpanExporter } from "./telemetry.js";
 
 const SPAN_KIND_MAP: Readonly<Record<RecordedSpan["kind"], number>> = {
   INTERNAL: 1,

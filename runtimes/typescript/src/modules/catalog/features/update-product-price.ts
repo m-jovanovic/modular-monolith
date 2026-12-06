@@ -1,10 +1,11 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors, type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
 import { createProductPriceUpdatedIntegrationEvent } from "../contracts/product-price-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductPriceCommand {
@@ -39,18 +40,18 @@ export class UpdateProductPriceCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async ({ products }) => {
-      const product = await products.getById(command.productId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const product = await tx.getProduct(command.productId);
       if (!product) {
         return Result.fail(CatalogErrors.productNotFound(command.productId));
       }
 
-      const res = product.updatePrice(command.unitPrice, this.deps.clock.utcNow());
+      const res = product.updatePrice(command.unitPrice, this.deps.clock());
       if (res.isFailure) {
         return res;
       }
 
-      await products.update(product);
+      await tx.updateProduct(product);
       return Result.ok();
     });
   }

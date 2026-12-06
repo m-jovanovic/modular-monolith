@@ -1,21 +1,9 @@
-import { type DomainError, type IDomainEvent } from "../domain/index.js";
+import { type DomainError, type IDomainEvent } from "./domain/index.js";
 
-export interface Clock {
-  utcNow(): Date;
-}
+/** Returns the current time. Tests pass a fixed function; production uses systemClock. */
+export type Clock = () => Date;
 
-export interface CacheService {
-  get<T>(key: string): T | undefined;
-  set<T>(key: string, value: T, ttlMs: number): void;
-  remove(key: string): void;
-}
-
-export interface DbQueryExecutor {
-  query<TRow extends Record<string, unknown>>(
-    sql: string,
-    params?: readonly unknown[],
-  ): Promise<readonly TRow[]>;
-}
+export const systemClock: Clock = () => new Date();
 
 export interface PagedList<T> {
   readonly items: readonly T[];

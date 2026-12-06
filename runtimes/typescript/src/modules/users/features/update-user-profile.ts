@@ -1,10 +1,11 @@
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { UserErrors, type UserProfileUpdatedDomainEvent } from "../domain/index.js";
 import { createUserProfileUpdatedIntegrationEvent } from "../contracts/user-profile-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { USERS_READ_PERMISSION } from "./permissions.js";
 
 export interface UpdateUserProfileCommand {
@@ -45,18 +46,18 @@ export class UpdateUserProfileCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const user = await repo.getById(command.userId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const user = await tx.getUser(command.userId);
       if (!user) {
         return Result.fail(UserErrors.notFound(command.userId));
       }
 
-      const res = user.updateProfile(command.firstName, command.lastName, this.deps.clock.utcNow());
+      const res = user.updateProfile(command.firstName, command.lastName, this.deps.clock());
       if (res.isFailure) {
         return res;
       }
 
-      await repo.update(user);
+      await tx.updateUser(user);
       return Result.ok();
     });
   }

@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { AuthenticatedPrincipal } from "../application/index.js";
+import type { AuthenticatedPrincipal } from "../auth/auth.js";
 import { type DomainError, ErrorType, Errors, type Result, isValidationError } from "../domain/index.js";
 
 export interface AppHttpEnv {

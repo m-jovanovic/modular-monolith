@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose";
-import type { ExternalIdentityInfo, JwtProvider } from "../application/index.js";
+import type { ExternalIdentityInfo } from "./auth.js";
 import { newUuid } from "../domain/index.js";
-import type { JwtConfig, OidcConfig } from "./config.js";
+import type { JwtConfig, OidcConfig } from "../config.js";
 
 const CLOCK_SKEW_SECONDS = 30;
 const ALLOWED_OIDC_ALGORITHMS = [
@@ -29,7 +29,7 @@ export interface VerifiedJwtClaims {
   readonly iat?: number;
 }
 
-export class HmacJwtProvider implements JwtProvider {
+export class HmacJwtProvider {
   private readonly config: JwtConfig;
   private readonly secretKey: Uint8Array;
 

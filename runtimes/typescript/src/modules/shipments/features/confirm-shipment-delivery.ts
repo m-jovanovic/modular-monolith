@@ -1,10 +1,11 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidUuid } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDeliveredDomainEvent, ShipmentErrors } from "../domain/index.js";
 import { createShipmentDeliveredIntegrationEvent } from "../contracts/shipment-delivered-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface ConfirmShipmentDeliveryCommand {
@@ -33,16 +34,16 @@ export class ConfirmShipmentDeliveryCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const shipment = await repo.getById(command.shipmentId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const shipment = await tx.getShipment(command.shipmentId);
       if (!shipment) {
         return Result.fail(ShipmentErrors.notFound(command.shipmentId));
       }
-      const res = shipment.confirmDelivery(this.deps.clock.utcNow());
+      const res = shipment.confirmDelivery(this.deps.clock());
       if (res.isFailure) {
         return res;
       }
-      await repo.update(shipment);
+      await tx.updateShipment(shipment);
       return Result.ok();
     });
   }

@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS ${schemaName}.outbox_messages (
     processed_on_utc timestamptz NULL,
     error varchar(2000) NULL
 );
+ALTER TABLE ${schemaName}.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE ${schemaName}.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
 CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc_occurred_on_utc
     ON ${schemaName}.outbox_messages (processed_on_utc, occurred_on_utc);
 
@@ -87,7 +89,9 @@ export async function applyModuleSchemaMigration(params: {
   try {
     await client.query("BEGIN");
     await client.query(buildCommonSchemaDdl(schemaName));
-    await client.query(domainDdlSql);
+    if (domainDdlSql.trim().length > 0) {
+      await client.query(domainDdlSql);
+    }
     if (seedSqlOrHook) {
       await seedSqlOrHook(client);
     }

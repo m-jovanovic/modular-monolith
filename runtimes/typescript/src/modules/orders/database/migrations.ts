@@ -1,4 +1,5 @@
-import { applyModuleSchemaMigration, type PgPool } from "../../../common/infrastructure/index.js";
+import { applyModuleSchemaMigration } from "../../../common/migration.js";
+import { type PgPool } from "../../../common/database.js";
 import { ORDERS_SCHEMA } from "./schema.js";
 
 const ORDERS_DOMAIN_DDL = `
@@ -54,5 +55,12 @@ export async function migrateOrdersModule(pool: PgPool): Promise<void> {
     schemaName: ORDERS_SCHEMA,
     version: "20261202105303_InitialCreate",
     domainDdlSql: ORDERS_DOMAIN_DDL,
+  });
+  // Bounded outbox retries: attempt_count + next_attempt_on_utc (columns come from the common outbox DDL).
+  await applyModuleSchemaMigration({
+    pool,
+    schemaName: ORDERS_SCHEMA,
+    version: "20261206083828_OutboxRetries",
+    domainDdlSql: "",
   });
 }

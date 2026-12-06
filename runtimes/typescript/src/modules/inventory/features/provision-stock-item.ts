@@ -1,5 +1,6 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, isValidUuid, AppError } from "../../../common/application/index.js";
+import { type Clock, isValidUuid, AppError } from "../../../common/kernel.js";
+import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { StockItem } from "../domain/index.js";
 import type { ProductPublishedIntegrationEvent } from "../../catalog/contracts/index.js";
@@ -48,8 +49,8 @@ export class ProvisionStockItemCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (repo) => {
-      const existing = await repo.getByProductId(command.productId);
+    return this.deps.db.runInTransaction(async (tx) => {
+      const existing = await tx.getByProductId(command.productId);
       if (existing) {
         return Result.ok();
       }
@@ -60,12 +61,12 @@ export class ProvisionStockItemCommandHandler {
         productName: command.productName,
         initialQuantity: command.initialQuantity,
         reorderThreshold: command.reorderThreshold,
-        utcNow: this.deps.clock.utcNow(),
+        utcNow: this.deps.clock(),
       });
 
-      await repo.insertStockItem(item);
+      await tx.insertStockItem(item);
       if (initialMovement) {
-        await repo.insertMovement(initialMovement);
+        await tx.insertMovement(initialMovement);
       }
       return Result.ok();
     });

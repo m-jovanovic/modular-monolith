@@ -28,6 +28,8 @@ export interface JwtConfig {
   readonly expirationInMinutes: number;
 }
 
+import type { EventBusConfig, EventBusTransport } from "./event-bus/create-event-bus.js";
+
 export interface AppConfig {
   readonly port: number;
   readonly database: PgConnectionOptions;
@@ -37,10 +39,14 @@ export interface AppConfig {
   readonly isOidcMode: boolean;
   readonly oidc: OidcConfig;
   readonly jwt: JwtConfig;
-  readonly eventBus: {
-    readonly channelCapacity: number;
-    readonly maxDeliveryAttempts: number;
-    readonly initialRetryDelayMs: number;
+  readonly eventBus: EventBusConfig;
+  readonly outbox: {
+    readonly maxAttempts: number;
+    readonly retryDelaySeconds: number;
+  };
+  readonly rateLimiting: {
+    readonly authPermitLimit: number;
+    readonly authWindowSeconds: number;
   };
   readonly corsAllowedOrigins: readonly string[];
   readonly otel: {
@@ -123,6 +129,13 @@ export function isKnownInsecureJwtSecret(secret: string): boolean {
     normalized.startsWith("replace-with-") ||
     normalized.includes("change-in-production")
   );
+}
+
+function parseTransport(raw: string | undefined): EventBusTransport {
+  const value = (raw ?? "InMemory").trim().toLowerCase();
+  if (value === "inmemory") return "InMemory";
+  if (value === "rabbitmq") return "RabbitMq";
+  throw new Error("EventBus__Transport must be InMemory or RabbitMq.");
 }
 
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -261,6 +274,20 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       channelCapacity: Math.max(16, parseIntOrDefault(env["EventBus__ChannelCapacity"], 1024)),
       maxDeliveryAttempts: Math.max(1, parseIntOrDefault(env["EventBus__MaxDeliveryAttempts"], 3)),
       initialRetryDelayMs: Math.max(0, parseIntOrDefault(env["EventBus__InitialRetryDelayMs"], 75)),
+      transport: parseTransport(env["EventBus__Transport"]),
+      rabbitMq: {
+        connectionString: env["EventBus__RabbitMq__ConnectionString"] ?? "amqp://guest:guest@localhost:5672/",
+        exchange: env["EventBus__RabbitMq__Exchange"] ?? "integration-events",
+        prefetchCount: Math.max(1, parseIntOrDefault(env["EventBus__RabbitMq__PrefetchCount"], 1)),
+      },
+    },
+    outbox: {
+      maxAttempts: Math.max(1, parseIntOrDefault(env["Outbox__MaxAttempts"], 10)),
+      retryDelaySeconds: Math.max(0, parseIntOrDefault(env["Outbox__RetryDelaySeconds"], 30)),
+    },
+    rateLimiting: {
+      authPermitLimit: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthPermitLimit"], 20)),
+      authWindowSeconds: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthWindowSeconds"], 60)),
     },
     corsAllowedOrigins,
     otel: {

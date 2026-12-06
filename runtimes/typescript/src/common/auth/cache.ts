@@ -1,11 +1,10 @@
-import type { CacheService, Clock } from "../application/index.js";
 
 interface CacheEntry {
   readonly value: unknown;
   readonly expiresAtMs: number;
 }
 
-export class InMemoryCacheService implements CacheService {
+export class InMemoryCacheService {
   private readonly store = new Map<string, CacheEntry>();
 
   public get<T>(key: string): T | undefined {
@@ -32,8 +31,3 @@ export class InMemoryCacheService implements CacheService {
   }
 }
 
-export class SystemClock implements Clock {
-  public utcNow(): Date {
-    return new Date();
-  }
-}
