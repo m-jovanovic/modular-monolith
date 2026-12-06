@@ -1,5 +1,4 @@
 using System.IdentityModel.Tokens.Jwt;
-using System.Reflection;
 using Dapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -23,6 +22,7 @@ using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
+using ModularMonolith.Common.Web;
 
 namespace ModularMonolith.Common;
 
@@ -100,12 +100,14 @@ public static class InfrastructureConfiguration
         services.TryAddSingleton<ModuleSchemaRegistry>();
         services.TryAddSingleton<OutboxSerializerRegistry>();
         services.TryAddSingleton<OutboxActivityTracker>();
+        services.Configure<OutboxOptions>(configuration.GetSection(OutboxOptions.SectionName));
 
-        services.AddChannelEventBus(configuration);
+        services.AddEventBus(configuration);
 
         ConfigureAuthenticationAndAuthorization(services, configuration);
 
         services.AddHealthChecks();
+        services.AddAppRateLimiting(configuration);
 
         ConfigureOpenTelemetry(services, configuration, serviceName);
 
@@ -239,7 +241,7 @@ public static class InfrastructureConfiguration
                     .AddHttpClientInstrumentation()
                     .AddSource("Npgsql")
                     .AddSource(OutboxTelemetry.ActivitySourceName)
-                    .AddSource("ModularMonolith.Common.EventBus")
+                    .AddSource(EventBusTelemetry.ActivitySourceName)
                     .AddSource(InboxTelemetry.ActivitySourceName);
 
                 if (!string.IsNullOrWhiteSpace(otlpEndpoint))
@@ -255,7 +257,7 @@ public static class InfrastructureConfiguration
                     .AddRuntimeInstrumentation()
                     .AddMeter("Npgsql")
                     .AddMeter(OutboxTelemetry.MeterName)
-                    .AddMeter("ModularMonolith.Common.EventBus");
+                    .AddMeter(EventBusTelemetry.MeterName);
 
                 if (!string.IsNullOrWhiteSpace(otlpEndpoint))
                 {
@@ -266,19 +268,11 @@ public static class InfrastructureConfiguration
 
     public static IServiceCollection AddModuleDatabase<TDbContext>(
         this IServiceCollection services,
-        IConfiguration configuration,
         string moduleName,
-        string schemaName,
-        Assembly domainAssembly)
+        string schemaName)
         where TDbContext : DbContext
     {
-        _ = configuration;
-
-        services.AddSingleton(new RegisteredModuleSchema(
-            moduleName,
-            schemaName,
-            typeof(TDbContext),
-            domainAssembly));
+        services.AddSingleton(new RegisteredModuleSchema(moduleName, schemaName, typeof(TDbContext)));
         services.AddSingleton<OutboxWakeupSignal<TDbContext>>();
         services.AddScoped<InsertOutboxMessagesInterceptor<TDbContext>>();
 
@@ -318,20 +312,10 @@ public static class InfrastructureConfiguration
         services.AddScoped<THandler>();
         services.AddScoped(sp => new IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>(
             sp.GetRequiredService<THandler>(), sp.GetRequiredService<TDbContext>(), subscriptionName));
-        services.AddSingleton<IEventBusSubscriptionConfigurator>(
-            new SubscriptionConfigurator<
-                TIntegrationEvent,
-                IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName));
+        services.AddSingleton(EventBusSubscription.Create<
+            TIntegrationEvent,
+            IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName));
 
         return services;
-    }
-
-    private sealed class SubscriptionConfigurator<TIntegrationEvent, TDecoratedHandler>(string subscriptionName)
-        : IEventBusSubscriptionConfigurator
-        where TIntegrationEvent : class, IIntegrationEvent
-        where TDecoratedHandler : class, IIntegrationEventHandler<TIntegrationEvent>
-    {
-        public void Configure(ISubscriptionRegistrar registrar) =>
-            registrar.Subscribe<TIntegrationEvent, TDecoratedHandler>(subscriptionName);
     }
 }

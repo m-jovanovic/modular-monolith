@@ -1,12 +1,9 @@
-using System.Reflection;
-
 namespace ModularMonolith.Common;
 
 public sealed record RegisteredModuleSchema(
     string ModuleName,
     string SchemaName,
-    Type DbContextType,
-    Assembly DomainAssembly);
+    Type DbContextType);
 
 public sealed class ModuleSchemaRegistry
 {

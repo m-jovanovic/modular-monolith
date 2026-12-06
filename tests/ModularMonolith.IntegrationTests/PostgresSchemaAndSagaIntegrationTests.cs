@@ -15,6 +15,7 @@ using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
 using ModularMonolith.Modules.Users.Features.Authentication;
 using Testcontainers.PostgreSql;
+using Testcontainers.RabbitMq;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
@@ -28,11 +29,21 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
         .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
         .Build();
 
+    // APP_TEST_EVENT_BUS=RabbitMq runs the whole suite over a real broker instead of in-memory channels.
+    private readonly RabbitMqContainer? _rabbitMq = string.Equals(
+        Environment.GetEnvironmentVariable("APP_TEST_EVENT_BUS"), "RabbitMq", StringComparison.OrdinalIgnoreCase)
+        ? new RabbitMqBuilder("rabbitmq:4-management-alpine").Build()
+        : null;
+
     public string ConnectionString => _postgres.GetConnectionString();
 
     public async Task InitializeAsync()
     {
         await _postgres.StartAsync();
+        if (_rabbitMq is not null)
+        {
+            await _rabbitMq.StartAsync();
+        }
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -46,6 +57,12 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
         builder.UseSetting("Jwt:SecretKey", "integration-tests-super-secret-hs512-jwt-signing-key-at-least-64-bytes-2026!");
         builder.UseSetting("Jwt:Issuer", "modular-monolith-api");
         builder.UseSetting("Jwt:Audience", "modular-monolith-web");
+        builder.UseSetting("RateLimiting:AuthPermitLimit", "10000");
+        if (_rabbitMq is not null)
+        {
+            builder.UseSetting("EventBus:Transport", "RabbitMq");
+            builder.UseSetting("EventBus:RabbitMq:ConnectionString", _rabbitMq.GetConnectionString());
+        }
     }
 
     public async Task WaitForAsyncProcessingAsync(TimeSpan? timeout = null)
@@ -54,7 +71,7 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
         Stopwatch sw = Stopwatch.StartNew();
 
         NpgsqlDataSource dbFactory = Services.GetRequiredService<NpgsqlDataSource>();
-        IEventBusDiagnostics busDiagnostics = Services.GetRequiredService<IEventBusDiagnostics>();
+        EventBusDiagnostics busDiagnostics = Services.GetRequiredService<EventBusDiagnostics>();
         OutboxActivityTracker outboxTracker = Services.GetRequiredService<OutboxActivityTracker>();
 
         const string pendingOutboxSql =
@@ -79,12 +96,12 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
                 long recheckOutbox = await conn.ExecuteScalarAsync<long>(pendingOutboxSql);
                 if (recheckOutbox == 0 && await busDiagnostics.WaitForIdleAsync(TimeSpan.FromMilliseconds(200)) && !outboxTracker.IsBusy)
                 {
-                    EventBusDiagnosticsSnapshot snap = busDiagnostics.GetSnapshot();
-                    if (snap.DeadLetters.Count > 0)
+                    IReadOnlyCollection<DeadLetterItem> deadLetters = busDiagnostics.GetDeadLetters();
+                    if (deadLetters.Count > 0)
                     {
                         string dlSummary = string.Join(
                             " | ",
-                            snap.DeadLetters.Select(d => $"{d.SubscriptionName}: {d.ErrorMessage}"));
+                            deadLetters.Select(d => $"{d.SubscriptionName}: {d.ErrorMessage}"));
                         throw new InvalidOperationException($"EventBus recorded unexpected dead-letter(s): {dlSummary}");
                     }
 
@@ -113,6 +130,10 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
     {
         await base.DisposeAsync();
         await _postgres.DisposeAsync();
+        if (_rabbitMq is not null)
+        {
+            await _rabbitMq.DisposeAsync();
+        }
     }
 }
 
@@ -496,17 +517,19 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
     }
 
     [Fact]
-    public async Task FailedLegacyOutboxRowRetriesUntilBothConsumersCommit()
+    public async Task FailedOutboxRow_IsRetriedUntilBothConsumersCommit_AndExhaustedRowsStayParked()
     {
         await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         Guid id = Guid.NewGuid();
+        Guid parkedId = Guid.NewGuid();
         Guid orderId = Guid.NewGuid();
         string content = System.Text.Json.JsonSerializer.Serialize(new { orderId, orderNumber = "RECOVERY", reason = "Customer request" });
         await connection.ExecuteAsync(
             """
-            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc, error)
-            VALUES (@id, 'Orders.OrderCancelledDomainEvent', CAST(@content AS jsonb), now(), now(), 'Historical failed publish')
-            """, new { id, content });
+            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, error, attempt_count, next_attempt_on_utc)
+            VALUES (@id, 'OrderCancelledDomainEvent.v1', CAST(@content AS jsonb), now(), 'Previous failure', 1, now() - interval '1 second'),
+                   (@parkedId, 'OrderCancelledDomainEvent.v1', CAST(@content AS jsonb), now(), 'Exhausted', 10, NULL)
+            """, new { id, parkedId, content });
 
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
         while (!await connection.ExecuteScalarAsync<bool>(
@@ -515,33 +538,42 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             await Task.Delay(100, timeout.Token);
         }
 
+        await factory.WaitForAsyncProcessingAsync();
         int committed = await connection.ExecuteScalarAsync<int>(
             """
             SELECT (SELECT count(*) FROM inventory.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'inventory.order-cancelled') +
                    (SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled')
             """, new { id });
         Assert.Equal(2, committed);
+
+        // A row that used up its attempts is never claimed again; it stays visible as a dead letter in the table.
+        Assert.True(await connection.ExecuteScalarAsync<bool>(
+            "SELECT processed_on_utc IS NULL AND attempt_count = 10 FROM orders.outbox_messages WHERE id = @parkedId",
+            new { parkedId }));
+        await connection.ExecuteAsync("DELETE FROM orders.outbox_messages WHERE id = @parkedId", new { parkedId });
     }
 
     [Fact]
-    public async Task DuplicateDeliveryHonorsHistoricalHandlerNameAndCommitsOneReceipt()
+    public async Task ConcurrentDuplicateDelivery_CommitsOneReceiptPerSubscription()
     {
         await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         Guid id = Guid.NewGuid();
         Guid orderId = Guid.NewGuid();
+
+        // Inventory already consumed this message: its claim row makes the handler skip.
         await connection.ExecuteAsync(
             """
-            INSERT INTO inventory.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
-            VALUES (@id, 'OrderCancelledIntegrationEvent', '{}'::jsonb, now(), now());
             INSERT INTO inventory.inbox_message_consumers (inbox_message_id, name)
-            VALUES (@id, 'ModularMonolith.Modules.Inventory.Application.OrderCancelledIntegrationEventHandler');
+            VALUES (@id, 'inventory.order-cancelled');
             """, new { id });
         IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
-        var cancellation = new ModularMonolith.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "LEGACY", "Cancelled");
+        var cancellation = new ModularMonolith.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "DUPLICATE", "Cancelled");
         await Task.WhenAll(bus.PublishAsync(cancellation), bus.PublishAsync(cancellation));
+        await factory.WaitForAsyncProcessingAsync();
 
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM inventory.cancelled_orders WHERE order_id = @orderId", new { orderId }));
         Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled'", new { id }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.inbox_messages WHERE id = @id", new { id }));
         Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.cancelled_orders WHERE order_id = @orderId", new { orderId }));
     }
 
@@ -553,9 +585,11 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         DateTime now = DateTime.UtcNow;
         await bus.PublishAsync(new ModularMonolith.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(
             Guid.NewGuid(), now, orderId, "EARLY", "Cancelled before reservation"));
+        await factory.WaitForAsyncProcessingAsync();
         await bus.PublishAsync(new ModularMonolith.Modules.Orders.Contracts.OrderPlacedIntegrationEvent(
             Guid.NewGuid(), now, orderId, "EARLY", Guid.NewGuid(), "Buyer", "buyer@example.test",
             "Street", "City", "Country", "123", []));
+        await factory.WaitForAsyncProcessingAsync();
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
         var createShipment = scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Assert.True((await createShipment.Handle(

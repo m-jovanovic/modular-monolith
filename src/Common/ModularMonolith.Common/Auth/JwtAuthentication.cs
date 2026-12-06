@@ -104,24 +104,13 @@ public static class JwtSecretValidator
 public static class CustomClaims
 {
     public const string Sub = "sub";
-    public const string InternalUserId = "modular_monolith_uid";
+    public const string InternalUserId = "uid";
     public const string Permission = "permission";
     public const string Role = ClaimTypes.Role;
 }
 
 public static class ClaimsPrincipalExtensions
 {
-    public static Guid GetUserId(this ClaimsPrincipal? principal)
-    {
-        string? rawUserId = principal?.FindFirstValue(CustomClaims.InternalUserId)
-            ?? principal?.FindFirstValue(CustomClaims.Sub)
-            ?? principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        return Guid.TryParse(rawUserId, out Guid parsedUserId)
-            ? parsedUserId
-            : throw new InvalidOperationException("Authenticated internal user identifier claim is unavailable.");
-    }
-
     public static string GetIdentityId(this ClaimsPrincipal? principal, string configuredClaimType = CustomClaims.Sub)
     {
         return FindSubject(principal, configuredClaimType)
@@ -191,11 +180,5 @@ public static class ClaimsPrincipalExtensions
             email.Trim().ToLowerInvariant(),
             firstName.Trim(),
             string.IsNullOrWhiteSpace(lastName) ? "User" : lastName.Trim());
-    }
-
-    public static HashSet<string> GetPermissions(this ClaimsPrincipal? principal)
-    {
-        IEnumerable<Claim> permissionClaims = principal?.FindAll(CustomClaims.Permission) ?? [];
-        return permissionClaims.Select(c => c.Value).ToHashSet(StringComparer.Ordinal);
     }
 }

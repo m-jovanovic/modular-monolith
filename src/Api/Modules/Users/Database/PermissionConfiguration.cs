@@ -24,6 +24,7 @@ internal sealed class PermissionConfiguration : IEntityTypeConfiguration<Permiss
             Permission.ManageOrders,
             Permission.ReadShipments,
             Permission.ManageShipments,
-            Permission.ReadSystem);
+            Permission.ReadSystem,
+            Permission.ManageSystem);
     }
 }

@@ -17,11 +17,7 @@ public sealed class CommonPresentationAndInfrastructureTests
 {
     [Theory]
     [InlineData("UserRegisteredDomainEvent.v1")]
-    [InlineData("UserRegisteredDomainEvent")]
-    [InlineData("Users.UserRegisteredDomainEvent")]
-    [InlineData("ModularMonolith.Modules.Users.Domain.Users.UserRegisteredDomainEvent")]
-    [InlineData("io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent")]
-    public void OutboxReaderPreservesRowIdentityForLegacyAndVersionedTypes(string wireName)
+    public void OutboxReaderPreservesRowIdentityForVersionedTypes(string wireName)
     {
         OutboxSerializerRegistry registry = new();
         registry.RegisterDomainEventsFrom(typeof(UserRegisteredDomainEvent).Assembly);
@@ -35,6 +31,7 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Equal(time, ev.OccurredOnUtc);
         Assert.Equal("UserRegisteredDomainEvent.v1", OutboxSerializerRegistry.WireName(ev.GetType()));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent.v2", payload, rowId, time));
+        Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent", payload, rowId, time));
     }
 
     [Fact]
@@ -94,31 +91,8 @@ public sealed class CommonPresentationAndInfrastructureTests
     }
 
     [Fact]
-    public void ClaimsPrincipalExtensions_GetUserIdGetIdentityIdGetPermissionsAndExtractExternal_CoverAllFallbacks()
+    public void ClaimsPrincipalExtensions_GetIdentityIdAndExtractExternal_CoverAllFallbacks()
     {
-        Guid uid = Guid.NewGuid();
-        ClaimsPrincipal withAppUid = new(new ClaimsIdentity([
-            new Claim(CustomClaims.InternalUserId, uid.ToString()),
-            new Claim(CustomClaims.Permission, "orders:read"),
-            new Claim(CustomClaims.Permission, "orders:create")
-        ]));
-
-        Assert.Equal(uid, withAppUid.GetUserId());
-        HashSet<string> perms = withAppUid.GetPermissions();
-        Assert.Contains("orders:read", perms);
-        Assert.Contains("orders:create", perms);
-        Assert.Empty(((ClaimsPrincipal?)null).GetPermissions());
-
-        ClaimsPrincipal withSubGuid = new(new ClaimsIdentity([new Claim(CustomClaims.Sub, uid.ToString())]));
-        Assert.Equal(uid, withSubGuid.GetUserId());
-
-        ClaimsPrincipal withNameIdGuid = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, uid.ToString())]));
-        Assert.Equal(uid, withNameIdGuid.GetUserId());
-
-        ClaimsPrincipal nonGuidSub = new(new ClaimsIdentity([new Claim(CustomClaims.Sub, "not-a-guid")]));
-        Assert.Throws<InvalidOperationException>(() => nonGuidSub.GetUserId());
-        Assert.Throws<InvalidOperationException>(() => ((ClaimsPrincipal?)null).GetUserId());
-
         // GetIdentityId fallbacks
         ClaimsPrincipal withOid = new(new ClaimsIdentity([new Claim("oid", "entra-oid-1")]));
         Assert.Equal("entra-oid-1", withOid.GetIdentityId());
@@ -208,9 +182,9 @@ public sealed class CommonPresentationAndInfrastructureTests
         ModuleSchemaRegistry empty = new();
         Assert.Empty(empty.Modules);
 
-        RegisteredModuleSchema modA = new("Alpha", "alpha", typeof(string), typeof(string).Assembly);
-        RegisteredModuleSchema modASame = new("Alpha", "alpha", typeof(string), typeof(string).Assembly);
-        RegisteredModuleSchema modConflict = new("Beta", "ALPHA", typeof(int), typeof(int).Assembly);
+        RegisteredModuleSchema modA = new("Alpha", "alpha", typeof(string));
+        RegisteredModuleSchema modASame = new("Alpha", "alpha", typeof(string));
+        RegisteredModuleSchema modConflict = new("Beta", "ALPHA", typeof(int));
 
         ModuleSchemaRegistry registry = new([modA]);
         Assert.Single(registry.Modules);

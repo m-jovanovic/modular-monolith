@@ -3,8 +3,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
@@ -20,15 +21,18 @@ public sealed record RegisterUserCommand(
     string Email,
     string Password,
     string FirstName,
-    string LastName,
-    string? RoleName = null);
+    string LastName);
 
 internal sealed class RegisterUserCommandHandler(
     TimeProvider timeProvider,
     IValidator<RegisterUserCommand> validator,
     UsersDbContext dbContext)
 {
-    public async Task<Result<Guid>> Handle(RegisterUserCommand command, CancellationToken cancellationToken = default)
+    public Task<Result<Guid>> Handle(RegisterUserCommand command, CancellationToken cancellationToken = default) =>
+        Handle(command, Role.Customer, cancellationToken);
+
+    /// <summary>Registers with a fixed role; only the development seeder picks a role other than Customer.</summary>
+    internal async Task<Result<Guid>> Handle(RegisterUserCommand command, Role role, CancellationToken cancellationToken)
     {
         if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
         {
@@ -41,22 +45,13 @@ internal sealed class RegisterUserCommandHandler(
             return Result.Failure<Guid>(UserErrors.EmailAlreadyInUse);
         }
 
-        Role targetRole = string.IsNullOrWhiteSpace(command.RoleName)
-            ? Role.Customer
-            : Role.FromName(command.RoleName.Trim())!;
-
-        if (targetRole is null)
-        {
-            return Result.Failure<Guid>(UserErrors.InvalidRole(command.RoleName!));
-        }
-
         string passwordHash = PasswordHasher.Hash(command.Password);
         Result<User> createResult = User.Create(
             normalizedEmail,
             command.FirstName,
             command.LastName,
             passwordHash,
-            targetRole,
+            role,
             timeProvider.GetUtcNow().UtcDateTime);
 
         if (createResult is not User newUser)
@@ -88,11 +83,11 @@ internal static class RegisterUserEndpoint
     {
         app.MapPost("api/users/register", async (
             Request request,
-            IConfiguration configuration,
+            IOptions<AuthenticationSettings> authSettings,
             RegisterUserCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            if (string.Equals(configuration["Authentication:Mode"], "Oidc", StringComparison.OrdinalIgnoreCase))
+            if (authSettings.Value.IsOidcMode)
             {
                 return ApiResults.Problem(Result.Failure(Error.Problem(
                     "Users.LocalAuthDisabled",
@@ -112,6 +107,7 @@ internal static class RegisterUserEndpoint
                 ApiResults.Problem);
         })
         .AllowAnonymous()
+        .RequireRateLimiting(RateLimiting.AuthPolicy)
         .WithTags(Tags.Users);
     }
 

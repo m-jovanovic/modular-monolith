@@ -43,13 +43,24 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         string archJson = await archResp.Content.ReadAsStringAsync();
         Assert.Contains("Modular Monolith", archJson, StringComparison.Ordinal);
         Assert.Contains("LocalJwt", archJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("otlpEndpoint", archJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("deadLetters", archJson, StringComparison.Ordinal);
 
         HttpResponseMessage personasResp = await anonClient.GetAsync("/api/system/demo-personas");
         Assert.Equal(HttpStatusCode.OK, personasResp.StatusCode);
         string personasJson = await personasResp.Content.ReadAsStringAsync();
         Assert.Contains("admin@example.com", personasJson, StringComparison.Ordinal);
 
-        // Buyer lacks system:read -> 403 Forbidden
+        // Dead-letter details need system:read; replay is a write and needs system:manage (Admin only)
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync("/api/system/event-bus/dead-letters")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await buyerClient.GetAsync("/api/system/event-bus/dead-letters")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.GetAsync("/api/system/event-bus/dead-letters")).StatusCode);
+        using HttpClient warehouseClient = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
+        Assert.Equal(HttpStatusCode.OK, (await warehouseClient.GetAsync("/api/system/event-bus/dead-letters")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await warehouseClient.PostAsync($"/api/system/event-bus/dead-letters/{Guid.NewGuid()}/replay", null)).StatusCode);
+
         HttpResponseMessage forbiddenReplay = await buyerClient.PostAsync(
             $"/api/system/event-bus/dead-letters/{Guid.NewGuid()}/replay",
             null);
@@ -165,14 +176,14 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             HttpStatusCode.NoContent,
             (await adminClient.PutAsJsonAsync($"/api/users/{createdUser.UserId}/role", new { roleName = "WarehouseOperator" })).StatusCode);
 
-        // 7. Scoped handler edge cases: invalid role registration, unknown user query, unknown permissions,
+        // 7. Scoped handler edge cases: duplicate registration, unknown user query, unknown permissions,
         //    external identity linking by existing email, idempotent external identity lookup, deactivated login
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
         RegisterUserCommandHandler registerHandler =
             scope.ServiceProvider.GetRequiredService<RegisterUserCommandHandler>();
-        Result<Guid> badRoleReg = await registerHandler.Handle(
-            new RegisterUserCommand($"badrole-{Guid.NewGuid():N}@example.test", "Demo!Pass123", "A", "B", "InvalidRole"));
-        Assert.True(badRoleReg.IsFailure);
+        Result<Guid> duplicateReg = await registerHandler.Handle(
+            new RegisterUserCommand(uniqueEmail, "Demo!Pass123", "A", "B"));
+        Assert.True(duplicateReg.IsFailure);
 
         GetUserQueryHandler getUserHandler =
             scope.ServiceProvider.GetRequiredService<GetUserQueryHandler>();
@@ -197,15 +208,14 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Equal(UserErrors.EmailAlreadyInUse, repeatRes.Error);
         Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery(linkedSub))).IsFailure);
 
-        // Deactivate user and verify LoginUserCommand returns UserErrors.Deactivated
+        // An operator disables the account in the database; login returns UserErrors.Deactivated
         UsersDbContext usersDb = scope.ServiceProvider.GetRequiredService<UsersDbContext>();
-        User? tracked = await usersDb.Users.SingleOrDefaultAsync(u => u.Id == createdUser.UserId);
-        Assert.NotNull(tracked);
-        tracked.Deactivate();
-        await usersDb.SaveChangesAsync();
+        Assert.Equal(1, await usersDb.Database.ExecuteSqlAsync(
+            $"UPDATE users.users SET is_active = false WHERE id = {createdUser.UserId}"));
 
+        await using AsyncServiceScope loginScope = factory.Services.CreateAsyncScope();
         LoginUserCommandHandler loginHandler =
-            scope.ServiceProvider.GetRequiredService<LoginUserCommandHandler>();
+            loginScope.ServiceProvider.GetRequiredService<LoginUserCommandHandler>();
         Result<AuthTokenResponse> deactivatedLogin = await loginHandler.Handle(
             new LoginUserCommand(uniqueEmail, "Demo!UserPass123"));
         Assert.True(deactivatedLogin.IsFailure);
@@ -764,14 +774,14 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         ClaimsPrincipal unauth = new(new ClaimsIdentity());
         Assert.Same(unauth, await transformer.TransformAsync(unauth));
 
-        // Authenticated external OIDC principal triggers JIT user provisioning and adds modular_monolith_uid, sub(guid), and permissions
+        // Authenticated external OIDC principal triggers JIT user provisioning and adds uid, sub(guid), and permissions
         string extSub = $"entra|oid-{Guid.NewGuid():N}";
         ClaimsPrincipal oidcPrincipal = new(new ClaimsIdentity(
         [
             new Claim("sub", extSub),
             new Claim("iss", "https://idp.example.test"),
             new Claim("permission", "users:modify"),
-            new Claim("modular_monolith_uid", Guid.Empty.ToString()),
+            new Claim("uid", Guid.Empty.ToString()),
             new Claim("email", $"jit-{Guid.NewGuid():N}@acme.io"),
             new Claim("given_name", "Elena"),
             new Claim("family_name", "Oidc")
@@ -779,11 +789,11 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         authenticationType: "Bearer"));
 
         ClaimsPrincipal transformed = await transformer.TransformAsync(oidcPrincipal);
-        Assert.True(transformed.HasClaim(c => c.Type == "modular_monolith_uid"));
+        Assert.True(transformed.HasClaim(c => c.Type == "uid"));
         Assert.True(transformed.HasClaim(c => c.Type == "permission" && c.Value == "orders:create"));
 
         Assert.False(transformed.HasClaim("permission", "users:modify"));
-        Assert.NotEqual(Guid.Empty.ToString(), transformed.FindFirstValue("modular_monolith_uid"));
+        Assert.NotEqual(Guid.Empty.ToString(), transformed.FindFirstValue("uid"));
 
         // A second transformation preserves the locally resolved identity.
         ClaimsPrincipal again = await transformer.TransformAsync(transformed);
@@ -796,8 +806,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             new Claim("email", $"other-{Guid.NewGuid():N}@acme.io")
         ], "Bearer"));
         ClaimsPrincipal newAccount = await transformer.TransformAsync(secondIssuer);
-        Assert.NotNull(newAccount.FindFirstValue("modular_monolith_uid"));
-        Assert.NotEqual(transformed.FindFirstValue("modular_monolith_uid"), newAccount.FindFirstValue("modular_monolith_uid"));
+        Assert.NotNull(newAccount.FindFirstValue("uid"));
+        Assert.NotEqual(transformed.FindFirstValue("uid"), newAccount.FindFirstValue("uid"));
 
         using WebApplicationFactory<Program> missingAudience = factory.WithWebHostBuilder(builder =>
         {
@@ -809,20 +819,18 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
     }
 
     [Fact]
-    public async Task Argon2idPasswordHasher_And_Hs512Jwt_VerifyVectorsRejectMalformedAndUpgradeLegacyHashes()
+    public async Task Argon2idPasswordHasher_And_Hs512Jwt_VerifyVectorsAndRejectMalformedOrNonArgon2Hashes()
     {
         await factory.WaitForAsyncProcessingAsync();
 
-        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-
         const string canonicalArgon2idVector =
             "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
-        const string legacyPbkdf2Vector =
+        const string pbkdf2Hash =
             "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
 
         Assert.True(PasswordHasher.Verify("Demo!Admin123", canonicalArgon2idVector));
         Assert.False(PasswordHasher.Verify("Wrong!Password", canonicalArgon2idVector));
-        Assert.True(PasswordHasher.Verify("Demo!Admin123", legacyPbkdf2Vector));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", pbkdf2Hash));
         Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
         Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
         Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
@@ -830,57 +838,32 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
         Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
         Assert.False(PasswordHasher.Verify("Demo!Admin123", "not-valid-hex"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", new string('Z', 64) + "-000102030405060708090A0B0C0D0E0F"));
 
         string freshHash = PasswordHasher.Hash("Demo!Fresh123");
         Assert.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$", freshHash, StringComparison.Ordinal);
         Assert.True(PasswordHasher.Verify("Demo!Fresh123", freshHash));
 
-        // Login returns an HS512 JWT and transparently upgrades legacy PBKDF2 hashes to Argon2id
         using HttpClient anon = factory.CreateClient();
-        string legacyEmail = $"legacy-{Guid.NewGuid():N}@example.com";
+        string email = $"jwt-{Guid.NewGuid():N}@example.com";
         HttpResponseMessage regResp = await anon.PostAsJsonAsync("/api/users/register", new
         {
-            email = legacyEmail,
+            email,
             password = "Demo!Admin123",
-            firstName = "Legacy",
-            lastName = "Migrator"
+            firstName = "Token",
+            lastName = "Holder"
         });
         Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
 
-        // Overwrite DB password_hash with legacy PBKDF2 hash to verify transparent upgrade on login
-        NpgsqlDataSource dbFactory =
-            scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
-        await using System.Data.Common.DbConnection conn = await dbFactory.OpenConnectionAsync();
-        await Dapper.SqlMapper.ExecuteAsync(
-            conn,
-            "UPDATE users.users SET password_hash = @LegacyHash WHERE email = @Email;",
-            new { LegacyHash = legacyPbkdf2Vector, Email = legacyEmail });
-
-        HttpResponseMessage loginResp = await anon.PostAsJsonAsync("/api/users/login", new
-        {
-            email = legacyEmail,
-            password = "Demo!Admin123"
-        });
+        HttpResponseMessage loginResp = await anon.PostAsJsonAsync("/api/users/login", new { email, password = "Demo!Admin123" });
         Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
         AuthTokenResponse? auth = await loginResp.Content.ReadFromJsonAsync<AuthTokenResponse>();
         Assert.NotNull(auth);
 
-        // Verify JWT header declares HS512
         string headerB64 = auth.AccessToken.Split('.')[0];
         int rem = headerB64.Length % 4;
         string paddedHeader = headerB64.Replace('-', '+').Replace('_', '/') + (rem == 0 ? "" : new string('=', 4 - rem));
         using JsonDocument jwtHeader = JsonDocument.Parse(Convert.FromBase64String(paddedHeader));
         Assert.Equal("HS512", jwtHeader.RootElement.GetProperty("alg").GetString());
-
-        // Verify password hash in DB was transparently upgraded to Argon2id PHC
-        string? upgradedHash = await Dapper.SqlMapper.ExecuteScalarAsync<string>(
-            conn,
-            "SELECT password_hash FROM users.users WHERE email = @Email;",
-            new { Email = legacyEmail });
-        Assert.NotNull(upgradedHash);
-        Assert.StartsWith("$argon2id$v=19$", upgradedHash, StringComparison.Ordinal);
-        Assert.True(PasswordHasher.Verify("Demo!Admin123", upgradedHash));
     }
 
     private sealed record CreatedUserDto(Guid UserId);

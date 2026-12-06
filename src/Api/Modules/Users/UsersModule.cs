@@ -37,11 +37,7 @@ public static class UsersModule
         services.AddScoped<IDomainEventHandler<UserProfileUpdatedDomainEvent>, UserProfileUpdatedDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, UserRegisteredDomainEventHandler>();
 
-        services.AddModuleDatabase<UsersDbContext>(
-            configuration,
-            moduleName: "Users",
-            schemaName: Schemas.Users,
-            domainAssembly: typeof(User).Assembly);
+        services.AddModuleDatabase<UsersDbContext>(moduleName: "Users", schemaName: Schemas.Users);
 
         services.AddSingleton<JwtProvider>();
         services.AddScoped<IPermissionService, PermissionService>();
@@ -67,12 +63,12 @@ public static class UsersModule
 
         foreach (DemoUser user in users)
         {
-            await registerUser.Handle(new RegisterUserCommand(
-                user.Email,
-                user.Password,
-                user.FirstName,
-                user.LastName,
-                user.Role));
+            Role role = Role.FromName(user.Role)
+                ?? throw new InvalidOperationException($"Unknown demo role '{user.Role}'.");
+            await registerUser.Handle(
+                new RegisterUserCommand(user.Email, user.Password, user.FirstName, user.LastName),
+                role,
+                CancellationToken.None);
         }
     }
 }

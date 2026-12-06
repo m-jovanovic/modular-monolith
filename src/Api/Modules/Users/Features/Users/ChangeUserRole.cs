@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Users.Database;
@@ -40,7 +41,7 @@ internal sealed class ChangeUserRoleCommandHandler(
 
         user.SetSingleRole(role);
         await dbContext.SaveChangesAsync(cancellationToken);
-        memoryCache.Remove($"auth:permissions:{user.IdentityId}");
+        PermissionCache.Evict(memoryCache, user.IdentityId);
 
         return Result.Success();
     }

@@ -59,6 +59,12 @@ public sealed class InboxMessageConsumerConfiguration : IEntityTypeConfiguration
     }
 }
 
+/// <summary>
+/// Exactly-once consumption per (message id, subscription). The handler's transaction first inserts the
+/// <c>inbox_message_consumers</c> row with <c>ON CONFLICT DO NOTHING</c>: the primary key is the lock. A concurrent
+/// duplicate blocks on that key until the first transaction commits (then it inserts nothing and skips) or rolls
+/// back (then it claims the message and runs). No advisory locks and no read-then-write race.
+/// </summary>
 internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInnerHandler, TDbContext>(
     TInnerHandler innerHandler,
     TDbContext dbContext,
@@ -69,10 +75,12 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
 {
     public override async Task Handle(TIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
     {
-        string legacyName = typeof(TInnerHandler).Name;
-        using Activity? activity = InboxTelemetry.ActivitySource.StartActivity($"inbox.consume {typeof(TInnerHandler).Name}");
+        using Activity? activity = InboxTelemetry.ActivitySource.StartActivity($"inbox.consume {subscriptionName}");
         activity?.SetTag("messaging.inbox.consumer", subscriptionName);
         activity?.SetTag("messaging.message.id", integrationEvent.Id.ToString());
+
+        string schema = dbContext.Model.FindEntityType(typeof(InboxMessageConsumer))?.GetSchema()
+            ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map inbox_message_consumers to a schema.");
 
         bool ownsTransaction = dbContext.Database.CurrentTransaction is null;
         IDbContextTransaction? transaction = ownsTransaction
@@ -81,41 +89,26 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
 
         try
         {
-            await dbContext.Database.ExecuteSqlAsync(
-                $"SELECT pg_advisory_xact_lock(hashtextextended({integrationEvent.Id}::text || ':' || {subscriptionName}, 1))",
+            int claimed = await dbContext.Database.ExecuteSqlRawAsync(
+                ModuleSql.ClaimInboxConsumer(schema),
+                [integrationEvent.Id, subscriptionName],
                 cancellationToken);
-            bool alreadyConsumed = await dbContext
-                .Set<InboxMessageConsumer>()
-                .AnyAsync(
-                    c => c.InboxMessageId == integrationEvent.Id && (c.Name == subscriptionName || c.Name == legacyName || c.Name.EndsWith("." + legacyName)),
-                    cancellationToken);
 
-            if (alreadyConsumed)
+            if (claimed == 0)
             {
                 activity?.SetTag("messaging.inbox.duplicate_skipped", true);
                 return;
             }
 
-            bool messageRecorded = await dbContext
-                .Set<InboxMessage>()
-                .AnyAsync(m => m.Id == integrationEvent.Id, cancellationToken);
-
-            if (!messageRecorded)
-            {
-                dbContext.Set<InboxMessage>().Add(new InboxMessage
-                {
-                    Id = integrationEvent.Id,
-                    Type = integrationEvent.GetType().FullName ?? integrationEvent.GetType().Name,
-                    Content = JsonSerializer.Serialize(
-                        integrationEvent,
-                        integrationEvent.GetType(),
-                        OutboxSerializerRegistry.JsonOptions),
-                    OccurredOnUtc = integrationEvent.OccurredOnUtc,
-                    ProcessedOnUtc = DateTime.UtcNow
-                });
-            }
-
-            dbContext.Set<InboxMessageConsumer>().Add(new InboxMessageConsumer(integrationEvent.Id, subscriptionName));
+            await dbContext.Database.ExecuteSqlRawAsync(
+                ModuleSql.RecordInboxMessage(schema),
+                [
+                    integrationEvent.Id,
+                    EventBusSubscriptions.TopicName(integrationEvent.GetType()),
+                    JsonSerializer.Serialize(integrationEvent, integrationEvent.GetType(), OutboxSerializerRegistry.JsonOptions),
+                    integrationEvent.OccurredOnUtc
+                ],
+                cancellationToken);
 
             await innerHandler.Handle(integrationEvent, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
