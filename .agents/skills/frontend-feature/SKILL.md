@@ -15,7 +15,7 @@ description: >-
    - Add methods on the exported `api` object using the shared `request<T>(path, options, token)` helper so `Authorization: Bearer <token>` and RFC 9457 `ProblemDetails` / `ValidationError` parsing work automatically.
 
 2. **Respect Permission Codes (`src/Web/src/App.tsx` or Feature Components)**:
-   - Gate mutating buttons/forms with `hasPermission('<module>:<action>')` matching the `.RequirePermission(...)` string in `ModularMonolith.Modules.<Module>.Presentation`.
+   - Gate mutating buttons/forms with `hasPermission('<module>:<action>')` matching the `.RequirePermission(...)` string on the endpoint in `src/Api/Modules/<Module>/Features/` (permission codes live in `src/Api/Modules/Users/Domain/Users/Permission.cs`).
    - Keep read-only status badges clear across async lifecycle states using `statusBadgeClass(...)`.
 
 3. **Handle Asynchronous Outbox / EventBus Transitions Smoothly**:

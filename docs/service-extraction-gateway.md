@@ -29,7 +29,7 @@ Because the app already enforces:
 1. **Zero cross-module internal project/package references**,
 2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
 3. **Pluggable Event Bus Transport + Transactional Outbox/Inbox**, and
-4. **6 wire-compatible runtime implementations (`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, `Java 21`)**,
+4. **6 wire-compatible runtime implementations (`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, `Java 27`)**,
 
 extracting a hot module like `Inventory`—even from a `.NET 11` monolith into a standalone `Rust` service—requires **zero client URL changes**:
 
