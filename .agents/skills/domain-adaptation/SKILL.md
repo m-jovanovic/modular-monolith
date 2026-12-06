@@ -17,7 +17,7 @@ Use this runbook to transform this repository into a production modular monolith
 1. **Map Bounded Contexts & Schemas**:
    - Complete the domain decomposition matrix in [bounded-context-blueprint.md](./references/bounded-context-blueprint.md) before writing code.
    - Identify **3 to 7 cohesive modules**, each owning a distinct PostgreSQL schema, aggregate roots, and business decisions.
-   - Decide whether to retain the built-in `Users` module (`users` schema: PBKDF2 auth, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
+   - Decide whether to retain the built-in `Users` module (`users` schema: Argon2id passwords, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
 
 2. **Preserve Core Infrastructure (Do Not Rewrite)**:
    - Keep `src/Common/ModularMonolith.Common` (`Domain`, `EventBus`, `Outbox`, `Inbox`, `Auth`, `Web`), `docker-compose.yml`, `.env.example`, `Directory.Build.props`, `Directory.Packages.props`, and `tests/ModularMonolith.ArchitectureTests` intact.

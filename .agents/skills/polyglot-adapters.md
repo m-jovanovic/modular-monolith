@@ -1,10 +1,10 @@
 # Polyglot Language Adapters Reference (`runtimes/*`)
 
-This repository implements the **"Invariant Core + Thin Language Harness"** pattern. When the user targets `.NET 11` (default), work in `src/` and `tests/`. When targeting **Rust**, **Go**, **TypeScript**, **Python**, or **Java 21** (or when keeping all 6 runtimes in lockstep), apply the exact language mapping below while preserving 100% database-schema, bounded-channel, OpenTelemetry, and HTTP API parity.
+This repository implements the **"Invariant Core + Thin Language Harness"** pattern. When the user targets `.NET 11` (default), work in `src/` and `tests/`. When targeting **Rust**, **Go**, **TypeScript**, **Python**, or **Java 27** (or when keeping all 6 runtimes in lockstep), apply the exact language mapping below while preserving 100% database-schema, bounded-channel, OpenTelemetry, and HTTP API parity.
 
 ## 1. Module & Layer Directory Mapping
 
-| Part | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python` (`runtimes/python/`) | `Java 21` (`runtimes/java/`) |
+| Part | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python` (`runtimes/python/`) | `Java 27` (`runtimes/java/`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Composition Root** | `src/Api` | `crates/modular-monolith-api` | `cmd/modular-monolith-api` | `src/api` | `modular_monolith/api` | `io.modularmonolith.api` |
 | **Shared Kernel** | `src/Common/ModularMonolith.Common` | `crates/common-*` | `internal/common/*` | `src/common/*` | `modular_monolith/common/*` | `io.modularmonolith.common.*` |

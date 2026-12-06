@@ -27,8 +27,8 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - Freeze an `O(1)` topic routing map (`topicName -> [SubscriptionChannel]`) at startup.
    - Each `(topicName, subscriptionName)` gets its **own isolated bounded queue/channel** (`capacity = max(16, EventBus__ChannelCapacity)`, default `1024`) and dedicated background consumer task/goroutine/virtual-thread.
    - Retry transient handler failures up to `EventBus__MaxDeliveryAttempts` (default `3`) with exponential backoff `InitialRetryDelayMs * (1 << (attempt - 1))` (`75ms`, `150ms`), recording `retriedCount` per retry and storing a `DeadLetterItem` (replayable via `POST /api/system/event-bus/dead-letters/{id}/replay`) after exhausting attempts without impacting sibling subscribers.
-   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). The producer waits for each subscriber to commit. Failures retain a retryable producer row. New messages use the simple domain-event name with a `.v1` suffix. Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
-   - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction that checks `<consumer_schema>.inbox_message_consumers (inbox_message_id, name)` first (skipping duplicates idempotently), records `<consumer_schema>.inbox_messages` + `<consumer_schema>.inbox_message_consumers`, and commits alongside domain/projection writes.
+   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED` (only `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` NULL or due), so several workers or replicas never publish the same row twice. A failure increments `attempt_count`, stores `error` and sets `next_attempt_on_utc = now() + Outbox__RetryDelaySeconds` (default `30`); a row at the limit stays unprocessed as a dead letter. Only `.v1` wire types are dispatched; an unknown or unversioned type is parked the same way. New messages use the simple domain-event name with a `.v1` suffix. Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
+   - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction whose first statement is `INSERT INTO <consumer_schema>.inbox_message_consumers (inbox_message_id, name) VALUES (...) ON CONFLICT DO NOTHING`. If no row was inserted the message was already handled and the handler is skipped. Otherwise the handler runs and its writes commit with the claim. A concurrent duplicate blocks on the primary key until the first transaction ends, so there is no read-then-write race and no advisory lock. `<consumer_schema>.inbox_messages` is recorded in the same transaction.
 5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
 6. **Zero-Warning Build**:
@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS <schema>.outbox_messages (
     trace_parent varchar(128) NULL,
     occurred_on_utc timestamptz NOT NULL,
     processed_on_utc timestamptz NULL,
-    error varchar(2000) NULL
+    error varchar(2000) NULL,
+    attempt_count integer NOT NULL DEFAULT 0,
+    next_attempt_on_utc timestamptz NULL
 );
 CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc_occurred_on_utc
     ON <schema>.outbox_messages (processed_on_utc, occurred_on_utc);
@@ -142,10 +144,10 @@ CREATE TABLE IF NOT EXISTS users.user_roles (
 );
 CREATE INDEX IF NOT EXISTS ix_user_roles_role_name ON users.user_roles (role_name);
 ```
-**Seeded Permissions (12) & Roles (4)** (`INSERT ... ON CONFLICT DO NOTHING` during `users` migration):
-- Permissions: `users:read`, `users:modify`, `catalog:read`, `catalog:modify`, `inventory:read`, `inventory:modify`, `orders:read`, `orders:create`, `orders:manage`, `shipments:read`, `shipments:manage`, `system:read`.
+**Seeded Permissions (13) & Roles (4)** (`INSERT ... ON CONFLICT DO NOTHING` during `users` migration):
+- Permissions: `users:read`, `users:modify`, `catalog:read`, `catalog:modify`, `inventory:read`, `inventory:modify`, `orders:read`, `orders:create`, `orders:manage`, `shipments:read`, `shipments:manage`, `system:read`, `system:manage`.
 - Roles -> Permissions:
-  - `Admin`: all 12 permissions
+  - `Admin`: all 13 permissions
   - `CatalogManager`: `users:read`, `catalog:read`, `catalog:modify`, `inventory:read`, `orders:read`, `system:read`
   - `WarehouseOperator`: `users:read`, `catalog:read`, `inventory:read`, `inventory:modify`, `orders:read`, `shipments:read`, `shipments:manage`, `system:read`
   - `Customer`: `users:read`, `catalog:read`, `inventory:read`, `orders:read`, `orders:create`, `shipments:read`
@@ -352,9 +354,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
   - Password: `"Demo!Admin123"`
   - Salt Hex: `"000102030405060708090A0B0C0D0E0F"` (Base64 unpadded: `"AAECAwQFBgcICQoLDA0ODw"`)
   - Expected PHC String: `"$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"`
-- **Legacy PBKDF2-HMAC-SHA512 Fallback (`Verify` only)**:
-  - Format `"<UPPERCASE_HEX_HASH>-<UPPERCASE_HEX_SALT>"` (`100_000` iterations, 32-byte key) MUST continue to verify (and transparently re-hash to Argon2id on login).
-  - Legacy Vector: `"052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"`
+- Argon2id is the only accepted format. There is no legacy fallback and no rehash on login.
 - Constant-time comparison on `Verify`, and dummy Argon2id verification on unknown email during login.
 
 ### 4.2 JWT HS512 (LocalJwt) & Asymmetric JWKS (Oidc) Format + RBAC Claims Enrichment
@@ -393,7 +393,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 
 ---
 
-## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (41 Endpoints, `camelCase`)
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (42 Endpoints, `camelCase`)
 
 ### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
 - Validation (`400`):
@@ -418,7 +418,7 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 - `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`.
 - Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenue` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
 
-### 5.2 System (6 Endpoints)
+### 5.2 System (7 Endpoints)
 1. `GET /health` (Anon) -> `200 OK` `{ "status": "Healthy", "totalDurationMs": 0.05, "checks": [] }`
 2. `GET /ready` (Anon) -> Executes `SELECT 1` + verifies schema exists for each of `users`, `catalog`, `inventory`, `orders`, `shipments` -> `200 OK`:
    ```json
@@ -436,19 +436,22 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    ```
 3. `GET /api/system/architecture` (Anon) -> `200 OK`:
    - `service`: `"Modular Monolith"`
-   - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.24 (net/http + pgx)"` / `"TypeScript (Node 24 + Hono)"` / `"Python 3.13 (FastAPI + psycopg3)"` / `"Java 21 (Spring Boot + Virtual Threads)"`
+   - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.27 (net/http + pgx)"` / `"TypeScript (Node 26 + Hono)"` / `"Python 3.15 (FastAPI + psycopg3)"` / `"Java 27 (Spring Boot + Virtual Threads)"`
    - `databaseEngine`: `"PostgreSQL 18 (Schema-per-Module)"`
-   - `messagingTransport`: language-accurate bounded-channel description (e.g. `"Tokio Bounded MPSC Topic Pub/Sub + Transactional Outbox/Inbox"`)
+   - `messagingTransport`: the active event bus transport, `"in-memory"` or `"rabbitmq"` (from `EventBus__Transport` = `InMemory` | `RabbitMq`)
    - `authentication`: `{ "mode": authMode, "authorizationModel": "In-App RBAC", "oidcAuthority": ... }`
-   - `openTelemetry`: `{ "otlpExporterEnabled": bool, "otlpEndpoint": endpointOrNull, "signals": ["Traces", "Metrics", "Logs"] }`
+   - `openTelemetry`: `{ "otlpExporterEnabled": bool, "signals": ["Traces", "Metrics", "Logs"] }`
    - `modules`: sorted by `moduleName` ASC: `Catalog` (`catalog`), `Inventory` (`inventory`), `Orders` (`orders`), `Shipments` (`shipments`), `Users` (`users`) with `{ moduleName, schemaName, dbContext }`.
-   - `eventBus`: `{ totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...], deadLetters: [...] }`
+   - `eventBus`: `{ transport, totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...] }`. The endpoint is anonymous, so it carries no dead-letter error text and no OTLP endpoint.
 4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects only for an explicitly seeded LocalJwt development instance, otherwise an empty array.
-5. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:read`) -> `204 No Content` or `404 Not Found`.
-6. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
+5. `GET /api/system/event-bus/dead-letters` (`system:read`) -> `200 OK` array of `{ id, eventId, topicName, subscriptionName, errorMessage, attempts, failedAtUtc }`, newest first.
+6. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`) -> `204 No Content`, or `404 Not Found` for an unknown or malformed id.
+7. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
 
 ### 5.3 Users (6 Endpoints)
-1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Assigns `"Customer"` role, raises `UserRegisteredDomainEvent`.
+Register and login share a fixed-window limit per client IP (`RateLimiting__AuthPermitLimit`, default `20`, per `RateLimiting__AuthWindowSeconds`, default `60`). Over the limit they return `429 Too Many Requests` as `ProblemDetails` with a `Retry-After` header. The conformance suite raises the limit.
+
+1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Always assigns the `"Customer"` role (the body has no role field), raises `UserRegisteredDomainEvent`.
 2. `POST /api/users/login` (Anon) -> `{ email, password }` -> `200 OK` `{ accessToken, userId, email, firstName, lastName, roles, permissions }` (`400` invalid credentials or OIDC mode).
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
 4. `GET /api/users` (`users:modify`) -> `200 OK` `UserResponse[]` ordered by `created_at_utc DESC`.

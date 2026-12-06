@@ -24,7 +24,7 @@ description: >-
 Runs:
 1. Zero-warning compiler/linter gate (`dotnet build` + `SonarAnalyzer.CSharp`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`)
 2. Module isolation, layer purity, acyclic graph, and SQL `<schema>.<table>` guardrails (`ModularMonolith.ArchitectureTests` + `PolyglotCli.cs -- audit-sql` + native AST/ArchUnit tests)
-3. Domain invariant, `PBKDF2-HMAC-SHA512`, and Bounded-Channel Pub/Sub unit tests
+3. Domain invariant, `Argon2id` test-vector, event bus, outbox and inbox unit tests
 
 ## 2. Full Pre-Completion & Black-Box Conformance Gate (Requires Docker)
 
