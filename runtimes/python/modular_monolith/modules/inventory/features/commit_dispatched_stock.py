@@ -3,10 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from modular_monolith.common.application import AppException, Clock
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+from modular_monolith.common.kernel import AppException, Clock
+from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import ReservationStatus
 from modular_monolith.modules.shipments.contracts import ShipmentDispatchedIntegrationEvent
 
@@ -18,30 +17,29 @@ class CommitDispatchedStockCommand:
 
 
 class CommitDispatchedStockCommandHandler:
-    def __init__(self, repo: StockRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: InventoryDb) -> None:
         self._clock = clock
         self._db = db
 
     async def handle(self, command: CommitDispatchedStockCommand) -> Result[None]:
-        reservation = await self._repo.get_reservation_by_order_id(command.order_id)
+        reservation = await self._db.get_reservation_by_order_id(command.order_id)
         if reservation is None or reservation.status != ReservationStatus.RESERVED:
             return Result.success()
 
-        now = self._clock.now_utc()
+        now = self._clock()
         product_ids = sorted({line.product_id for line in reservation.lines})
-        locked_items = await self._repo.get_by_product_ids_for_update(product_ids)
+        locked_items = await self._db.get_by_product_ids_for_update(product_ids)
 
         if not reservation.mark_committed(now):
             return Result.success()
 
-        self._repo.update_reservation(reservation)
+        self._db.update_reservation(reservation)
         for line in reservation.lines:
             stock_item = locked_items.get(line.product_id)
             if stock_item is not None:
                 movement = stock_item.commit_dispatch(line.quantity, command.shipment_number, now)
-                self._repo.update_stock_item(stock_item)
-                self._repo.insert_movement(movement)
+                self._db.update_stock_item(stock_item)
+                self._db.insert_movement(movement)
 
         await self._db.save_changes()
         return Result.success()

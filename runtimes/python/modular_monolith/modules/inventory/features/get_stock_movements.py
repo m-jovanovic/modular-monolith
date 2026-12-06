@@ -9,9 +9,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.application import AuthContext, DbQueryExecutor
+from modular_monolith.common.auth import AuthContext
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
-from modular_monolith.common.presentation import format_utc, problem_response, require_permission
+from modular_monolith.common.web import format_utc, problem_response, require_permission
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_READ
 
 
@@ -48,7 +49,7 @@ class GetStockMovementsQueryHandler:
         LIMIT %s
     """
 
-    def __init__(self, db: DbQueryExecutor) -> None:
+    def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, product_id: UUID | None = None, limit: int = 50) -> Result[list[StockMovementResponse]]:

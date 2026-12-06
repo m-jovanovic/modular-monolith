@@ -8,14 +8,14 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, EventBus, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import problem_response, require_permission
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import problem_response, require_permission
 from modular_monolith.modules.catalog.contracts import CatalogPublicApi
 from modular_monolith.modules.orders.contracts import OrderLineItemContract, OrderPlacedIntegrationEvent
-from modular_monolith.modules.orders.database.customer_repository import CustomerRepository
-from modular_monolith.modules.orders.database.order_repository import OrderRepository
+from modular_monolith.modules.orders.database.orders_db import OrdersDb
 from modular_monolith.modules.orders.domain import (
     Customer,
     Order,
@@ -45,16 +45,7 @@ class PlaceOrderCommand:
 
 
 class PlaceOrderCommandHandler:
-    def __init__(
-        self,
-        customer_repo: CustomerRepository,
-        order_repo: OrderRepository,
-        catalog_api: CatalogPublicApi,
-        clock: Clock,
-        db: ModuleDatabase,
-    ) -> None:
-        self._customer_repo = customer_repo
-        self._order_repo = order_repo
+    def __init__(self, catalog_api: CatalogPublicApi, clock: Clock, db: OrdersDb) -> None:
         self._catalog_api = catalog_api
         self._clock = clock
         self._db = db
@@ -83,8 +74,8 @@ class PlaceOrderCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        now = self._clock.now_utc()
-        customer = await self._customer_repo.get_by_id(command.customer_id)
+        now = self._clock()
+        customer = await self._db.get_customer(command.customer_id)
         if customer is None:
             if not command.fallback_email or not command.fallback_email.strip():
                 return Result.failure(OrderErrors.customer_not_found(command.customer_id))
@@ -100,7 +91,7 @@ class PlaceOrderCommandHandler:
                 last_name="",
                 created_at_utc=now,
             )
-            self._customer_repo.insert(customer)
+            self._db.insert_customer(customer)
 
         # Consolidate duplicate product lines while preserving insertion order
         consolidated: dict[UUID, int] = {}
@@ -145,7 +136,7 @@ class PlaceOrderCommandHandler:
         if created.is_failure:
             return Result.failure(created.error)
 
-        self._order_repo.insert(created.value)
+        self._db.insert_order(created.value)
         await self._db.save_changes()
         return Result.success(created.value.id)
 

@@ -8,11 +8,11 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AuthContext, Clock, Validator
+from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.common.presentation import problem_response, require_permission
-from modular_monolith.modules.catalog.database.category_repository import CategoryRepository
+from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Category
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
 from modular_monolith.modules.catalog.features.validation import SLUG_SKU_RE
@@ -26,8 +26,7 @@ class CreateCategoryCommand:
 
 
 class CreateCategoryCommandHandler:
-    def __init__(self, repo: CategoryRepository, clock: Clock, db: ModuleDatabase) -> None:
-        self._repo = repo
+    def __init__(self, clock: Clock, db: CatalogDb) -> None:
         self._clock = clock
         self._db = db
 
@@ -46,14 +45,14 @@ class CreateCategoryCommandHandler:
             return Result.failure(err)
 
         slug = command.slug.strip().lower()
-        if await self._repo.exists_by_slug(slug):
+        if await self._db.category_exists_by_slug(slug):
             return Result.failure(CatalogErrors.CATEGORY_SLUG_EXISTS)
 
-        created = Category.create(slug, command.name, command.description, self._clock.now_utc())
+        created = Category.create(slug, command.name, command.description, self._clock())
         if created.is_failure:
             return Result.failure(created.error)
 
-        self._repo.insert(created.value)
+        self._db.insert_category(created.value)
         await self._db.save_changes()
         return Result.success(created.value.id)
 

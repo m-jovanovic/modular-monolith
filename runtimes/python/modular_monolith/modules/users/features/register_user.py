@@ -9,12 +9,13 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from modular_monolith.common.application import AppException, Clock, EventBus, Validator
+from modular_monolith.common.auth import Argon2idPasswordHasher
 from modular_monolith.common.domain import Error, Result
-from modular_monolith.common.infrastructure import Argon2idPasswordHasher, ModuleDatabase
-from modular_monolith.common.presentation import problem_response
+from modular_monolith.common.event_bus.events import EventBus
+from modular_monolith.common.kernel import AppException, Clock, Validator
+from modular_monolith.common.web import problem_response
 from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
-from modular_monolith.modules.users.database.user_repository import UserRepository
+from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
 from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
 
@@ -25,23 +26,20 @@ class RegisterUserCommand:
     password: str
     first_name: str
     last_name: str
-    role_name: str | None = None
 
 
 class RegisterUserCommandHandler:
-    def __init__(
-        self,
-        repo: UserRepository,
-        password_hasher: Argon2idPasswordHasher,
-        clock: Clock,
-        db: ModuleDatabase,
-    ) -> None:
-        self._repo = repo
+    def __init__(self, password_hasher: Argon2idPasswordHasher, clock: Clock, db: UsersDb) -> None:
         self._hasher = password_hasher
         self._clock = clock
         self._db = db
 
     async def handle(self, command: RegisterUserCommand) -> Result[UUID]:
+        """Public self-registration: always a Customer."""
+        return await self.handle_with_role(command, Role.CUSTOMER)
+
+    async def handle_with_role(self, command: RegisterUserCommand, target_role: Role) -> Result[UUID]:
+        """Registers an account with the given role. Only the demo seeder calls this; it is not mapped to HTTP."""
         err = (
             Validator()
             .not_empty("Email", command.email)
@@ -60,16 +58,8 @@ class RegisterUserCommandHandler:
             return Result.failure(err)
 
         normalized_email = command.email.strip().lower()
-        if await self._repo.exists_by_email(normalized_email):
+        if await self._db.user_exists_by_email(normalized_email):
             return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE)
-
-        target_role = (
-            Role.CUSTOMER
-            if not command.role_name or not command.role_name.strip()
-            else Role.from_name(command.role_name.strip())
-        )
-        if target_role is None:
-            return Result.failure(UserErrors.invalid_role(command.role_name or ""))
 
         pw_hash = await asyncio.to_thread(self._hasher.hash_password, command.password)
         created = User.create(
@@ -78,12 +68,12 @@ class RegisterUserCommandHandler:
             last_name=command.last_name,
             password_hash=pw_hash,
             initial_role=target_role,
-            created_at_utc=self._clock.now_utc(),
+            created_at_utc=self._clock(),
         )
         if created.is_failure:
             return Result.failure(created.error)
 
-        self._repo.insert(created.value)
+        self._db.insert_user(created.value)
         await self._db.save_changes()
         return Result.success(created.value.id)
 

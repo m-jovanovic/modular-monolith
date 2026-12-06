@@ -16,6 +16,7 @@ class Permission:
     READ_SHIPMENTS = "shipments:read"
     MANAGE_SHIPMENTS = "shipments:manage"
     READ_SYSTEM = "system:read"
+    MANAGE_SYSTEM = "system:manage"
 
     ALL: ClassVar[tuple[str, ...]] = (
         GET_USER,
@@ -30,4 +31,5 @@ class Permission:
         READ_SHIPMENTS,
         MANAGE_SHIPMENTS,
         READ_SYSTEM,
+        MANAGE_SYSTEM,
     )

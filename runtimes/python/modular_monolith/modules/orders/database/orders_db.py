@@ -4,12 +4,77 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from modular_monolith.common.infrastructure import ModuleDatabase
-from modular_monolith.modules.orders.domain import Order, OrderItem, OrderStatus
+from modular_monolith.common.database import ModuleDatabase
+from modular_monolith.modules.orders.database.schema import ORDERS_SCHEMA
+from modular_monolith.modules.orders.domain import Customer, Order, OrderItem, OrderStatus
 
 
-class OrderRepository:
-    _SELECT_HEAD = """
+class OrdersDb(ModuleDatabase):
+    """The orders module database: its unit of work plus every query and write against the `orders` schema."""
+
+    def __init__(self, pool: Any) -> None:
+        super().__init__(pool, "Orders", ORDERS_SCHEMA, "OrdersDbContext")
+
+    _CUSTOMER_SELECT = "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = %s"
+
+    _CUSTOMER_INSERT = """
+        INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (id) DO UPDATE
+        SET email = EXCLUDED.email,
+            first_name = EXCLUDED.first_name,
+            last_name = EXCLUDED.last_name
+    """
+
+    _CUSTOMER_UPDATE = "UPDATE orders.customers SET first_name = %s, last_name = %s WHERE id = %s"
+
+    async def get_customer(self, customer_id: UUID) -> Customer | None:
+        scope = self.require_scope()
+        async with scope.conn.cursor() as cur:
+            await cur.execute(self._CUSTOMER_SELECT, (customer_id,))
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        c = Customer(
+            customer_id=row["id"],
+            email=row["email"],
+            first_name=row["first_name"],
+            last_name=row["last_name"],
+            created_at_utc=row["created_at_utc"],
+        )
+        scope.track(c)
+        return c
+
+    def insert_customer(self, customer: Customer) -> None:
+        scope = self.require_scope()
+        scope.track(customer)
+
+        async def _op(conn: Any) -> None:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    self._CUSTOMER_INSERT,
+                    (
+                        customer.id,
+                        customer.email,
+                        customer.first_name,
+                        customer.last_name,
+                        customer.created_at_utc,
+                    ),
+                )
+
+        scope.stage(_op)
+
+    def update_customer(self, customer: Customer) -> None:
+        scope = self.require_scope()
+        scope.track(customer)
+
+        async def _op(conn: Any) -> None:
+            async with conn.cursor() as cur:
+                await cur.execute(self._CUSTOMER_UPDATE, (customer.first_name, customer.last_name, customer.id))
+
+        scope.stage(_op)
+
+    _ORDER_SELECT_HEAD = """
         SELECT id, order_number, customer_id, customer_name, customer_email,
                shipping_street, shipping_city, shipping_country, shipping_postal_code,
                currency, total_amount, status, carrier, tracking_code,
@@ -17,12 +82,14 @@ class OrderRepository:
         FROM orders.orders
         WHERE id = %s
     """
-    _SELECT_ITEMS = """
+
+    _ORDER_SELECT_ITEMS = """
         SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
         FROM orders.order_items
         WHERE order_id = %s
     """
-    _INSERT_HEAD = """
+
+    _ORDER_INSERT_HEAD = """
         INSERT INTO orders.orders (
             id, order_number, customer_id, customer_name, customer_email,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
@@ -31,13 +98,15 @@ class OrderRepository:
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _INSERT_ITEM = """
+
+    _ORDER_INSERT_ITEM = """
         INSERT INTO orders.order_items (
             id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _UPDATE_HEAD = """
+
+    _ORDER_UPDATE_HEAD = """
         UPDATE orders.orders
         SET status = %s,
             carrier = %s,
@@ -48,17 +117,14 @@ class OrderRepository:
         WHERE id = %s
     """
 
-    def __init__(self, module_db: ModuleDatabase) -> None:
-        self._db = module_db
-
-    async def get_by_id(self, order_id: UUID) -> Order | None:
-        scope = self._db.require_scope()
+    async def get_order(self, order_id: UUID) -> Order | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_HEAD, (order_id,))
+            await cur.execute(self._ORDER_SELECT_HEAD, (order_id,))
             head = await cur.fetchone()
             if head is None:
                 return None
-            await cur.execute(self._SELECT_ITEMS, (order_id,))
+            await cur.execute(self._ORDER_SELECT_ITEMS, (order_id,))
             item_rows = await cur.fetchall()
 
         items = [
@@ -98,14 +164,14 @@ class OrderRepository:
         scope.track(order)
         return order
 
-    def insert(self, order: Order) -> None:
-        scope = self._db.require_scope()
+    def insert_order(self, order: Order) -> None:
+        scope = self.require_scope()
         scope.track(order)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_HEAD,
+                    self._ORDER_INSERT_HEAD,
                     (
                         order.id,
                         order.order_number,
@@ -129,7 +195,7 @@ class OrderRepository:
                 )
                 for item in order.items:
                     await cur.execute(
-                        self._INSERT_ITEM,
+                        self._ORDER_INSERT_ITEM,
                         (
                             item.id,
                             item.order_id,
@@ -144,14 +210,14 @@ class OrderRepository:
 
         scope.stage(_op)
 
-    def update(self, order: Order) -> None:
-        scope = self._db.require_scope()
+    def update_order(self, order: Order) -> None:
+        scope = self.require_scope()
         scope.track(order)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._UPDATE_HEAD,
+                    self._ORDER_UPDATE_HEAD,
                     (
                         str(order.status),
                         order.carrier,

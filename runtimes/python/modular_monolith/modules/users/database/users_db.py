@@ -3,39 +3,50 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.database import ModuleDatabase
+from modular_monolith.modules.users.database.schema import USERS_SCHEMA
 from modular_monolith.modules.users.domain import Role, User
 
 
-class UserRepository:
-    _SELECT_BY_ID = """
+class UsersDb(ModuleDatabase):
+    """The users module database: its unit of work plus every query and write against the `users` schema."""
+
+    def __init__(self, pool: Any) -> None:
+        super().__init__(pool, "Users", USERS_SCHEMA, "UsersDbContext")
+
+    _USER_SELECT_BY_ID = """
         SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
                ur.role_name
         FROM users.users u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
         WHERE u.id = %s
     """
-    _SELECT_BY_IDENTITY = """
+
+    _USER_SELECT_BY_IDENTITY = """
         SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
                ur.role_name
         FROM users.users u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
         WHERE u.identity_id = %s
     """
-    _SELECT_BY_EMAIL = """
+
+    _USER_SELECT_BY_EMAIL = """
         SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
                ur.role_name
         FROM users.users u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
         WHERE u.email = %s
     """
-    _EXISTS_BY_EMAIL = "SELECT 1 FROM users.users WHERE email = %s LIMIT 1"
-    _INSERT_USER = """
+
+    _USER_EXISTS_BY_EMAIL = "SELECT 1 FROM users.users WHERE email = %s LIMIT 1"
+
+    _USER_INSERT_USER = """
         INSERT INTO users.users
             (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _UPDATE_USER = """
+
+    _USER_UPDATE_USER = """
         UPDATE users.users
         SET email = %s,
             first_name = %s,
@@ -45,11 +56,10 @@ class UserRepository:
             is_active = %s
         WHERE id = %s
     """
-    _DELETE_ROLES = "DELETE FROM users.user_roles WHERE user_id = %s"
-    _INSERT_USER_ROLE = "INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, %s)"
 
-    def __init__(self, module_db: ModuleDatabase) -> None:
-        self._db = module_db
+    _USER_DELETE_ROLES = "DELETE FROM users.user_roles WHERE user_id = %s"
+
+    _USER_INSERT_USER_ROLE = "INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, %s)"
 
     def _rehydrate(self, rows: list[dict[str, Any]]) -> User | None:
         if not rows:
@@ -67,44 +77,44 @@ class UserRepository:
             created_at_utc=head["created_at_utc"],
             roles=roles,
         )
-        self._db.require_scope().track(user)
+        self.require_scope().track(user)
         return user
 
-    async def get_by_id(self, user_id: UUID) -> User | None:
-        scope = self._db.require_scope()
+    async def get_user(self, user_id: UUID) -> User | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_ID, (user_id,))
+            await cur.execute(self._USER_SELECT_BY_ID, (user_id,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
 
-    async def get_by_identity_id(self, identity_id: str) -> User | None:
-        scope = self._db.require_scope()
+    async def get_user_by_identity_id(self, identity_id: str) -> User | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_IDENTITY, (identity_id,))
+            await cur.execute(self._USER_SELECT_BY_IDENTITY, (identity_id,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
 
-    async def get_by_email(self, email: str) -> User | None:
-        scope = self._db.require_scope()
+    async def get_user_by_email(self, email: str) -> User | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_EMAIL, (email,))
+            await cur.execute(self._USER_SELECT_BY_EMAIL, (email,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
 
-    async def exists_by_email(self, email: str) -> bool:
-        scope = self._db.require_scope()
+    async def user_exists_by_email(self, email: str) -> bool:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._EXISTS_BY_EMAIL, (email,))
+            await cur.execute(self._USER_EXISTS_BY_EMAIL, (email,))
             return await cur.fetchone() is not None
 
-    def insert(self, user: User) -> None:
-        scope = self._db.require_scope()
+    def insert_user(self, user: User) -> None:
+        scope = self.require_scope()
         scope.track(user)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_USER,
+                    self._USER_INSERT_USER,
                     (
                         user.id,
                         user.email,
@@ -117,18 +127,18 @@ class UserRepository:
                     ),
                 )
                 for role in user.roles:
-                    await cur.execute(self._INSERT_USER_ROLE, (user.id, role.name))
+                    await cur.execute(self._USER_INSERT_USER_ROLE, (user.id, role.name))
 
         scope.stage(_op)
 
-    def update(self, user: User) -> None:
-        scope = self._db.require_scope()
+    def update_user(self, user: User) -> None:
+        scope = self.require_scope()
         scope.track(user)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._UPDATE_USER,
+                    self._USER_UPDATE_USER,
                     (
                         user.email,
                         user.first_name,
@@ -139,8 +149,8 @@ class UserRepository:
                         user.id,
                     ),
                 )
-                await cur.execute(self._DELETE_ROLES, (user.id,))
+                await cur.execute(self._USER_DELETE_ROLES, (user.id,))
                 for role in user.roles:
-                    await cur.execute(self._INSERT_USER_ROLE, (user.id, role.name))
+                    await cur.execute(self._USER_INSERT_USER_ROLE, (user.id, role.name))
 
         scope.stage(_op)

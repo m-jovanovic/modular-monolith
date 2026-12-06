@@ -3,12 +3,18 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from modular_monolith.common.infrastructure import ModuleDatabase
+from modular_monolith.common.database import ModuleDatabase
+from modular_monolith.modules.shipments.database.schema import SHIPMENTS_SCHEMA
 from modular_monolith.modules.shipments.domain import Shipment, ShipmentItem, ShipmentStatus
 
 
-class ShipmentRepository:
-    _SELECT_BY_ID = """
+class ShipmentsDb(ModuleDatabase):
+    """The shipments module database: its unit of work plus every query and write against the `shipments` schema."""
+
+    def __init__(self, pool: Any) -> None:
+        super().__init__(pool, "Shipments", SHIPMENTS_SCHEMA, "ShipmentsDbContext")
+
+    _SHIPMENT_SELECT_BY_ID = """
         SELECT id, shipment_number, order_id, order_number, recipient_name,
                shipping_street, shipping_city, shipping_country, shipping_postal_code,
                status, carrier, tracking_code, created_at_utc, updated_at_utc,
@@ -16,7 +22,8 @@ class ShipmentRepository:
         FROM shipments.shipments
         WHERE id = %s
     """
-    _SELECT_BY_ORDER_ID = """
+
+    _SHIPMENT_SELECT_BY_ORDER_ID = """
         SELECT id, shipment_number, order_id, order_number, recipient_name,
                shipping_street, shipping_city, shipping_country, shipping_postal_code,
                status, carrier, tracking_code, created_at_utc, updated_at_utc,
@@ -24,12 +31,14 @@ class ShipmentRepository:
         FROM shipments.shipments
         WHERE order_id = %s
     """
-    _SELECT_ITEMS = """
+
+    _SHIPMENT_SELECT_ITEMS = """
         SELECT id, shipment_id, product_id, sku, product_name, quantity
         FROM shipments.shipment_items
         WHERE shipment_id = %s
     """
-    _INSERT_HEAD = """
+
+    _SHIPMENT_INSERT_HEAD = """
         INSERT INTO shipments.shipments (
             id, shipment_number, order_id, order_number, recipient_name,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
@@ -38,13 +47,15 @@ class ShipmentRepository:
         )
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
-    _INSERT_ITEM = """
+
+    _SHIPMENT_INSERT_ITEM = """
         INSERT INTO shipments.shipment_items (
             id, shipment_id, product_id, sku, product_name, quantity
         )
         VALUES (%s, %s, %s, %s, %s, %s)
     """
-    _UPDATE_HEAD = """
+
+    _SHIPMENT_UPDATE_HEAD = """
         UPDATE shipments.shipments
         SET status = %s,
             carrier = %s,
@@ -55,14 +66,11 @@ class ShipmentRepository:
         WHERE id = %s
     """
 
-    def __init__(self, module_db: ModuleDatabase) -> None:
-        self._db = module_db
-
     async def _hydrate(self, head: dict[str, Any] | None, conn: Any) -> Shipment | None:
         if head is None:
             return None
         async with conn.cursor() as cur:
-            await cur.execute(self._SELECT_ITEMS, (head["id"],))
+            await cur.execute(self._SHIPMENT_SELECT_ITEMS, (head["id"],))
             item_rows = await cur.fetchall()
         items = [
             ShipmentItem(
@@ -94,46 +102,46 @@ class ShipmentRepository:
             delivered_at_utc=head["delivered_at_utc"],
             items=items,
         )
-        self._db.require_scope().track(s)
+        self.require_scope().track(s)
         return s
 
     async def lock_order(self, order_id: UUID) -> None:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
 
     async def is_order_cancelled(self, order_id: UUID) -> bool:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,))
             return await cur.fetchone() is not None
 
     async def record_cancellation(self, order_id: UUID) -> None:
-        async with self._db.require_scope().conn.cursor() as cur:
+        async with self.require_scope().conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO shipments.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING", (order_id,)
             )
 
-    async def get_by_id(self, shipment_id: UUID) -> Shipment | None:
-        scope = self._db.require_scope()
+    async def get_shipment(self, shipment_id: UUID) -> Shipment | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_ID, (shipment_id,))
+            await cur.execute(self._SHIPMENT_SELECT_BY_ID, (shipment_id,))
             head = await cur.fetchone()
         return await self._hydrate(head, scope.conn)
 
-    async def get_by_order_id(self, order_id: UUID) -> Shipment | None:
-        scope = self._db.require_scope()
+    async def get_shipment_by_order_id(self, order_id: UUID) -> Shipment | None:
+        scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._SELECT_BY_ORDER_ID, (order_id,))
+            await cur.execute(self._SHIPMENT_SELECT_BY_ORDER_ID, (order_id,))
             head = await cur.fetchone()
         return await self._hydrate(head, scope.conn)
 
-    def insert(self, shipment: Shipment, customer_id: UUID | None = None) -> None:
-        scope = self._db.require_scope()
+    def insert_shipment(self, shipment: Shipment, customer_id: UUID | None = None) -> None:
+        scope = self.require_scope()
         scope.track(shipment)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._INSERT_HEAD,
+                    self._SHIPMENT_INSERT_HEAD,
                     (
                         shipment.id,
                         shipment.shipment_number,
@@ -156,7 +164,7 @@ class ShipmentRepository:
                 )
                 for item in shipment.items:
                     await cur.execute(
-                        self._INSERT_ITEM,
+                        self._SHIPMENT_INSERT_ITEM,
                         (
                             item.id,
                             item.shipment_id,
@@ -169,14 +177,14 @@ class ShipmentRepository:
 
         scope.stage(_op)
 
-    def update(self, shipment: Shipment) -> None:
-        scope = self._db.require_scope()
+    def update_shipment(self, shipment: Shipment) -> None:
+        scope = self.require_scope()
         scope.track(shipment)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._UPDATE_HEAD,
+                    self._SHIPMENT_UPDATE_HEAD,
                     (
                         str(shipment.status),
                         shipment.carrier,

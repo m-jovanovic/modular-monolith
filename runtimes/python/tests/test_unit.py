@@ -14,40 +14,30 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from modular_monolith.common.application import (
-    AppException,
-    IntegrationEvent,
-    PagedList,
-    SpanRecord,
-    SystemClock,
-    Validator,
-    current_trace_context,
-    current_traceparent,
-    outbox_delivery,
-    parse_traceparent,
-    set_span_sink,
-    trace_span,
-)
-from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
-from modular_monolith.common.event_bus import (
-    ChannelEventBus,
-    TopicSubscriptionRegistry,
-    build_topic_name,
-)
-from modular_monolith.common.infrastructure import (
-    ActiveUnitOfWorkScope,
+from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider, InMemoryCacheService, OidcJwtVerifier
+from modular_monolith.common.config import (
     AppSettings,
-    Argon2idPasswordHasher,
-    Hs512JwtProvider,
-    InMemoryCacheService,
-    OidcJwtVerifier,
-    OtlpHttpSpanExporter,
-    OutboxWakeupSignal,
     _parse_bool,
     _parse_int,
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
+from modular_monolith.common.database import ActiveUnitOfWorkScope, qualified_table
+from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
+from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
+from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
+from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
+from modular_monolith.common.serialization import decode, encode
+from modular_monolith.common.telemetry import (
+    OtlpHttpSpanExporter,
+    SpanRecord,
+    current_trace_context,
+    current_traceparent,
+    parse_traceparent,
+    set_span_sink,
+    trace_span,
+)
+from modular_monolith.common.web import FixedWindowRateLimiter
 from modular_monolith.modules.catalog.contracts import (
     ProductDiscontinuedIntegrationEvent,
     ProductPublishedIntegrationEvent,
@@ -191,8 +181,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
         self.assertIn("N.Code", str(exc))
 
     def test_clock_and_paged_list_helpers(self) -> None:
-        clock = SystemClock()
-        self.assertIsNotNone(clock.now_utc().tzinfo)
+        self.assertIsNotNone(system_clock().tzinfo)
 
         page1 = PagedList(items=[1, 2], page=1, page_size=2, total_count=5)
         self.assertTrue(page1.has_next_page)
@@ -265,7 +254,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
-    def test_argon2id_phc_and_legacy_pbkdf2_match_canonical_cross_runtime_vectors(self) -> None:
+    def test_argon2id_phc_matches_canonical_cross_runtime_vector_and_rejects_other_formats(self) -> None:
         hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
         encoded = hasher.hash_password("Demo!Admin123", salt=salt)
@@ -278,8 +267,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertEqual(expected_argon2, encoded)
         self.assertTrue(hasher.verify_password("Demo!Admin123", expected_argon2))
         self.assertFalse(hasher.verify_password("WrongPassword123", expected_argon2))
-        self.assertTrue(hasher.verify_password("Demo!Admin123", legacy_pbkdf2))
-        self.assertFalse(hasher.verify_password("WrongPassword123", legacy_pbkdf2))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", legacy_pbkdf2))
         self.assertFalse(hasher.verify_password("Demo!Admin123", ""))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "malformed-hash"))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "not-hex-parts-here"))
@@ -572,12 +560,10 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         await cache.set("expiring", "v2", ttl_seconds=0)
         self.assertIsNone(await cache.get("expiring"))
 
-    async def test_outbox_wakeup_signal_pulse_and_timeout(self) -> None:
-        sig = OutboxWakeupSignal()
-        sig.pulse()
-        sig.pulse()  # hits QueueFull safely
-        await sig.wait_or_timeout(0.2)
-        await sig.wait_or_timeout(0.02)  # hits TimeoutError safely
+    async def test_unit_of_work_scope_and_identifier_guard(self) -> None:
+        self.assertEqual("orders.outbox_messages", qualified_table("orders", "outbox_messages"))
+        with self.assertRaises(ValueError):
+            qualified_table("orders; DROP", "outbox_messages")
 
         scope = ActiveUnitOfWorkScope(conn=object())
         scope.stage(lambda _c: asyncio.sleep(0))
@@ -1053,25 +1039,36 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
 
 
-class PasswordConcurrencyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_password_work_rejects_over_capacity_and_releases_slots(self) -> None:
-        from fastapi import HTTPException
-
-        from modular_monolith.modules.users import password_request_limit
-
-        limit = password_request_limit(1)
-        first = limit()
-        await anext(first)
-        with self.assertRaises(HTTPException) as denied:
-            await anext(limit())
-        self.assertEqual(429, denied.exception.status_code)
-        await first.aclose()
-        next_request = limit()
-        await anext(next_request)
-        await next_request.aclose()
+class AuthRateLimitTests(unittest.TestCase):
+    def test_fixed_window_limits_each_client_and_resets(self) -> None:
+        limiter = FixedWindowRateLimiter(permit_limit=2, window_seconds=60)
+        self.assertIsNone(limiter._try_acquire("a", 0.0))
+        self.assertIsNone(limiter._try_acquire("a", 1.0))
+        retry_after = limiter._try_acquire("a", 2.0)
+        self.assertIsNotNone(retry_after)
+        self.assertAlmostEqual(58.0, retry_after or 0.0)
+        self.assertIsNone(limiter._try_acquire("b", 2.0))
+        self.assertIsNone(limiter._try_acquire("a", 61.0))
 
 
-class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
+class SerializationTests(unittest.TestCase):
+    def test_events_round_trip_through_the_camel_case_wire_format(self) -> None:
+        event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-1")
+        data = encode(event)
+        self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
+        self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
+
+
+def _in_memory_bus(attempts: int = 3) -> Any:
+    return create_event_bus(
+        EventBusConfig(
+            transport="InMemory",
+            options=EventBusOptions(channel_capacity=32, max_delivery_attempts=attempts, initial_retry_delay_ms=5),
+        )
+    )
+
+
+class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
@@ -1079,112 +1076,101 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("custom-event", build_topic_name("CustomEvent"))
 
     async def test_topic_isolation_retries_and_dead_letter_replay(self) -> None:
-        registry = TopicSubscriptionRegistry()
+        runtime = _in_memory_bus()
+        bus, subscriptions, diagnostics = runtime.bus, runtime.subscriptions, runtime.diagnostics
+        self.assertEqual("in-memory", bus.transport_name)
         healthy_received: list[str] = []
         flaky_attempts = 0
         poison_fail = True
 
-        async def _healthy_sub(ev: IntegrationEvent) -> None:
-            assert isinstance(ev, SampleOrderPlacedIntegrationEvent)
+        async def _healthy_sub(ev: SampleOrderPlacedIntegrationEvent) -> None:
             healthy_received.append(ev.order_number)
 
-        async def _flaky_sub(ev: IntegrationEvent) -> None:
+        async def _flaky_sub(_ev: SampleOrderPlacedIntegrationEvent) -> None:
             nonlocal flaky_attempts
-            assert isinstance(ev, SampleOrderPlacedIntegrationEvent)
             flaky_attempts += 1
             if flaky_attempts < 2:
                 raise RuntimeError("Transient DB timeout")
 
-        async def _poison_sub(_ev: IntegrationEvent) -> None:
+        async def _poison_sub(_ev: SampleOrderPlacedIntegrationEvent) -> None:
             if poison_fail:
                 raise RuntimeError("Downstream schema unavailable")
 
         with self.assertRaises(ValueError):
-            registry.subscribe(SampleOrderPlacedIntegrationEvent, "   ", "EmptySub", _healthy_sub)
+            subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "   ", "EmptySub", _healthy_sub)
+        subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders.healthy", "HealthyHandler", _healthy_sub)
+        with self.assertRaises(ValueError):
+            subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "ORDERS.HEALTHY", "HealthyHandler", _healthy_sub)
+        subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "inventory.flaky", "FlakyHandler", _flaky_sub)
+        subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "shipments.poison", "PoisonHandler", _poison_sub)
 
-        registry.subscribe(SampleOrderPlacedIntegrationEvent, "orders.healthy", "HealthyHandler", _healthy_sub)
-        # Duplicate subscription name on same event type is ignored idempotently
-        registry.subscribe(SampleOrderPlacedIntegrationEvent, "ORDERS.HEALTHY", "HealthyHandler", _healthy_sub)
-        registry.subscribe(SampleOrderPlacedIntegrationEvent, "inventory.flaky", "FlakyHandler", _flaky_sub)
-        registry.subscribe(SampleOrderPlacedIntegrationEvent, "shipments.poison", "PoisonHandler", _poison_sub)
+        unsubscribed = UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
+        with self.assertRaisesRegex(RuntimeError, "has not started"):
+            await bus.publish(unsubscribed)
 
-        bus = ChannelEventBus(
-            registry=registry,
-            channel_capacity=32,
-            max_delivery_attempts=3,
-            initial_retry_delay_ms=5,
-        )
         await bus.start()
         await bus.start()  # idempotent start
         try:
-            # Registry is now frozen -> late registration must raise
             with self.assertRaises(RuntimeError):
-                registry.subscribe(SampleOrderPlacedIntegrationEvent, "late.sub", "LateHandler", _healthy_sub)
+                subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "late.sub", "LateHandler", _healthy_sub)
 
-            # Unsubscribed topic publishes cleanly with 0 fan-out
-            await bus.publish(
-                UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
-            )
+            await bus.publish(unsubscribed)
             event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
+            # Publish waits for every subscriber and fails when one dead-letters, so the outbox retries the row.
             with self.assertLogs("modular_monolith.event_bus", level="WARNING") as bus_logs:
-                token = outbox_delivery.set(True)
-                with self.assertRaisesRegex(RuntimeError, "Downstream schema unavailable"):
+                with self.assertRaisesRegex(RuntimeError, "dead-lettered event"):
                     await bus.publish(event)
-                outbox_delivery.reset(token)
-                self.assertTrue(await bus.wait_for_idle(3.0))
-            self.assertTrue(any("moved to dead-letter" in line for line in bus_logs.output))
+                self.assertTrue(await diagnostics.wait_for_idle(3.0))
+            self.assertTrue(any("dead-lettered" in line for line in bus_logs.output))
 
-            snap = bus.get_snapshot()
+            snap = await diagnostics.snapshot()
             self.assertEqual(["ORB-100"], healthy_received)
             self.assertEqual(2, flaky_attempts)
             self.assertEqual(2, snap.total_published)
             self.assertEqual(2, snap.total_delivered)
             self.assertEqual(3, snap.total_retried)  # 1 retry on flaky + 2 retries on poison
             self.assertEqual(1, snap.total_dead_lettered)
-            self.assertEqual(1, len(snap.dead_letters))
+            self.assertEqual(0, snap.active_in_flight)
+            dead_letters = diagnostics.dead_letters()
+            self.assertEqual(1, len(dead_letters))
+            self.assertEqual("shipments.poison", dead_letters[0].subscription_name)
 
-            with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
+            # A redelivery that dead-letters again keeps the same stable id.
+            with self.assertLogs("modular_monolith.event_bus", level="WARNING"), self.assertRaises(RuntimeError):
                 await bus.publish(event)
-                self.assertTrue(await bus.wait_for_idle(3.0))
-            repeated = bus.get_snapshot()
-            self.assertEqual([snap.dead_letters[0].id], [item.id for item in repeated.dead_letters])
-            self.assertEqual(1, repeated.total_dead_lettered)
+            self.assertEqual([dead_letters[0].id], [item.id for item in diagnostics.dead_letters()])
 
-            # Unknown dead-letter replay returns False
-            self.assertFalse(await bus.replay_dead_letter(uuid4()))
-
-            # Fix poison handler and replay dead-letter
+            self.assertFalse(await diagnostics.replay_dead_letter(uuid4()))
             poison_fail = False
-            dl_id = snap.dead_letters[0].id
-            self.assertTrue(await bus.replay_dead_letter(dl_id))
-            self.assertTrue(await bus.wait_for_idle(3.0))
-
-            after_replay = bus.get_snapshot()
-            self.assertEqual(0, len(after_replay.dead_letters))
-            self.assertEqual(5, after_replay.total_delivered)
+            self.assertTrue(await diagnostics.replay_dead_letter(dead_letters[0].id))
+            self.assertTrue(await diagnostics.wait_for_idle(3.0))
+            self.assertEqual([], diagnostics.dead_letters())
         finally:
             await bus.stop()
 
     async def test_wait_for_idle_returns_false_when_handler_still_in_flight(self) -> None:
-        registry = TopicSubscriptionRegistry()
+        runtime = _in_memory_bus(attempts=1)
         gate = asyncio.Event()
 
-        async def _slow(_ev: IntegrationEvent) -> None:
+        async def _slow(_ev: SampleOrderPlacedIntegrationEvent) -> None:
             await gate.wait()
 
-        registry.subscribe(SampleOrderPlacedIntegrationEvent, "slow.sub", "SlowHandler", _slow)
-        bus = ChannelEventBus(registry=registry, channel_capacity=16, max_delivery_attempts=1, initial_retry_delay_ms=5)
-        await bus.start()
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "slow.sub", "SlowHandler", _slow)
+        await runtime.bus.start()
         try:
-            await bus.publish(
-                SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-SLOW")
+            publish = asyncio.create_task(
+                runtime.bus.publish(
+                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-SLOW")
+                )
             )
-            self.assertFalse(await bus.wait_for_idle(0.05))
+            await asyncio.sleep(0.02)
+            self.assertFalse(await runtime.diagnostics.wait_for_idle(0.05))
             gate.set()
-            self.assertTrue(await bus.wait_for_idle(2.0))
+            await publish
+            self.assertTrue(await runtime.diagnostics.wait_for_idle(2.0))
         finally:
             gate.set()
-            await bus.stop()
+            await runtime.bus.stop()
 
 
 if __name__ == "__main__":

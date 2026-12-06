@@ -119,6 +119,13 @@ _ROLE_GRANTS: dict[str, tuple[str, ...]] = {
 }
 
 
+# 20261206083815_OutboxRetries: bounded outbox retries with a backoff timestamp.
+_OUTBOX_RETRIES_DDL = """
+ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0;
+ALTER TABLE users.outbox_messages ADD COLUMN IF NOT EXISTS next_attempt_on_utc timestamptz NULL;
+"""
+
+
 async def apply_users_migrations(pool: Any) -> None:
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(USERS_MIGRATION_DDL)
@@ -129,3 +136,5 @@ async def apply_users_migrations(pool: Any) -> None:
             for perm in perms:
                 await cur.execute(_INSERT_ROLE_PERM_SQL, (role_name, perm))
         await cur.execute(_RECORD_MIGRATION_SQL, ("20261202105234_InitialCreate",))
+        await cur.execute(_OUTBOX_RETRIES_DDL)
+        await cur.execute(_RECORD_MIGRATION_SQL, ("20261206083815_OutboxRetries",))
