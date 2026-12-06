@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{DomainEventEnvelope, OrbitResult};
+use modular_monolith_common_domain::{AppResult, DomainEventEnvelope};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ impl Order {
         currency: &str,
         line_snapshots: Vec<OrderLineSnapshot>,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         if line_snapshots.is_empty() {
             return Err(OrderErrors::empty_order());
         }
@@ -191,7 +191,7 @@ impl Order {
         self.updated_at_utc = utc_now;
     }
 
-    pub fn cancel(&mut self, reason: &str, utc_now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn cancel(&mut self, reason: &str, utc_now: DateTime<Utc>) -> AppResult<()> {
         if !matches!(
             self.status,
             OrderStatus::PendingStock | OrderStatus::Confirmed
@@ -256,7 +256,7 @@ mod tests {
             Uuid::new_v4(),
             "Liam O'Connor",
             None,
-            "buyer@orbit.io",
+            "buyer@example.com",
             "742 Evergreen Terrace",
             "Austin",
             "USA",

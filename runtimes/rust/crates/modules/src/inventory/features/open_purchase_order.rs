@@ -8,12 +8,12 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::ApiJson;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::ApiJson;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ impl OpenPurchaseOrderHandler {
         product_id: Uuid,
         supplier: &str,
         quantity: i32,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         let order = PurchaseOrder::open(product_id, supplier, quantity, clock.utc_now())?;
         db.insert_order(&order).await?;
         Ok(order.id)

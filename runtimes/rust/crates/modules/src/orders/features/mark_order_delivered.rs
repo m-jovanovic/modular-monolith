@@ -1,7 +1,7 @@
 use crate::orders::database::OrdersDb;
 use crate::shipments::contracts::ShipmentDeliveredIntegrationEvent;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct MarkOrderDeliveredHandler;
@@ -11,7 +11,7 @@ impl MarkOrderDeliveredHandler {
         db: &OrdersDb,
         clock: &dyn DateTimeProvider,
         order_id: Uuid,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let Some(mut order) = db.get_order_by_id(order_id).await? else {
             return Ok(());
         };
@@ -28,7 +28,7 @@ impl ShipmentDeliveredIntegrationEventHandler {
         db: &OrdersDb,
         clock: &dyn DateTimeProvider,
         ev: ShipmentDeliveredIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         MarkOrderDeliveredHandler::handle(db, clock, ev.order_id).await
     }
 }

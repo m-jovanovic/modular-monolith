@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, type IEventBus, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, StockReservation } from "../domain/index.js";
 import { createOrderStockRejectedIntegrationEvent } from "../contracts/order-stock-rejected-integration-event.js";
@@ -189,7 +189,7 @@ export function createOrderPlacedIntegrationEventHandler(
         })),
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("ReserveOrderStockCommand", res.error);
+        throw new AppError("ReserveOrderStockCommand", res.error);
       }
     },
   };

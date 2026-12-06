@@ -1,12 +1,12 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Inventory.Contracts;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Orders;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Inventory.Contracts;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Orders;
 
-namespace Orbit.Modules.Orders.Features.Orders;
+namespace ModularMonolith.Modules.Orders.Features.Orders;
 
 public sealed record RejectOrderStockCommand(Guid OrderId, string Reason);
 
@@ -42,7 +42,7 @@ internal sealed class OrderStockRejectedIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(RejectOrderStockCommand), result.Error);
+            throw new AppException(nameof(RejectOrderStockCommand), result.Error);
         }
     }
 }

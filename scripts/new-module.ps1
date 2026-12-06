@@ -7,7 +7,7 @@ param(
     [string]$SchemaName = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$SolutionPrefix = "Orbit",
+    [string]$SolutionPrefix = "ModularMonolith",
 
     [Parameter(Mandatory = $false)]
     [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java")]

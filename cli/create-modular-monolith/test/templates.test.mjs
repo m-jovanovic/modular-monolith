@@ -15,7 +15,7 @@ import {
 } from "../src/templates.mjs";
 
 describe("templates module", () => {
-  it("buildDockerCompose sanitizes slugs, falls back to 'orbit', and toggles web service", () => {
+  it("buildDockerCompose sanitizes slugs, falls back to 'modular-monolith', and toggles web service", () => {
     const withUi = buildDockerCompose({
       projectName: "Acme Platform!!",
       runtime: "dotnet",
@@ -30,9 +30,9 @@ describe("templates module", () => {
       runtime: "rust",
       includeUi: false,
     });
-    assert.ok(nonDotnetNoUi.includes("name: orbit"));
-    assert.ok(nonDotnetNoUi.includes("container_name: orbit-api"));
-    assert.equal(nonDotnetNoUi.includes("container_name: orbit-web"), false);
+    assert.ok(nonDotnetNoUi.includes("name: modular-monolith"));
+    assert.ok(nonDotnetNoUi.includes("container_name: modular-monolith-api"));
+    assert.equal(nonDotnetNoUi.includes("container_name: modular-monolith-web"), false);
 
     const nonDotnetWithUi = buildDockerCompose({
       projectName: "go-service",
@@ -55,7 +55,7 @@ describe("templates module", () => {
     assert.ok(keycloakCompose.includes("./infra/keycloak:/opt/keycloak/data/import:ro"));
     assert.ok(
       keycloakCompose.includes(
-        "Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/orbit/.well-known/openid-configuration}",
+        "Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/modular-monolith/.well-known/openid-configuration}",
       ),
     );
     assert.ok(keycloakCompose.includes("Authentication__Oidc__RequireHttpsMetadata: ${AUTH_OIDC_REQUIRE_HTTPS:-false}"));
@@ -70,16 +70,16 @@ describe("templates module", () => {
     assert.equal(manualOidcCompose.includes("quay.io/keycloak/keycloak"), false);
   });
 
-  it("buildKeycloakRealmJson produces valid realm with orbit-web client, orbit-api audience, and demo users", () => {
+  it("buildKeycloakRealmJson produces valid realm with modular-monolith-web client, modular-monolith-api audience, and demo users", () => {
     const realm = JSON.parse(buildKeycloakRealmJson());
-    assert.equal(realm.realm, "orbit");
-    assert.equal(realm.clients[0].clientId, "orbit-web");
+    assert.equal(realm.realm, "modular-monolith");
+    assert.equal(realm.clients[0].clientId, "modular-monolith-web");
     assert.equal(
       realm.clients[0].protocolMappers[0].config["included.custom.audience"],
-      "orbit-api",
+      "modular-monolith-api",
     );
     assert.equal(realm.users.length, 4);
-    assert.equal(realm.users[0].email, "admin@orbit.io");
+    assert.equal(realm.users[0].email, "admin@example.com");
   });
 
   it("buildEnvExample configures mode, authMode, oidcProvider, and includeUi", () => {
@@ -103,8 +103,8 @@ describe("templates module", () => {
     });
     assert.ok(oidcKeycloak.includes("DATABASE_SEED_DEMO_DATA=false"));
     assert.ok(oidcKeycloak.includes("AUTH_MODE=Oidc"));
-    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/orbit"));
-    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUDIENCE=orbit-api"));
+    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/modular-monolith"));
+    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUDIENCE=modular-monolith-api"));
     assert.ok(oidcKeycloak.includes("AUTH_OIDC_REQUIRE_HTTPS=false"));
     assert.ok(oidcKeycloak.includes("KEYCLOAK_PORT=8081"));
     assert.equal(oidcKeycloak.includes("CATALOG_UPSTREAM"), false);
@@ -200,7 +200,7 @@ describe("templates module", () => {
       oidcProvider: "keycloak",
     });
     assert.ok(readmeKeycloak.includes("Keycloak OIDC Identity Provider"));
-    assert.ok(readmeKeycloak.includes("infra/keycloak/orbit-realm.json"));
+    assert.ok(readmeKeycloak.includes("infra/keycloak/modular-monolith-realm.json"));
     assert.ok(readmeKeycloak.includes("authorization code and PKCE"));
     assert.ok(readmeKeycloak.includes("starts as a Customer"));
 

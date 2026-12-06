@@ -1,5 +1,5 @@
 [package]
-name = "orbit-architecture-tests"
+name = "modular-monolith-architecture-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

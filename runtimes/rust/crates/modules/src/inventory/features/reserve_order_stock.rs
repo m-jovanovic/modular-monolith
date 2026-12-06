@@ -11,10 +11,10 @@ use crate::inventory::domain::StockReservation;
 use crate::orders::contracts::OrderPlacedIntegrationEvent;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_application::publish_integration_event;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::EventBus;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::publish_integration_event;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::EventBus;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -45,7 +45,7 @@ impl ReserveOrderStockHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         cmd: ReserveOrderStockCommand,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if db
             .get_reservation_by_order_id(cmd.order_id)
             .await?
@@ -147,7 +147,7 @@ impl OrderPlacedIntegrationEventHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         ev: OrderPlacedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let lines = ev
             .items
             .into_iter()
@@ -185,7 +185,7 @@ impl OrderStockReservedDomainEventHandler {
         event_id: Uuid,
         occurred_on_utc: DateTime<Utc>,
         ev: OrderStockReservedDomainEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let lines = ev
             .reserved_items
             .into_iter()
@@ -224,7 +224,7 @@ impl OrderStockRejectedDomainEventHandler {
         event_id: Uuid,
         occurred_on_utc: DateTime<Utc>,
         ev: OrderStockRejectedDomainEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         publish_integration_event(
             event_bus,
             &OrderStockRejectedIntegrationEvent {

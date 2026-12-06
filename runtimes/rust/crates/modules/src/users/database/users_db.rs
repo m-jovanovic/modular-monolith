@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use crate::users::domain::{Role, User, UserErrors};
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
-use orbit_common_infrastructure::{
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common_infrastructure::{
     insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
 };
 use sqlx::{PgPool, Row};
@@ -17,7 +17,7 @@ pub struct UsersDb {
 }
 
 impl UsersDb {
-    pub async fn load_roles(&self, user_id: Uuid) -> OrbitResult<Vec<Role>> {
+    pub async fn load_roles(&self, user_id: Uuid) -> AppResult<Vec<Role>> {
         let rows = sqlx::query(
             "SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC",
         )
@@ -34,7 +34,7 @@ impl UsersDb {
 }
 
 impl UsersDb {
-    pub async fn get_by_id(&self, id: Uuid) -> OrbitResult<Option<User>> {
+    pub async fn get_by_id(&self, id: Uuid) -> AppResult<Option<User>> {
         let row_opt = sqlx::query(
             "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE id = $1",
         )
@@ -60,7 +60,7 @@ impl UsersDb {
         )))
     }
 
-    pub async fn get_by_identity_id(&self, identity_id: &str) -> OrbitResult<Option<User>> {
+    pub async fn get_by_identity_id(&self, identity_id: &str) -> AppResult<Option<User>> {
         let row_opt = sqlx::query(
             "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE identity_id = $1",
         )
@@ -87,7 +87,7 @@ impl UsersDb {
         )))
     }
 
-    pub async fn get_by_email(&self, email: &str) -> OrbitResult<Option<User>> {
+    pub async fn get_by_email(&self, email: &str) -> AppResult<Option<User>> {
         let row_opt = sqlx::query(
             "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE email = $1",
         )
@@ -114,7 +114,7 @@ impl UsersDb {
         )))
     }
 
-    pub async fn exists_by_email(&self, email: &str) -> OrbitResult<bool> {
+    pub async fn exists_by_email(&self, email: &str) -> AppResult<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users.users WHERE email = $1)")
             .bind(email)
             .fetch_one(&self.pool)
@@ -122,7 +122,7 @@ impl UsersDb {
             .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
     }
 
-    pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> OrbitResult<()> {
+    pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -151,7 +151,7 @@ impl UsersDb {
         Ok(())
     }
 
-    pub async fn update(&self, user: &User, events: &[DomainEventEnvelope]) -> OrbitResult<()> {
+    pub async fn update(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -184,7 +184,7 @@ impl UsersDb {
 async fn write_user_insert(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user: &User,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let res = sqlx::query(
         r#"INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
@@ -223,7 +223,7 @@ async fn write_user_insert(
 async fn write_user_update(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user: &User,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE users.users
            SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7

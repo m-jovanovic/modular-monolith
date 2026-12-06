@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Inventory.Domain.Reservations;
+using ModularMonolith.Modules.Inventory.Domain.Reservations;
 
-namespace Orbit.Modules.Inventory.Database;
+namespace ModularMonolith.Modules.Inventory.Database;
 
 internal sealed class StockReservationLineConfiguration : IEntityTypeConfiguration<StockReservationLine>
 {

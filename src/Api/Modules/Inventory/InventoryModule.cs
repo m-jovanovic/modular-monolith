@@ -2,20 +2,20 @@ using FluentValidation;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Orbit.Common;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Inventory.Domain.Reservations;
-using Orbit.Modules.Inventory.Domain.Stock;
-using Orbit.Modules.Inventory.Features.Movements;
-using Orbit.Modules.Inventory.Features.PurchaseOrders;
-using Orbit.Modules.Inventory.Features.Reservations;
-using Orbit.Modules.Inventory.Features.Stock;
-using Orbit.Modules.Orders.Contracts;
-using Orbit.Modules.Shipments.Contracts;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Inventory.Database;
+using ModularMonolith.Modules.Inventory.Domain.Reservations;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Modules.Inventory.Features.Movements;
+using ModularMonolith.Modules.Inventory.Features.PurchaseOrders;
+using ModularMonolith.Modules.Inventory.Features.Reservations;
+using ModularMonolith.Modules.Inventory.Features.Stock;
+using ModularMonolith.Modules.Orders.Contracts;
+using ModularMonolith.Modules.Shipments.Contracts;
 
-namespace Orbit.Modules.Inventory;
+namespace ModularMonolith.Modules.Inventory;
 
 public static class InventoryModule
 {

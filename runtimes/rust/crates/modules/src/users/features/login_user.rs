@@ -7,14 +7,14 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
-use orbit_common_infrastructure::hash_password;
-use orbit_common_infrastructure::issue_hs512_jwt;
-use orbit_common_infrastructure::verify_password;
-use orbit_common_infrastructure::AuthConfig;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::ApiJson;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_infrastructure::hash_password;
+use modular_monolith_common_infrastructure::issue_hs512_jwt;
+use modular_monolith_common_infrastructure::verify_password;
+use modular_monolith_common_infrastructure::AuthConfig;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::ApiJson;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -47,7 +47,7 @@ impl LoginUserHandler {
         pool: &PgPool,
         auth_config: &AuthConfig,
         cmd: LoginUserCommand,
-    ) -> OrbitResult<AuthTokenResponse> {
+    ) -> AppResult<AuthTokenResponse> {
         let mut v = Validator::new();
         v.not_empty(&cmd.email, "Email");
         v.email(&cmd.email, "Email");
@@ -55,7 +55,7 @@ impl LoginUserHandler {
         v.finish()?;
 
         const DUMMY_ARGON2ID_HASH: &str =
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
         let Some(mut user) = db.get_by_email(&normalized_email).await? else {

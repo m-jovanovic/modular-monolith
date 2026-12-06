@@ -3,8 +3,8 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { getSpanExporter, type IPermissionService, type PermissionsResponse, runWithSpan, setSpanExporter } from "../common/application/index.js";
 import { ChannelEventBus, TopicSubscriptionRegistry } from "../common/event-bus/index.js";
-import { Argon2idPasswordHasher, createPgPool, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, type ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, type OrbitConfig, OtlpHttpSpanExporter, OutboxActivityTracker, type PgPool, PgQueryExecutor, readClaimString, SystemClock, verifyZeroPublicSchemaTables } from "../common/infrastructure/index.js";
-import type { OrbitHttpEnv } from "../common/presentation/index.js";
+import { Argon2idPasswordHasher, createPgPool, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, type ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, type AppConfig, OtlpHttpSpanExporter, OutboxActivityTracker, type PgPool, PgQueryExecutor, readClaimString, SystemClock, verifyZeroPublicSchemaTables } from "../common/infrastructure/index.js";
+import type { AppHttpEnv } from "../common/presentation/index.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
 import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
@@ -13,15 +13,15 @@ import { registerUsersModule, type UsersModuleRegistration, migrateUsersModule }
 import { createSystemRouter, DEMO_PERSONAS } from "./system.js";
 const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
 
-export interface OrbitRuntimeInstance {
-  readonly app: Hono<OrbitHttpEnv>;
+export interface AppRuntimeInstance {
+  readonly app: Hono<AppHttpEnv>;
   readonly pool: PgPool;
   readonly eventBus: ChannelEventBus;
   readonly outboxProcessors: readonly ModuleOutboxProcessor[];
   shutdown(): Promise<void>;
 }
 
-export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRuntimeInstance> {
+export async function bootstrapModularMonolithApp(config: AppConfig): Promise<AppRuntimeInstance> {
   if (config.otel.otlpEndpoint) {
     setSpanExporter(new OtlpHttpSpanExporter(config.otel.otlpEndpoint, config.otel.serviceName));
   }
@@ -124,7 +124,7 @@ export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRunti
     });
   }
 
-  const app = new Hono<OrbitHttpEnv>();
+  const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
     console.error(`Unhandled exception on ${c.req.method} ${c.req.path}:`, err);
@@ -257,7 +257,7 @@ export async function bootstrapOrbitApp(config: OrbitConfig): Promise<OrbitRunti
 async function resolvePrincipalPermissions(params: {
   identityId: string;
   verifiedClaims: Record<string, unknown>;
-  config: OrbitConfig;
+  config: AppConfig;
   cacheService: InMemoryCacheService;
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
@@ -324,7 +324,7 @@ async function seedDemoWorkspace(params: {
       await params.catalogModule.createProductHandler.handle({
         categoryId: computeCat.value,
         sku: "SRV-BLADE-X2",
-        name: "Orbit Blade Server X2 (64-Core)",
+        name: "Rackmount Blade Server X2 (64-Core)",
         description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
         unitPrice: 4250.0,
         currency: "USD",

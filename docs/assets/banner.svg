@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 184" fill="none" role="img" aria-label="Orbit — Polyglot Modular Monolith Architecture and Agentic Software Factory">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 184" fill="none" role="img" aria-label="Modular Monolith — Polyglot Architecture and Agentic Software Factory">
   <defs>
     <clipPath id="banner-clip">
       <rect width="920" height="184" rx="18"/>
@@ -47,7 +47,7 @@
   <!-- Typography -->
   <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
     <text x="178" y="50" fill="#efcfa5" font-size="12" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-weight="700" letter-spacing="1.6">NPX CREATE-MODULAR-MONOLITH@LATEST</text>
-    <text x="176" y="94" fill="#f4f7f5" font-size="38" font-weight="800" letter-spacing="-1">Orbit <tspan fill="#c6daac" font-weight="600">Modular Monolith</tspan></text>
+    <text x="176" y="94" fill="#f4f7f5" font-size="38" font-weight="800" letter-spacing="-1">Modular <tspan fill="#c6daac" font-weight="600">Monolith</tspan></text>
     <text x="178" y="123" fill="#9fb3aa" font-size="14.5" font-weight="500">PostgreSQL 18 Schemas · Bounded-Channel Bus · Traefik v3 · Grafana OTel · AI Skills</text>
   </g>
 

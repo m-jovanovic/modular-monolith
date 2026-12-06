@@ -2,7 +2,7 @@ use std::future::Future;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{iso_utc, AppError, ErrorType, OrbitResult, ValidationIssue};
+use modular_monolith_common_domain::{iso_utc, AppError, AppResult, ErrorType, ValidationIssue};
 use rand::Rng;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
@@ -73,13 +73,13 @@ pub fn build_topic_name(event_type_name: &str) -> String {
 
 #[async_trait]
 pub trait EventBus: Send + Sync {
-    async fn publish_raw(&self, event: RawIntegrationEvent) -> OrbitResult<()>;
+    async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()>;
 }
 
 pub async fn publish_integration_event<E: IntegrationEvent>(
     bus: &dyn EventBus,
     event: &E,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let payload = serde_json::to_value(event)
         .map_err(|e| AppError::failure("EventBus.Serialize", e.to_string()))?;
     let raw = RawIntegrationEvent {
@@ -172,11 +172,11 @@ pub struct ExternalIdentityInfo {
 
 #[async_trait]
 pub trait PermissionService: Send + Sync {
-    async fn get_user_permissions(&self, identity_id: &str) -> OrbitResult<PermissionsResponse>;
+    async fn get_user_permissions(&self, identity_id: &str) -> AppResult<PermissionsResponse>;
     async fn get_or_provision_external_user(
         &self,
         external_identity: ExternalIdentityInfo,
-    ) -> OrbitResult<PermissionsResponse>;
+    ) -> AppResult<PermissionsResponse>;
 }
 
 #[async_trait]
@@ -377,7 +377,7 @@ impl Validator {
         );
     }
 
-    pub fn finish(self) -> OrbitResult<()> {
+    pub fn finish(self) -> AppResult<()> {
         if self.issues.is_empty() {
             Ok(())
         } else {
@@ -459,7 +459,7 @@ mod tests {
         ok_v.min_len("password", 8, "Password");
         ok_v.max_len("abc", 5, "Code");
         ok_v.not_nil_uuid(Uuid::new_v4(), "Id");
-        ok_v.email("user@orbit.io", "Email");
+        ok_v.email("user@example.com", "Email");
         assert!(ok_v.finish().is_ok());
 
         let mut bad_v = Validator::new();
@@ -468,7 +468,7 @@ mod tests {
         bad_v.max_len("toolong", 3, "Code");
         bad_v.not_nil_uuid(Uuid::nil(), "Id");
         bad_v.email("missing-at", "Email1");
-        bad_v.email("bad @orbit.io", "Email2");
+        bad_v.email("bad @example.com", "Email2");
         let err = bad_v.finish().expect_err("validation fails");
         assert_eq!(err.error_type, ErrorType::Validation);
         assert_eq!(err.validation_errors.len(), 6);
@@ -496,7 +496,7 @@ mod tests {
         struct RecordingBus(Mutex<Vec<RawIntegrationEvent>>);
         #[async_trait]
         impl EventBus for RecordingBus {
-            async fn publish_raw(&self, event: RawIntegrationEvent) -> OrbitResult<()> {
+            async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
                 self.0.lock().unwrap().push(event);
                 Ok(())
             }

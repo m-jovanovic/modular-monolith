@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
 use uuid::Uuid;
 
 use super::{Role, UserProfileUpdatedDomainEvent, UserRegisteredDomainEvent};
@@ -26,7 +26,7 @@ impl User {
         password_hash: String,
         initial_role: Role,
         created_at_utc: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         if email.trim().is_empty() {
             return Err(AppError::problem(
                 "Users.InvalidEmail",
@@ -61,7 +61,7 @@ impl User {
         last_name: &str,
         initial_role: Role,
         created_at_utc: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         if identity_id.trim().is_empty() {
             return Err(AppError::problem(
                 "Users.InvalidIdentityId",
@@ -132,7 +132,7 @@ impl User {
         first_name: &str,
         last_name: &str,
         occurred_on_utc: DateTime<Utc>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let trimmed_first = first_name.trim();
         let trimmed_last = last_name.trim();
         if self.first_name == trimmed_first && self.last_name == trimmed_last {
@@ -171,7 +171,7 @@ mod tests {
     fn user_creation_normalizes_email_and_emits_registered_event() {
         let now = Utc::now();
         let mut user = User::create(
-            "  Admin@Orbit.IO ",
+            "  Admin@Example.COM ",
             " Elena ",
             " Vance ",
             "HASH-SALT".into(),
@@ -179,7 +179,7 @@ mod tests {
             now,
         )
         .expect("created");
-        assert_eq!(user.email, "admin@orbit.io");
+        assert_eq!(user.email, "admin@example.com");
         assert_eq!(user.first_name, "Elena");
         assert_eq!(user.take_domain_events().len(), 1);
     }
@@ -231,7 +231,7 @@ mod tests {
 
         let mut ext = User::create_from_external_identity(
             " auth0|123 ",
-            " Ext@Orbit.io ",
+            " Ext@Example.com ",
             " Ada ",
             " Lovelace ",
             Role::Customer,
@@ -239,7 +239,7 @@ mod tests {
         )
         .expect("external user created");
         assert_eq!(ext.identity_id, "auth0|123");
-        assert_eq!(ext.email, "ext@orbit.io");
+        assert_eq!(ext.email, "ext@example.com");
         assert!(ext.password_hash.is_none());
         assert_eq!(ext.take_domain_events().len(), 1);
 

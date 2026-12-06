@@ -4,10 +4,10 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
 
-namespace Orbit.Modules.Catalog.Features.Categories;
+namespace ModularMonolith.Modules.Catalog.Features.Categories;
 
 public sealed record GetCategoriesQuery;
 

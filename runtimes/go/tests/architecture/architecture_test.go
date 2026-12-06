@@ -85,7 +85,7 @@ func loadAllProductionPackages(t *testing.T, root string) map[string]*parsedPkg 
 
 // modulePackageKinds are the only packages a module may contain. Boundaries are package-based:
 //
-//	internal/modules/<module>             module.go: wiring, endpoint mapping, migrations (only cmd/orbit-api imports it)
+//	internal/modules/<module>             module.go: wiring, endpoint mapping, migrations (only cmd/modular-monolith-api imports it)
 //	internal/modules/<module>/contracts   integration events and public read-only APIs (the only package other modules may import)
 //	internal/modules/<module>/domain      aggregates, value objects, domain errors and domain events
 //	internal/modules/<module>/features    one file per use case: command/query, handler, endpoint, event handlers
@@ -135,8 +135,8 @@ func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
 			if !ok || !strings.HasPrefix(imp, modulePrefix+"/") {
 				continue
 			}
-			if targetKind == "" && relPkg != "cmd/orbit-api" {
-				t.Errorf("composition root violation: '%s' imports module root '%s' (only cmd/orbit-api may)", relPkg, imp)
+			if targetKind == "" && relPkg != "cmd/modular-monolith-api" {
+				t.Errorf("composition root violation: '%s' imports module root '%s' (only cmd/modular-monolith-api may)", relPkg, imp)
 			}
 			if isModule && targetModule != sourceModule && targetKind != "contracts" {
 				t.Errorf("module isolation violation: '%s' imports '%s'; other modules may only be used through their contracts package", relPkg, imp)

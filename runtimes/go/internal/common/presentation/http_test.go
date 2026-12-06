@@ -131,8 +131,8 @@ func TestDecodeJSONAndParsePathUUID(t *testing.T) {
 	}
 
 	// Valid JSON
-	rGood := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"orbit"}`))
-	if _, ok := presentation.DecodeJSON(rGood, &p); !ok || p.Name != "orbit" {
+	rGood := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"modular_monolith"}`))
+	if _, ok := presentation.DecodeJSON(rGood, &p); !ok || p.Name != "modular_monolith" {
 		t.Fatalf("DecodeJSON failed: %+v", p)
 	}
 	p = payload{}
@@ -233,7 +233,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 
 	// OIDC JIT error -> 500
 	gOidcErr := presentation.NewGuard(
-		stubVerifier{claims: application.TokenClaims{IdentityID: "oidc-err", Email: "e@orbit.io", IsOIDC: true}},
+		stubVerifier{claims: application.TokenClaims{IdentityID: "oidc-err", Email: "e@example.com", IsOIDC: true}},
 		&stubPermSvc{
 			getRes:  domain.Failure[application.UserPermissions](domain.NewNotFound("NF", "nf")),
 			provErr: errors.New("jit db error"),
@@ -254,7 +254,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	}
 	oidcCache := application.NewCache()
 	gOidc := presentation.NewGuard(
-		stubVerifier{claims: application.TokenClaims{IdentityID: "oidc-1", Email: "oidc@orbit.io", IsOIDC: true, FirstName: "O", LastName: "U"}},
+		stubVerifier{claims: application.TokenClaims{IdentityID: "oidc-1", Email: "oidc@example.com", IsOIDC: true, FirstName: "O", LastName: "U"}},
 		permSvc,
 		oidcCache,
 		true,

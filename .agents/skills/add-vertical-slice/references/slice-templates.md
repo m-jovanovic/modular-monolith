@@ -3,9 +3,9 @@
 ## 1. Domain Aggregate & Domain Event (`<Module>/Domain/<Aggregate>/`)
 
 ```csharp
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Catalog.Domain.Products;
+namespace ModularMonolith.Modules.Catalog.Domain.Products;
 
 public sealed record ProductActivatedDomainEvent(Guid ProductId, string Sku) : DomainEvent;
 
@@ -42,13 +42,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Catalog.Database;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 public sealed record ActivateProductCommand(Guid ProductId);
 
@@ -112,9 +112,9 @@ internal static class ActivateProductEndpoint
 using System.Data.Common;
 using Dapper;
 using Npgsql;
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 public sealed record ProductSummaryResponse(Guid Id, string Sku, bool IsActive);
 

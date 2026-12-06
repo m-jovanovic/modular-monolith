@@ -62,10 +62,10 @@ export const OIDC_PROVIDERS = [
     id: "keycloak",
     label: "Keycloak (Local Docker — ready to run)",
     shortLabel: "Keycloak",
-    hint: "Pre-wired container + orbit realm JSON + demo users (http://localhost:8081)",
+    hint: "Pre-wired container + modular-monolith realm JSON + demo users (http://localhost:8081)",
     localDocker: true,
-    authority: "http://localhost:8081/realms/orbit",
-    audience: "orbit-api",
+    authority: "http://localhost:8081/realms/modular-monolith",
+    audience: "modular-monolith-api",
     requireHttps: false,
   },
   {
@@ -75,7 +75,7 @@ export const OIDC_PROVIDERS = [
     hint: "Configure Clerk Frontend API issuer & audience in .env",
     localDocker: false,
     authority: "https://<your-clerk-frontend-api>.clerk.accounts.dev",
-    audience: "orbit-api",
+    audience: "modular-monolith-api",
     requireHttps: true,
   },
   {
@@ -85,7 +85,7 @@ export const OIDC_PROVIDERS = [
     hint: "Configure Auth0 tenant domain & API identifier in .env",
     localDocker: false,
     authority: "https://<your-tenant>.us.auth0.com/",
-    audience: "https://api.orbit.io",
+    audience: "https://api.example.com",
     requireHttps: true,
   },
   {
@@ -213,22 +213,37 @@ export function createPalette(enabled) {
   };
 }
 
+const WORDMARK = [
+  "█▄ ▄█ ▄▀▀▄ █▀▀▄ █  █ █    ▄▀▀▄ █▀▀▄",
+  "█ ▀ █ █  █ █  █ █  █ █    █▄▄█ █▄▄▀",
+  "█   █ ▀▄▄▀ █▄▄▀ ▀▄▄▀ █▄▄▄ █  █ █  █",
+  "█▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █",
+  "█ ▀ █ █  █ █ ▀█ █  █ █     █    █   █▄▄█",
+  "█   █ ▀▄▄▀ █  █ ▀▄▄▀ █▄▄▄ ▄█▄   █   █  █",
+];
+
+const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA";
+
 export const PLAIN_ASCII_LINES = [
-  "     ▄▄█▄▄",
-  "  ▄▀▀█████▀▀▄    ▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀",
-  "  ███▄▄●▄▄███    █  █ █▄▄▀ █▀▀▄  █    █",
-  "  ▀████ ████▀    ▀▄▄▀ █  █ █▄▄▀ ▄█▄   █",
-  "     ▀▀ ▀▀       MODULAR MONOLITH · SOFTWARE FACTORY",
+  `     ▄▄█▄▄       ${WORDMARK[0]}`,
+  `  ▄▀▀█████▀▀▄    ${WORDMARK[1]}`,
+  `  ███▄▄●▄▄███    ${WORDMARK[2]}`,
+  `  ▀████ ████▀    ${WORDMARK[3]}`,
+  `     ▀▀ ▀▀       ${WORDMARK[4]}`,
+  `                 ${WORDMARK[5]}`,
+  `                 ${TAGLINE}`,
 ];
 
 export function renderBanner({ color = supportsColor() } = {}) {
   const c = createPalette(color);
   const lines = [
-    `     ${c.cream("▄▄█▄▄")}`,
-    `  ${c.sage("▄")}${c.cream("▀▀█████▀▀")}${c.mint("▄")}    ${c.cream("▄▀▀▄ █▀▀▄ █▀▀▄ ▀█▀ ▀▀█▀▀")}`,
-    `  ${c.sage("███▄▄")}${c.amber("●")}${c.mint("▄▄███")}    ${c.cream("█  █ █▄▄▀ █▀▀▄  █    █")}`,
-    `  ${c.sage("▀████")} ${c.mint("████▀")}    ${c.cream("▀▄▄▀ █  █ █▄▄▀ ▄█▄   █")}`,
-    `     ${c.sage("▀▀")} ${c.mint("▀▀")}       ${c.mint("MODULAR MONOLITH · SOFTWARE FACTORY")}`,
+    `     ${c.cream("▄▄█▄▄")}       ${c.cream(WORDMARK[0])}`,
+    `  ${c.sage("▄")}${c.cream("▀▀█████▀▀")}${c.mint("▄")}    ${c.cream(WORDMARK[1])}`,
+    `  ${c.sage("███▄▄")}${c.amber("●")}${c.mint("▄▄███")}    ${c.cream(WORDMARK[2])}`,
+    `  ${c.sage("▀████")} ${c.mint("████▀")}    ${c.sage(WORDMARK[3])}`,
+    `     ${c.sage("▀▀")} ${c.mint("▀▀")}       ${c.sage(WORDMARK[4])}`,
+    `                 ${c.sage(WORDMARK[5])}`,
+    `                 ${c.mint(TAGLINE)}`,
   ];
   return `\n${lines.join("\n")}\n`;
 }

@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Inventory.Domain.Stock;
+namespace ModularMonolith.Modules.Inventory.Domain.Stock;
 
 public sealed class StockItem : Entity
 {

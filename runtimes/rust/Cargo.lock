@@ -1263,6 +1263,138 @@ dependencies = [
 ]
 
 [[package]]
+name = "modular-monolith-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "jsonwebtoken",
+ "modular-monolith-common-application",
+ "modular-monolith-common-domain",
+ "modular-monolith-common-event-bus",
+ "modular-monolith-common-infrastructure",
+ "modular-monolith-common-presentation",
+ "modular-monolith-modules",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-architecture-tests"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "toml",
+]
+
+[[package]]
+name = "modular-monolith-common-application"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "modular-monolith-common-domain",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-common-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-common-event-bus"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "modular-monolith-common-application",
+ "modular-monolith-common-domain",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-common-infrastructure"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "jsonwebtoken",
+ "modular-monolith-common-application",
+ "modular-monolith-common-domain",
+ "modular-monolith-common-event-bus",
+ "pbkdf2",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-common-presentation"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "modular-monolith-common-domain",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "modular-monolith-modules"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "modular-monolith-common-application",
+ "modular-monolith-common-domain",
+ "modular-monolith-common-event-bus",
+ "modular-monolith-common-infrastructure",
+ "modular-monolith-common-presentation",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1337,138 +1469,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "orbit-api"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "chrono",
- "jsonwebtoken",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-event-bus",
- "orbit-common-infrastructure",
- "orbit-common-presentation",
- "orbit-modules",
- "reqwest",
- "rust_decimal",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "orbit-architecture-tests"
-version = "0.1.0"
-dependencies = [
- "regex",
- "toml",
-]
-
-[[package]]
-name = "orbit-common-application"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-common-domain",
- "rand 0.10.4",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-common-domain"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "orbit-common-event-bus"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "orbit-common-infrastructure"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "hex",
- "jsonwebtoken",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-event-bus",
- "pbkdf2",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "subtle",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "orbit-common-presentation"
-version = "0.1.0"
-dependencies = [
- "axum",
- "orbit-common-domain",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "orbit-modules"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "chrono",
- "orbit-common-application",
- "orbit-common-domain",
- "orbit-common-event-bus",
- "orbit-common-infrastructure",
- "orbit-common-presentation",
- "rust_decimal",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
 
 [[package]]
 name = "p256"

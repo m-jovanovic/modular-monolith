@@ -9,9 +9,9 @@ description: >-
 
 # Implement a Feature Vertical Slice
 
-Read [slice-templates.md](./references/slice-templates.md) for C# templates that satisfy `SonarAnalyzer.CSharp` and `Orbit.ArchitectureTests`, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
+Read [slice-templates.md](./references/slice-templates.md) for C# templates that satisfy `SonarAnalyzer.CSharp` and `ModularMonolith.ArchitectureTests`, and read [polyglot-adapters.md](../polyglot-adapters.md) when implementing the slice in `runtimes/{rust,go,typescript,python,java}/`.
 
-All modules live in the `Orbit.Api` project under `src/Api/Modules/`; a module is the folder `src/Api/Modules/<Module>/` with `Contracts/`, `Domain/`, `Features/`, `Database/`, and `<Module>Module.cs`.
+All modules live in the `ModularMonolith.Api` project under `src/Api/Modules/`; a module is the folder `src/Api/Modules/<Module>/` with `Contracts/`, `Domain/`, `Features/`, `Database/`, and `<Module>Module.cs`.
 
 ## Steps
 
@@ -37,6 +37,6 @@ All modules live in the `Orbit.Api` project under `src/Api/Modules/`; a module i
 
 ## Validation
 
-1. Run `dotnet build Orbit.slnx --no-restore` (must finish with **0 warnings**).
-2. Run `dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build` to confirm module boundaries, handler/endpoint visibility, naming, and SQL schema rules.
-3. Add a unit test in `tests/Orbit.UnitTests` (domain rules) or an HTTP integration test in `tests/Orbit.IntegrationTests`.
+1. Run `dotnet build ModularMonolith.slnx --no-restore` (must finish with **0 warnings**).
+2. Run `dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build` to confirm module boundaries, handler/endpoint visibility, naming, and SQL schema rules.
+3. Add a unit test in `tests/ModularMonolith.UnitTests` (domain rules) or an HTTP integration test in `tests/ModularMonolith.IntegrationTests`.

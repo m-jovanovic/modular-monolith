@@ -1,12 +1,12 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Inventory.Contracts;
-using Orbit.Modules.Shipments.Database;
-using Orbit.Modules.Shipments.Domain.Shipments;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Inventory.Contracts;
+using ModularMonolith.Modules.Shipments.Database;
+using ModularMonolith.Modules.Shipments.Domain.Shipments;
 
-namespace Orbit.Modules.Shipments.Features.Shipments;
+namespace ModularMonolith.Modules.Shipments.Features.Shipments;
 
 public sealed record CreateShipmentForOrderCommand(
     Guid OrderId,
@@ -85,7 +85,7 @@ internal sealed class OrderStockReservedIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(CreateShipmentForOrderCommand), result.Error);
+            throw new AppException(nameof(CreateShipmentForOrderCommand), result.Error);
         }
     }
 }

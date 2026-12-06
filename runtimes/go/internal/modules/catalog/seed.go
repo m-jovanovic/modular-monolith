@@ -14,7 +14,7 @@ func (m *Module) SeedDemoCatalog(ctx context.Context) error {
 		return err
 	}
 	if catsRes.IsSuccess() && len(catsRes.Value()) == 0 {
-		log.Println("Seeding initial Orbit B2B catalog...")
+		log.Println("Seeding initial B2B catalog...")
 
 		computeCat, err := m.createCategory.Handle(ctx, features.CreateCategoryCommand{
 			Slug:        "compute-nodes",
@@ -47,7 +47,7 @@ func (m *Module) SeedDemoCatalog(ctx context.Context) error {
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
 				CategoryID:           computeCat.Value(),
 				SKU:                  "SRV-BLADE-X2",
-				Name:                 "Orbit Blade Server X2 (64-Core)",
+				Name:                 "Rackmount Blade Server X2 (64-Core)",
 				Description:          "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
 				UnitPrice:            4250.00,
 				Currency:             "USD",

@@ -3,7 +3,7 @@ import { Result } from "../../../common/domain/index.js";
 import type { UserFlatSqlRow } from "./user-row.js";
 import type { UserResponse } from "./get-user.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
 export type GetUsersQuery = Record<string, never>;
@@ -56,7 +56,7 @@ export class GetUsersQueryHandler {
 }
 
 export function registerGetUsersEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getUsersHandler: GetUsersQueryHandler;
   },

@@ -4,7 +4,7 @@ import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { type Clock } from "../../../common/application/index.js";
 import { CatalogErrors, Category } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreateCategoryCommand {
@@ -78,7 +78,7 @@ export class CreateCategoryCommandHandler {
 }
 
 export function registerCreateCategoryEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly createCategoryHandler: CreateCategoryCommandHandler;
   },

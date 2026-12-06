@@ -1,8 +1,8 @@
 import { performance } from "node:perf_hooks";
 import { Hono } from "hono";
 import { type IEventBusDiagnostics, isValidUuid } from "../common/application/index.js";
-import type { ModuleSchemaRegistry, OrbitConfig, PgPool } from "../common/infrastructure/index.js";
-import { type OrbitHttpEnv, requirePermission } from "../common/presentation/index.js";
+import type { ModuleSchemaRegistry, AppConfig, PgPool } from "../common/infrastructure/index.js";
+import { type AppHttpEnv, requirePermission } from "../common/presentation/index.js";
 import { buildOpenApiDocument } from "./openapi.js";
 
 export interface DemoPersonaDescriptor {
@@ -19,8 +19,8 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   {
     label: "Platform Admin",
     role: "Admin",
-    email: "admin@orbit.io",
-    password: "Orbit!Admin123",
+    email: "admin@example.com",
+    password: "Demo!Admin123",
     firstName: "Elena",
     lastName: "Vance",
     summary:
@@ -29,8 +29,8 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   {
     label: "Catalog Manager",
     role: "CatalogManager",
-    email: "catalog@orbit.io",
-    password: "Orbit!Catalog123",
+    email: "catalog@example.com",
+    password: "Demo!Catalog123",
     firstName: "Marcus",
     lastName: "Chen",
     summary: "Manages categories, SKUs, pricing, and product lifecycle transitions.",
@@ -38,8 +38,8 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   {
     label: "Warehouse Operator",
     role: "WarehouseOperator",
-    email: "warehouse@orbit.io",
-    password: "Orbit!Warehouse123",
+    email: "warehouse@example.com",
+    password: "Demo!Warehouse123",
     firstName: "Sora",
     lastName: "Takahashi",
     summary:
@@ -48,8 +48,8 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   {
     label: "B2B Buyer",
     role: "Customer",
-    email: "buyer@orbit.io",
-    password: "Orbit!Buyer123",
+    email: "buyer@example.com",
+    password: "Demo!Buyer123",
     firstName: "Liam",
     lastName: "O'Connor",
     summary: "Browses active SKUs, submits purchase orders, and tracks or cancels orders.",
@@ -61,11 +61,11 @@ const OTEL_SIGNALS = ["Traces", "Metrics", "Logs"] as const;
 
 export function createSystemRouter(deps: {
   pool: PgPool;
-  config: OrbitConfig;
+  config: AppConfig;
   schemaRegistry: ModuleSchemaRegistry;
   eventBusDiagnostics: IEventBusDiagnostics;
-}): Hono<OrbitHttpEnv> {
-  const router = new Hono<OrbitHttpEnv>();
+}): Hono<AppHttpEnv> {
+  const router = new Hono<AppHttpEnv>();
   const openApiDoc = buildOpenApiDocument();
 
   router.get("/health", (c) => {
@@ -142,7 +142,7 @@ export function createSystemRouter(deps: {
   router.get("/api/system/architecture", (c) => {
     return c.json(
       {
-        service: "Orbit Modular Monolith",
+        service: "Modular Monolith",
         runtime: "TypeScript (Node 24 + Hono)",
         databaseEngine: "PostgreSQL 18 (Schema-per-Module)",
         messagingTransport: "BoundedAsyncChannel Topic Pub/Sub + Transactional Outbox/Inbox",

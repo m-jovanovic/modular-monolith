@@ -10,14 +10,14 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::parse_uuid_param;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
-use orbit_common_presentation::RawIdPath;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::parse_uuid_param;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common_presentation::RawIdPath;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::Serialize;
@@ -74,7 +74,7 @@ impl GetOrderByIdHandler {
         pool: &PgPool,
         order_id: Uuid,
         owner: Option<Uuid>,
-    ) -> OrbitResult<OrderResponse> {
+    ) -> AppResult<OrderResponse> {
         query_get_order_by_id(pool, order_id)
             .await?
             .filter(|order| owner.is_none_or(|id| id == order.customer_id))
@@ -105,7 +105,7 @@ pub(crate) async fn get_order_by_id(
 pub(crate) async fn query_get_order_by_id(
     pool: &PgPool,
     order_id: Uuid,
-) -> OrbitResult<Option<OrderResponse>> {
+) -> AppResult<Option<OrderResponse>> {
     let Some(head) = sqlx::query(
         r#"SELECT
             o.id,

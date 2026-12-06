@@ -30,19 +30,19 @@ use features::register_user::register_user;
 use features::register_user::UserRegisteredDomainEventHandler;
 use features::update_user_profile::update_profile;
 use features::update_user_profile::UserProfileUpdatedDomainEventHandler;
-use orbit_common_application::CacheService;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::EventBus;
-use orbit_common_application::PermissionService;
-use orbit_common_application::SpanSink;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_infrastructure::spawn_module_outbox_processor;
-use orbit_common_infrastructure::AuthConfig;
-use orbit_common_infrastructure::ModuleOutboxDispatcher;
-use orbit_common_infrastructure::OutboxActivityTracker;
-use orbit_common_infrastructure::OutboxWakeupSignal;
-use orbit_common_infrastructure::RegisteredModuleSchema;
+use modular_monolith_common_application::CacheService;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::EventBus;
+use modular_monolith_common_application::PermissionService;
+use modular_monolith_common_application::SpanSink;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_infrastructure::spawn_module_outbox_processor;
+use modular_monolith_common_infrastructure::AuthConfig;
+use modular_monolith_common_infrastructure::ModuleOutboxDispatcher;
+use modular_monolith_common_infrastructure::OutboxActivityTracker;
+use modular_monolith_common_infrastructure::OutboxWakeupSignal;
+use modular_monolith_common_infrastructure::RegisteredModuleSchema;
 use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -146,7 +146,7 @@ impl ModuleOutboxDispatcher for OutboxDispatcher {
         _event_type: &str,
         occurred_on_utc: DateTime<Utc>,
         content: &serde_json::Value,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         match handler_name {
             "UserRegisteredDomainEventHandler" => {
                 let ev: UserRegisteredDomainEvent = serde_json::from_value(content.clone())

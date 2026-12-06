@@ -59,11 +59,11 @@ if [ "$FAST" = false ] && { [ "$contains_dotnet" = true ] || [ "$CONFORMANCE" = 
 fi
 
 if [ "$contains_dotnet" = true ]; then
-  echo "==> [.NET 11] Restoring & compiling Orbit.slnx (TreatWarningsAsErrors=true)..."
-  dotnet build Orbit.slnx
+  echo "==> [.NET 11] Restoring & compiling ModularMonolith.slnx (TreatWarningsAsErrors=true)..."
+  dotnet build ModularMonolith.slnx
 elif [ "$CONFORMANCE" = true ]; then
-  echo "==> [.NET 11] Restoring & compiling Orbit.ConformanceTests..."
-  dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj
+  echo "==> [.NET 11] Restoring & compiling ModularMonolith.ConformanceTests..."
+  dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj
 fi
 
 RAN_SQL_AUDIT=false
@@ -71,10 +71,10 @@ RAN_SQL_AUDIT=false
 if [ "$contains_dotnet" = true ]; then
   if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
     echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-    dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+    dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
     echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..."
-    dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+    dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
   else
     if [ "$COVERAGE" = true ]; then
       DOTNET_COVERAGE_DIR="$REPO_ROOT/coverage"
@@ -94,18 +94,18 @@ if [ "$contains_dotnet" = true ]; then
       PARALLEL_LOG_DIR="$(mktemp -d)"
       echo "==> [.NET 11] Running Architecture, Unit (coverage), Integration (coverage) & SQL Audit in parallel..."
 
-      dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build \
+      dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build \
         > "$PARALLEL_LOG_DIR/arch.log" 2>&1 &
       PID_ARCH=$!
 
-      dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
+      dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
         --settings tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/unit" \
         > "$PARALLEL_LOG_DIR/unit.log" 2>&1 &
       PID_UNIT=$!
 
-      dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build \
+      dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build \
         --settings tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/integration" \
@@ -147,10 +147,10 @@ if [ "$contains_dotnet" = true ]; then
       dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 90
     else
       echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-      dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+      dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
       echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..."
-      dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build \
+      dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
         --settings tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/unit"
@@ -181,7 +181,7 @@ if [ "$CONFORMANCE" = true ]; then
   done
   CONF_LIST="$(IFS=,; echo "${RUNTIMES[*]}")"
   echo "==> [Black-Box Conformance] Verifying runtime container(s) [$CONF_LIST] against PostgreSQL 18..."
-  ORBIT_CONFORMANCE_RUNTIMES="$CONF_LIST" dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"
+  APP_CONFORMANCE_RUNTIMES="$CONF_LIST" dotnet test tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"
 fi
 
 if [ "$SKIP_WEB" = false ]; then
@@ -210,4 +210,4 @@ if [ "$INCLUDE_CLI" = true ] || { [ "$RUNTIME" = "all" ] && [ "$SKIP_WEB" = fals
   )
 fi
 
-echo "All Orbit quality gates passed."
+echo "All quality gates passed."

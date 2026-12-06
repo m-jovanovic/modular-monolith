@@ -117,7 +117,7 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-pub type OrbitResult<T> = Result<T, AppError>;
+pub type AppResult<T> = Result<T, AppError>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

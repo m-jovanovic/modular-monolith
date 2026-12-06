@@ -4,15 +4,15 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using Orbit.Common;
-using Orbit.Common.Auth;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Domain.Users;
-using Orbit.Modules.Users.Features.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Users.Database;
+using ModularMonolith.Modules.Users.Domain.Users;
+using ModularMonolith.Modules.Users.Features.Users;
 
-namespace Orbit.Modules.Users.Features.Authentication;
+namespace ModularMonolith.Modules.Users.Features.Authentication;
 
 public sealed record LoginUserCommand(string Email, string Password);
 
@@ -32,7 +32,7 @@ internal sealed class LoginUserCommandHandler(
     UsersDbContext dbContext)
 {
     private const string DummyArgon2idHash =
-        "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+        "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
     public async Task<Result<AuthTokenResponse>> Handle(
         LoginUserCommand command,

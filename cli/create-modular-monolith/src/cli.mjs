@@ -337,7 +337,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
   output.write(`    ${c.mint("Traefik Edge")}    http://localhost:5000  ${c.dim("(/health, /ready, /openapi/v1.json)")}\n`);
   if (oidcProviderDescriptor?.localDocker) {
     output.write(
-      `    ${c.mint("Keycloak OIDC")}   http://localhost:8081  ${c.dim("(realm: orbit · admin/admin · demo users pre-seeded)")}\n`,
+      `    ${c.mint("Keycloak OIDC")}   http://localhost:8081  ${c.dim("(realm: modular-monolith · admin/admin · demo users pre-seeded)")}\n`,
     );
   }
   output.write(`    ${c.mint("Grafana OTel")}    http://localhost:3001  ${c.dim("(Tempo traces, Loki logs, Prometheus + .mcp.json)")}\n\n`);

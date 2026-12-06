@@ -1,7 +1,7 @@
 use crate::catalog::contracts::ProductDiscontinuedIntegrationEvent;
 use crate::inventory::database::InventoryDb;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct MarkStockDiscontinuedHandler;
@@ -11,7 +11,7 @@ impl MarkStockDiscontinuedHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         product_id: Uuid,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let Some(mut item) = db.get_by_product_id(product_id).await? else {
             return Ok(());
         };
@@ -28,7 +28,7 @@ impl ProductDiscontinuedIntegrationEventHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         ev: ProductDiscontinuedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         MarkStockDiscontinuedHandler::handle(db, clock, ev.product_id).await
     }
 }

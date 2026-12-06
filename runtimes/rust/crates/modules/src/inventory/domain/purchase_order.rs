@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{AppError, OrbitResult};
+use modular_monolith_common_domain::{AppError, AppResult};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -19,7 +19,7 @@ pub struct PurchaseReceipt {
     pub quantity: i32,
 }
 
-fn validate_quantity(quantity: i32) -> OrbitResult<()> {
+fn validate_quantity(quantity: i32) -> AppResult<()> {
     if !(1..=1_000_000).contains(&quantity) {
         return Err(AppError::single_validation(
             "Quantity.Invalid",
@@ -30,7 +30,7 @@ fn validate_quantity(quantity: i32) -> OrbitResult<()> {
 }
 
 impl PurchaseReceipt {
-    pub fn new(reference: &str, quantity: i32) -> OrbitResult<Self> {
+    pub fn new(reference: &str, quantity: i32) -> AppResult<Self> {
         let reference = reference.trim();
         if !(1..=100).contains(&reference.chars().count()) {
             return Err(AppError::single_validation(
@@ -52,7 +52,7 @@ impl PurchaseOrder {
         supplier: &str,
         quantity: i32,
         now: DateTime<Utc>,
-    ) -> OrbitResult<Self> {
+    ) -> AppResult<Self> {
         let supplier = supplier.trim();
         if product_id.is_nil() {
             return Err(AppError::single_validation(
@@ -79,7 +79,7 @@ impl PurchaseOrder {
         })
     }
 
-    pub fn receive(&mut self, receipt: &PurchaseReceipt, now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn receive(&mut self, receipt: &PurchaseReceipt, now: DateTime<Utc>) -> AppResult<()> {
         if !matches!(self.status.as_str(), "Open" | "PartiallyReceived") {
             return Err(Self::closed());
         }
@@ -100,7 +100,7 @@ impl PurchaseOrder {
         Ok(())
     }
 
-    pub fn cancel(&mut self, now: DateTime<Utc>) -> OrbitResult<()> {
+    pub fn cancel(&mut self, now: DateTime<Utc>) -> AppResult<()> {
         if self.status == "Received" {
             return Err(Self::closed());
         }
@@ -118,7 +118,7 @@ impl PurchaseOrder {
         )
     }
 
-    pub fn ensure_active_stock(discontinued: bool) -> OrbitResult<()> {
+    pub fn ensure_active_stock(discontinued: bool) -> AppResult<()> {
         if discontinued {
             return Err(AppError::conflict(
                 "Inventory.DiscontinuedProduct",

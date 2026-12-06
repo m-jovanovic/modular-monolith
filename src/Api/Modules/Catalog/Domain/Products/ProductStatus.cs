@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Catalog.Domain.Products;
+namespace ModularMonolith.Modules.Catalog.Domain.Products;
 
 public enum ProductStatus
 {

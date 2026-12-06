@@ -18,15 +18,15 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_application::publish_integration_event;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::EventBus;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::ApiJson;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_application::publish_integration_event;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::EventBus;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::ApiJson;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -57,7 +57,7 @@ impl PlaceOrderHandler {
         catalog_public_api: &dyn CatalogPublicApi,
         clock: &dyn DateTimeProvider,
         cmd: PlaceOrderCommand,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_nil_uuid(cmd.customer_id, "CustomerId");
         v.max_len(
@@ -193,7 +193,7 @@ impl OrderPlacedDomainEventHandler {
         event_id: Uuid,
         occurred_on_utc: DateTime<Utc>,
         ev: OrderPlacedDomainEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let items = ev
             .items
             .into_iter()

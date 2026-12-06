@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Users;
+namespace ModularMonolith.Modules.Users;
 
 internal static class Permissions
 {

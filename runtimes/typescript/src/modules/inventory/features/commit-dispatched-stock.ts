@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ShipmentDispatchedIntegrationEvent } from "../../shipments/contracts/index.js";
 
@@ -63,7 +63,7 @@ export function createInventoryShipmentDispatchedIntegrationEventHandler(
         shipmentNumber: integrationEvent.shipmentNumber,
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("CommitDispatchedStockCommand", res.error);
+        throw new AppError("CommitDispatchedStockCommand", res.error);
       }
     },
   };

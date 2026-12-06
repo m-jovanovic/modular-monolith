@@ -67,7 +67,7 @@ export class OtlpHttpSpanExporter implements SpanExporter {
             },
             scopeSpans: [
               {
-                scope: { name: "Orbit.Telemetry", version: "1.0.0" },
+                scope: { name: "ModularMonolith.Telemetry", version: "1.0.0" },
                 spans: batch.map((s) => ({
                   traceId: s.traceId,
                   spanId: s.spanId,

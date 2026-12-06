@@ -4,11 +4,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 public sealed record SearchProductsQuery(
     string? SearchTerm,

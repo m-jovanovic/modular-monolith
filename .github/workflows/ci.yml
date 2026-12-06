@@ -80,12 +80,12 @@ jobs:
             dotnet:
               - 'src/Api/**'
               - 'src/Common/**'
-              - 'tests/Orbit.ArchitectureTests/**'
-              - 'tests/Orbit.UnitTests/**'
-              - 'tests/Orbit.IntegrationTests/**'
+              - 'tests/ModularMonolith.ArchitectureTests/**'
+              - 'tests/ModularMonolith.UnitTests/**'
+              - 'tests/ModularMonolith.IntegrationTests/**'
               - 'tests/coverage.runsettings'
               - 'runtimes/dotnet/**'
-              - 'Orbit.slnx'
+              - 'ModularMonolith.slnx'
               - 'Directory.Build.props'
               - 'Directory.Packages.props'
               - 'global.json'
@@ -97,7 +97,7 @@ jobs:
               - 'cli/**'
               - 'infra/**'
             shared_conformance:
-              - 'tests/Orbit.ConformanceTests/**'
+              - 'tests/ModularMonolith.ConformanceTests/**'
               - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
             rust:
@@ -222,7 +222,7 @@ jobs:
       - uses: actions/cache@v6
         id: reportgen-cache
         with:
-          path: ~/.orbit-tools/reportgenerator
+          path: ~/.modular-monolith-tools/reportgenerator
           key: reportgenerator-${{ runner.os }}-5.6.1
 
       - name: Run .NET 11 Build, Parallel Architecture/Unit/Integration & SQL Gates (with Coverage)
@@ -232,14 +232,14 @@ jobs:
         id: coverage
         run: |
           set -euo pipefail
-          if [ ! -x "$HOME/.orbit-tools/reportgenerator/reportgenerator" ]; then
-            dotnet tool install --tool-path "$HOME/.orbit-tools/reportgenerator" dotnet-reportgenerator-globaltool --version 5.6.1
+          if [ ! -x "$HOME/.modular-monolith-tools/reportgenerator/reportgenerator" ]; then
+            dotnet tool install --tool-path "$HOME/.modular-monolith-tools/reportgenerator" dotnet-reportgenerator-globaltool --version 5.6.1
           fi
-          "$HOME/.orbit-tools/reportgenerator/reportgenerator" \
+          "$HOME/.modular-monolith-tools/reportgenerator/reportgenerator" \
             -reports:"coverage/**/coverage.cobertura.xml" \
             -targetdir:"coverage/report" \
             -reporttypes:"JsonSummary;MarkdownSummaryGithub;Cobertura" \
-            -title:"Orbit (.NET 11)"
+            -title:"Modular Monolith (.NET 11)"
 
           cat coverage/report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -542,11 +542,11 @@ jobs:
         with:
           context: .
           file: runtimes/${{ matrix.runtime }}/Dockerfile
-          tags: orbit-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
+          tags: modular-monolith-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
           load: true
           build-args: ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || (matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '') }}
-          cache-from: type=gha,scope=orbit-docker-${{ matrix.runtime }}
-          cache-to: type=gha,mode=max,scope=orbit-docker-${{ matrix.runtime }},compression=zstd
+          cache-from: type=gha,scope=modular-monolith-docker-${{ matrix.runtime }}
+          cache-to: type=gha,mode=max,scope=modular-monolith-docker-${{ matrix.runtime }},compression=zstd
 
       - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
         env:
@@ -566,18 +566,18 @@ jobs:
           PID_TS_IMG=""
           if [ "$TARGET_RUNTIME" != "rust" ] && [ "$TARGET_RUNTIME" != "dotnet" ] && [ "$TARGET_RUNTIME" != "java" ]; then
             docker build -f "runtimes/${TARGET_RUNTIME}/Dockerfile" \
-              -t "orbit-api-${TARGET_RUNTIME}:conformance-${TAG_HASH}" . \
+              -t "modular-monolith-api-${TARGET_RUNTIME}:conformance-${TAG_HASH}" . \
               > "$LOG_DIR/img.log" 2>&1 &
             PID_IMG=$!
           fi
           if [ "$TARGET_RUNTIME" = "dotnet" ]; then
             docker build -f runtimes/typescript/Dockerfile \
-              -t "orbit-api-typescript:conformance-${TAG_HASH}" . \
+              -t "modular-monolith-api-typescript:conformance-${TAG_HASH}" . \
               > "$LOG_DIR/ts-img.log" 2>&1 &
             PID_TS_IMG=$!
           fi
 
-          dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj > "$LOG_DIR/build.log" 2>&1 &
+          dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj > "$LOG_DIR/build.log" 2>&1 &
           PID_BUILD=$!
 
           PID_SQL=""
@@ -606,5 +606,5 @@ jobs:
             exit 1
           fi
 
-          ORBIT_SKIP_IMAGE_BUILD=true ORBIT_CONFORMANCE_RUNTIMES="$TARGET_RUNTIME" \
-            dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"
+          APP_SKIP_IMAGE_BUILD=true APP_CONFORMANCE_RUNTIMES="$TARGET_RUNTIME" \
+            dotnet test tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"

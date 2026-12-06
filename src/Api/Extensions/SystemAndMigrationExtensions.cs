@@ -4,20 +4,20 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
-using Orbit.Common;
-using Orbit.Common.EventBus;
-using Orbit.Common.Web;
-using Orbit.Modules.Catalog;
-using Orbit.Modules.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Catalog;
+using ModularMonolith.Modules.Users;
 
-namespace Orbit.Api.Extensions;
+namespace ModularMonolith.Api.Extensions;
 
 internal static class MigrationAndSeedExtensions
 {
     public static async Task ApplyModuleMigrationsAsync(this WebApplication app)
     {
         using IServiceScope scope = app.Services.CreateScope();
-        ILogger logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Orbit.Database");
+        ILogger logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("ModularMonolith.Database");
 
         // Every module registers its schema and DbContext, so the host never names module internals.
         ModuleSchemaRegistry registry = scope.ServiceProvider.GetRequiredService<ModuleSchemaRegistry>();
@@ -61,7 +61,7 @@ internal static class MigrationAndSeedExtensions
     {
         using IServiceScope scope = app.Services.CreateScope();
         IServiceProvider services = scope.ServiceProvider;
-        ILogger logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("Orbit.DemoSeed");
+        ILogger logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("ModularMonolith.DemoSeed");
 
         if (seedPasswordPersonas)
         {
@@ -90,32 +90,32 @@ internal static class SystemEndpoints
         new(
             "Platform Admin",
             "Admin",
-            "admin@orbit.io",
-            "Orbit!Admin123",
+            "admin@example.com",
+            "Demo!Admin123",
             "Elena",
             "Vance",
             "Full access across Users, Catalog, Inventory, Orders, Shipments, and System telemetry."),
         new(
             "Catalog Manager",
             "CatalogManager",
-            "catalog@orbit.io",
-            "Orbit!Catalog123",
+            "catalog@example.com",
+            "Demo!Catalog123",
             "Marcus",
             "Chen",
             "Manages categories, SKUs, pricing, and product lifecycle transitions."),
         new(
             "Warehouse Operator",
             "WarehouseOperator",
-            "warehouse@orbit.io",
-            "Orbit!Warehouse123",
+            "warehouse@example.com",
+            "Demo!Warehouse123",
             "Sora",
             "Takahashi",
             "Manages warehouse stock, restocks, picking, packing, carrier dispatch, and delivery."),
         new(
             "B2B Buyer",
             "Customer",
-            "buyer@orbit.io",
-            "Orbit!Buyer123",
+            "buyer@example.com",
+            "Demo!Buyer123",
             "Liam",
             "O'Connor",
             "Browses active SKUs, submits purchase orders, and tracks or cancels orders.")
@@ -155,7 +155,7 @@ internal static class SystemEndpoints
 
             return Results.Ok(new
             {
-                Service = "Orbit Modular Monolith",
+                Service = "Modular Monolith",
                 Runtime = ".NET 11 (ASP.NET Core + EF Core / Dapper)",
                 DatabaseEngine = "PostgreSQL 18 (Schema-per-Module)",
                 MessagingTransport = eventBusDiagnostics.TransportDisplayDescription,

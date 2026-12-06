@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { InventoryErrors, type LowStockDetectedDomainEvent } from "../domain/index.js";
 import { createLowStockDetectedIntegrationEvent } from "../contracts/low-stock-detected-integration-event.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface AdjustStockCommand {
@@ -89,7 +89,7 @@ export function createLowStockDetectedDomainEventHandler(deps: {
 }
 
 export function registerAdjustStockEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly adjustStockHandler: AdjustStockCommandHandler;
   },

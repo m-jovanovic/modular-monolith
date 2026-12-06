@@ -4,7 +4,7 @@ import { InventoryErrors } from "../domain/index.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 import type { StockItemResponse } from "./get-stock-items.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface GetStockByProductQuery {
   readonly productId: string;
@@ -42,7 +42,7 @@ export class GetStockByProductQueryHandler {
 }
 
 export function registerGetStockByProductEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getStockByProductHandler: GetStockByProductQueryHandler;
   },

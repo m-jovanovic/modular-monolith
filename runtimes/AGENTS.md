@@ -1,6 +1,6 @@
-# Orbit Polyglot Runtimes (`runtimes/*`) — Universal Architectural Rules
+# Polyglot Runtimes (`runtimes/*`) — Universal Architectural Rules
 
-Every runtime under `runtimes/<language>/` implements the **exact same Orbit Modular Monolith** ("Invariant Core + Thin Language Harness"):
+Every runtime under `runtimes/<language>/` implements the **exact same Modular Monolith** ("Invariant Core + Thin Language Harness"):
 
 1. **Identical 5 Modules with the Same Four Folders**:
    - Modules: `users`, `catalog`, `inventory`, `orders`, `shipments` (+ `common` shared kernel + `api` composition root).

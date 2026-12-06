@@ -11,13 +11,13 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::parse_uuid_param;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
-use orbit_common_presentation::RawIdPath;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::parse_uuid_param;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common_presentation::RawIdPath;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ impl GetShipmentByIdHandler {
         pool: &PgPool,
         shipment_id: Uuid,
         owner: Option<uuid::Uuid>,
-    ) -> OrbitResult<ShipmentResponse> {
+    ) -> AppResult<ShipmentResponse> {
         let Some(head) = sqlx::query(
             r#"SELECT
                 s.id,

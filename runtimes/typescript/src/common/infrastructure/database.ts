@@ -27,8 +27,8 @@ export function createPgPool(options: PgConnectionOptions): PgPool {
   return new Pool({
     host: options.host ?? "localhost",
     port: options.port ?? 5432,
-    database: options.database ?? "orbit",
-    user: options.user ?? "orbit",
+    database: options.database ?? "modular_monolith",
+    user: options.user ?? "modular_monolith",
     password: options.password ?? "",
     ssl: options.ssl ? { rejectUnauthorized: false } : false,
     max: 25,

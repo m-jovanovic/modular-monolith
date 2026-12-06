@@ -7,12 +7,12 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::Row;
@@ -39,7 +39,7 @@ pub struct PurchaseOrderResponse {
 pub struct GetPurchaseOrdersHandler;
 
 impl GetPurchaseOrdersHandler {
-    pub async fn handle(pool: &PgPool) -> OrbitResult<Vec<PurchaseOrderResponse>> {
+    pub async fn handle(pool: &PgPool) -> AppResult<Vec<PurchaseOrderResponse>> {
         query_get_purchase_orders(pool).await
     }
 }
@@ -60,7 +60,7 @@ pub(crate) async fn get_purchase_orders(
 
 pub(crate) async fn query_get_purchase_orders(
     pool: &PgPool,
-) -> OrbitResult<Vec<PurchaseOrderResponse>> {
+) -> AppResult<Vec<PurchaseOrderResponse>> {
     let rows = sqlx::query(
         r#"SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, p.received_quantity,
                   p.status, p.created_at_utc, p.updated_at_utc

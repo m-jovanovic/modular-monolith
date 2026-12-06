@@ -2,17 +2,17 @@ using FluentValidation;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Orbit.Common;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Inventory.Contracts;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Orders;
-using Orbit.Modules.Orders.Features.Customers;
-using Orbit.Modules.Orders.Features.Orders;
-using Orbit.Modules.Shipments.Contracts;
-using Orbit.Modules.Users.Contracts;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Inventory.Contracts;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Orders;
+using ModularMonolith.Modules.Orders.Features.Customers;
+using ModularMonolith.Modules.Orders.Features.Orders;
+using ModularMonolith.Modules.Shipments.Contracts;
+using ModularMonolith.Modules.Users.Contracts;
 
-namespace Orbit.Modules.Orders;
+namespace ModularMonolith.Modules.Orders;
 
 public static class OrdersModule
 {

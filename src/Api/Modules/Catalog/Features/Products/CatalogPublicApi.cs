@@ -1,9 +1,9 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Catalog.Domain.Products;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Catalog.Database;
+using ModularMonolith.Modules.Catalog.Domain.Products;
 
-namespace Orbit.Modules.Catalog.Features.Products;
+namespace ModularMonolith.Modules.Catalog.Features.Products;
 
 internal sealed class CatalogPublicApi(CatalogDbContext dbContext) : ICatalogPublicApi
 {

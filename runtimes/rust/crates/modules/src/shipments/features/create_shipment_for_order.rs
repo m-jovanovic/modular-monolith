@@ -2,8 +2,8 @@ use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::shipments::database::ShipmentsDb;
 use crate::shipments::domain::Shipment;
 use crate::shipments::domain::ShipmentItemInput;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -26,7 +26,7 @@ impl CreateShipmentForOrderHandler {
         db: &ShipmentsDb,
         clock: &dyn DateTimeProvider,
         cmd: CreateShipmentForOrderCommand,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         if let Some(existing) = db.get_shipment_by_order(cmd.order_id).await? {
             return Ok(existing.id);
         }
@@ -53,7 +53,7 @@ impl OrderStockReservedIntegrationEventHandler {
         db: &ShipmentsDb,
         clock: &dyn DateTimeProvider,
         ev: OrderStockReservedIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let items = ev
             .reserved_items
             .into_iter()

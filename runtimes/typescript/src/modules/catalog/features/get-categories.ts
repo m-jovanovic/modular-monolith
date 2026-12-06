@@ -1,7 +1,7 @@
 import type { DbQueryExecutor } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export type GetCategoriesQuery = Record<string, never>;
 
@@ -57,7 +57,7 @@ export class GetCategoriesQueryHandler {
 }
 
 export function registerGetCategoriesEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getCategoriesHandler: GetCategoriesQueryHandler;
   },

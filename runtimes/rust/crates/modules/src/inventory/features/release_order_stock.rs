@@ -2,8 +2,8 @@ use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
 use crate::inventory::domain::StockItem;
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct ReleaseOrderStockHandler;
@@ -14,7 +14,7 @@ impl ReleaseOrderStockHandler {
         clock: &dyn DateTimeProvider,
         order_id: Uuid,
         order_number: &str,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let Some(mut reservation) = db.get_reservation_by_order_id(order_id).await? else {
             return Ok(());
         };
@@ -60,7 +60,7 @@ impl OrderCancelledIntegrationEventHandler {
         db: &InventoryDb,
         clock: &dyn DateTimeProvider,
         ev: OrderCancelledIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         ReleaseOrderStockHandler::handle(db, clock, ev.order_id, &ev.order_number).await
     }
 }

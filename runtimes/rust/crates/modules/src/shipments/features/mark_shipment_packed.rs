@@ -7,14 +7,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::parse_uuid_param;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
-use orbit_common_presentation::RawIdPath;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::parse_uuid_param;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
+use modular_monolith_common_presentation::RawIdPath;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ impl MarkShipmentPackedHandler {
         db: &ShipmentsDb,
         clock: &dyn DateTimeProvider,
         shipment_id: Uuid,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let mut v = Validator::new();
         v.not_nil_uuid(shipment_id, "ShipmentId");
         v.finish()?;

@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type IIntegrationEventHandler, isValidUuid, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, isValidUuid, AppError } from "../../../common/application/index.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { StockItem } from "../domain/index.js";
 import type { ProductPublishedIntegrationEvent } from "../../catalog/contracts/index.js";
@@ -86,7 +86,7 @@ export function createProductPublishedIntegrationEventHandler(
         reorderThreshold: integrationEvent.reorderThreshold,
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("ProvisionStockItemCommand", res.error);
+        throw new AppError("ProvisionStockItemCommand", res.error);
       }
     },
   };

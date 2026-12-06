@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common.Inbox;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Orders.Domain.Customers;
-using Orbit.Modules.Orders.Domain.Orders;
+using ModularMonolith.Common.Inbox;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Orders.Domain.Customers;
+using ModularMonolith.Modules.Orders.Domain.Orders;
 
-namespace Orbit.Modules.Orders.Database;
+namespace ModularMonolith.Modules.Orders.Database;
 
 public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) : DbContext(options)
 {

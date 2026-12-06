@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use crate::inventory::domain::{
     ReservationStatus, StockItem, StockMovement, StockReservation, StockReservationLine,
 };
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
-use orbit_common_infrastructure::{
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common_infrastructure::{
     insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -20,7 +20,7 @@ pub struct InventoryDb {
 }
 
 impl InventoryDb {
-    pub async fn get_by_product_id(&self, product_id: Uuid) -> OrbitResult<Option<StockItem>> {
+    pub async fn get_by_product_id(&self, product_id: Uuid) -> AppResult<Option<StockItem>> {
         let sql = r#"SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
                             reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS xmin_token
                      FROM inventory.stock_items
@@ -50,7 +50,7 @@ impl InventoryDb {
     pub async fn get_by_product_ids_for_update(
         &self,
         ordered_product_ids: &[Uuid],
-    ) -> OrbitResult<HashMap<Uuid, StockItem>> {
+    ) -> AppResult<HashMap<Uuid, StockItem>> {
         if ordered_product_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -93,7 +93,7 @@ impl InventoryDb {
     pub async fn get_reservation_by_order_id(
         &self,
         order_id: Uuid,
-    ) -> OrbitResult<Option<StockReservation>> {
+    ) -> AppResult<Option<StockReservation>> {
         let head_sql = r#"SELECT id, order_id, order_number, recipient_name, shipping_street,
                                  shipping_city, shipping_country, shipping_postal_code,
                                  status, rejection_reason, created_at_utc, updated_at_utc
@@ -146,7 +146,7 @@ impl InventoryDb {
         &self,
         item: &StockItem,
         initial_movement: Option<&StockMovement>,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("inventory") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -173,7 +173,7 @@ impl InventoryDb {
         item: &StockItem,
         movement: Option<&StockMovement>,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("inventory") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -214,7 +214,7 @@ impl InventoryDb {
         movements: &[StockMovement],
         reservation: &StockReservation,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("inventory") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -261,7 +261,7 @@ impl InventoryDb {
         movements: &[StockMovement],
         reservation: &StockReservation,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("inventory") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -356,7 +356,7 @@ async fn write_provision_stock(
     tx: &mut Transaction<'_, Postgres>,
     item: &StockItem,
     initial_movement: Option<&StockMovement>,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let inserted = sqlx::query(
         r#"INSERT INTO inventory.stock_items (
             id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
@@ -388,7 +388,7 @@ async fn write_provision_stock(
 pub(super) async fn write_stock_update(
     tx: &mut Transaction<'_, Postgres>,
     item: &StockItem,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let result = sqlx::query(
         r#"UPDATE inventory.stock_items
            SET quantity_on_hand = $2,
@@ -420,7 +420,7 @@ pub(super) async fn write_stock_update(
 pub(super) async fn write_movement_insert(
     tx: &mut Transaction<'_, Postgres>,
     mov: &StockMovement,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO inventory.stock_movements (
             id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
@@ -443,7 +443,7 @@ pub(super) async fn write_movement_insert(
 async fn write_reservation_insert(
     tx: &mut Transaction<'_, Postgres>,
     reservation: &StockReservation,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"INSERT INTO inventory.stock_reservations (
             id, order_id, order_number, recipient_name, shipping_street, shipping_city,
@@ -489,7 +489,7 @@ async fn write_reservation_insert(
 async fn write_reservation_status_update(
     tx: &mut Transaction<'_, Postgres>,
     reservation: &StockReservation,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE inventory.stock_reservations
            SET status = $2, updated_at_utc = $3

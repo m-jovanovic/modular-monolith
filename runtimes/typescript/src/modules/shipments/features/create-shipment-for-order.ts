@@ -1,6 +1,6 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
 import { Shipment, type ShipmentItemInput } from "../domain/index.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { OrderStockReservedIntegrationEvent } from "../../inventory/contracts/index.js";
 
@@ -74,7 +74,7 @@ export function createShipmentsOrderStockReservedIntegrationEventHandler(
         })),
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("CreateShipmentForOrderCommand", res.error);
+        throw new AppError("CreateShipmentForOrderCommand", res.error);
       }
     },
   };

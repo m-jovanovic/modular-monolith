@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use crate::shipments::domain::{Shipment, ShipmentItem, ShipmentStatus};
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
-use orbit_common_infrastructure::{
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common_infrastructure::{
     insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -17,7 +17,7 @@ pub struct ShipmentsDb {
 }
 
 impl ShipmentsDb {
-    pub async fn get_shipment(&self, id: Uuid) -> OrbitResult<Option<Shipment>> {
+    pub async fn get_shipment(&self, id: Uuid) -> AppResult<Option<Shipment>> {
         let head_sql = r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
                                  shipping_street, shipping_city, shipping_country, shipping_postal_code,
                                  status, carrier, tracking_code, created_at_utc, updated_at_utc,
@@ -66,7 +66,7 @@ impl ShipmentsDb {
         Ok(Some(map_shipment(&head, item_rows)))
     }
 
-    pub async fn get_shipment_by_order(&self, order_id: Uuid) -> OrbitResult<Option<Shipment>> {
+    pub async fn get_shipment_by_order(&self, order_id: Uuid) -> AppResult<Option<Shipment>> {
         let head_sql = r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
                                  shipping_street, shipping_city, shipping_country, shipping_postal_code,
                                  status, carrier, tracking_code, created_at_utc, updated_at_utc,
@@ -117,7 +117,7 @@ impl ShipmentsDb {
         Ok(Some(map_shipment(&head, item_rows)))
     }
 
-    pub async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> OrbitResult<()> {
+    pub async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("shipments") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -143,7 +143,7 @@ impl ShipmentsDb {
         &self,
         shipment: &Shipment,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("shipments") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -212,7 +212,7 @@ async fn write_shipment_insert(
     tx: &mut Transaction<'_, Postgres>,
     shipment: &Shipment,
     customer_id: Option<Uuid>,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     let inserted = sqlx::query(
         r#"INSERT INTO shipments.shipments (
             id, shipment_number, order_id, order_number, recipient_name,
@@ -267,7 +267,7 @@ async fn write_shipment_insert(
 async fn write_shipment_update(
     tx: &mut Transaction<'_, Postgres>,
     shipment: &Shipment,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE shipments.shipments
            SET status = $2,

@@ -3,7 +3,7 @@ import { type Clock, isValidUuid } from "../../../common/application/index.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, openPurchaseOrder, PurchaseOrderErrors, validOrderQuantity, validSupplier } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface CreatePurchaseOrderCommand {
@@ -54,7 +54,7 @@ export class CreatePurchaseOrderCommandHandler {
 }
 
 export function registerCreatePurchaseOrderEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   handler: CreatePurchaseOrderCommandHandler,
 ): void {
   router.post("/api/inventory/purchase-orders", requirePermission(INVENTORY_MODIFY_PERMISSION), async (c) => {

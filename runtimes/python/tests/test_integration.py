@@ -25,8 +25,8 @@ async def pool_stage_event(pool: Any, schema: str, event_type: str, event_id: UU
         )
 
 
-TEST_DB_URL = os.environ.get("ORBIT_TEST_DATABASE_URL", "").strip()
-SKIP_REASON = "Set ORBIT_TEST_DATABASE_URL to run PostgreSQL-backed integration tests."
+TEST_DB_URL = os.environ.get("APP_TEST_DATABASE_URL", "").strip()
+SKIP_REASON = "Set APP_TEST_DATABASE_URL to run PostgreSQL-backed integration tests."
 
 
 def _make_settings(
@@ -38,9 +38,9 @@ def _make_settings(
     oidc_require_https_metadata: bool = True,
     oidc_auto_provision: bool = True,
 ) -> Any:
-    from orbit.common.infrastructure import OrbitSettings
+    from modular_monolith.common.infrastructure import AppSettings
 
-    return OrbitSettings(
+    return AppSettings(
         port=8080,
         database_dsn=TEST_DB_URL,
         apply_migrations_on_startup=apply_migrations,
@@ -49,19 +49,19 @@ def _make_settings(
         oidc_authority=(
             oidc_authority
             if oidc_authority is not None
-            else ("https://idp.orbit.test" if auth_mode.lower() == "oidc" else None)
+            else ("https://idp.example.test" if auth_mode.lower() == "oidc" else None)
         ),
-        oidc_audience="orbit-web" if auth_mode.lower() == "oidc" else None,
+        oidc_audience="modular-monolith-web" if auth_mode.lower() == "oidc" else None,
         oidc_auto_provision_users=oidc_auto_provision,
-        jwt_issuer="orbit-api",
-        jwt_audience="orbit-web",
-        jwt_secret_key="orbit-integration-test-hs512-jwt-signing-secret-key-at-least-64b-2026!",
+        jwt_issuer="modular-monolith-api",
+        jwt_audience="modular-monolith-web",
+        jwt_secret_key="modular-monolith-integration-test-hs512-jwt-signing-secret-key-at-least-64b-2026!",
         jwt_expiration_minutes=120,
         event_bus_channel_capacity=256,
         event_bus_max_delivery_attempts=3,
         event_bus_initial_retry_delay_ms=10,
         cors_allowed_origins=["http://localhost:3000"],
-        otel_service_name="Orbit.Api.Test",
+        otel_service_name="ModularMonolith.Api.Test",
         otlp_endpoint=None,
         otlp_http_endpoint=None,
         oidc_require_https_metadata=oidc_require_https_metadata,
@@ -92,8 +92,13 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from pydantic import BaseModel
 
-        from orbit.common.domain import Error, ValidationError, utc_now
-        from orbit.common.presentation import format_utc, problem_response, register_exception_handlers, to_money
+        from modular_monolith.common.domain import Error, ValidationError, utc_now
+        from modular_monolith.common.presentation import (
+            format_utc,
+            problem_response,
+            register_exception_handlers,
+            to_money,
+        )
 
         self.assertIsNone(format_utc(None))
         naive = datetime(2026, 1, 2, 3, 4, 5)
@@ -157,7 +162,7 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
-class OrbitPostgresApiIntegrationTests(unittest.TestCase):
+class PostgresApiIntegrationTests(unittest.TestCase):
     client: Any
     settings: Any
     admin_headers: dict[str, str]
@@ -169,17 +174,17 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         from fastapi.testclient import TestClient
 
-        from orbit.api.main import create_app
+        from modular_monolith.api.main import create_app
 
         cls.settings = _make_settings(seed_demo_data=True, apply_migrations=True)
         app = create_app(cls.settings)
         cls.client = TestClient(app)
         cls.client.__enter__()
 
-        cls.admin_headers = cls._login("admin@orbit.io", "Orbit!Admin123")
-        cls.catalog_headers = cls._login("catalog@orbit.io", "Orbit!Catalog123")
-        cls.warehouse_headers = cls._login("warehouse@orbit.io", "Orbit!Warehouse123")
-        cls.buyer_headers = cls._login("buyer@orbit.io", "Orbit!Buyer123")
+        cls.admin_headers = cls._login("admin@example.com", "Demo!Admin123")
+        cls.catalog_headers = cls._login("catalog@example.com", "Demo!Catalog123")
+        cls.warehouse_headers = cls._login("warehouse@example.com", "Demo!Warehouse123")
+        cls.buyer_headers = cls._login("buyer@example.com", "Demo!Buyer123")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -343,7 +348,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         # Token with missing identity/sub
         no_sub_tok = _sign_custom_jwt(
             self.settings.jwt_secret_key,
-            {"iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) + 600},
+            {"iss": "modular-monolith-api", "aud": "modular-monolith-web", "exp": int(time.time()) + 600},
         )
         self.assertEqual(
             401,
@@ -353,7 +358,12 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         # Token for non-existent user
         ghost_tok = _sign_custom_jwt(
             self.settings.jwt_secret_key,
-            {"sub": str(uuid4()), "iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) + 600},
+            {
+                "sub": str(uuid4()),
+                "iss": "modular-monolith-api",
+                "aud": "modular-monolith-web",
+                "exp": int(time.time()) + 600,
+            },
         )
         self.assertEqual(
             401,
@@ -364,7 +374,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         r_bad_val = self.client.post("/api/users/login", json={"email": "bad", "password": ""})
         self.assertEqual(400, r_bad_val.status_code)
         r_bad_cred = self.client.post(
-            "/api/users/login", json={"email": "admin@orbit.io", "password": "WrongPassword!"}
+            "/api/users/login", json={"email": "admin@example.com", "password": "WrongPassword!"}
         )
         self.assertEqual(400, r_bad_cred.status_code)
         self.assertEqual("Users.InvalidCredentials", r_bad_cred.json()["title"])
@@ -376,22 +386,22 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(400, r_reg_bad.status_code)
 
-        email = f"user-{uuid4().hex[:8]}@orbit.io"
+        email = f"user-{uuid4().hex[:8]}@example.com"
         r_reg = self.client.post(
             "/api/users/register",
-            json={"email": email, "password": "Orbit!User123", "firstName": "Ada", "lastName": "Byron"},
+            json={"email": email, "password": "Demo!User123", "firstName": "Ada", "lastName": "Byron"},
         )
         self.assertEqual(201, r_reg.status_code)
         user_id = r_reg.json()["userId"]
 
         r_dup = self.client.post(
             "/api/users/register",
-            json={"email": email, "password": "Orbit!User123", "firstName": "Ada", "lastName": "Byron"},
+            json={"email": email, "password": "Demo!User123", "firstName": "Ada", "lastName": "Byron"},
         )
         self.assertEqual(409, r_dup.status_code)
         self.assertEqual("Users.EmailAlreadyInUse", r_dup.json()["title"])
 
-        user_headers = self._login(email, "Orbit!User123")
+        user_headers = self._login(email, "Demo!User123")
         r_me = self.client.get("/api/users/me", headers=user_headers)
         self.assertEqual(200, r_me.status_code)
         self.assertEqual(email, r_me.json()["email"])
@@ -806,7 +816,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
             headers=self.buyer_headers,
             json={
                 "recipientName": "Receiving Dock A",
-                "shippingStreet": "100 Orbit Way",
+                "shippingStreet": "100 Main Street",
                 "shippingCity": "Austin",
                 "shippingCountry": "USA",
                 "shippingPostalCode": "78701",
@@ -865,8 +875,8 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(shipment)
         shipment_id = shipment["id"]
 
-        other_email = f"other-{uuid4().hex}@orbit.test"
-        password = "Orbit!SeparateCustomer123"
+        other_email = f"other-{uuid4().hex}@example.test"
+        password = "Demo!SeparateCustomer123"
         created = self.client.post(
             "/api/users/register",
             json={"email": other_email, "password": password, "firstName": "Another", "lastName": "Buyer"},
@@ -1202,11 +1212,11 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
         from cryptography.hazmat.primitives.asymmetric import ec
         from fastapi.testclient import TestClient
 
-        from orbit.api.main import create_app
+        from modular_monolith.api.main import create_app
 
         priv_key = ec.generate_private_key(ec.SECP256R1())
         pub_numbers = priv_key.public_key().public_numbers()
-        kid = "orbit-int-es256-1"
+        kid = "modular-monolith-int-es256-1"
         jwk_doc = {
             "keys": [
                 {
@@ -1262,12 +1272,12 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                 # Local register & login disabled in OIDC mode
                 r_reg = client.post(
                     "/api/users/register",
-                    json={"email": "x@orbit.io", "password": "Orbit!User123", "firstName": "A", "lastName": "B"},
+                    json={"email": "x@example.com", "password": "Demo!User123", "firstName": "A", "lastName": "B"},
                 )
                 self.assertEqual(400, r_reg.status_code)
                 self.assertEqual("Users.LocalAuthDisabled", r_reg.json()["title"])
 
-                r_login = client.post("/api/users/login", json={"email": "x@orbit.io", "password": "Orbit!User123"})
+                r_login = client.post("/api/users/login", json={"email": "x@example.com", "password": "Demo!User123"})
                 self.assertEqual(400, r_login.status_code)
                 self.assertEqual("Users.LocalAuthDisabled", r_login.json()["title"])
 
@@ -1275,7 +1285,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                 # Forged symmetric HS512 token MUST be rejected in OIDC mode
                 forged = _sign_custom_jwt(
                     oidc_settings.jwt_secret_key,
-                    {"sub": "forged", "iss": authority, "aud": "orbit-web", "exp": exp},
+                    {"sub": "forged", "iss": authority, "aud": "modular-monolith-web", "exp": exp},
                 )
                 self.assertEqual(
                     401,
@@ -1294,7 +1304,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                         "given_name": "Alan",
                         "family_name": "Turing",
                         "iss": authority,
-                        "aud": "orbit-web",
+                        "aud": "modular-monolith-web",
                         "exp": exp,
                     }
                 )
@@ -1312,7 +1322,7 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                         "preferred_username": f"{sub2}@corp.io",
                         "name": "Grace Hopper",
                         "iss": authority,
-                        "aud": "orbit-web",
+                        "aud": "modular-monolith-web",
                         "exp": exp,
                     }
                 )
@@ -1322,14 +1332,14 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
                 self.assertEqual("Hopper", r2.json()["lastName"])
 
                 sub3 = f"oidc-sub-{uuid4().hex[:8]}"
-                no_email = _sign_oidc({"sub": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
+                no_email = _sign_oidc({"sub": sub3, "iss": authority, "aud": "modular-monolith-web", "exp": exp})
                 profile = client.get("/api/users/me", headers={"Authorization": f"Bearer {no_email}"})
                 self.assertEqual(200, profile.status_code)
                 digest = hashlib.sha256((authority + "\0" + sub3).encode()).hexdigest()
                 self.assertEqual(f"{digest}@external.idp.local", profile.json()["email"])
 
                 # An object ID cannot substitute for the issuer-assigned OIDC subject.
-                tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "orbit-web", "exp": exp})
+                tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "modular-monolith-web", "exp": exp})
                 r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
                 self.assertEqual(401, r3.status_code)
         finally:
@@ -1338,13 +1348,13 @@ class OrbitPostgresApiIntegrationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
-class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
+class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
-        from orbit.api.main import _seed_demo_workspace
-        from orbit.common.application import ExternalIdentityInfo, SystemClock
-        from orbit.common.domain import DomainEvent, utc_now
-        from orbit.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
-        from orbit.common.infrastructure import (
+        from modular_monolith.api.main import _seed_demo_workspace
+        from modular_monolith.common.application import ExternalIdentityInfo, SystemClock
+        from modular_monolith.common.domain import DomainEvent, utc_now
+        from modular_monolith.common.event_bus import ChannelEventBus, TopicSubscriptionRegistry
+        from modular_monolith.common.infrastructure import (
             Hs512JwtProvider,
             InMemoryCacheService,
             PostgresQueryExecutor,
@@ -1352,63 +1362,70 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             create_async_pool,
             verify_zero_public_schema_tables,
         )
-        from orbit.modules.catalog import build_catalog_module
-        from orbit.modules.catalog.database.migrations import apply_catalog_migrations
-        from orbit.modules.inventory import build_inventory_module
-        from orbit.modules.inventory.database.migrations import apply_inventory_migrations
-        from orbit.modules.inventory.database.stock_repository import StockRepository
-        from orbit.modules.inventory.domain import StockItem
-        from orbit.modules.inventory.features.commit_dispatched_stock import (
+        from modular_monolith.modules.catalog import build_catalog_module
+        from modular_monolith.modules.catalog.database.migrations import apply_catalog_migrations
+        from modular_monolith.modules.inventory import build_inventory_module
+        from modular_monolith.modules.inventory.database.migrations import apply_inventory_migrations
+        from modular_monolith.modules.inventory.database.stock_repository import StockRepository
+        from modular_monolith.modules.inventory.domain import StockItem
+        from modular_monolith.modules.inventory.features.commit_dispatched_stock import (
             CommitDispatchedStockCommand,
             CommitDispatchedStockCommandHandler,
         )
-        from orbit.modules.inventory.features.mark_stock_discontinued import (
+        from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
             MarkStockDiscontinuedCommand,
             MarkStockDiscontinuedCommandHandler,
         )
-        from orbit.modules.inventory.features.provision_stock_item import (
+        from modular_monolith.modules.inventory.features.provision_stock_item import (
             ProvisionStockItemCommand,
             ProvisionStockItemCommandHandler,
         )
-        from orbit.modules.inventory.features.release_order_stock import (
+        from modular_monolith.modules.inventory.features.release_order_stock import (
             ReleaseOrderStockCommand,
             ReleaseOrderStockCommandHandler,
         )
-        from orbit.modules.inventory.features.reserve_order_stock import (
+        from modular_monolith.modules.inventory.features.reserve_order_stock import (
             ReserveOrderStockCommand,
             ReserveOrderStockCommandHandler,
             ReserveOrderStockLine,
         )
-        from orbit.modules.orders import build_orders_module
-        from orbit.modules.orders.database.customer_repository import CustomerRepository
-        from orbit.modules.orders.database.migrations import apply_orders_migrations
-        from orbit.modules.orders.database.order_repository import OrderRepository
-        from orbit.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
-        from orbit.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
-        from orbit.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
-        from orbit.modules.orders.features.place_order import (
+        from modular_monolith.modules.orders import build_orders_module
+        from modular_monolith.modules.orders.database.customer_repository import CustomerRepository
+        from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
+        from modular_monolith.modules.orders.database.order_repository import OrderRepository
+        from modular_monolith.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
+        from modular_monolith.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
+        from modular_monolith.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
+        from modular_monolith.modules.orders.features.place_order import (
             PlaceOrderCommand,
             PlaceOrderCommandHandler,
             PlaceOrderLineRequest,
         )
-        from orbit.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
-        from orbit.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
-        from orbit.modules.orders.features.upsert_customer import UpsertCustomerCommand, UpsertCustomerCommandHandler
-        from orbit.modules.shipments import build_shipments_module
-        from orbit.modules.shipments.database.migrations import apply_shipments_migrations
-        from orbit.modules.shipments.database.shipment_repository import ShipmentRepository
-        from orbit.modules.shipments.domain import ShipmentItemInput
-        from orbit.modules.shipments.features.cancel_shipment_by_order import CancelShipmentByOrderCommandHandler
-        from orbit.modules.shipments.features.create_shipment_for_order import (
+        from modular_monolith.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
+        from modular_monolith.modules.orders.features.update_customer_profile import (
+            UserProfileUpdatedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.upsert_customer import (
+            UpsertCustomerCommand,
+            UpsertCustomerCommandHandler,
+        )
+        from modular_monolith.modules.shipments import build_shipments_module
+        from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
+        from modular_monolith.modules.shipments.database.shipment_repository import ShipmentRepository
+        from modular_monolith.modules.shipments.domain import ShipmentItemInput
+        from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
+            CancelShipmentByOrderCommandHandler,
+        )
+        from modular_monolith.modules.shipments.features.create_shipment_for_order import (
             CreateShipmentForOrderCommand,
             CreateShipmentForOrderCommandHandler,
         )
-        from orbit.modules.users import build_users_module
-        from orbit.modules.users.contracts import UserProfileUpdatedIntegrationEvent
-        from orbit.modules.users.database.migrations import apply_users_migrations
-        from orbit.modules.users.features.login_user import LoginUserCommand
-        from orbit.modules.users.features.provision_external_user import ProvisionExternalUserCommand
-        from orbit.modules.users.features.register_user import RegisterUserCommand
+        from modular_monolith.modules.users import build_users_module
+        from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
+        from modular_monolith.modules.users.database.migrations import apply_users_migrations
+        from modular_monolith.modules.users.features.login_user import LoginUserCommand
+        from modular_monolith.modules.users.features.provision_external_user import ProvisionExternalUserCommand
+        from modular_monolith.modules.users.features.register_user import RegisterUserCommand
 
         @dataclass(frozen=True)
         class _UnregisteredEvent(DomainEvent):
@@ -1427,13 +1444,13 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
 
             # verify_zero_public_schema_tables detects leaked public table
             async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute("CREATE TABLE IF NOT EXISTS public._orbit_leak_probe (id int)")
+                await cur.execute("CREATE TABLE IF NOT EXISTS public._modular_monolith_leak_probe (id int)")
             try:
                 with self.assertRaises(RuntimeError):
                     await verify_zero_public_schema_tables(pool)
             finally:
                 async with pool.connection() as conn, conn.cursor() as cur:
-                    await cur.execute("DROP TABLE IF EXISTS public._orbit_leak_probe")
+                    await cur.execute("DROP TABLE IF EXISTS public._modular_monolith_leak_probe")
 
             # check_schemas_readiness missing schema + broken pool
             ok_miss, _ms, checks_miss = await check_schemas_readiness(pool, ("users", "does_not_exist_schema"))
@@ -1491,9 +1508,9 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 await cur.execute(
                     "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc) "
                     "VALUES (%s, %s, %s::jsonb, NULL, %s)",
-                    (unknown_outbox_id, "Orbit.Unknown.DomainEvent", "{}", utc_now()),
+                    (unknown_outbox_id, "ModularMonolith.Unknown.DomainEvent", "{}", utc_now()),
                 )
-            with self.assertLogs("orbit.infrastructure", level="ERROR") as outbox_logs:
+            with self.assertLogs("modular_monolith.infrastructure", level="ERROR") as outbox_logs:
                 await users_db._process_outbox_batch()
             self.assertTrue(any("Unknown outbox event type" in line for line in outbox_logs.output))
             row = await qe.fetch_one(
@@ -1529,7 +1546,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                     "UPDATE orders.outbox_messages SET processed_on_utc=now(),error='legacy failure' WHERE id=%s",
                     (legacy_event_id,),
                 )
-            with self.assertLogs("orbit.infrastructure", level="ERROR"):
+            with self.assertLogs("modular_monolith.infrastructure", level="ERROR"):
                 await orders_db._process_pending()
             async with pool.connection() as conn:
                 await conn.execute("DELETE FROM orders.outbox_messages WHERE id=ANY(%s::uuid[])", (poison_ids,))
@@ -1582,7 +1599,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             async with pool.connection() as conn:
                 await conn.execute(
                     "UPDATE inventory.inbox_message_consumers SET name = %s WHERE inbox_message_id = %s AND name = %s",
-                    ("Orbit.Modules.Inventory.IdempotentConsumer", ev.id, "test.idempotent"),
+                    ("ModularMonolith.Modules.Inventory.IdempotentConsumer", ev.id, "test.idempotent"),
                 )
             await wrapped(ev)
             self.assertEqual(1, calls)
@@ -1590,8 +1607,8 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             # Users edge cases: invalid role, deactivated user login, external user provisioning/linking
             bad_role = await users_app.register_user(
                 RegisterUserCommand(
-                    email=f"badrole-{uuid4().hex[:6]}@orbit.io",
-                    password="Orbit!User123",
+                    email=f"badrole-{uuid4().hex[:6]}@example.com",
+                    password="Demo!User123",
                     first_name="A",
                     last_name="B",
                     role_name="NonExistentRole",
@@ -1601,14 +1618,14 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             self.assertTrue((await users_app.get_user(uuid4())).is_failure)
 
             # Deactivated user cannot login
-            deact_email = f"deact-{uuid4().hex[:6]}@orbit.io"
+            deact_email = f"deact-{uuid4().hex[:6]}@example.com"
             deact_res = await users_app.register_user(
-                RegisterUserCommand(email=deact_email, password="Orbit!User123", first_name="D", last_name="U")
+                RegisterUserCommand(email=deact_email, password="Demo!User123", first_name="D", last_name="U")
             )
             self.assertTrue(deact_res.is_success)
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("UPDATE users.users SET is_active = FALSE WHERE id = %s", (deact_res.value,))
-            deact_login = await users_app.login_user(LoginUserCommand(email=deact_email, password="Orbit!User123"))
+            deact_login = await users_app.login_user(LoginUserCommand(email=deact_email, password="Demo!User123"))
             self.assertEqual("Users.Deactivated", deact_login.error.code)
 
             # ProvisionExternalUserCommand: validation failure, link by email, idempotent by identity_id
@@ -1617,9 +1634,9 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
             )
             self.assertTrue(bad_prov.is_failure)
 
-            link_email = f"link-{uuid4().hex[:6]}@orbit.io"
+            link_email = f"link-{uuid4().hex[:6]}@example.com"
             link_reg = await users_app.register_user(
-                RegisterUserCommand(email=link_email, password="Orbit!User123", first_name="Link", last_name="Me")
+                RegisterUserCommand(email=link_email, password="Demo!User123", first_name="Link", last_name="Me")
             )
             self.assertTrue(link_reg.is_success)
             ext_sub = f"ext-link-{uuid4().hex[:8]}"
@@ -1733,7 +1750,7 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
                 fb_res = await place_ord.handle(
                     PlaceOrderCommand(
                         customer_id=missing_cust,
-                        fallback_email="fallback@orbit.io",
+                        fallback_email="fallback@example.com",
                         recipient_name=None,
                         shipping_street="1 St",
                         shipping_city="Austin",
@@ -1746,8 +1763,8 @@ class OrbitInfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCas
 
                 # Upsert existing customer updates name
                 cid = uuid4()
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@orbit.io", "First", "Last"))
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@orbit.io", "First2", "Last2"))
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First", "Last"))
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2"))
 
                 # Missing order no-ops & missing user profile update no-op
                 await ConfirmOrderStockCommandHandler(ord_repo, clock, orders_db).handle(uuid4())

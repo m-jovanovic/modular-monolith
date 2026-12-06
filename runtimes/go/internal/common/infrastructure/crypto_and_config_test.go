@@ -32,25 +32,25 @@ func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *te
 		t.Fatalf("failed to decode test salt: %v", err)
 	}
 
-	got := hasher.HashWithSalt("Orbit!Admin123", salt)
-	const wantArgon2 = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+	got := hasher.HashWithSalt("Demo!Admin123", salt)
+	const wantArgon2 = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
 	if got != wantArgon2 {
 		t.Fatalf("Argon2id PHC vector mismatch:\n got: %s\nwant: %s", got, wantArgon2)
 	}
 
-	if !hasher.Verify("Orbit!Admin123", wantArgon2) {
+	if !hasher.Verify("Demo!Admin123", wantArgon2) {
 		t.Fatalf("expected Verify to succeed for matching Argon2id PHC password")
 	}
-	if hasher.Verify("Orbit!Wrong123", wantArgon2) {
+	if hasher.Verify("Demo!Wrong123", wantArgon2) {
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
 
 	// Legacy PBKDF2-HMAC-SHA512 vector remains verifiable for transparent login migration
-	const legacyPbkdf2 = "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
-	if !hasher.Verify("Orbit!Admin123", legacyPbkdf2) {
+	const legacyPbkdf2 = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
+	if !hasher.Verify("Demo!Admin123", legacyPbkdf2) {
 		t.Fatalf("expected Verify to succeed for legacy PBKDF2 hash")
 	}
-	if hasher.Verify("Orbit!Wrong123", legacyPbkdf2) {
+	if hasher.Verify("Demo!Wrong123", legacyPbkdf2) {
 		t.Fatalf("expected Verify to fail for wrong legacy PBKDF2 password")
 	}
 
@@ -58,16 +58,16 @@ func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *te
 		"malformed-hash",
 		"nohyphen",
 		"ZZZZ-0001",
-		"$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
-		"$argon2id$v=19$badparam$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
-		"$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
-		"$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
-		"$argon2id$v=19$m=19456,t=2,p=99$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
-		"$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE",
+		"$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
+		"$argon2id$v=19$badparam$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
+		"$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
+		"$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
+		"$argon2id$v=19$m=19456,t=2,p=99$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
+		"$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
 		"$argon2id$v=19$m=19456,t=2,p=1$!!!$!!!",
 	}
 	for _, bad := range malformed {
-		if hasher.Verify("Orbit!Admin123", bad) {
+		if hasher.Verify("Demo!Admin123", bad) {
 			t.Fatalf("expected Verify to reject malformed hash %q", bad)
 		}
 	}
@@ -85,7 +85,7 @@ func TestArgon2idCrossRuntimeVectorLegacyPBKDF2AndConstantTimeVerification(t *te
 }
 
 func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
-	directURL := "postgres://orbit:orbit_dev_password@postgres:5432/orbit"
+	directURL := "postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith"
 	parsedDirect, err := infrastructure.ParseDatabaseURL(directURL)
 	if err != nil || parsedDirect != directURL {
 		t.Fatalf("expected direct URL unchanged, got %q (err=%v)", parsedDirect, err)
@@ -95,12 +95,12 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatal("expected error for empty DB URL")
 	}
 
-	ado := "Host=postgres;Port=5432;Database=orbit;Username=orbit;Password=orbit_dev_password;Include Error Detail=true;;invalidsegment"
+	ado := "Host=postgres;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password;Include Error Detail=true;;invalidsegment"
 	parsedADO, err := infrastructure.ParseDatabaseURL(ado)
 	if err != nil {
 		t.Fatalf("unexpected error parsing ADO.NET string: %v", err)
 	}
-	if !strings.HasPrefix(parsedADO, "postgres://orbit:orbit_dev_password@postgres:5432/orbit") {
+	if !strings.HasPrefix(parsedADO, "postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith") {
 		t.Fatalf("unexpected parsed ADO.NET URL: %s", parsedADO)
 	}
 
@@ -109,7 +109,7 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error parsing minimal ADO.NET string: %v", err)
 	}
-	if minimalADO != "postgres://readonly@localhost:5432/orbit?sslmode=require" {
+	if minimalADO != "postgres://readonly@localhost:5432/modular_monolith?sslmode=require" {
 		t.Fatalf("unexpected minimal ADO URL: %s", minimalADO)
 	}
 
@@ -124,7 +124,7 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("DATABASE_APPLY_MIGRATIONS", "false")
 	t.Setenv("EventBus__ChannelCapacity", "notanint")
 	t.Setenv("EVENTBUS_CHANNEL_CAPACITY", "256")
-	t.Setenv("Cors__AllowedOrigins__0", "https://ops.orbit.io")
+	t.Setenv("Cors__AllowedOrigins__0", "https://ops.example.com")
 
 	cfg, err := infrastructure.LoadConfigFromEnv()
 	if err != nil {
@@ -133,12 +133,12 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	if cfg.Port != "8085" || cfg.ApplyMigrationsOnStartup || cfg.EventBusChannelCapacity != 256 {
 		t.Fatalf("unexpected loaded config: %+v", cfg)
 	}
-	if len(cfg.CorsAllowedOrigins) != 1 || cfg.CorsAllowedOrigins[0] != "https://ops.orbit.io" {
+	if len(cfg.CorsAllowedOrigins) != 1 || cfg.CorsAllowedOrigins[0] != "https://ops.example.com" {
 		t.Fatalf("unexpected CORS origins: %+v", cfg.CorsAllowedOrigins)
 	}
 
 	// Placeholder secret outside Development should fail fast
-	t.Setenv("Jwt__SecretKey", "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!")
+	t.Setenv("Jwt__SecretKey", "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!")
 	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for placeholder Jwt__SecretKey outside Development")
 	}
@@ -167,11 +167,11 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected error for missing OidcAuthority in Oidc mode")
 	}
-	t.Setenv("Authentication__Oidc__Authority", "https://idp.orbit.io")
+	t.Setenv("Authentication__Oidc__Authority", "https://idp.example.com")
 	if _, err := infrastructure.LoadConfigFromEnv(); err == nil {
 		t.Fatal("missing OIDC audience must fail")
 	}
-	t.Setenv("Authentication__Oidc__Audience", "orbit-api")
+	t.Setenv("Authentication__Oidc__Audience", "modular-monolith-api")
 	cfgOidc, err := infrastructure.LoadConfigFromEnv()
 	if err != nil {
 		t.Fatalf("LoadConfigFromEnv in Oidc mode failed: %v", err)
@@ -187,7 +187,7 @@ func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, s
 	if err != nil {
 		t.Fatalf("failed generating ECDSA key: %v", err)
 	}
-	const kid = "orbit-test-es256-1"
+	const kid = "modular-monolith-test-es256-1"
 	xBytes := priv.PublicKey.X.FillBytes(make([]byte, 32))
 	yBytes := priv.PublicKey.Y.FillBytes(make([]byte, 32))
 
@@ -227,8 +227,8 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	secret := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
 	mgr := infrastructure.NewJWTManager(infrastructure.Config{
 		AuthMode:               "LocalJwt",
-		JwtIssuer:              "orbit-api",
-		JwtAudience:            "orbit-web",
+		JwtIssuer:              "modular-monolith-api",
+		JwtAudience:            "modular-monolith-web",
 		JwtSecretKey:           secret,
 		JwtExpirationInMinutes: 60,
 	})
@@ -241,7 +241,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	}
 
 	uid := uuid.New()
-	token, err := mgr.CreateToken(uid, uid.String(), "admin@orbit.io", []string{"Admin"})
+	token, err := mgr.CreateToken(uid, uid.String(), "admin@example.com", []string{"Admin"})
 	if err != nil {
 		t.Fatalf("CreateToken failed: %v", err)
 	}
@@ -250,15 +250,15 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyToken failed: %v", err)
 	}
-	if claims.Subject != uid.String() || claims.Email != "admin@orbit.io" || claims.FirstName != "admin" || claims.LastName != "User" {
+	if claims.Subject != uid.String() || claims.Email != "admin@example.com" || claims.FirstName != "admin" || claims.LastName != "User" {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
 	// HS256 token must be rejected when HS512 is enforced
 	hs256Tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub": uid.String(),
-		"iss": "orbit-api",
-		"aud": []string{"orbit-web"},
+		"iss": "modular-monolith-api",
+		"aud": []string{"modular-monolith-web"},
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	hs256Signed, _ := hs256Tok.SignedString([]byte(secret))
@@ -268,8 +268,8 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 
 	// Missing sub claim should fail
 	noSubTok := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
-		"iss": "orbit-api",
-		"aud": []string{"orbit-web"},
+		"iss": "modular-monolith-api",
+		"aud": []string{"modular-monolith-web"},
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	noSubSigned, _ := noSubTok.SignedString([]byte(secret))
@@ -284,7 +284,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	strictHttpsMgr := infrastructure.NewJWTManager(infrastructure.Config{
 		AuthMode:                 "Oidc",
 		OidcAuthority:            idp.URL,
-		OidcAudience:             "orbit-api-oidc",
+		OidcAudience:             "modular-monolith-api-oidc",
 		OidcRequireHttpsMetadata: true,
 	})
 	if _, err := strictHttpsMgr.VerifyToken("a.b.c"); err == nil {
@@ -295,7 +295,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		AuthMode:                 "Oidc",
 		JwtSecretKey:             secret,
 		OidcAuthority:            idp.URL,
-		OidcAudience:             "orbit-api-oidc",
+		OidcAudience:             "modular-monolith-api-oidc",
 		OidcRequireHttpsMetadata: false,
 	})
 
@@ -303,7 +303,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	forgedHs512 := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
 		"sub": "ext-forged",
 		"iss": idp.URL,
-		"aud": []string{"orbit-api-oidc"},
+		"aud": []string{"modular-monolith-api-oidc"},
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	forgedSigned, _ := forgedHs512.SignedString([]byte(secret))
@@ -314,11 +314,11 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	// Properly signed ES256 OIDC token succeeds via JWKS
 	oidcTok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
 		"sub":         "ext-sub-42",
-		"email":       "ext@orbit.io",
+		"email":       "ext@example.com",
 		"given_name":  "Grace",
 		"family_name": "Hopper",
 		"iss":         idp.URL,
-		"aud":         []string{"orbit-api-oidc"},
+		"aud":         []string{"modular-monolith-api-oidc"},
 		"exp":         time.Now().Add(time.Hour).Unix(),
 	})
 	oidcTok.Header["kid"] = kid
@@ -331,7 +331,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		t.Fatalf("OIDC VerifyToken failed: %v", err)
 	}
 	expectedDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(idp.URL+"\x00ext-sub-42")))
-	if !oidcClaims.IsOIDC || oidcClaims.IdentityID != "oidc:"+expectedDigest || oidcClaims.Email != "ext@orbit.io" || oidcClaims.FirstName != "Grace" || oidcClaims.LastName != "Hopper" {
+	if !oidcClaims.IsOIDC || oidcClaims.IdentityID != "oidc:"+expectedDigest || oidcClaims.Email != "ext@example.com" || oidcClaims.FirstName != "Grace" || oidcClaims.LastName != "Hopper" {
 		t.Fatalf("unexpected OIDC claims: %+v", oidcClaims)
 	}
 	delete(oidcTok.Claims.(jwt.MapClaims), "email")
@@ -408,7 +408,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	}
 
 	// Disabled tracer
-	disabled := infrastructure.NewOTLPTracer(infrastructure.Config{OtelServiceName: "Orbit.Test"})
+	disabled := infrastructure.NewOTLPTracer(infrastructure.Config{OtelServiceName: "ModularMonolith.Test"})
 	if disabled.Enabled() || disabled.DisplayEndpoint() != nil {
 		t.Fatal("expected tracer without endpoint to be disabled")
 	}
@@ -419,7 +419,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 
 	// gRPC-only endpoint sets display endpoint without HTTP export
 	grpcOnly := infrastructure.NewOTLPTracer(infrastructure.Config{
-		OtelServiceName: "Orbit.Test",
+		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    "http://otel:4317",
 		OtelProtocol:    "grpc",
 	})
@@ -438,7 +438,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	tracer := infrastructure.NewOTLPTracer(infrastructure.Config{
-		OtelServiceName: "Orbit.Test",
+		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    srv.URL + "/",
 	})
 	if !tracer.Enabled() || tracer.DisplayEndpoint() == nil {
@@ -459,7 +459,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	}
 	// Also verify explicit /v1/traces suffix config
 	tracerSuffix := infrastructure.NewOTLPTracer(infrastructure.Config{
-		OtelServiceName:  "Orbit.Test",
+		OtelServiceName:  "ModularMonolith.Test",
 		OtelHttpEndpoint: srv.URL + "/v1/traces",
 	})
 	if !tracerSuffix.Enabled() {

@@ -5,11 +5,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Shipments.Domain.Shipments;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Shipments.Domain.Shipments;
 
-namespace Orbit.Modules.Shipments.Features.Shipments;
+namespace ModularMonolith.Modules.Shipments.Features.Shipments;
 
 public sealed record GetShipmentByIdQuery(Guid ShipmentId, Guid? CustomerId = null);
 

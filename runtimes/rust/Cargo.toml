@@ -7,7 +7,7 @@ members = [
     "crates/common-infrastructure",
     "crates/common-presentation",
     "crates/modules",
-    "crates/orbit-api",
+    "crates/modular-monolith-api",
     "crates/architecture-tests",
 ]
 
@@ -41,12 +41,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
-orbit-common-domain = { path = "crates/common-domain" }
-orbit-common-application = { path = "crates/common-application" }
-orbit-common-event-bus = { path = "crates/common-event-bus" }
-orbit-common-infrastructure = { path = "crates/common-infrastructure" }
-orbit-common-presentation = { path = "crates/common-presentation" }
-orbit-modules = { path = "crates/modules" }
+modular-monolith-common-domain = { path = "crates/common-domain" }
+modular-monolith-common-application = { path = "crates/common-application" }
+modular-monolith-common-event-bus = { path = "crates/common-event-bus" }
+modular-monolith-common-infrastructure = { path = "crates/common-infrastructure" }
+modular-monolith-common-presentation = { path = "crates/common-presentation" }
+modular-monolith-modules = { path = "crates/modules" }
 
 
 

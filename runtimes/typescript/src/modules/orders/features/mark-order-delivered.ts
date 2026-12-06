@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { ShipmentDeliveredIntegrationEvent } from "../../shipments/contracts/index.js";
 
@@ -36,7 +36,7 @@ export function createOrdersShipmentDeliveredIntegrationEventHandler(
     async handle(integrationEvent: ShipmentDeliveredIntegrationEvent): Promise<void> {
       const res = await handler.handle({ orderId: integrationEvent.orderId });
       if (res.isFailure) {
-        throw new OrbitApplicationError("MarkOrderDeliveredCommand", res.error);
+        throw new AppError("MarkOrderDeliveredCommand", res.error);
       }
     },
   };
