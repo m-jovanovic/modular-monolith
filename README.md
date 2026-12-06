@@ -21,7 +21,7 @@
 
 The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
-- **`.NET 11` (C# 15)** — `src/` & `tests/` *(Flagship Reference Baseline · Native C# 15 `union Result`)*
+- **`.NET 11` (C# 15)** — `src/` & `tests/` *(default runtime · native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `modular-monolith-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
 - **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
 - **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
@@ -52,7 +52,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `Argon2id` password hashes and schemas)
 - **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
 - **Topic-Routed Event Bus with two transports in every runtime**: `O(1)` in-memory bounded channels per subscriber by default, or RabbitMQ (`EVENTBUS_TRANSPORT=RabbitMq`, `docker compose --profile rabbitmq`), paired with per-module **Transactional Outbox (`FOR UPDATE SKIP LOCKED`) & claim-first Idempotent Inbox** ([details](./docs/pluggable-event-bus.md))
-- **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → Bounded-Channel Pub/Sub → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
+- **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → event bus (in-memory or RabbitMQ) → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Warehouse workspace** (`src/Web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
 - **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
@@ -75,7 +75,7 @@ flowchart TB
 
         Orders -. "Sync Read: CatalogPublicApi" .-> Catalog
 
-        Users -- "Outbox" --> Bus["Bounded-Channel Topic Router (O(1) Lookup · Isolated Queues)"]
+        Users -- "Outbox" --> Bus["Event Bus: in-memory bounded queues or RabbitMQ (one queue per subscription)"]
         Catalog -- "Outbox" --> Bus
         Inventory -- "Outbox" --> Bus
         Orders -- "Outbox" --> Bus
@@ -193,7 +193,7 @@ The reference app works out of the box with **any AI coding agent** (Claude Code
   - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
   - `scaffold-module` — Scaffold a new module end-to-end across `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`.
   - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
-  - `cross-module-messaging` — Wire Outbox -> Bounded-Channel Topic Pub/Sub -> Idempotent Inbox flows.
+  - `cross-module-messaging` — Wire Outbox -> event bus topic pub/sub -> idempotent Inbox flows.
   - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
   - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and `FOR UPDATE` locks.
   - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
@@ -204,11 +204,11 @@ The reference app works out of the box with **any AI coding agent** (Claude Code
 
 - [Field Guide & Interactive Docs (`modularmonolith.com`)](https://modularmonolith.com)
 - [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
-- [Pluggable Event Bus: Bounded Channels to RabbitMQ, Kafka & NATS](docs/pluggable-event-bus.md)
+- [Event Bus: In-Memory Bounded Channels or RabbitMQ](docs/pluggable-event-bus.md)
 - [Zero-Downtime Module Extraction via Traefik v3 Gateway](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
-- [Bounded-Channel Topic Pub/Sub & Outbox/Inbox](docs/messaging-and-channels-bus.md)
+- [In-Memory Event Bus: Topic Pub/Sub over Bounded Channels](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)
 - [Contributing Guide](CONTRIBUTING.md)
 

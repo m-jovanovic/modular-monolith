@@ -63,7 +63,7 @@ git worktree prune
 | **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, EF Core 11, Dapper, `System.Threading.Channels` | `ModularMonolith.ArchitectureTests` (`NetArchTest` + SQL scanner) |
 | **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `modular-monolith-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
 | **`go`** | `runtimes/go/` | Go 1.27 (module minimum `go 1.26`) `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
-| **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 5.8 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
+| **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 7 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
 | **`python`** | `runtimes/python/` | Python 3.15, `FastAPI`, `psycopg` v3 async pool, `asyncio.Queue` | `tests/test_architecture.py` (Python `ast` + `ruff`) |
 | **`java`** | `runtimes/java/` | Java 27 runtime (compiled with `--release 25`) Virtual Threads, Spring Boot 4.2, `JdbcTemplate`, `LinkedBlockingQueue` | `ArchitectureAndSchemaTests` (`ArchUnit` + `-Werror`) |
 
@@ -76,7 +76,7 @@ Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-
 | Adapt or re-target this repo to a **new business domain** or modularize an **existing codebase** | `.agents/skills/domain-adaptation/SKILL.md` |
 | Scaffold a **new module** end-to-end in `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java` | `.agents/skills/scaffold-module/SKILL.md` |
 | Implement a **Command, Query, Domain behavior, or HTTP Endpoint** | `.agents/skills/add-vertical-slice/SKILL.md` |
-| Wire **Integration Events** over the Bounded-Channel Pub/Sub Bus or expose a `PublicApi` | `.agents/skills/cross-module-messaging/SKILL.md` |
+| Wire **Integration Events** over the event bus (in-memory or RabbitMQ) or expose a `PublicApi` | `.agents/skills/cross-module-messaging/SKILL.md` |
 | Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | `.agents/skills/configure-auth-idp/SKILL.md` |
 | Add/modify **PostgreSQL schemas, migrations, `FOR UPDATE` locks, or SQL queries** | `.agents/skills/database-migrations/SKILL.md` |
 | Run quality gates, **Black-Box Conformance Tests**, or diagnose boundary/SQL violations | `.agents/skills/verify-architecture/SKILL.md` |

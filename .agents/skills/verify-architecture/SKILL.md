@@ -2,14 +2,14 @@
 name: verify-architecture
 description: >-
   Executes the Software Factory verification gates (zero-warning Roslyn + SonarAnalyzer
-  build, 49+ Architecture & Schema-per-Module guardrails, Unit tests, Testcontainers PostgreSQL
+  build, Architecture & Schema-per-Module tests (56 in .NET), Unit tests, Testcontainers PostgreSQL
   integration tests, and Web UI build) and diagnoses boundary or schema violations. Use this
   skill before completing any code change or when troubleshooting test/build failures.
 ---
 
 # Verify Architecture & Quality Gates
 
-## 1. Fast Inner-Loop Gate (~5 seconds on .NET; supports all 6 runtimes)
+## 1. Fast Inner-Loop Gate (no containers; supports all 6 runtimes)
 
 ```powershell
 # PowerShell (.NET 11 default, or -Runtime <dotnet|rust|go|typescript|python|java|all>)
@@ -35,7 +35,7 @@ Runs:
 ```
 
 Additionally runs:
-4. `ModularMonolith.IntegrationTests` (Disposable PostgreSQL 17 via `Testcontainers.PostgreSql`: schema isolation, `/health` & `/ready`, end-to-end Outbox -> Channels EventBus -> Inbox sagas, shortage compensation, and concurrent HTTP race proof)
+4. `ModularMonolith.IntegrationTests` (Disposable PostgreSQL 18 via `Testcontainers.PostgreSql`, optionally RabbitMQ with `APP_TEST_EVENT_BUS=RabbitMq`: schema isolation, `/health` & `/ready`, end-to-end Outbox -> event bus -> Inbox sagas, shortage compensation, and concurrent HTTP race proof)
 5. `npm run build` in `src/Web` (`tsc -b && vite build`)
 
 ## 3. Diagnosing Common Guardrail Failures
