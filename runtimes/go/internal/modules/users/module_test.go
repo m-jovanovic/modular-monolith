@@ -45,7 +45,7 @@ func (p allowPermissions) GetOrProvisionExternalUser(ctx context.Context, _ appl
 // closedPool returns a pool whose every query fails, to drive the unexpected-error branches.
 func closedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), "postgres://orbit:orbit@127.0.0.1:1/orbit")
+	pool, err := pgxpool.New(context.Background(), "postgres://modular_monolith:modular_monolith@127.0.0.1:1/modular_monolith")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +82,8 @@ func TestUsersEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 	mod.MapEndpoints(mux, newGuard(uid))
 	id := uid.String()
 	expectStatus(t, mux, http.StatusInternalServerError, []route{
-		{http.MethodPost, "/api/users/register", `{"email":"a@b.io","password":"Orbit!Pass123","firstName":"A","lastName":"B"}`},
-		{http.MethodPost, "/api/users/login", `{"email":"a@b.io","password":"Orbit!Pass123"}`},
+		{http.MethodPost, "/api/users/register", `{"email":"a@b.io","password":"Demo!Pass123","firstName":"A","lastName":"B"}`},
+		{http.MethodPost, "/api/users/login", `{"email":"a@b.io","password":"Demo!Pass123"}`},
 		{http.MethodGet, "/api/users/me", ""},
 		{http.MethodGet, "/api/users", ""},
 		{http.MethodPut, "/api/users/me/profile", `{"firstName":"A","lastName":"B"}`},
@@ -99,16 +99,16 @@ func TestUsersEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 	if _, err := mod.PermissionService.GetOrProvisionExternalUser(context.Background(), application.ExternalIdentity{IdentityID: "ext", Email: "e@x.io"}); err == nil {
 		t.Error("expected provisioning to fail on a closed pool")
 	}
-	if err := mod.SeedDemoUsers(context.Background(), []users.DemoUser{{Email: "a@b.io", Password: "Orbit!Pass123", FirstName: "A", LastName: "B", Role: "Customer"}}); err == nil {
+	if err := mod.SeedDemoUsers(context.Background(), []users.DemoUser{{Email: "a@b.io", Password: "Demo!Pass123", FirstName: "A", LastName: "B", Role: "Customer"}}); err == nil {
 		t.Error("expected seeding to fail on a closed pool")
 	}
 }
 
 // With a real, empty database every lookup misses: commands answer 404 and lists answer 200.
 func TestUsersEndpointsAgainstAnEmptyDatabase(t *testing.T) {
-	url := os.Getenv("ORBIT_TEST_DATABASE_URL")
+	url := os.Getenv("APP_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("ORBIT_TEST_DATABASE_URL not set")
+		t.Skip("APP_TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
 	pool := isolatedDatabase(t, url)
@@ -139,7 +139,7 @@ func isolatedDatabase(t *testing.T, url string) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "orbit_users_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := "modular_monolith_users_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}

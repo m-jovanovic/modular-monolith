@@ -1,8 +1,8 @@
 {
-  "name": "@orbit/runtime-typescript",
+  "name": "@modular-monolith/runtime-typescript",
   "version": "1.0.0",
   "private": true,
-  "description": "Orbit Modular Monolith — TypeScript (Node 24 + Hono + PostgreSQL 18) Runtime",
+  "description": "Modular Monolith — TypeScript (Node 24 + Hono + PostgreSQL 18) Runtime",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"

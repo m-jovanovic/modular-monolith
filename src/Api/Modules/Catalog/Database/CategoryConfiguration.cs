@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Catalog.Domain.Categories;
+using ModularMonolith.Modules.Catalog.Domain.Categories;
 
-namespace Orbit.Modules.Catalog.Database;
+namespace ModularMonolith.Modules.Catalog.Database;
 
 internal sealed class CategoryConfiguration : IEntityTypeConfiguration<Category>
 {

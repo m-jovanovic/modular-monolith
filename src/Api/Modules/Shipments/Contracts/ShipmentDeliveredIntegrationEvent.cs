@@ -1,6 +1,6 @@
-using Orbit.Common.EventBus;
+using ModularMonolith.Common.EventBus;
 
-namespace Orbit.Modules.Shipments.Contracts;
+namespace ModularMonolith.Modules.Shipments.Contracts;
 
 public sealed record ShipmentDeliveredIntegrationEvent(
     Guid Id,

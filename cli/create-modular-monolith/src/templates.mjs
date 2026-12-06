@@ -3,8 +3,8 @@ import { getOidcProviderDescriptor } from "./banner.mjs";
 export function buildKeycloakRealmJson() {
   return `${JSON.stringify(
     {
-      realm: "orbit",
-      displayName: "Orbit Modular Monolith",
+      realm: "modular-monolith",
+      displayName: "Modular Monolith",
       enabled: true,
       sslRequired: "none",
       registrationAllowed: true,
@@ -15,8 +15,8 @@ export function buildKeycloakRealmJson() {
       accessTokenLifespan: 3600,
       clients: [
         {
-          clientId: "orbit-web",
-          name: "Orbit Operations Console & Local CLI",
+          clientId: "modular-monolith-web",
+          name: "Operations Console & Local CLI",
           enabled: true,
           protocol: "openid-connect",
           publicClient: true,
@@ -45,12 +45,12 @@ export function buildKeycloakRealmJson() {
           },
           protocolMappers: [
             {
-              name: "orbit-api-audience",
+              name: "modular-monolith-api-audience",
               protocol: "openid-connect",
               protocolMapper: "oidc-audience-mapper",
               consentRequired: false,
               config: {
-                "included.custom.audience": "orbit-api",
+                "included.custom.audience": "modular-monolith-api",
                 "id.token.claim": "false",
                 "access.token.claim": "true",
                 "lightweight.claim": "false",
@@ -61,40 +61,40 @@ export function buildKeycloakRealmJson() {
       ],
       users: [
         {
-          username: "admin@orbit.io",
-          email: "admin@orbit.io",
+          username: "admin@example.com",
+          email: "admin@example.com",
           firstName: "Elena",
           lastName: "Vance",
           enabled: true,
           emailVerified: true,
-          credentials: [{ type: "password", value: "Orbit!Admin123", temporary: false }],
+          credentials: [{ type: "password", value: "Demo!Admin123", temporary: false }],
         },
         {
-          username: "catalog@orbit.io",
-          email: "catalog@orbit.io",
+          username: "catalog@example.com",
+          email: "catalog@example.com",
           firstName: "Marcus",
           lastName: "Chen",
           enabled: true,
           emailVerified: true,
-          credentials: [{ type: "password", value: "Orbit!Catalog123", temporary: false }],
+          credentials: [{ type: "password", value: "Demo!Catalog123", temporary: false }],
         },
         {
-          username: "warehouse@orbit.io",
-          email: "warehouse@orbit.io",
+          username: "warehouse@example.com",
+          email: "warehouse@example.com",
           firstName: "Sora",
           lastName: "Takahashi",
           enabled: true,
           emailVerified: true,
-          credentials: [{ type: "password", value: "Orbit!Warehouse123", temporary: false }],
+          credentials: [{ type: "password", value: "Demo!Warehouse123", temporary: false }],
         },
         {
-          username: "buyer@orbit.io",
-          email: "buyer@orbit.io",
+          username: "buyer@example.com",
+          email: "buyer@example.com",
           firstName: "Liam",
           lastName: "O'Connor",
           enabled: true,
           emailVerified: true,
-          credentials: [{ type: "password", value: "Orbit!Buyer123", temporary: false }],
+          credentials: [{ type: "password", value: "Demo!Buyer123", temporary: false }],
         },
       ],
     },
@@ -110,7 +110,7 @@ export function buildDockerCompose({
   authMode = "local-jwt",
   oidcProvider = null,
 }) {
-  const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "orbit";
+  const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "modular-monolith";
   const webContext = runtime === "dotnet" ? "./src/Web" : "./web";
   const useLocalKeycloak = authMode === "oidc" && (oidcProvider ?? "keycloak") === "keycloak";
 
@@ -148,9 +148,9 @@ export function buildDockerCompose({
 
   const authEnvBlock = useLocalKeycloak
     ? `      Authentication__Mode: \${AUTH_MODE:-Oidc}
-      Authentication__Oidc__Authority: \${AUTH_OIDC_AUTHORITY:-http://localhost:8081/realms/orbit}
-      Authentication__Oidc__Audience: \${AUTH_OIDC_AUDIENCE:-orbit-api}
-      Authentication__Oidc__MetadataAddress: \${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/orbit/.well-known/openid-configuration}
+      Authentication__Oidc__Authority: \${AUTH_OIDC_AUTHORITY:-http://localhost:8081/realms/modular-monolith}
+      Authentication__Oidc__Audience: \${AUTH_OIDC_AUDIENCE:-modular-monolith-api}
+      Authentication__Oidc__MetadataAddress: \${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/modular-monolith/.well-known/openid-configuration}
       Authentication__Oidc__RequireHttpsMetadata: \${AUTH_OIDC_REQUIRE_HTTPS:-false}
       Authentication__Oidc__AutoProvisionUsers: \${AUTH_OIDC_AUTO_PROVISION_USERS:-true}`
     : `      Authentication__Mode: \${AUTH_MODE:-LocalJwt}
@@ -167,7 +167,7 @@ export function buildDockerCompose({
       context: ${webContext}
       dockerfile: Dockerfile
       args:
-        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-orbit-web}
+        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
         VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
         VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-web
@@ -188,15 +188,15 @@ services:
     container_name: ${safeSlug}-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: \${POSTGRES_DB:-orbit}
-      POSTGRES_USER: \${POSTGRES_USER:-orbit}
-      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:-orbit_dev_password}
+      POSTGRES_DB: \${POSTGRES_DB:-modular_monolith}
+      POSTGRES_USER: \${POSTGRES_USER:-modular_monolith}
+      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:-modular_monolith_dev_password}
     ports:
       - "127.0.0.1:\${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ${safeSlug}-postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \${POSTGRES_USER:-orbit} -d \${POSTGRES_DB:-orbit}"]
+      test: ["CMD-SHELL", "pg_isready -U \${POSTGRES_USER:-modular_monolith} -d \${POSTGRES_DB:-modular_monolith}"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -219,7 +219,7 @@ ${keycloakBlock}
       context: .
       dockerfile: Dockerfile
       args:
-        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-orbit-web}
+        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
         VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
         VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-api
@@ -233,14 +233,14 @@ ${keycloakBlock}
       ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
-      DATABASE_URL: "postgres://\${POSTGRES_USER:-orbit}:\${POSTGRES_PASSWORD:-orbit_dev_password}@postgres:5432/\${POSTGRES_DB:-orbit}"
-      ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-orbit};Username=\${POSTGRES_USER:-orbit};Password=\${POSTGRES_PASSWORD:-orbit_dev_password};Include Error Detail=true"
+      DATABASE_URL: "postgres://\${POSTGRES_USER:-modular_monolith}:\${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/\${POSTGRES_DB:-modular_monolith}"
+      ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-modular_monolith};Username=\${POSTGRES_USER:-modular_monolith};Password=\${POSTGRES_PASSWORD:-modular_monolith_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: \${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-false}
 ${authEnvBlock}
-      Jwt__Issuer: \${JWT_ISSUER:-orbit-api}
-      Jwt__Audience: \${JWT_AUDIENCE:-orbit-web}
-      Jwt__SecretKey: \${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!}
+      Jwt__Issuer: \${JWT_ISSUER:-modular-monolith-api}
+      Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
+      Jwt__SecretKey: \${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
       EventBus__Transport: \${EVENTBUS_TRANSPORT:-Channels}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -306,7 +306,7 @@ SYSTEM_UPSTREAM=http://api:8080`;
 
   const authBlock = isLocalKeycloak
     ? `# --- Authentication (Local Keycloak OIDC in Docker + In-App RBAC) ---
-# Keycloak boots automatically at http://localhost:8081 with the pre-imported 'orbit' realm.
+# Keycloak boots automatically at http://localhost:8081 with the pre-imported 'modular-monolith' realm.
 AUTH_MODE=Oidc
 AUTH_OIDC_AUTHORITY=${provider.authority}
 AUTH_OIDC_AUDIENCE=${provider.audience}
@@ -344,8 +344,8 @@ AUTH_OIDC_METADATA_ADDRESS=`;
 # ==============================================================================
 
 # --- PostgreSQL 18 (Strict Schema-per-Module · 0 tables in public) ---
-POSTGRES_DB=orbit
-POSTGRES_USER=orbit
+POSTGRES_DB=modular_monolith
+POSTGRES_USER=modular_monolith
 POSTGRES_PASSWORD=change-me-local-postgres-password
 POSTGRES_PORT=5432
 
@@ -361,8 +361,8 @@ ${upstreams}
 ${authBlock}
 
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
-JWT_ISSUER=orbit-api
-JWT_AUDIENCE=orbit-web
+JWT_ISSUER=modular-monolith-api
+JWT_AUDIENCE=modular-monolith-web
 JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
 JWT_EXPIRATION_MINUTES=480
 
@@ -419,11 +419,11 @@ http:
     users-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Users"
+          X-ModularMonolith-Module: "Users"
     system-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "System"
+          X-ModularMonolith-Module: "System"
 
   services:
     users-service:
@@ -467,7 +467,7 @@ export function buildCiWorkflow({ runtime, includeUi }) {
       - name: Install Ruff + Package & Run AST Architecture/SQL + Unit Gates
         run: |
           python -m pip install "ruff>=0.8.0,<1.0.0" .
-          ruff check orbit tests
+          ruff check modular_monolith tests
           python -B -m unittest discover -s tests -v`,
     java: `      - uses: actions/setup-java@v6
         with:
@@ -642,18 +642,18 @@ export function buildProjectReadme({
   const provider = authMode === "oidc" ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
   const keycloakEndpointLine = isLocalKeycloak
-    ? "- **Keycloak OIDC Identity Provider**: `http://localhost:8081` (Admin Console: `admin` / `admin`, Realm: `orbit`, Client: `orbit-web`)\n"
+    ? "- **Keycloak OIDC Identity Provider**: `http://localhost:8081` (Admin Console: `admin` / `admin`, Realm: `modular-monolith`, Client: `modular-monolith-web`)\n"
     : "";
   const authSection = isLocalKeycloak
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-This local Compose profile imports the [development realm](./infra/keycloak/orbit-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned Orbit account starts as a Customer. Use a verified Orbit administrator to grant staff roles.
+This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned ModularMonolith account starts as a Customer. Use a verified ModularMonolith administrator to grant staff roles.
 
-- \`admin@orbit.io\` / \`Orbit!Admin123\`
-- \`catalog@orbit.io\` / \`Orbit!Catalog123\`
-- \`warehouse@orbit.io\` / \`Orbit!Warehouse123\`
-- \`buyer@orbit.io\` / \`Orbit!Buyer123\`
+- \`admin@example.com\` / \`Demo!Admin123\`
+- \`catalog@example.com\` / \`Demo!Catalog123\`
+- \`warehouse@example.com\` / \`Demo!Warehouse123\`
+- \`buyer@example.com\` / \`Demo!Buyer123\`
 `
     : provider
       ? `
@@ -730,20 +730,20 @@ Push-Location $Root
 
 try {
     Write-Host "==> [.NET 11] Building solution (TreatWarningsAsErrors + SonarAnalyzer)..." -ForegroundColor Cyan
-    dotnet build Orbit.slnx -c Release --nologo /warnaserror
+    dotnet build ModularMonolith.slnx -c Release --nologo /warnaserror
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..." -ForegroundColor Cyan
-    dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj -c Release --no-build --nologo
+    dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj -c Release --no-build --nologo
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> [.NET 11] Running Domain & EventBus Unit Tests..." -ForegroundColor Cyan
-    dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj -c Release --no-build --nologo
+    dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj -c Release --no-build --nologo
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    if ((-not $Fast) -and (Test-Path "tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj")) {
+    if ((-not $Fast) -and (Test-Path "tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj")) {
         Write-Host "==> [.NET 11] Running Testcontainers PostgreSQL Integration Tests..." -ForegroundColor Cyan
-        dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj -c Release --no-build --nologo
+        dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj -c Release --no-build --nologo
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 ${
@@ -782,17 +782,17 @@ for arg in "$@"; do
 done
 
 echo "==> [.NET 11] Building solution (TreatWarningsAsErrors + SonarAnalyzer)..."
-dotnet build Orbit.slnx -c Release --nologo /warnaserror
+dotnet build ModularMonolith.slnx -c Release --nologo /warnaserror
 
 echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj -c Release --no-build --nologo
+dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj -c Release --no-build --nologo
 
 echo "==> [.NET 11] Running Domain & EventBus Unit Tests..."
-dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj -c Release --no-build --nologo
+dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj -c Release --no-build --nologo
 
-if [[ "$FAST" != "true" && -f "tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj" ]]; then
+if [[ "$FAST" != "true" && -f "tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj" ]]; then
   echo "==> [.NET 11] Running Testcontainers PostgreSQL Integration Tests..."
-  dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj -c Release --no-build --nologo
+  dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj -c Release --no-build --nologo
 fi
 ${
   includeUi

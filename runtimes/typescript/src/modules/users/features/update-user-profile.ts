@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { UserErrors, type UserProfileUpdatedDomainEvent } from "../domain/index.js";
 import { createUserProfileUpdatedIntegrationEvent } from "../contracts/user-profile-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { USERS_READ_PERMISSION } from "./permissions.js";
 
 export interface UpdateUserProfileCommand {
@@ -83,7 +83,7 @@ export function createUserProfileUpdatedDomainEventHandler(deps: {
 }
 
 export function registerUpdateUserProfileEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly updateProfileHandler: UpdateUserProfileCommandHandler;
   },

@@ -1,5 +1,5 @@
 [package]
-name = "orbit-modules"
+name = "modular-monolith-modules"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ license.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
-orbit-common-application.workspace = true
-orbit-common-domain.workspace = true
-orbit-common-event-bus.workspace = true
-orbit-common-infrastructure.workspace = true
-orbit-common-presentation.workspace = true
+modular-monolith-common-application.workspace = true
+modular-monolith-common-domain.workspace = true
+modular-monolith-common-event-bus.workspace = true
+modular-monolith-common-infrastructure.workspace = true
+modular-monolith-common-presentation.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

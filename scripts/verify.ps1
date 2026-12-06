@@ -29,20 +29,20 @@ try {
     }
 
     if ($SelectedRuntimes -contains "dotnet") {
-        Write-Host "==> [.NET 11] Restoring & compiling Orbit.slnx (TreatWarningsAsErrors=true)..." -ForegroundColor Cyan
-        dotnet build Orbit.slnx
+        Write-Host "==> [.NET 11] Restoring & compiling ModularMonolith.slnx (TreatWarningsAsErrors=true)..." -ForegroundColor Cyan
+        dotnet build ModularMonolith.slnx
     } elseif ($Conformance) {
-        Write-Host "==> [.NET 11] Restoring & compiling Orbit.ConformanceTests..." -ForegroundColor Cyan
-        dotnet build tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj
+        Write-Host "==> [.NET 11] Restoring & compiling ModularMonolith.ConformanceTests..." -ForegroundColor Cyan
+        dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj
     }
 
     if ($SelectedRuntimes -contains "dotnet") {
         Write-Host "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..." -ForegroundColor Cyan
-        dotnet test tests/Orbit.ArchitectureTests/Orbit.ArchitectureTests.csproj --no-build
+        dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
         if ($Fast -and -not $Coverage) {
             Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..." -ForegroundColor Cyan
-            dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build
+            dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
         } else {
             if ($Coverage -and (Test-Path $DotNetCoverageDir)) {
                 Remove-Item -Path $DotNetCoverageDir -Recurse -Force
@@ -50,14 +50,14 @@ try {
             New-Item -ItemType Directory -Path $DotNetCoverageDir -Force | Out-Null
 
             Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..." -ForegroundColor Cyan
-            dotnet test tests/Orbit.UnitTests/Orbit.UnitTests.csproj --no-build `
+            dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build `
                 --settings tests/coverage.runsettings `
                 --collect:"XPlat Code Coverage" `
                 --results-directory (Join-Path $DotNetCoverageDir "unit")
 
             if (-not $Fast) {
                 Write-Host "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests with coverage..." -ForegroundColor Cyan
-                dotnet test tests/Orbit.IntegrationTests/Orbit.IntegrationTests.csproj --no-build `
+                dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build `
                     --settings tests/coverage.runsettings `
                     --collect:"XPlat Code Coverage" `
                     --results-directory (Join-Path $DotNetCoverageDir "integration")
@@ -92,13 +92,13 @@ try {
     if ($Conformance) {
         $confList = ($SelectedRuntimes -join ",")
         Write-Host "==> [Black-Box Conformance] Verifying runtime container(s) [$confList] against PostgreSQL 18..." -ForegroundColor Cyan
-        $prevEnv = $env:ORBIT_CONFORMANCE_RUNTIMES
+        $prevEnv = $env:APP_CONFORMANCE_RUNTIMES
         try {
-            $env:ORBIT_CONFORMANCE_RUNTIMES = $confList
-            dotnet test tests/Orbit.ConformanceTests/Orbit.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"
+            $env:APP_CONFORMANCE_RUNTIMES = $confList
+            dotnet test tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj --no-build --logger "console;verbosity=normal"
         }
         finally {
-            $env:ORBIT_CONFORMANCE_RUNTIMES = $prevEnv
+            $env:APP_CONFORMANCE_RUNTIMES = $prevEnv
         }
     }
 
@@ -134,7 +134,7 @@ try {
         }
     }
 
-    Write-Host "`nAll Orbit quality gates passed." -ForegroundColor Green
+    Write-Host "`nAll quality gates passed." -ForegroundColor Green
 }
 finally {
     if ($CleanupDotNetCoverageDir -and (Test-Path $DotNetCoverageDir)) {

@@ -1,7 +1,7 @@
 ---
 name: verify-architecture
 description: >-
-  Executes the Orbit Software Factory verification gates (zero-warning Roslyn + SonarAnalyzer
+  Executes the Software Factory verification gates (zero-warning Roslyn + SonarAnalyzer
   build, 49+ Architecture & Schema-per-Module guardrails, Unit tests, Testcontainers PostgreSQL
   integration tests, and Web UI build) and diagnoses boundary or schema violations. Use this
   skill before completing any code change or when troubleshooting test/build failures.
@@ -23,7 +23,7 @@ description: >-
 
 Runs:
 1. Zero-warning compiler/linter gate (`dotnet build` + `SonarAnalyzer.CSharp`, `cargo clippy -D warnings`, `go vet`, `tsc --strict`, `ruff`, `javac -Werror`)
-2. Module isolation, layer purity, acyclic graph, and SQL `<schema>.<table>` guardrails (`Orbit.ArchitectureTests` + `PolyglotCli.cs -- audit-sql` + native AST/ArchUnit tests)
+2. Module isolation, layer purity, acyclic graph, and SQL `<schema>.<table>` guardrails (`ModularMonolith.ArchitectureTests` + `PolyglotCli.cs -- audit-sql` + native AST/ArchUnit tests)
 3. Domain invariant, `PBKDF2-HMAC-SHA512`, and Bounded-Channel Pub/Sub unit tests
 
 ## 2. Full Pre-Completion & Black-Box Conformance Gate (Requires Docker)
@@ -35,14 +35,14 @@ Runs:
 ```
 
 Additionally runs:
-4. `Orbit.IntegrationTests` (Disposable PostgreSQL 17 via `Testcontainers.PostgreSql`: schema isolation, `/health` & `/ready`, end-to-end Outbox -> Channels EventBus -> Inbox sagas, shortage compensation, and concurrent HTTP race proof)
+4. `ModularMonolith.IntegrationTests` (Disposable PostgreSQL 17 via `Testcontainers.PostgreSql`: schema isolation, `/health` & `/ready`, end-to-end Outbox -> Channels EventBus -> Inbox sagas, shortage compensation, and concurrent HTTP race proof)
 5. `npm run build` in `src/Web` (`tsc -b && vite build`)
 
 ## 3. Diagnosing Common Guardrail Failures
 
 | Failing Test | Root Cause & Correct Fix |
 | :--- | :--- |
-| `Module_ShouldOnlyUseOtherModules_ThroughTheirContracts` | A module used another module's `Domain`, `Features`, `Database`, or root types. Move the shared events/DTOs into `Orbit.Modules.<Producer>.Contracts` (or add a read-only public API interface there). |
+| `Module_ShouldOnlyUseOtherModules_ThroughTheirContracts` | A module used another module's `Domain`, `Features`, `Database`, or root types. Move the shared events/DTOs into `ModularMonolith.Modules.<Producer>.Contracts` (or add a read-only public API interface there). |
 | `Contracts_ShouldNotDependOn_AnyModuleInternals` | A `Contracts` type references module internals or EF Core/Npgsql/Dapper/ASP.NET Core. Keep contracts to plain records and interfaces; put implementations in `Features/`. |
 | `DomainEntities_ShouldBeSealed_AndHavePrivateParameterlessConstructor` | An `Entity` subclass is missing `sealed` or `private MyEntity() { }`. Add both in `<Module>/Domain/`. |
 | `Handlers_And_Validators_ShouldBeInternalAndSealed` | A `*Handler` or `*Validator` in `Features/` was declared `public` or non-sealed. |

@@ -1,11 +1,11 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Modules.Users.Database;
-using Orbit.Modules.Users.Domain.Users;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Modules.Users.Database;
+using ModularMonolith.Modules.Users.Domain.Users;
 
-namespace Orbit.Modules.Users.Features.Authentication;
+namespace ModularMonolith.Modules.Users.Features.Authentication;
 
 public sealed record ProvisionExternalUserCommand(
     string IdentityId,

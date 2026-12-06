@@ -1,10 +1,10 @@
 using System.Data.Common;
 using Dapper;
 using Npgsql;
-using Orbit.Common.Auth;
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Users.Features.Users;
+namespace ModularMonolith.Modules.Users.Features.Users;
 
 public sealed record GetUserPermissionsQuery(string IdentityId);
 

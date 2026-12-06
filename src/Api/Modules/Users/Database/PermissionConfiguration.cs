@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Users.Domain.Users;
+using ModularMonolith.Modules.Users.Domain.Users;
 
-namespace Orbit.Modules.Users.Database;
+namespace ModularMonolith.Modules.Users.Database;
 
 internal sealed class PermissionConfiguration : IEntityTypeConfiguration<Permission>
 {

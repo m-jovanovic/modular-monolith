@@ -1,5 +1,5 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Users.Domain.Users;
+namespace ModularMonolith.Modules.Users.Domain.Users;
 
 public sealed record UserProfileUpdatedDomainEvent(Guid UserId, string FirstName, string LastName) : DomainEvent;

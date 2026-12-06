@@ -1,6 +1,6 @@
-using Orbit.Common.Domain;
+using ModularMonolith.Common.Domain;
 
-namespace Orbit.Modules.Inventory.Domain.PurchaseOrders;
+namespace ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
 
 public static class PurchaseOrderErrors
 {

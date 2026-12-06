@@ -1,9 +1,9 @@
-using Orbit.Common.Auth;
-using Orbit.Common.Domain;
-using Orbit.Modules.Users.Features.Authentication;
-using Orbit.Modules.Users.Features.Users;
+using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Modules.Users.Features.Authentication;
+using ModularMonolith.Modules.Users.Features.Users;
 
-namespace Orbit.Modules.Users.Features.Authorization;
+namespace ModularMonolith.Modules.Users.Features.Authorization;
 
 internal sealed class PermissionService(
     GetUserPermissionsQueryHandler queryHandler,

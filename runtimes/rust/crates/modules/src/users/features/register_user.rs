@@ -14,14 +14,14 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_application::publish_integration_event;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::EventBus;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
-use orbit_common_infrastructure::hash_password;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::ApiJson;
+use modular_monolith_common_application::publish_integration_event;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::EventBus;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_infrastructure::hash_password;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::ApiJson;
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ impl RegisterUserHandler {
         db: &UsersDb,
         clock: &dyn DateTimeProvider,
         cmd: RegisterUserCommand,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_empty(&cmd.email, "Email");
         v.email(&cmd.email, "Email");
@@ -93,7 +93,7 @@ impl UserRegisteredDomainEventHandler {
         event_id: Uuid,
         occurred_on_utc: DateTime<Utc>,
         ev: UserRegisteredDomainEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         let user = GetUserHandler::handle(pool, ev.user_id).await?;
         publish_integration_event(
             event_bus,

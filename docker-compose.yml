@@ -1,27 +1,27 @@
-name: orbit
+name: modular-monolith
 
 services:
   postgres:
     image: postgres:18-alpine
-    container_name: orbit-postgres
+    container_name: modular-monolith-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-orbit}
-      POSTGRES_USER: ${POSTGRES_USER:-orbit}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orbit_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-modular_monolith}
+      POSTGRES_USER: ${POSTGRES_USER:-modular_monolith}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-modular_monolith_dev_password}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - orbit-postgres-data:/var/lib/postgresql
+      - modular-monolith-postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orbit} -d ${POSTGRES_DB:-orbit}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-modular_monolith} -d ${POSTGRES_DB:-modular_monolith}"]
       interval: 3s
       timeout: 3s
       retries: 20
 
   otel-lgtm:
     image: grafana/otel-lgtm:latest
-    container_name: orbit-telemetry
+    container_name: modular-monolith-telemetry
     restart: unless-stopped
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
@@ -35,8 +35,8 @@ services:
   api:
     build:
       context: .
-      dockerfile: runtimes/${ORBIT_RUNTIME:-dotnet}/Dockerfile
-    container_name: orbit-api
+      dockerfile: runtimes/${APP_RUNTIME:-dotnet}/Dockerfile
+    container_name: modular-monolith-api
     restart: unless-stopped
     depends_on:
       postgres:
@@ -44,12 +44,12 @@ services:
       otel-lgtm:
         condition: service_started
     environment:
-      ORBIT_RUNTIME: ${ORBIT_RUNTIME:-dotnet}
+      APP_RUNTIME: ${APP_RUNTIME:-dotnet}
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
-      DATABASE_URL: "postgres://${POSTGRES_USER:-orbit}:${POSTGRES_PASSWORD:-orbit_dev_password}@postgres:5432/${POSTGRES_DB:-orbit}"
-      ConnectionStrings__Database: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orbit};Username=${POSTGRES_USER:-orbit};Password=${POSTGRES_PASSWORD:-orbit_dev_password};Include Error Detail=true"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-modular_monolith}:${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/${POSTGRES_DB:-modular_monolith}"
+      ConnectionStrings__Database: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-modular_monolith};Username=${POSTGRES_USER:-modular_monolith};Password=${POSTGRES_PASSWORD:-modular_monolith_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: ${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: ${DATABASE_SEED_DEMO_DATA:-false}
       Authentication__Mode: ${AUTH_MODE:-LocalJwt}
@@ -58,9 +58,9 @@ services:
       Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-}
       Authentication__Oidc__RequireHttpsMetadata: ${AUTH_OIDC_REQUIRE_HTTPS:-true}
       Authentication__Oidc__AutoProvisionUsers: ${AUTH_OIDC_AUTO_PROVISION_USERS:-true}
-      Jwt__Issuer: ${JWT_ISSUER:-orbit-api}
-      Jwt__Audience: ${JWT_AUDIENCE:-orbit-web}
-      Jwt__SecretKey: ${JWT_SECRET_KEY:-orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!}
+      Jwt__Issuer: ${JWT_ISSUER:-modular-monolith-api}
+      Jwt__Audience: ${JWT_AUDIENCE:-modular-monolith-web}
+      Jwt__SecretKey: ${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
       Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-480}
       EventBus__Transport: ${EVENTBUS_TRANSPORT:-Channels}
       EventBus__ChannelCapacity: ${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -72,13 +72,13 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-lgtm:4317"
       OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://otel-lgtm:4318"
       OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
-      OTEL_SERVICE_NAME: "Orbit.Api"
+      OTEL_SERVICE_NAME: "ModularMonolith.Api"
     expose:
       - "8080"
 
   gateway:
     image: traefik:v3.8
-    container_name: orbit-gateway
+    container_name: modular-monolith-gateway
     restart: unless-stopped
     depends_on:
       api:
@@ -105,7 +105,7 @@ services:
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.1
-    container_name: orbit-keycloak
+    container_name: modular-monolith-keycloak
     profiles: ["keycloak"]
     restart: unless-stopped
     command: start-dev --import-realm
@@ -131,10 +131,10 @@ services:
       context: ./src/Web
       dockerfile: Dockerfile
       args:
-        VITE_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-orbit-web}
+        VITE_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-modular-monolith-web}
         VITE_OIDC_SCOPE: ${OIDC_SCOPE:-openid profile email}
         VITE_OIDC_RESOURCE: ${OIDC_RESOURCE:-}
-    container_name: orbit-web
+    container_name: modular-monolith-web
     restart: unless-stopped
     depends_on:
       gateway:
@@ -143,4 +143,4 @@ services:
       - "127.0.0.1:${WEB_PORT:-3000}:80"
 
 volumes:
-  orbit-postgres-data:
+  modular-monolith-postgres-data:

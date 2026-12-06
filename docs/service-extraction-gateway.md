@@ -2,7 +2,7 @@
 
 A Modular Monolith earns its keep when **95% of your domain runs with single-process velocity**, while the **5% with extreme contention or independent scaling** (for example, `Inventory` during flash-sale stock reservations) can be extracted into an independent service **without rewriting domain logic or breaking clients**.
 
-Orbit places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy (`infra/gateway/traefik.yml` + `infra/gateway/dynamic/routes.yml`)** in front of the monolith from Day 1, complete with W3C OpenTelemetry trace propagation into `grafana/otel-lgtm`.
+The reference app places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy (`infra/gateway/traefik.yml` + `infra/gateway/dynamic/routes.yml`)** in front of the monolith from Day 1, complete with W3C OpenTelemetry trace propagation into `grafana/otel-lgtm`.
 
 ---
 
@@ -12,20 +12,20 @@ All external clients and the React 19 operations UI (`src/Web`) talk exclusively
 
 | Traefik Router | Route Rule | Header Emitted | Upstream Env Var | Day-1 Target |
 | :--- | :--- | :--- | :--- | :--- |
-| `users-router` | `/api/users`, `/api/users/*` | `X-Orbit-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
-| `catalog-router` | `/api/categories*`, `/api/products*` | `X-Orbit-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
-| `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-Orbit-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
-| `orders-router` | `/api/orders`, `/api/orders/*` | `X-Orbit-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
-| `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-Orbit-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
-| `system-router` | `/health`, `/ready`, `/api/system/*` | `X-Orbit-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
+| `users-router` | `/api/users`, `/api/users/*` | `X-ModularMonolith-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
+| `catalog-router` | `/api/categories*`, `/api/products*` | `X-ModularMonolith-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
+| `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-ModularMonolith-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
+| `orders-router` | `/api/orders`, `/api/orders/*` | `X-ModularMonolith-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
+| `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-ModularMonolith-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
+| `system-router` | `/health`, `/ready`, `/api/system/*` | `X-ModularMonolith-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
 
-Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: Orbit.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, Outbox, bounded channel, Inbox, and PostgreSQL 18.
+Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: ModularMonolith.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, Outbox, bounded channel, Inbox, and PostgreSQL 18.
 
 ---
 
 ## 2. Four-Step Module Extraction Playbook (Even Across Languages!)
 
-Because Orbit already enforces:
+Because the app already enforces:
 1. **Zero cross-module internal project/package references**,
 2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
 3. **Pluggable Event Bus Transport + Transactional Outbox/Inbox**, and

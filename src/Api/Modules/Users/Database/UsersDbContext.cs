@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using Orbit.Common.Inbox;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Users.Domain.Users;
+using ModularMonolith.Common.Inbox;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Users.Domain.Users;
 
-namespace Orbit.Modules.Users.Database;
+namespace ModularMonolith.Modules.Users.Database;
 
 public sealed class UsersDbContext(DbContextOptions<UsersDbContext> options) : DbContext(options)
 {

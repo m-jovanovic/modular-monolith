@@ -6,11 +6,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::parse_uuid_param;
-use orbit_common_presentation::RawIdPath;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::parse_uuid_param;
+use modular_monolith_common_presentation::RawIdPath;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub struct GetStockByProductHandler;
 
 impl GetStockByProductHandler {
-    pub async fn handle(pool: &PgPool, product_id: Uuid) -> OrbitResult<StockItemResponse> {
+    pub async fn handle(pool: &PgPool, product_id: Uuid) -> AppResult<StockItemResponse> {
         query_get_stock_by_product(pool, product_id)
             .await?
             .ok_or_else(|| InventoryErrors::stock_item_not_found(product_id))
@@ -43,7 +43,7 @@ pub(crate) async fn get_stock_by_product(
 pub(crate) async fn query_get_stock_by_product(
     pool: &PgPool,
     product_id: Uuid,
-) -> OrbitResult<Option<StockItemResponse>> {
+) -> AppResult<Option<StockItemResponse>> {
     let row_opt = sqlx::query(
         r#"SELECT
             s.id,

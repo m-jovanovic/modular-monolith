@@ -14,9 +14,9 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from orbit.common.application import (
+from modular_monolith.common.application import (
+    AppException,
     IntegrationEvent,
-    OrbitException,
     PagedList,
     SpanRecord,
     SystemClock,
@@ -28,19 +28,19 @@ from orbit.common.application import (
     set_span_sink,
     trace_span,
 )
-from orbit.common.domain import Error, ErrorType, Result, ValidationError, utc_now
-from orbit.common.event_bus import (
+from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
+from modular_monolith.common.event_bus import (
     ChannelEventBus,
     TopicSubscriptionRegistry,
     build_topic_name,
 )
-from orbit.common.infrastructure import (
+from modular_monolith.common.infrastructure import (
     ActiveUnitOfWorkScope,
+    AppSettings,
     Argon2idPasswordHasher,
     Hs512JwtProvider,
     InMemoryCacheService,
     OidcJwtVerifier,
-    OrbitSettings,
     OtlpHttpSpanExporter,
     OutboxWakeupSignal,
     _parse_bool,
@@ -48,8 +48,11 @@ from orbit.common.infrastructure import (
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
-from orbit.modules.catalog.contracts import ProductDiscontinuedIntegrationEvent, ProductPublishedIntegrationEvent
-from orbit.modules.catalog.domain import (
+from modular_monolith.modules.catalog.contracts import (
+    ProductDiscontinuedIntegrationEvent,
+    ProductPublishedIntegrationEvent,
+)
+from modular_monolith.modules.catalog.domain import (
     CatalogErrors,
     Category,
     Product,
@@ -58,56 +61,62 @@ from orbit.modules.catalog.domain import (
     ProductPublishedDomainEvent,
     ProductStatus,
 )
-from orbit.modules.catalog.features.catalog_public_api_service import CatalogPublicApiService
-from orbit.modules.catalog.features.discontinue_product import ProductDiscontinuedDomainEventHandler
-from orbit.modules.catalog.features.publish_product import ProductPublishedDomainEventHandler
-from orbit.modules.catalog.features.update_product_price import ProductPriceUpdatedDomainEventHandler
-from orbit.modules.inventory.contracts import OrderStockRejectedIntegrationEvent, OrderStockReservedIntegrationEvent
-from orbit.modules.inventory.domain import (
+from modular_monolith.modules.catalog.features.catalog_public_api_service import CatalogPublicApiService
+from modular_monolith.modules.catalog.features.discontinue_product import ProductDiscontinuedDomainEventHandler
+from modular_monolith.modules.catalog.features.publish_product import ProductPublishedDomainEventHandler
+from modular_monolith.modules.catalog.features.update_product_price import ProductPriceUpdatedDomainEventHandler
+from modular_monolith.modules.inventory.contracts import (
+    OrderStockRejectedIntegrationEvent,
+    OrderStockReservedIntegrationEvent,
+)
+from modular_monolith.modules.inventory.domain import (
     InventoryErrors,
     ReservationStatus,
     ReservedLineSnapshot,
     StockItem,
     StockReservation,
 )
-from orbit.modules.inventory.features.commit_dispatched_stock import (
+from modular_monolith.modules.inventory.features.commit_dispatched_stock import (
     ShipmentDispatchedIntegrationEventHandler as InvShipmentDispatchedHandler,
 )
-from orbit.modules.inventory.features.mark_stock_discontinued import (
+from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
     ProductDiscontinuedIntegrationEventHandler as InvProductDiscontinuedHandler,
 )
-from orbit.modules.inventory.features.provision_stock_item import (
+from modular_monolith.modules.inventory.features.provision_stock_item import (
     ProductPublishedIntegrationEventHandler as InvProductPublishedHandler,
 )
-from orbit.modules.inventory.features.release_order_stock import (
+from modular_monolith.modules.inventory.features.release_order_stock import (
     OrderCancelledIntegrationEventHandler as InvOrderCancelledHandler,
 )
-from orbit.modules.inventory.features.reserve_order_stock import (
+from modular_monolith.modules.inventory.features.reserve_order_stock import (
     OrderPlacedIntegrationEventHandler as InvOrderPlacedHandler,
 )
-from orbit.modules.orders.contracts import (
+from modular_monolith.modules.orders.contracts import (
     OrderCancelledIntegrationEvent,
     OrderLineItemContract,
     OrderPlacedIntegrationEvent,
 )
-from orbit.modules.orders.domain import Customer, Order, OrderErrors, OrderLineSnapshot, OrderStatus
-from orbit.modules.orders.features.confirm_order_stock import OrderStockReservedIntegrationEventHandler
-from orbit.modules.orders.features.get_orders_overview import GetOrdersOverviewQueryHandler
-from orbit.modules.orders.features.mark_order_delivered import ShipmentDeliveredIntegrationEventHandler
-from orbit.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
-from orbit.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
-from orbit.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
-from orbit.modules.shipments.contracts import ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent
-from orbit.modules.shipments.domain import Shipment, ShipmentErrors, ShipmentItemInput, ShipmentStatus
-from orbit.modules.shipments.features.cancel_shipment_by_order import (
+from modular_monolith.modules.orders.domain import Customer, Order, OrderErrors, OrderLineSnapshot, OrderStatus
+from modular_monolith.modules.orders.features.confirm_order_stock import OrderStockReservedIntegrationEventHandler
+from modular_monolith.modules.orders.features.get_orders_overview import GetOrdersOverviewQueryHandler
+from modular_monolith.modules.orders.features.mark_order_delivered import ShipmentDeliveredIntegrationEventHandler
+from modular_monolith.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
+from modular_monolith.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
+from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
+from modular_monolith.modules.shipments.contracts import (
+    ShipmentDeliveredIntegrationEvent,
+    ShipmentDispatchedIntegrationEvent,
+)
+from modular_monolith.modules.shipments.domain import Shipment, ShipmentErrors, ShipmentItemInput, ShipmentStatus
+from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
     OrderCancelledIntegrationEventHandler as ShipOrderCancelledHandler,
 )
-from orbit.modules.shipments.features.create_shipment_for_order import (
+from modular_monolith.modules.shipments.features.create_shipment_for_order import (
     OrderStockReservedIntegrationEventHandler as ShipOrderStockReservedHandler,
 )
-from orbit.modules.users.contracts import UserRegisteredIntegrationEvent
-from orbit.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
-from orbit.modules.users.features.register_user import UserRegisteredDomainEventHandler
+from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
+from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
+from modular_monolith.modules.users.features.register_user import UserRegisteredDomainEventHandler
 
 
 @dataclass(frozen=True)
@@ -176,7 +185,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             _ = failed.value
 
-        exc = OrbitException("TestOp", err_nf)
+        exc = AppException("TestOp", err_nf)
         self.assertEqual("TestOp", exc.operation)
         self.assertEqual(err_nf, exc.error)
         self.assertIn("N.Code", str(exc))
@@ -196,11 +205,11 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_validator_covers_all_validation_rules(self) -> None:
         clean = (
             Validator()
-            .not_empty("Name", "Orbit")
-            .max_length("Name", "Orbit", 10)
+            .not_empty("Name", "Widget")
+            .max_length("Name", "Widget", 10)
             .min_length("Password", "12345678", 8)
             .exact_length("Currency", "USD", 3)
-            .email("Email", "ops@orbit.io")
+            .email("Email", "ops@example.com")
             .matches("Slug", "valid-slug", re.compile(r"^[a-z-]+$"))
             .greater_than("Price", Decimal("1.00"), Decimal("0"))
             .greater_than_or_equal("Stock", 0, 0)
@@ -259,31 +268,31 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
     def test_argon2id_phc_and_legacy_pbkdf2_match_canonical_cross_runtime_vectors(self) -> None:
         hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
-        encoded = hasher.hash_password("Orbit!Admin123", salt=salt)
+        encoded = hasher.hash_password("Demo!Admin123", salt=salt)
         expected_argon2 = (
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"
+            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
         )
         legacy_pbkdf2 = (
-            "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F"
+            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
         )
         self.assertEqual(expected_argon2, encoded)
-        self.assertTrue(hasher.verify_password("Orbit!Admin123", expected_argon2))
+        self.assertTrue(hasher.verify_password("Demo!Admin123", expected_argon2))
         self.assertFalse(hasher.verify_password("WrongPassword123", expected_argon2))
-        self.assertTrue(hasher.verify_password("Orbit!Admin123", legacy_pbkdf2))
+        self.assertTrue(hasher.verify_password("Demo!Admin123", legacy_pbkdf2))
         self.assertFalse(hasher.verify_password("WrongPassword123", legacy_pbkdf2))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", ""))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "malformed-hash"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "not-hex-parts-here"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "ZZZZ-YYYY"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$bad$AAEC$AAAA"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAEC$AAAA"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAEC$AAAA"))
-        self.assertFalse(hasher.verify_password("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", ""))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "malformed-hash"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "not-hex-parts-here"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "ZZZZ-YYYY"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$bad$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAEC$AAAA"))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"))
 
-        random_hash = hasher.hash_password("Orbit!Random123")
+        random_hash = hasher.hash_password("Demo!Random123")
         self.assertTrue(random_hash.startswith("$argon2id$v=19$m=19456,t=2,p=1$"))
-        self.assertTrue(hasher.verify_password("Orbit!Random123", random_hash))
+        self.assertTrue(hasher.verify_password("Demo!Random123", random_hash))
 
     def test_hs512_jwt_and_oidc_jwks_roundtrip_and_failure_cases(self) -> None:
         import http.server
@@ -294,25 +303,25 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
 
         secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit"
         provider = Hs512JwtProvider(
-            issuer="orbit-api",
-            audience="orbit-web",
+            issuer="modular-monolith-api",
+            audience="modular-monolith-web",
             secret_key=secret,
             expiration_minutes=60,
         )
         uid = uuid4()
-        token = provider.create_token(uid, str(uid), "admin@orbit.io", ["Admin"])
+        token = provider.create_token(uid, str(uid), "admin@example.com", ["Admin"])
         claims = provider.verify_token(token)
         self.assertIsNotNone(claims)
         assert claims is not None
         self.assertEqual(str(uid), claims["sub"])
-        self.assertEqual("admin@orbit.io", claims["email"])
-        self.assertEqual("orbit-api", claims["iss"])
-        self.assertEqual("orbit-web", claims["aud"])
+        self.assertEqual("admin@example.com", claims["email"])
+        self.assertEqual("modular-monolith-api", claims["iss"])
+        self.assertEqual("modular-monolith-web", claims["aud"])
 
         # Wrong secret
         wrong_provider = Hs512JwtProvider(
-            issuer="orbit-api",
-            audience="orbit-web",
+            issuer="modular-monolith-api",
+            audience="modular-monolith-web",
             secret_key="different-secret-hs512-jwt-signing-key-0000000000000000000000000000!",
         )
         self.assertIsNone(wrong_provider.verify_token(token))
@@ -322,7 +331,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertIsNone(provider.verify_token("!!!.@@@.###"))
         future = int(time.time()) + 3600
         tok_hs256 = pyjwt.encode(
-            {"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web", "exp": future},
+            {"sub": str(uid), "iss": "modular-monolith-api", "aud": "modular-monolith-web", "exp": future},
             secret,
             algorithm="HS256",
         )
@@ -332,7 +341,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertIsNone(
             provider.verify_token(
                 pyjwt.encode(
-                    {"sub": str(uid), "iss": "other", "aud": "orbit-web", "exp": future},
+                    {"sub": str(uid), "iss": "other", "aud": "modular-monolith-web", "exp": future},
                     secret,
                     algorithm="HS512",
                 )
@@ -341,7 +350,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertIsNone(
             provider.verify_token(
                 pyjwt.encode(
-                    {"sub": str(uid), "iss": "orbit-api", "aud": "other", "exp": future},
+                    {"sub": str(uid), "iss": "modular-monolith-api", "aud": "other", "exp": future},
                     secret,
                     algorithm="HS512",
                 )
@@ -350,7 +359,12 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertIsNotNone(
             provider.verify_token(
                 pyjwt.encode(
-                    {"sub": str(uid), "iss": "orbit-api", "aud": ["orbit-web", "other"], "exp": future},
+                    {
+                        "sub": str(uid),
+                        "iss": "modular-monolith-api",
+                        "aud": ["modular-monolith-web", "other"],
+                        "exp": future,
+                    },
                     secret,
                     algorithm="HS512",
                 )
@@ -359,7 +373,12 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertIsNone(
             provider.verify_token(
                 pyjwt.encode(
-                    {"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web", "exp": int(time.time()) - 100},
+                    {
+                        "sub": str(uid),
+                        "iss": "modular-monolith-api",
+                        "aud": "modular-monolith-web",
+                        "exp": int(time.time()) - 100,
+                    },
                     secret,
                     algorithm="HS512",
                 )
@@ -367,14 +386,18 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         )
         self.assertIsNone(
             provider.verify_token(
-                pyjwt.encode({"sub": str(uid), "iss": "orbit-api", "aud": "orbit-web"}, secret, algorithm="HS512")
+                pyjwt.encode(
+                    {"sub": str(uid), "iss": "modular-monolith-api", "aud": "modular-monolith-web"},
+                    secret,
+                    algorithm="HS512",
+                )
             )
         )
 
         # Real OIDC Discovery + ECDSA ES256 JWKS verification
         priv_key = ec.generate_private_key(ec.SECP256R1())
         pub_numbers = priv_key.public_key().public_numbers()
-        kid = "orbit-py-es256-1"
+        kid = "modular-monolith-py-es256-1"
         jwk_doc = {
             "keys": [
                 {
@@ -413,16 +436,20 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         thread.start()
         try:
             authority = f"http://127.0.0.1:{srv.server_address[1]}"
-            strict_verifier = OidcJwtVerifier(authority=authority, audience="orbit-web", require_https_metadata=True)
+            strict_verifier = OidcJwtVerifier(
+                authority=authority, audience="modular-monolith-web", require_https_metadata=True
+            )
             oidc_tok = pyjwt.encode(
-                {"sub": "ext-1", "iss": authority, "aud": "orbit-web", "exp": future},
+                {"sub": "ext-1", "iss": authority, "aud": "modular-monolith-web", "exp": future},
                 priv_key,
                 algorithm="ES256",
                 headers={"kid": kid},
             )
             self.assertIsNone(strict_verifier.verify_token(oidc_tok))
 
-            verifier = OidcJwtVerifier(authority=authority, audience="orbit-web", require_https_metadata=False)
+            verifier = OidcJwtVerifier(
+                authority=authority, audience="modular-monolith-web", require_https_metadata=False
+            )
             verified = verifier.verify_token(oidc_tok)
             self.assertIsNotNone(verified)
             assert verified is not None
@@ -442,25 +469,28 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         self.assertEqual(42, _parse_int("not-int", 42))
         self.assertEqual(99, _parse_int("99", 42))
 
-        url = "postgres://orbit:pw@db:5432/orbit"
+        url = "postgres://modular_monolith:pw@db:5432/modular_monolith"
         self.assertEqual(url, parse_database_dsn(url, "Host=ignored;Database=ignored"))
         self.assertEqual(url, parse_database_dsn(None, url))
 
         ado = (
-            "Host=postgres;Port=5432;Database=orbit_db;Username=orbit_u;"
+            "Host=postgres;Port=5432;Database=modular_monolith_db;Username=modular_monolith_u;"
             "Password=sec'ret\\x;SSL Mode=VerifyCA;IgnoredNoEquals;Include Error Detail=true"
         )
         dsn = parse_database_dsn(None, ado)
         self.assertIn("host='postgres'", dsn)
         self.assertIn("port='5432'", dsn)
-        self.assertIn("dbname='orbit_db'", dsn)
-        self.assertIn("user='orbit_u'", dsn)
+        self.assertIn("dbname='modular_monolith_db'", dsn)
+        self.assertIn("user='modular_monolith_u'", dsn)
         self.assertIn("sslmode='verify-ca'", dsn)
         self.assertNotIn("Include Error Detail", dsn)
 
         ado_full = "Server=pg;Initial Catalog=db;User ID=u;Pwd=p;SslMode=VerifyFull"
         self.assertIn("sslmode='verify-full'", parse_database_dsn(None, ado_full))
-        self.assertEqual("postgresql://orbit:orbit_dev_password@localhost:5432/orbit", parse_database_dsn(None, None))
+        self.assertEqual(
+            "postgresql://modular_monolith:modular_monolith_dev_password@localhost:5432/modular_monolith",
+            parse_database_dsn(None, None),
+        )
 
         custom_env = {
             "PORT": "http://+:9095",
@@ -469,55 +499,55 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             "Database__SeedDemoData": "false",
             "Authentication__Mode": "LocalJwt",
             "Jwt__SecretKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-prod",
-            "Cors__AllowedOrigins__0": "https://app.orbit.io",
+            "Cors__AllowedOrigins__0": "https://app.example.com",
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318",
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
         }
         with patch.dict(os.environ, custom_env, clear=True):
-            cfg = OrbitSettings.from_env()
+            cfg = AppSettings.from_env()
             self.assertEqual(9095, cfg.port)
             self.assertFalse(cfg.apply_migrations_on_startup)
             self.assertFalse(cfg.seed_demo_data)
             self.assertFalse(cfg.is_oidc_mode)
-            self.assertEqual(["https://app.orbit.io"], cfg.cors_allowed_origins)
+            self.assertEqual(["https://app.example.com"], cfg.cors_allowed_origins)
             self.assertEqual("http://otel:4318", cfg.otlp_http_endpoint)
 
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
-            OrbitSettings.from_env()
+            AppSettings.from_env()
 
         with (
             patch.dict(
                 os.environ,
-                {"Jwt__SecretKey": "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!"},
+                {"Jwt__SecretKey": "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!"},
                 clear=True,
             ),
             self.assertRaises(ValueError),
         ):
-            OrbitSettings.from_env()
+            AppSettings.from_env()
 
         self.assertTrue(is_known_insecure_jwt_secret("replace-with-key"))
 
         with patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True):
-            dev_cfg = OrbitSettings.from_env()
+            dev_cfg = AppSettings.from_env()
             self.assertGreaterEqual(len(dev_cfg.jwt_secret_key), 64)
 
         with patch.dict(os.environ, {"Jwt__SecretKey": "too-short"}, clear=True), self.assertRaises(ValueError):
-            OrbitSettings.from_env()
+            AppSettings.from_env()
 
         with patch.dict(os.environ, {"Authentication__Mode": "Oidc"}, clear=True), self.assertRaises(ValueError):
-            OrbitSettings.from_env()
+            AppSettings.from_env()
 
         with patch.dict(
             os.environ,
             {
                 "Authentication__Mode": "Oidc",
-                "Authentication__Oidc__Authority": "https://idp.orbit.io",
-                "Authentication__Oidc__Audience": "orbit-api",
+                "Authentication__Oidc__Authority": "https://idp.example.com",
+                "Authentication__Oidc__Audience": "modular-monolith-api",
                 "Jwt__SecretKey": "short",
             },
             clear=True,
         ):
-            oidc_cfg = OrbitSettings.from_env()
+            oidc_cfg = AppSettings.from_env()
             self.assertTrue(oidc_cfg.is_oidc_mode)
             self.assertTrue(oidc_cfg.oidc_require_https_metadata)
 
@@ -554,7 +584,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(scope.staged_ops))
 
     async def test_otlp_http_span_exporter_disabled_and_enabled_flush(self) -> None:
-        disabled = OtlpHttpSpanExporter("Orbit.Test", None)
+        disabled = OtlpHttpSpanExporter("ModularMonolith.Test", None)
         span = SpanRecord(
             trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
             span_id="00f067aa0ba902b7",
@@ -585,7 +615,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             posted.append(bytes(req.data))
             return _FakeResponse()
 
-        exporter = OtlpHttpSpanExporter("Orbit.Test", "http://127.0.0.1:4318")
+        exporter = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318")
         with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
             await exporter.start()
             exporter.enqueue(span)
@@ -605,10 +635,13 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreaterEqual(len(posted), 1)
         payload = json.loads(posted[0].decode("utf-8"))
-        self.assertEqual("Orbit.Test", payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"])
+        self.assertEqual(
+            "ModularMonolith.Test",
+            payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
+        )
 
         # QueueFull + HTTP error swallow
-        exporter2 = OtlpHttpSpanExporter("Orbit.Test", "http://127.0.0.1:4318/v1/traces")
+        exporter2 = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
         for _ in range(2050):
             exporter2.enqueue(span)
         with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")):
@@ -623,10 +656,10 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertTrue(bad_user.is_failure)
         self.assertEqual("Users.InvalidEmail", bad_user.error.code)
 
-        res = User.create("  ADMIN@Orbit.IO ", " Elena ", " Vance ", "HASH", Role.ADMIN, now)
+        res = User.create("  ADMIN@Example.COM ", " Elena ", " Vance ", "HASH", Role.ADMIN, now)
         self.assertTrue(res.is_success)
         user = res.value
-        self.assertEqual("admin@orbit.io", user.email)
+        self.assertEqual("admin@example.com", user.email)
         self.assertEqual(1, len(user.domain_events))
         user.clear_domain_events()
 
@@ -646,7 +679,9 @@ class DomainInvariantsTests(unittest.TestCase):
         bad_ext_email = User.create_from_external_identity("sub-1", "", "A", "B", Role.CUSTOMER, now)
         self.assertEqual("Users.InvalidEmail", bad_ext_email.error.code)
 
-        ext_res = User.create_from_external_identity("auth0|123", "EXT@Orbit.IO", "Ada", "Lovelace", Role.CUSTOMER, now)
+        ext_res = User.create_from_external_identity(
+            "auth0|123", "EXT@Example.COM", "Ada", "Lovelace", Role.CUSTOMER, now
+        )
         self.assertTrue(ext_res.is_success)
         ext_user = ext_res.value
         self.assertIsNone(ext_user.password_hash)
@@ -789,7 +824,7 @@ class DomainInvariantsTests(unittest.TestCase):
         now = utc_now()
         pid = uuid4()
 
-        cust = Customer.create(uuid4(), " BUYER@Orbit.IO ", " Liam ", " O'Connor ", now)
+        cust = Customer.create(uuid4(), " BUYER@Example.COM ", " Liam ", " O'Connor ", now)
         self.assertEqual("Liam O'Connor", cust.full_name)
         cust.update_name("William", "O'Connor")
         self.assertEqual("William O'Connor", cust.full_name)
@@ -800,7 +835,7 @@ class DomainInvariantsTests(unittest.TestCase):
         order_res = Order.create(
             customer_id=uuid4(),
             customer_name="Liam O'Connor",
-            customer_email="buyer@orbit.io",
+            customer_email="buyer@example.com",
             shipping_street="742 Evergreen Terrace",
             shipping_city="Austin",
             shipping_country="USA",
@@ -903,13 +938,13 @@ class DomainInvariantsTests(unittest.TestCase):
 
 
 class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
-    async def test_integration_and_domain_event_handlers_raise_orbit_exception_on_failure(self) -> None:
+    async def test_integration_and_domain_event_handlers_raise_modular_monolith_exception_on_failure(self) -> None:
         now = utc_now()
         err = Error.failure("Test.Boom", "Simulated failure")
         stub = _FailingHandlerStub(err)
         bus = _RecordingEventBus()
 
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await UserRegisteredDomainEventHandler(stub, bus).handle(  # type: ignore[arg-type]
                 UserRegisteredDomainEvent(user_id=uuid4())
             )
@@ -946,16 +981,16 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ov.is_success)
         self.assertEqual(0, ov.value.total_orders)
 
-        # Inventory IE handlers raise OrbitException when inner command fails
-        with self.assertRaises(OrbitException):
+        # Inventory IE handlers raise AppException when inner command fails
+        with self.assertRaises(AppException):
             await InvProductPublishedHandler(stub).handle(  # type: ignore[arg-type]
                 ProductPublishedIntegrationEvent(uuid4(), now, uuid4(), "S", "N", Decimal("1"), "USD", 1, 1)
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await InvProductDiscontinuedHandler(stub).handle(  # type: ignore[arg-type]
                 ProductDiscontinuedIntegrationEvent(uuid4(), now, uuid4(), "S")
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await InvOrderPlacedHandler(stub).handle(  # type: ignore[arg-type]
                 OrderPlacedIntegrationEvent(
                     uuid4(),
@@ -972,43 +1007,43 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                     (OrderLineItemContract(uuid4(), "S", "N", 1, Decimal("1")),),
                 )
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await InvOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
                 OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await InvShipmentDispatchedHandler(stub).handle(  # type: ignore[arg-type]
                 ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
             )
 
-        # Orders IE handlers raise OrbitException when inner command fails
-        with self.assertRaises(OrbitException):
+        # Orders IE handlers raise AppException when inner command fails
+        with self.assertRaises(AppException):
             await UserRegisteredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await OrderStockReservedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await OrderStockRejectedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 OrderStockRejectedIntegrationEvent(uuid4(), now, uuid4(), "O1", "shortage")
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await ShipmentDispatchedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await ShipmentDeliveredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 ShipmentDeliveredIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), now)
             )
 
-        # Shipments IE handlers raise OrbitException when inner command fails
-        with self.assertRaises(OrbitException):
+        # Shipments IE handlers raise AppException when inner command fails
+        with self.assertRaises(AppException):
             await ShipOrderStockReservedHandler(stub).handle(  # type: ignore[arg-type]
                 OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
             )
-        with self.assertRaises(OrbitException):
+        with self.assertRaises(AppException):
             await ShipOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
                 OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
             )
@@ -1022,7 +1057,7 @@ class PasswordConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_password_work_rejects_over_capacity_and_releases_slots(self) -> None:
         from fastapi import HTTPException
 
-        from orbit.modules.users import password_request_limit
+        from modular_monolith.modules.users import password_request_limit
 
         limit = password_request_limit(1)
         first = limit()
@@ -1091,7 +1126,7 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
                 UnsubscribedCatalogUpdatedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), sku="X")
             )
             event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
-            with self.assertLogs("orbit.event_bus", level="WARNING") as bus_logs:
+            with self.assertLogs("modular_monolith.event_bus", level="WARNING") as bus_logs:
                 token = outbox_delivery.set(True)
                 with self.assertRaisesRegex(RuntimeError, "Downstream schema unavailable"):
                     await bus.publish(event)
@@ -1108,7 +1143,7 @@ class ChannelEventBusPubSubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, snap.total_dead_lettered)
             self.assertEqual(1, len(snap.dead_letters))
 
-            with self.assertLogs("orbit.event_bus", level="WARNING"):
+            with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
                 await bus.publish(event)
                 self.assertTrue(await bus.wait_for_idle(3.0))
             repeated = bus.get_snapshot()

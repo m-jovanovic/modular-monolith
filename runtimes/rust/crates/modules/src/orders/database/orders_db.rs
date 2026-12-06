@@ -1,8 +1,8 @@
 use std::sync::atomic::Ordering;
 
 use crate::orders::domain::{Customer, Order, OrderItem, OrderStatus};
-use orbit_common_domain::{AppError, DomainEventEnvelope, OrbitResult};
-use orbit_common_infrastructure::{
+use modular_monolith_common_domain::{AppError, AppResult, DomainEventEnvelope};
+use modular_monolith_common_infrastructure::{
     insert_outbox_events_in_tx, try_active_module_tx, OutboxWakeupSignal,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -17,7 +17,7 @@ pub struct OrdersDb {
 }
 
 impl OrdersDb {
-    pub async fn get_customer_by_id(&self, id: Uuid) -> OrbitResult<Option<Customer>> {
+    pub async fn get_customer_by_id(&self, id: Uuid) -> AppResult<Option<Customer>> {
         let sql =
             "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1";
 
@@ -48,7 +48,7 @@ impl OrdersDb {
         }))
     }
 
-    pub async fn insert_customer(&self, customer: &Customer) -> OrbitResult<()> {
+    pub async fn insert_customer(&self, customer: &Customer) -> AppResult<()> {
         let sql = r#"INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
                      VALUES ($1, $2, $3, $4, $5)
                      ON CONFLICT (id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name"#;
@@ -82,7 +82,7 @@ impl OrdersDb {
         Ok(())
     }
 
-    pub async fn update_customer(&self, customer: &Customer) -> OrbitResult<()> {
+    pub async fn update_customer(&self, customer: &Customer) -> AppResult<()> {
         let sql = "UPDATE orders.customers SET first_name = $2, last_name = $3 WHERE id = $1";
         if let Some(shared) = try_active_module_tx("orders") {
             let mut guard = shared.tx.lock().await;
@@ -109,7 +109,7 @@ impl OrdersDb {
         Ok(())
     }
 
-    pub async fn get_order_by_id(&self, id: Uuid) -> OrbitResult<Option<Order>> {
+    pub async fn get_order_by_id(&self, id: Uuid) -> AppResult<Option<Order>> {
         let head_sql = r#"SELECT id, order_number, customer_id, customer_name, customer_email,
                                  shipping_street, shipping_city, shipping_country, shipping_postal_code,
                                  currency, total_amount, status, carrier, tracking_code,
@@ -163,7 +163,7 @@ impl OrdersDb {
         new_customer: Option<&Customer>,
         order: &Order,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("orders") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -196,7 +196,7 @@ impl OrdersDb {
         &self,
         order: &Order,
         events: &[DomainEventEnvelope],
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("orders") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
@@ -268,7 +268,7 @@ async fn write_order_insert(
     tx: &mut Transaction<'_, Postgres>,
     new_customer: Option<&Customer>,
     order: &Order,
-) -> OrbitResult<()> {
+) -> AppResult<()> {
     if let Some(c) = new_customer {
         sqlx::query(
             r#"INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
@@ -336,7 +336,7 @@ async fn write_order_insert(
     Ok(())
 }
 
-async fn write_order_update(tx: &mut Transaction<'_, Postgres>, order: &Order) -> OrbitResult<()> {
+async fn write_order_update(tx: &mut Transaction<'_, Postgres>, order: &Order) -> AppResult<()> {
     sqlx::query(
         r#"UPDATE orders.orders
            SET status = $2,

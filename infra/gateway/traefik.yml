@@ -1,5 +1,5 @@
 # ==============================================================================
-# Orbit Edge Gateway — Traefik v3 Static Configuration
+# Edge Gateway — Traefik v3 Static Configuration
 # Strangler-Fig per-module reverse proxy with native W3C OpenTelemetry tracing.
 # ==============================================================================
 
@@ -23,7 +23,7 @@ log:
   level: INFO
 
 tracing:
-  serviceName: Orbit.Gateway
+  serviceName: ModularMonolith.Gateway
   otlp:
     http:
       endpoint: http://otel-lgtm:4318/v1/traces

@@ -5,7 +5,7 @@ import { CatalogErrors } from "../domain/index.js";
 import { mapProductRow, type ProductSqlRow } from "./product-row.js";
 export type { ProductResponse } from "./product-row.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface GetProductByIdQuery {
   readonly productId: string;
@@ -48,7 +48,7 @@ export class GetProductByIdQueryHandler {
 }
 
 export function registerGetProductByIdEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getProductByIdHandler: GetProductByIdQueryHandler;
   },

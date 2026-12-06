@@ -8,10 +8,10 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -38,10 +38,7 @@ pub struct StockItemResponse {
 pub struct GetStockItemsHandler;
 
 impl GetStockItemsHandler {
-    pub async fn handle(
-        pool: &PgPool,
-        low_stock_only: bool,
-    ) -> OrbitResult<Vec<StockItemResponse>> {
+    pub async fn handle(pool: &PgPool, low_stock_only: bool) -> AppResult<Vec<StockItemResponse>> {
         query_get_stock_items(pool, low_stock_only).await
     }
 }
@@ -65,7 +62,7 @@ pub(crate) async fn get_stock_items(
 pub(crate) async fn query_get_stock_items(
     pool: &PgPool,
     low_stock_only: bool,
-) -> OrbitResult<Vec<StockItemResponse>> {
+) -> AppResult<Vec<StockItemResponse>> {
     let rows = sqlx::query(
         r#"SELECT
             s.id,

@@ -4,7 +4,7 @@ import { Result } from "../../../common/domain/index.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 export type { StockItemResponse } from "./stock-row.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface GetStockItemsQuery {
   readonly lowStockOnly: boolean;
@@ -40,7 +40,7 @@ export class GetStockItemsQueryHandler {
 }
 
 export function registerGetStockItemsEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getStockItemsHandler: GetStockItemsQueryHandler;
   },

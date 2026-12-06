@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
 
-namespace Orbit.Modules.Users.Database.Migrations;
+namespace ModularMonolith.Modules.Users.Database.Migrations;
 
 /// <inheritdoc />
 public partial class _20261202105234_InitialCreate : Migration

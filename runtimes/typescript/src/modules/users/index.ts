@@ -2,7 +2,7 @@ import { UsersDb } from "./database/users-db.js";
 import { Hono, type MiddlewareHandler } from "hono";
 import type { CacheService, Clock, DbQueryExecutor, DomainEventHandler, IEventBus, IPermissionService, JwtProvider, PasswordHasher } from "../../common/application/index.js";
 import { ModuleOutboxProcessor, type ModuleSchemaRegistry, type OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, type PgPool } from "../../common/infrastructure/index.js";
-import type { OrbitHttpEnv } from "../../common/presentation/index.js";
+import type { AppHttpEnv } from "../../common/presentation/index.js";
 import { RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
 import { ChangeUserRoleCommandHandler, registerChangeUserRoleEndpoint } from "./features/change-user-role.js";
 import { GetUserPermissionsQueryHandler } from "./features/get-user-permissions.js";
@@ -20,7 +20,7 @@ import { UserRepository } from "./database/user-repository.js";
 export { USERS_SCHEMA, migrateUsersModule };
 
 export interface UsersModuleRegistration {
-  readonly router: Hono<OrbitHttpEnv>;
+  readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
   readonly permissionService: IPermissionService;
   readonly registerUserHandler: RegisterUserCommandHandler;
@@ -155,7 +155,7 @@ export interface UsersEndpointsDeps {
   readonly changeRoleHandler: ChangeUserRoleCommandHandler;
 }
 
-export function passwordRequestLimit(capacity = 4): MiddlewareHandler<OrbitHttpEnv> {
+export function passwordRequestLimit(capacity = 4): MiddlewareHandler<AppHttpEnv> {
   let active = 0;
   return async (c, next) => {
     if (active >= capacity) {
@@ -171,8 +171,8 @@ export function passwordRequestLimit(capacity = 4): MiddlewareHandler<OrbitHttpE
   };
 }
 
-export function createUsersRouter(deps: UsersEndpointsDeps): Hono<OrbitHttpEnv> {
-  const router = new Hono<OrbitHttpEnv>();
+export function createUsersRouter(deps: UsersEndpointsDeps): Hono<AppHttpEnv> {
+  const router = new Hono<AppHttpEnv>();
 
   const limit = passwordRequestLimit();
   router.use("/api/users/register", limit);

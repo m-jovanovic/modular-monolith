@@ -1,12 +1,12 @@
 import { GetUserQueryHandler } from "./get-user.js";
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, type IEventBus, isValidEmail, OrbitApplicationError, type PasswordHasher } from "../../../common/application/index.js";
+import { type Clock, type DomainEventHandler, type IEventBus, isValidEmail, AppError, type PasswordHasher } from "../../../common/application/index.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { Role, User, UserErrors, type UserRegisteredDomainEvent } from "../domain/index.js";
 import { createUserRegisteredIntegrationEvent } from "../contracts/user-registered-integration-event.js";
 
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/presentation/index.js";
 
 export interface RegisterUserCommand {
   readonly email: string;
@@ -99,7 +99,7 @@ export function createUserRegisteredDomainEventHandler(deps: {
     async handle(domainEvent: UserRegisteredDomainEvent): Promise<void> {
       const res = await deps.getUserHandler.handle({ userId: domainEvent.userId });
       if (res.isFailure) {
-        throw new OrbitApplicationError("GetUserQuery", res.error);
+        throw new AppError("GetUserQuery", res.error);
       }
 
       await deps.eventBus.publish(
@@ -117,7 +117,7 @@ export function createUserRegisteredDomainEventHandler(deps: {
 }
 
 export function registerRegisterUserEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly isOidcMode: boolean;
     readonly registerUserHandler: RegisterUserCommandHandler;

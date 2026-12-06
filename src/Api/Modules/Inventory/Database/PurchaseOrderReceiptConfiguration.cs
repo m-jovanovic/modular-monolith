@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Orbit.Modules.Inventory.Domain.PurchaseOrders;
+using ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
 
-namespace Orbit.Modules.Inventory.Database;
+namespace ModularMonolith.Modules.Inventory.Database;
 
 internal sealed class PurchaseOrderReceiptConfiguration : IEntityTypeConfiguration<PurchaseOrderReceipt>
 {

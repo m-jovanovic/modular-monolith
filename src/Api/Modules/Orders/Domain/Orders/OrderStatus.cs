@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Orders.Domain.Orders;
+namespace ModularMonolith.Modules.Orders.Domain.Orders;
 
 public enum OrderStatus
 {

@@ -219,7 +219,7 @@ function parseAllSrcFiles(): readonly ParsedSource[] {
 
 const ALL_PARSED = parseAllSrcFiles();
 
-describe("Orbit TypeScript Architecture & Schema-per-Module Guardrails", () => {
+describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
   const FRAMEWORK_PACKAGES = ["hono", "@hono/node-server", "pg", "postgres"];
   const SQL_DRIVERS = ["pg", "postgres"];
   const importsPackage = (raw: string, pkgs: readonly string[]): boolean =>

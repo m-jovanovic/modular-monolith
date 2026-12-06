@@ -1,12 +1,12 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Orders;
-using Orbit.Modules.Shipments.Contracts;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Orders;
+using ModularMonolith.Modules.Shipments.Contracts;
 
-namespace Orbit.Modules.Orders.Features.Orders;
+namespace ModularMonolith.Modules.Orders.Features.Orders;
 
 public sealed record MarkOrderDeliveredCommand(Guid OrderId);
 
@@ -42,7 +42,7 @@ internal sealed class ShipmentDeliveredIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(MarkOrderDeliveredCommand), result.Error);
+            throw new AppException(nameof(MarkOrderDeliveredCommand), result.Error);
         }
     }
 }

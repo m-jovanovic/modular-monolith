@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type IIntegrationEventHandler, OrbitApplicationError } from "../../../common/application/index.js";
+import { type Clock, type IIntegrationEventHandler, AppError } from "../../../common/application/index.js";
 import { Result } from "../../../common/domain/index.js";
 import type { OrderStockRejectedIntegrationEvent } from "../../inventory/contracts/index.js";
 
@@ -40,7 +40,7 @@ export function createOrdersOrderStockRejectedIntegrationEventHandler(
         reason: integrationEvent.reason,
       });
       if (res.isFailure) {
-        throw new OrbitApplicationError("RejectOrderStockCommand", res.error);
+        throw new AppError("RejectOrderStockCommand", res.error);
       }
     },
   };

@@ -101,7 +101,7 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
       `publish ${topicName}`,
       "PRODUCER",
       {
-        "messaging.system": "orbit.channels",
+        "messaging.system": "modular_monolith.channels",
         "messaging.destination.name": topicName,
         "messaging.message.id": integrationEvent.id,
         "messaging.destination.subscription.count": subscriptions.length,
@@ -242,7 +242,7 @@ export class ChannelEventBus implements IEventBus, IEventBusDiagnostics {
           `process ${subscription.subscriptionName}`,
           "CONSUMER",
           {
-            "messaging.system": "orbit.channels",
+            "messaging.system": "modular_monolith.channels",
             "messaging.destination.name": subscription.topicName,
             "messaging.consumer.group.name": subscription.subscriptionName,
             "messaging.message.id": envelope.event.id,

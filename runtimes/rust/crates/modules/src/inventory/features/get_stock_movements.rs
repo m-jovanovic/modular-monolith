@@ -9,12 +9,12 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -42,7 +42,7 @@ impl GetStockMovementsHandler {
         pool: &PgPool,
         product_id: Option<Uuid>,
         limit: i32,
-    ) -> OrbitResult<Vec<StockMovementResponse>> {
+    ) -> AppResult<Vec<StockMovementResponse>> {
         let clamped = limit.clamp(1, 200);
         query_get_stock_movements(pool, product_id, clamped).await
     }
@@ -93,7 +93,7 @@ pub(crate) async fn query_get_stock_movements(
     pool: &PgPool,
     product_id: Option<Uuid>,
     limit: i32,
-) -> OrbitResult<Vec<StockMovementResponse>> {
+) -> AppResult<Vec<StockMovementResponse>> {
     let rows = sqlx::query(
         r#"SELECT
             m.id,

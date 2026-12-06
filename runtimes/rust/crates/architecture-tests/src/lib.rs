@@ -1,4 +1,4 @@
-//! Architecture guardrails for the Orbit Rust runtime: one `orbit-modules` crate where each module is a
+//! Architecture guardrails for the Rust runtime: one `modular-monolith-modules` crate where each module is a
 //! folder (`contracts`, `domain`, `features`, `database` + `mod.rs` root), module boundaries checked by path,
 //! an acyclic crate graph, and schema-per-module SQL checks.
 
@@ -138,8 +138,8 @@ mod tests {
         let manifests = load_all_crate_manifests();
         let names: Vec<&str> = manifests.iter().map(|m| m.name.as_str()).collect();
         assert!(
-            names.contains(&"orbit-modules"),
-            "Expected the single orbit-modules crate"
+            names.contains(&"modular-monolith-modules"),
+            "Expected the single modular-monolith-modules crate"
         );
         assert!(
             !manifests
@@ -148,11 +148,13 @@ mod tests {
             "Modules are folders in crates/modules/src, not separate crates: {names:?}"
         );
         for manifest in &manifests {
-            if manifest.name != "orbit-api" && manifest.name != "orbit-architecture-tests" {
+            if manifest.name != "modular-monolith-api"
+                && manifest.name != "modular-monolith-architecture-tests"
+            {
                 assert!(
-                    !manifest.deps.contains(&"orbit-modules".to_string())
-                        || manifest.name == "orbit-modules",
-                    "Only orbit-api may depend on orbit-modules, but '{}' does",
+                    !manifest.deps.contains(&"modular-monolith-modules".to_string())
+                        || manifest.name == "modular-monolith-modules",
+                    "Only modular-monolith-api may depend on modular-monolith-modules, but '{}' does",
                     manifest.name
                 );
             }
@@ -193,8 +195,8 @@ mod tests {
             for (rel, source) in module_files(module) {
                 let code = code_only(&source);
                 assert!(
-                    !code.contains("orbit_modules::"),
-                    "{rel} must use crate:: paths, not orbit_modules::"
+                    !code.contains("modular_monolith_modules::"),
+                    "{rel} must use crate:: paths, not modular_monolith_modules::"
                 );
                 for cap in path_re.captures_iter(&code) {
                     let (target, part) = (&cap[1], &cap[2]);
@@ -214,15 +216,15 @@ mod tests {
     fn api_crate_only_uses_module_roots_and_contracts() {
         let root = workspace_root();
         let mut files = Vec::new();
-        collect_rs_files(&root.join("crates/orbit-api/src"), &mut files);
-        let path_re = Regex::new(r"orbit_modules::(\w+)::(\w+)").expect("path regex");
+        collect_rs_files(&root.join("crates/modular-monolith-api/src"), &mut files);
+        let path_re = Regex::new(r"modular_monolith_modules::(\w+)::(\w+)").expect("path regex");
         for file in files {
             let code = code_only(&fs::read_to_string(&file).expect("read"));
             for cap in path_re.captures_iter(&code) {
                 let part = &cap[2];
                 assert!(
                     !["domain", "features", "database"].contains(&part),
-                    "Composition root {} reaches into orbit_modules::{}::{part}; use the module root or contracts",
+                    "Composition root {} reaches into modular_monolith_modules::{}::{part}; use the module root or contracts",
                     file.display(),
                     &cap[1]
                 );
@@ -244,10 +246,10 @@ mod tests {
                             "sqlx::",
                             "axum::",
                             "tokio::",
-                            "orbit_common_infrastructure",
-                            "orbit_common_presentation",
-                            "orbit_common_event_bus",
-                            "orbit_common_application",
+                            "modular_monolith_common_infrastructure",
+                            "modular_monolith_common_presentation",
+                            "modular_monolith_common_event_bus",
+                            "modular_monolith_common_application",
                         ] {
                             if code.contains(token) {
                                 bad.push(token);
@@ -269,8 +271,8 @@ mod tests {
                         for token in [
                             "sqlx::",
                             "axum::",
-                            "orbit_common_infrastructure",
-                            "orbit_common_presentation",
+                            "modular_monolith_common_infrastructure",
+                            "modular_monolith_common_presentation",
                         ] {
                             if code.contains(token) {
                                 bad.push(token);
@@ -283,7 +285,9 @@ mod tests {
                     }
                     "database" => {
                         let mut bad = Vec::new();
-                        if code.contains("axum::") || code.contains("orbit_common_presentation") {
+                        if code.contains("axum::")
+                            || code.contains("modular_monolith_common_presentation")
+                        {
                             bad.push("HTTP");
                         }
                         if own("features") {
@@ -347,13 +351,13 @@ mod tests {
         let manifests = load_all_crate_manifests();
         let workspace_names: HashSet<String> = manifests
             .iter()
-            .filter(|m| m.name != "orbit-architecture-tests")
+            .filter(|m| m.name != "modular-monolith-architecture-tests")
             .map(|m| m.name.clone())
             .collect();
 
         let mut adj: HashMap<String, Vec<String>> = HashMap::new();
         for m in &manifests {
-            if m.name == "orbit-architecture-tests" {
+            if m.name == "modular-monolith-architecture-tests" {
                 continue;
             }
             let internal_deps: Vec<String> = m

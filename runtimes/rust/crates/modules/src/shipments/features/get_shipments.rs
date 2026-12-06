@@ -10,13 +10,13 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::iso_utc_opt;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::iso_utc_opt;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -65,7 +65,7 @@ impl GetShipmentsHandler {
         pool: &PgPool,
         status: Option<&str>,
         owner: Option<uuid::Uuid>,
-    ) -> OrbitResult<Vec<ShipmentResponse>> {
+    ) -> AppResult<Vec<ShipmentResponse>> {
         let clean_status = status.map(str::trim).filter(|s| !s.is_empty());
         let heads = sqlx::query(
             r#"SELECT

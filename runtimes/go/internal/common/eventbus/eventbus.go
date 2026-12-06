@@ -282,7 +282,7 @@ func (b *ChannelEventBus) deliverWithRetry(ctx context.Context, sub *Subscriptio
 				startUTC,
 				endUTC,
 				map[string]string{
-					"messaging.system":           "orbit.go.channels",
+					"messaging.system":           "modular_monolith.go.channels",
 					"messaging.destination.name": sub.TopicName,
 					"messaging.subscription":     sub.SubscriptionName,
 					"messaging.message.id":       env.Event.EventID().String(),
@@ -365,7 +365,7 @@ func (b *ChannelEventBus) Publish(ctx context.Context, evt application.Integrati
 			pubStart,
 			time.Now().UTC(),
 			map[string]string{
-				"messaging.system":                         "orbit.go.channels",
+				"messaging.system":                         "modular_monolith.go.channels",
 				"messaging.destination.name":               topicName,
 				"messaging.message.id":                     evt.EventID().String(),
 				"messaging.destination.subscription.count": fmt.Sprintf("%d", len(subs)),

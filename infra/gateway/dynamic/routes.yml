@@ -1,5 +1,5 @@
 # ==============================================================================
-# Orbit Edge Gateway — Dynamic Per-Module Strangler-Fig Routing Table
+# Edge Gateway — Dynamic Per-Module Strangler-Fig Routing Table
 # All 5 Bounded Contexts point to the monolith (`http://api:8080`) on Day 1.
 # Extract any hot module into an independent service (in ANY language) by
 # overriding its `<MODULE>_UPSTREAM` environment variable on `gateway`.
@@ -53,27 +53,27 @@ http:
     users-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Users"
+          X-ModularMonolith-Module: "Users"
     catalog-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Catalog"
+          X-ModularMonolith-Module: "Catalog"
     inventory-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Inventory"
+          X-ModularMonolith-Module: "Inventory"
     orders-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Orders"
+          X-ModularMonolith-Module: "Orders"
     shipments-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "Shipments"
+          X-ModularMonolith-Module: "Shipments"
     system-header:
       headers:
         customResponseHeaders:
-          X-Orbit-Module: "System"
+          X-ModularMonolith-Module: "System"
 
   services:
     users-service:

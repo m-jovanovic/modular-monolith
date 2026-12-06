@@ -6,11 +6,11 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { createChildTraceContext, createPagedList, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, type IIntegrationEvent, isValidEmail, isValidUuid, OrbitApplicationError, outboxDelivery, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/application/index.js";
+import { createChildTraceContext, createPagedList, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, type IIntegrationEvent, isValidEmail, isValidUuid, AppError, outboxDelivery, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/application/index.js";
 import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, newUuid, Result, roundMoney } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel, buildTopicName, ChannelEventBus, TopicSubscriptionRegistry } from "../src/common/event-bus/index.js";
-import { applyModuleSchemaMigration, Argon2idPasswordHasher, buildCommonSchemaDdl, createIdempotentIntegrationEventHandler, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, insertOutboxMessages, isKnownInsecureJwtSecret, loadOrbitConfig, ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, OtlpHttpSpanExporter, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, parseDatabaseConnection, readClaimString, SystemClock } from "../src/common/infrastructure/index.js";
-import { type OrbitHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/presentation/index.js";
+import { applyModuleSchemaMigration, Argon2idPasswordHasher, buildCommonSchemaDdl, createIdempotentIntegrationEventHandler, extractExternalIdentity, HmacJwtProvider, InMemoryCacheService, insertOutboxMessages, isKnownInsecureJwtSecret, loadAppConfig, ModuleOutboxProcessor, ModuleSchemaRegistry, OidcJwtVerifier, OtlpHttpSpanExporter, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, parseDatabaseConnection, readClaimString, SystemClock } from "../src/common/infrastructure/index.js";
+import { type AppHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/presentation/index.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
@@ -44,24 +44,24 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const hasher = new Argon2idPasswordHasher();
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expectedArgon2 =
-      "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE";
+      "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
     const legacyPbkdf2 =
-      "AEE12FFC94473B57590DA31B7A88C652F54DEE2FFD43394DDEEC51F0F9B6C646-000102030405060708090A0B0C0D0E0F";
+      "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
 
-    const actual = await hasher.hashWithSalt("Orbit!Admin123", salt);
+    const actual = await hasher.hashWithSalt("Demo!Admin123", salt);
     assert.equal(actual, expectedArgon2);
-    assert.equal(await hasher.verify("Orbit!Admin123", expectedArgon2), true);
+    assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2), true);
     assert.equal(await hasher.verify("WrongPassword123", expectedArgon2), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", legacyPbkdf2), true);
+    assert.equal(await hasher.verify("Demo!Admin123", legacyPbkdf2), true);
     assert.equal(await hasher.verify("WrongPassword123", legacyPbkdf2), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "malformed-hash"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "a-b-c"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "ABCD-00010203"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", ""), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$ZQGE5cINHkJEr8WLJJ+pZuuJIGyZXKzd6vwppSnqIYE"), false);
-    assert.equal(await hasher.verify("Orbit!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "malformed-hash"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "a-b-c"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "ABCD-00010203"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", ""), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"), false);
+    assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"), false);
 
     const randomHashed = await hasher.hash("SuperSecret#99");
     assert.ok(randomHashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
@@ -72,23 +72,23 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
     const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
     const jwt = new HmacJwtProvider({
-      issuer: "orbit-api",
-      audience: "orbit-web",
+      issuer: "modular-monolith-api",
+      audience: "modular-monolith-web",
       secretKey: testSecret,
       expirationInMinutes: 60,
     });
 
     const userId = newUuid();
-    const singleRoleToken = await jwt.createToken(userId, userId, "admin@orbit.io", ["Admin"]);
+    const singleRoleToken = await jwt.createToken(userId, userId, "admin@example.com", ["Admin"]);
     const claims = await jwt.verifyToken(singleRoleToken);
     assert.ok(claims);
     assert.equal(claims.sub, userId);
-    assert.equal(claims.email, "admin@orbit.io");
-    assert.equal(claims.iss, "orbit-api");
-    assert.equal(claims.aud, "orbit-web");
+    assert.equal(claims.email, "admin@example.com");
+    assert.equal(claims.iss, "modular-monolith-api");
+    assert.equal(claims.aud, "modular-monolith-web");
     assert.equal(claims["role"], "Admin");
 
-    const multiRoleToken = await jwt.createToken(userId, userId, "ops@orbit.io", [
+    const multiRoleToken = await jwt.createToken(userId, userId, "ops@example.com", [
       "Admin",
       "WarehouseOperator",
     ]);
@@ -109,8 +109,8 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
     // Expired token
     const expiredJwt = new HmacJwtProvider({
-      issuer: "orbit-api",
-      audience: "orbit-web",
+      issuer: "modular-monolith-api",
+      audience: "modular-monolith-web",
       secretKey: testSecret,
       expirationInMinutes: -5,
     });
@@ -120,7 +120,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     // Wrong issuer
     const wrongIssuerJwt = new HmacJwtProvider({
       issuer: "other-issuer",
-      audience: "orbit-web",
+      audience: "modular-monolith-web",
       secretKey: testSecret,
       expirationInMinutes: 60,
     });
@@ -131,7 +131,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
     // Wrong audience
     const wrongAudJwt = new HmacJwtProvider({
-      issuer: "orbit-api",
+      issuer: "modular-monolith-api",
       audience: "other-aud",
       secretKey: testSecret,
       expirationInMinutes: 60,
@@ -213,7 +213,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       const nowSec = Math.floor(Date.now() / 1000);
       const baseOidc = {
         authority,
-        audience: "orbit-web",
+        audience: "modular-monolith-web",
         requireHttpsMetadata: false,
         autoProvisionUsers: true,
         identityClaimType: "sub",
@@ -227,7 +227,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       const strictHttpsVerifier = new OidcJwtVerifier({ ...baseOidc, requireHttpsMetadata: true });
       assert.equal(
         await strictHttpsVerifier.verifyToken(
-          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }),
+          signRs256({ sub: "x", iss: authority, aud: "modular-monolith-web", exp: nowSec + 300 }),
         ),
         null,
       );
@@ -237,9 +237,9 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       // Valid RS256 with string aud
       const rsToken = signRs256({
         sub: "ext-user-1",
-        email: "ext@orbit.io",
+        email: "ext@example.com",
         iss: authority,
-        aud: "orbit-web",
+        aud: "modular-monolith-web",
         nbf: nowSec - 10,
         exp: nowSec + 300,
       });
@@ -250,7 +250,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       const esToken = signEs256({
         sub: "ext-user-2",
         iss: authority,
-        aud: ["other", "orbit-web"],
+        aud: ["other", "modular-monolith-web"],
         exp: nowSec + 300,
       });
       const esClaims = await verifier.verifyToken(esToken);
@@ -270,26 +270,26 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       );
       assert.equal(
         await verifier.verifyToken(
-          signRs256({ sub: "x", iss: authority, aud: "orbit-web", nbf: nowSec + 600, exp: nowSec + 900 }),
+          signRs256({ sub: "x", iss: authority, aud: "modular-monolith-web", nbf: nowSec + 600, exp: nowSec + 900 }),
         ),
         null,
       );
       assert.equal(await verifier.verifyToken(`${rsToken}x`), null);
       assert.equal(
         await verifier.verifyToken(
-          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }, "unknown-kid"),
+          signRs256({ sub: "x", iss: authority, aud: "modular-monolith-web", exp: nowSec + 300 }, "unknown-kid"),
         ),
         null,
       );
       assert.equal(
         await verifier.verifyToken(
-          signRs256({ sub: "x", iss: authority, aud: "orbit-web", exp: nowSec + 300 }, "rsa-key-1", "HS256"),
+          signRs256({ sub: "x", iss: authority, aud: "modular-monolith-web", exp: nowSec + 300 }, "rsa-key-1", "HS256"),
         ),
         null,
       );
       // Missing exp claim must be rejected
       assert.equal(
-        await verifier.verifyToken(signRs256({ sub: "x", iss: authority, aud: "orbit-web" })),
+        await verifier.verifyToken(signRs256({ sub: "x", iss: authority, aud: "modular-monolith-web" })),
         null,
       );
       assert.equal(await verifier.verifyToken("bad.token"), null);
@@ -316,7 +316,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
   it("extractExternalIdentity and readClaimString cover all claim fallbacks", () => {
     const oidc = {
       authority: "https://idp.example.com",
-      audience: "orbit",
+      audience: "modular_monolith",
       requireHttpsMetadata: true,
       autoProvisionUsers: true,
       identityClaimType: "sub",
@@ -331,12 +331,12 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(readClaimString({ customNum: 123 }, "customNum"), null);
 
     const direct = extractExternalIdentity(
-      { iss: oidc.authority, sub: "id-1", email: "Jane@Orbit.IO", given_name: "Jane", family_name: "Doe" },
+      { iss: oidc.authority, sub: "id-1", email: "Jane@Example.COM", given_name: "Jane", family_name: "Doe" },
       oidc,
     );
     assert.deepEqual(direct, {
       identityId: "oidc:20794e8ca4d9258efa0c398c9a16c90fc599a16ee7a5a282987a4148abd6709a",
-      email: "jane@orbit.io",
+      email: "jane@example.com",
       firstName: "Jane",
       lastName: "Doe",
     });
@@ -364,7 +364,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
 
     const fromFallbackEmail = extractExternalIdentity({ iss: oidc.authority, sub: "ext-99" }, oidc);
-    const secondIssuer = extractExternalIdentity({ iss: "https://second.orbit.test", sub: "ext-99" }, oidc);
+    const secondIssuer = extractExternalIdentity({ iss: "https://second.example.test", sub: "ext-99" }, oidc);
     assert.notEqual(secondIssuer?.email, fromFallbackEmail?.email);
     assert.deepEqual(fromFallbackEmail, {
       identityId: "oidc:27f9cd6387d00f7f9c6226789d11c2b67c2ad538792bde4a83256d2835981f95",
@@ -374,42 +374,42 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
   });
 
-  it("Parses database connections and loads OrbitConfig with all env overrides", () => {
+  it("Parses database connections and loads AppConfig with all env overrides", () => {
     assert.throws(() => parseDatabaseConnection("   "), /empty/);
 
-    const urlCfg = parseDatabaseConnection("postgres://orbit:secret@db-host:5432/orbit_db");
-    assert.equal(urlCfg.connectionString, "postgres://orbit:secret@db-host:5432/orbit_db");
+    const urlCfg = parseDatabaseConnection("postgres://modular_monolith:secret@db-host:5432/modular_monolith_db");
+    assert.equal(urlCfg.connectionString, "postgres://modular_monolith:secret@db-host:5432/modular_monolith_db");
 
-    const pgUrlCfg = parseDatabaseConnection("postgresql://orbit:secret@db-host:5432/orbit_db");
-    assert.equal(pgUrlCfg.connectionString, "postgresql://orbit:secret@db-host:5432/orbit_db");
+    const pgUrlCfg = parseDatabaseConnection("postgresql://modular_monolith:secret@db-host:5432/modular_monolith_db");
+    assert.equal(pgUrlCfg.connectionString, "postgresql://modular_monolith:secret@db-host:5432/modular_monolith_db");
 
     const adoCfg = parseDatabaseConnection(
-      "Server=pg;Port=notanumber;Initial Catalog=orbit2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
+      "Server=pg;Port=notanumber;Initial Catalog=modular_monolith2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
     );
     assert.equal(adoCfg.host, "pg");
     assert.equal(adoCfg.port, 5432);
-    assert.equal(adoCfg.database, "orbit2");
+    assert.equal(adoCfg.database, "modular_monolith2");
     assert.equal(adoCfg.user, "u1");
     assert.equal(adoCfg.password, "p1");
     assert.equal(adoCfg.ssl, true);
 
     // Outside Development, missing or placeholder JWT secret must fail fast
-    assert.throws(() => loadOrbitConfig({}), /at least 64 bytes/);
+    assert.throws(() => loadAppConfig({}), /at least 64 bytes/);
     assert.throws(
       () =>
-        loadOrbitConfig({
+        loadAppConfig({
           Jwt__SecretKey:
-            "orbit-local-development-jwt-signing-key-do-not-use-in-production-64b!",
+            "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!",
         }),
       /development or placeholder secret/,
     );
     assert.equal(isKnownInsecureJwtSecret("replace-with-random"), true);
 
-    assert.equal(loadOrbitConfig({
+    assert.equal(loadAppConfig({
       ASPNETCORE_ENVIRONMENT: "Production", DATABASE_SEED_DEMO_DATA: "true", JWT_SECRET_KEY: "x".repeat(64),
     }).seedDemoData, false);
-    assert.throws(() => loadOrbitConfig({ AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test" }), /Audience/);
-    const defaults = loadOrbitConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
+    assert.throws(() => loadAppConfig({ AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test" }), /Audience/);
+    const defaults = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
     assert.equal(defaults.port, 8080);
     assert.equal(defaults.authMode, "LocalJwt");
     assert.equal(defaults.isOidcMode, false);
@@ -418,21 +418,21 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(defaults.corsAllowedOrigins.length, 4);
     assert.equal(defaults.otel.otlpEndpoint, null);
 
-    const oidcCfg = loadOrbitConfig({
+    const oidcCfg = loadAppConfig({
       PORT: "9090",
       DATABASE_URL: "postgres://u:p@localhost:5432/db",
       Database__ApplyMigrationsOnStartup: "false",
       Database__SeedDemoData: "0",
       Authentication__Mode: "Oidc",
       Authentication__Oidc__Authority: "https://idp.example.com",
-      Authentication__Oidc__Audience: "orbit-api",
+      Authentication__Oidc__Audience: "modular-monolith-api",
       Authentication__Oidc__AutoProvisionUsers: "yes",
       Jwt__SecretKey: "short-allowed-in-oidc",
-      Cors__AllowedOrigins__0: "https://console.orbit.io",
+      Cors__AllowedOrigins__0: "https://console.example.com",
       EventBus__ChannelCapacity: "64",
       EventBus__MaxDeliveryAttempts: "5",
       EventBus__InitialRetryDelayMs: "10",
-      OTEL_SERVICE_NAME: "Orbit.Custom",
+      OTEL_SERVICE_NAME: "ModularMonolith.Custom",
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
     });
     assert.equal(oidcCfg.port, 9090);
@@ -440,34 +440,34 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(oidcCfg.oidc.requireHttpsMetadata, true);
     assert.equal(oidcCfg.applyMigrationsOnStartup, false);
     assert.equal(oidcCfg.seedDemoData, false);
-    assert.deepEqual(oidcCfg.corsAllowedOrigins, ["https://console.orbit.io"]);
+    assert.deepEqual(oidcCfg.corsAllowedOrigins, ["https://console.example.com"]);
     assert.equal(oidcCfg.otel.otlpEndpoint, "http://localhost:4318");
 
-    const commaCorsCfg = loadOrbitConfig({
+    const commaCorsCfg = loadAppConfig({
       ASPNETCORE_ENVIRONMENT: "Development",
-      CORS_ALLOWED_ORIGINS: "https://a.orbit.io, https://b.orbit.io ",
+      CORS_ALLOWED_ORIGINS: "https://a.example.com, https://b.example.com ",
       Database__ApplyMigrationsOnStartup: "maybe-invalid",
       PORT: "invalid-port",
     });
-    assert.deepEqual(commaCorsCfg.corsAllowedOrigins, ["https://a.orbit.io", "https://b.orbit.io"]);
+    assert.deepEqual(commaCorsCfg.corsAllowedOrigins, ["https://a.example.com", "https://b.example.com"]);
     assert.equal(commaCorsCfg.port, 8080);
     assert.equal(commaCorsCfg.applyMigrationsOnStartup, true);
 
     assert.throws(
-      () => loadOrbitConfig({ Authentication__Mode: "LocalJwt", Jwt__SecretKey: "too-short" }),
+      () => loadAppConfig({ Authentication__Mode: "LocalJwt", Jwt__SecretKey: "too-short" }),
       /at least 64 bytes/,
     );
-    assert.throws(() => loadOrbitConfig({ Authentication__Mode: "Oidc" }), /Authority/);
+    assert.throws(() => loadAppConfig({ Authentication__Mode: "Oidc" }), /Authority/);
   });
 });
 
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
-  it("Domain helpers, Result/Errors, PagedList, validators, and OrbitApplicationError work as expected", async () => {
+  it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
     const id = newUuid();
     assert.equal(isValidUuid(id), true);
     assert.equal(isValidUuid("not-a-uuid"), false);
     assert.equal(isValidUuid(42), false);
-    assert.equal(isValidEmail("user@orbit.io"), true);
+    assert.equal(isValidEmail("user@example.com"), true);
     assert.equal(isValidEmail("invalid"), false);
     assert.equal(compactUuidPrefixUpper(id, 8).length, 8);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
@@ -485,7 +485,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
     assert.equal(Errors.nullValue.code, "General.Null");
 
-    const appErr = new OrbitApplicationError("TestOp", Errors.problem("X.Err", "Boom"));
+    const appErr = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
     assert.equal(appErr.operationName, "TestOp");
     assert.match(appErr.message, /TestOp/);
   });
@@ -518,7 +518,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     const port = (otlpServer.address() as AddressInfo).port;
 
     const prevExporter: SpanExporter = getSpanExporter();
-    const otlpExporter = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/`, "Orbit.Test");
+    const otlpExporter = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/`, "ModularMonolith.Test");
     setSpanExporter(otlpExporter);
 
     try {
@@ -545,7 +545,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       );
 
       // Verify already-suffixed /v1/traces URL & queue cap
-      const suffixed = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/v1/traces`, "Orbit.Test");
+      const suffixed = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test");
       const sampleSpan: RecordedSpan = {
         traceId: rootCtx.traceId,
         spanId: rootCtx.spanId,
@@ -668,7 +668,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(toProblemDetails(Errors.conflict("CF", "Conflict")).status, 409);
     assert.equal(toProblemDetails(Errors.failure("FL", "Fail")).status, 500);
 
-    const app = new Hono<OrbitHttpEnv>();
+    const app = new Hono<AppHttpEnv>();
     app.onError((err, c) => c.text(err.message, 500));
     app.use("*", async (c, next) => {
       const mode = c.req.header("x-test-auth");
@@ -785,7 +785,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
 
     const extRes = User.createFromExternalIdentity({
       identityId: "ext-1",
-      email: "EXT@Orbit.io",
+      email: "EXT@Example.com",
       firstName: "Ada",
       lastName: "Lovelace",
       initialRole: Role.Customer,
@@ -1040,7 +1040,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
   it("Orders & Shipments aggregates cover full lifecycles, rejections, cancellations, and guards", () => {
     const customer = Customer.create({
       id: newUuid(),
-      email: "  Buyer@Orbit.io ",
+      email: "  Buyer@Example.com ",
       firstName: "Liam",
       lastName: "O'Connor",
       createdAtUtc: FIXED_NOW,

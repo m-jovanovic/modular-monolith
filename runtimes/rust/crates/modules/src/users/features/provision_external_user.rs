@@ -2,9 +2,9 @@ use crate::users::database::UsersDb;
 use crate::users::domain::Role;
 use crate::users::domain::User;
 use crate::users::domain::UserErrors;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::Validator;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::Validator;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -22,7 +22,7 @@ impl ProvisionExternalUserHandler {
         db: &UsersDb,
         clock: &dyn DateTimeProvider,
         cmd: ProvisionExternalUserCommand,
-    ) -> OrbitResult<Uuid> {
+    ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_empty(&cmd.identity_id, "IdentityId");
         v.max_len(&cmd.identity_id, 128, "IdentityId");

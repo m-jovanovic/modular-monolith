@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Shipments.Domain.Shipments;
+namespace ModularMonolith.Modules.Shipments.Domain.Shipments;
 
 public sealed record ShipmentItemInput(
     Guid ProductId,

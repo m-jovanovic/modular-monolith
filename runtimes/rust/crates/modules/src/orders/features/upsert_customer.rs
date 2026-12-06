@@ -1,8 +1,8 @@
 use crate::orders::database::OrdersDb;
 use crate::orders::domain::Customer;
 use crate::users::contracts::UserRegisteredIntegrationEvent;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_domain::OrbitResult;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_domain::AppResult;
 use uuid::Uuid;
 
 pub struct UpsertCustomerHandler;
@@ -15,7 +15,7 @@ impl UpsertCustomerHandler {
         email: &str,
         first_name: &str,
         last_name: &str,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         if let Some(mut existing) = db.get_customer_by_id(customer_id).await? {
             existing.update_name(first_name, last_name);
             db.update_customer(&existing).await
@@ -34,7 +34,7 @@ impl UserRegisteredIntegrationEventHandler {
         db: &OrdersDb,
         clock: &dyn DateTimeProvider,
         ev: UserRegisteredIntegrationEvent,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         UpsertCustomerHandler::handle(
             db,
             clock,

@@ -1,7 +1,7 @@
 import { type DbQueryExecutor, isValidUuid } from "../../../common/application/index.js";
 import { Errors, Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { INVENTORY_READ_PERMISSION } from "./permissions.js";
 
 export interface GetStockMovementsQuery {
@@ -76,7 +76,7 @@ export class GetStockMovementsQueryHandler {
 }
 
 export function registerGetStockMovementsEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly getStockMovementsHandler: GetStockMovementsQueryHandler;
   },

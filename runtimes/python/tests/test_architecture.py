@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-ORBIT_DIR = ROOT_DIR / "orbit"
-MODULES_DIR = ORBIT_DIR / "modules"
+APP_DIR = ROOT_DIR / "modular_monolith"
+MODULES_DIR = APP_DIR / "modules"
 
 EXPECTED_MODULES: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")
 MODULE_FOLDERS: tuple[str, ...] = ("contracts", "domain", "features", "database")
@@ -55,8 +55,8 @@ def _module_name_for_path(py_file: Path) -> str:
     return ".".join(parts)
 
 
-def _iter_orbit_py_files() -> list[Path]:
-    return sorted(ORBIT_DIR.rglob("*.py"))
+def _iter_modular_monolith_py_files() -> list[Path]:
+    return sorted(APP_DIR.rglob("*.py"))
 
 
 def _has_layer(mod_dir: Path, layer: str) -> bool:
@@ -74,9 +74,9 @@ def _iter_layer_files(mod_dir: Path, layer: str) -> list[Path]:
 
 
 def _module_area(module_name: str) -> tuple[str, str] | None:
-    """Return (module, area) for a dotted name under orbit.modules; area is 'root' for the module package."""
+    """Return (module, area) for a dotted name under modular_monolith.modules; area is 'root' for the module package."""
     parts = module_name.split(".")
-    if len(parts) < 3 or parts[:2] != ["orbit", "modules"]:
+    if len(parts) < 3 or parts[:2] != ["modular_monolith", "modules"]:
         return None
     return parts[2], parts[3] if len(parts) > 3 else "root"
 
@@ -140,9 +140,9 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
 
         if "catalog" in EXPECTED_MODULES:
             self.assertTrue((MODULES_DIR / "catalog" / "contracts" / "catalog_public_api.py").is_file())
-        self.assertTrue((ORBIT_DIR / "api" / "main.py").is_file())
+        self.assertTrue((APP_DIR / "api" / "main.py").is_file())
         for common_layer in ("domain", "application", "event_bus", "infrastructure", "presentation"):
-            self.assertTrue((ORBIT_DIR / "common" / f"{common_layer}.py").is_file())
+            self.assertTrue((APP_DIR / "common" / f"{common_layer}.py").is_file())
 
     def test_strict_module_isolation_only_allows_other_modules_contracts(self) -> None:
         violations: list[str] = []
@@ -159,7 +159,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
 
     def test_host_only_uses_module_roots_and_contracts(self) -> None:
         violations: list[str] = []
-        for py_file in _iter_orbit_py_files():
+        for py_file in _iter_modular_monolith_py_files():
             if _owner_module(py_file) is not None:
                 continue
             mod_name = _module_name_for_path(py_file)
@@ -167,13 +167,13 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                 target = _module_area(imp)
                 if target is None:
                     continue
-                if mod_name.startswith("orbit.common") or target[1] not in ("root", "contracts"):
+                if mod_name.startswith("modular_monolith.common") or target[1] not in ("root", "contracts"):
                     violations.append(f"{mod_name} -> {imp}")
 
         self.assertEqual([], violations, f"Host boundary violations: {violations}")
 
     def test_domain_is_pure_and_has_zero_outward_dependencies(self) -> None:
-        domain_files = [ORBIT_DIR / "common" / "domain.py"]
+        domain_files = [APP_DIR / "common" / "domain.py"]
         for m in EXPECTED_MODULES:
             domain_files.extend(_iter_layer_files(MODULES_DIR / m, "domain"))
 
@@ -184,9 +184,9 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                 root_pkg = imp.split(".")[0]
                 if root_pkg in FORBIDDEN_IN_DOMAIN:
                     violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
-                if imp.startswith("orbit."):
+                if imp.startswith("modular_monolith."):
                     allowed_intra = owner_mod is not None and _module_area(imp) == (owner_mod, "domain")
-                    if imp != "orbit.common.domain" and not allowed_intra:
+                    if imp != "modular_monolith.common.domain" and not allowed_intra:
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
 
         self.assertEqual([], violations, f"Domain purity violations: {violations}")
@@ -199,9 +199,10 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                     root_pkg = imp.split(".")[0]
                     if root_pkg in FORBIDDEN_IN_DOMAIN:
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
-                    if imp.startswith("orbit."):
+                    if imp.startswith("modular_monolith."):
                         allowed_intra = _module_area(imp) == (m, "contracts")
-                        if imp not in ("orbit.common.domain", "orbit.common.application") and not allowed_intra:
+                        shared_kernel = ("modular_monolith.common.domain", "modular_monolith.common.application")
+                        if imp not in shared_kernel and not allowed_intra:
                             violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
 
         self.assertEqual([], violations, f"Contracts purity violations: {violations}")
@@ -213,7 +214,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                 for imp in _extract_imports(py_file):
                     if imp.split(".")[0] in FORBIDDEN_IN_FEATURES:
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
-                    if imp.startswith("orbit.api") or _module_area(imp) == (m, "root"):
+                    if imp.startswith("modular_monolith.api") or _module_area(imp) == (m, "root"):
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
 
         self.assertEqual([], violations, f"Features violations: {violations}")
@@ -226,8 +227,8 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                     area = _module_area(imp)
                     if (
                         imp.split(".")[0] in FORBIDDEN_IN_DATABASE
-                        or imp.startswith("orbit.api")
-                        or imp.startswith("orbit.common.presentation")
+                        or imp.startswith("modular_monolith.api")
+                        or imp.startswith("modular_monolith.common.presentation")
                         or (area is not None and area[1] in ("features", "root"))
                     ):
                         violations.append(f"{_module_name_for_path(py_file)} -> {imp}")
@@ -281,7 +282,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
         self.assertEqual([], violations, f"SQL must live in database/ or features/: {violations}")
 
     def test_production_module_dependency_graph_is_strictly_acyclic(self) -> None:
-        known_modules = {_module_name_for_path(f): f for f in _iter_orbit_py_files()}
+        known_modules = {_module_name_for_path(f): f for f in _iter_modular_monolith_py_files()}
         adjacency: dict[str, set[str]] = {m: set() for m in known_modules}
 
         for mod_name, py_file in known_modules.items():

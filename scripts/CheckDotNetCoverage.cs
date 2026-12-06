@@ -43,7 +43,7 @@ foreach (string reportPath in coberturaFiles)
     foreach (XElement pkg in doc.Descendants("package"))
     {
         string pkgName = pkg.Attribute("name")?.Value ?? string.Empty;
-        if (!pkgName.StartsWith("Orbit.", StringComparison.Ordinal) ||
+        if (!pkgName.StartsWith("ModularMonolith.", StringComparison.Ordinal) ||
             pkgName.Contains("Tests", StringComparison.Ordinal))
         {
             continue;
@@ -114,7 +114,7 @@ foreach ((string pkgName, Dictionary<(string File, int Line), bool> lineMap) in 
 
 if (totalLines == 0)
 {
-    await Console.Error.WriteLineAsync("No production Orbit.* line coverage entries found in Cobertura reports.");
+    await Console.Error.WriteLineAsync("No production ModularMonolith.* line coverage entries found in Cobertura reports.");
     return 1;
 }
 

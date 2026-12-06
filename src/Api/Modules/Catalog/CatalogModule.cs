@@ -3,16 +3,16 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Outbox;
-using Orbit.Modules.Catalog.Contracts;
-using Orbit.Modules.Catalog.Database;
-using Orbit.Modules.Catalog.Domain.Products;
-using Orbit.Modules.Catalog.Features.Categories;
-using Orbit.Modules.Catalog.Features.Products;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Catalog.Contracts;
+using ModularMonolith.Modules.Catalog.Database;
+using ModularMonolith.Modules.Catalog.Domain.Products;
+using ModularMonolith.Modules.Catalog.Features.Categories;
+using ModularMonolith.Modules.Catalog.Features.Products;
 
-namespace Orbit.Modules.Catalog;
+namespace ModularMonolith.Modules.Catalog;
 
 public static class CatalogModule
 {
@@ -78,7 +78,7 @@ public static class CatalogModule
             return;
         }
 
-        logger.LogInformation("Seeding initial Orbit B2B catalog and warehouse stock...");
+        logger.LogInformation("Seeding initial B2B catalog and warehouse stock...");
 
         CreateCategoryCommandHandler createCategory =
             services.GetRequiredService<CreateCategoryCommandHandler>();
@@ -105,7 +105,7 @@ public static class CatalogModule
             await createProduct.Handle(new CreateProductCommand(
                 computeCategoryId,
                 "SRV-BLADE-X2",
-                "Orbit Blade Server X2 (64-Core)",
+                "Rackmount Blade Server X2 (64-Core)",
                 "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
                 4250.00m,
                 "USD",

@@ -4,10 +4,10 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
 
-namespace Orbit.Modules.Inventory.Features.Movements;
+namespace ModularMonolith.Modules.Inventory.Features.Movements;
 
 public sealed record GetStockMovementsQuery(Guid? ProductId = null, int Limit = 50);
 

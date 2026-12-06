@@ -7,11 +7,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::require_permission;
-use orbit_common_presentation::AuthOutcome;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::require_permission;
+use modular_monolith_common_presentation::AuthOutcome;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::Serialize;
@@ -39,7 +39,7 @@ impl GetOrdersOverviewHandler {
     pub async fn handle(
         pool: &PgPool,
         customer_id: Option<Uuid>,
-    ) -> OrbitResult<OrdersOverviewResponse> {
+    ) -> AppResult<OrdersOverviewResponse> {
         query_get_overview(pool, customer_id).await
     }
 }
@@ -62,7 +62,7 @@ pub(crate) async fn get_orders_overview(
 pub(crate) async fn query_get_overview(
     pool: &PgPool,
     customer_id: Option<Uuid>,
-) -> OrbitResult<OrdersOverviewResponse> {
+) -> AppResult<OrdersOverviewResponse> {
     let row = sqlx::query(
         r#"SELECT
             COUNT(*)::int AS total_orders,

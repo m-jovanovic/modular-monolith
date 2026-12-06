@@ -46,7 +46,7 @@ func (p allowPermissions) GetOrProvisionExternalUser(ctx context.Context, _ appl
 // closedPool returns a pool whose every query fails, to drive the unexpected-error branches.
 func closedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), "postgres://orbit:orbit@127.0.0.1:1/orbit")
+	pool, err := pgxpool.New(context.Background(), "postgres://modular_monolith:modular_monolith@127.0.0.1:1/modular_monolith")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,9 +104,9 @@ func TestOrdersEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 
 // With a real, empty database every lookup misses: commands answer 404 and lists answer 200.
 func TestOrdersEndpointsAgainstAnEmptyDatabase(t *testing.T) {
-	url := os.Getenv("ORBIT_TEST_DATABASE_URL")
+	url := os.Getenv("APP_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("ORBIT_TEST_DATABASE_URL not set")
+		t.Skip("APP_TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
 	pool := isolatedDatabase(t, url)
@@ -136,7 +136,7 @@ func isolatedDatabase(t *testing.T, url string) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "orbit_orders_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := "modular_monolith_orders_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}

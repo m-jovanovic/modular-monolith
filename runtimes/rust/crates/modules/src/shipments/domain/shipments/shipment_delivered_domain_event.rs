@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::iso_utc;
+use modular_monolith_common_domain::iso_utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

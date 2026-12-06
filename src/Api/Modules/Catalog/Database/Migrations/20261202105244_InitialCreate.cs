@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Orbit.Modules.Catalog.Database.Migrations;
+namespace ModularMonolith.Modules.Catalog.Database.Migrations;
 
 /// <inheritdoc />
 public partial class _20261202105244_InitialCreate : Migration

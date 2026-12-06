@@ -14,13 +14,13 @@ import type {
 } from '../api';
 
 
-export const SESSION_KEY = 'orbit_auth_session_v1';
+export const SESSION_KEY = 'modular_monolith_auth_session_v1';
 
 const DEMO_PERSONAS: DemoPersona[] = [
   {
     label: 'Ops Admin',
     role: 'Admin',
-    email: 'admin@orbit.io',
+    email: 'admin@example.com',
     password: 'AdminPassword123!',
     firstName: 'Elena',
     lastName: 'Vance',
@@ -29,7 +29,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
   {
     label: 'Warehouse Lead',
     role: 'Warehouse',
-    email: 'warehouse@orbit.io',
+    email: 'warehouse@example.com',
     password: 'WarehousePassword123!',
     firstName: 'Marcus',
     lastName: 'Cole',
@@ -38,7 +38,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
   {
     label: 'B2B Buyer',
     role: 'Customer',
-    email: 'customer@orbit.io',
+    email: 'customer@example.com',
     password: 'CustomerPassword123!',
     firstName: 'Liam',
     lastName: 'OConnor',
@@ -49,7 +49,7 @@ const DEMO_PERSONAS: DemoPersona[] = [
 export const ADMIN_SESSION: AuthSession = {
   accessToken: 'admin-jwt-token',
   userId: 'usr-admin',
-  email: 'admin@orbit.io',
+  email: 'admin@example.com',
   firstName: 'Elena',
   lastName: 'Vance',
   roles: ['Admin'],
@@ -59,7 +59,7 @@ export const ADMIN_SESSION: AuthSession = {
 const WAREHOUSE_SESSION: AuthSession = {
   accessToken: 'warehouse-jwt-token',
   userId: 'usr-warehouse',
-  email: 'warehouse@orbit.io',
+  email: 'warehouse@example.com',
   firstName: 'Marcus',
   lastName: 'Cole',
   roles: ['Warehouse'],
@@ -69,7 +69,7 @@ const WAREHOUSE_SESSION: AuthSession = {
 const CUSTOMER_SESSION: AuthSession = {
   accessToken: 'customer-jwt-token',
   userId: 'usr-customer',
-  email: 'customer@orbit.io',
+  email: 'customer@example.com',
   firstName: 'Liam',
   lastName: 'OConnor',
   roles: ['Customer'],
@@ -231,7 +231,7 @@ const ORDERS: Order[] = [
     orderNumber: 'ORD-1001',
     customerId: 'usr-customer',
     customerName: 'Acme Corp',
-    customerEmail: 'customer@orbit.io',
+    customerEmail: 'customer@example.com',
     shippingStreet: '100 Main St',
     shippingCity: 'Austin',
     shippingCountry: 'USA',
@@ -257,8 +257,8 @@ const ORDERS: Order[] = [
     id: 'ord-2',
     orderNumber: 'ORD-1002',
     customerId: 'usr-customer',
-    customerName: 'Orbit Labs',
-    customerEmail: 'customer@orbit.io',
+    customerName: 'Acme Labs',
+    customerEmail: 'customer@example.com',
     shippingStreet: '200 Congress Ave',
     shippingCity: 'Seattle',
     shippingCountry: 'USA',
@@ -287,7 +287,7 @@ const ORDERS: Order[] = [
     orderNumber: 'ORD-1003',
     customerId: 'usr-customer',
     customerName: 'Nova AI',
-    customerEmail: 'customer@orbit.io',
+    customerEmail: 'customer@example.com',
     shippingStreet: '300 Market St',
     shippingCity: 'San Francisco',
     shippingCountry: 'USA',
@@ -315,7 +315,7 @@ const ORDERS: Order[] = [
     orderNumber: 'ORD-1004',
     customerId: 'usr-customer',
     customerName: 'Helios',
-    customerEmail: 'customer@orbit.io',
+    customerEmail: 'customer@example.com',
     shippingStreet: '400 First St',
     shippingCity: 'Denver',
     shippingCountry: 'USA',
@@ -332,7 +332,7 @@ const ORDERS: Order[] = [
     orderNumber: 'ORD-1005',
     customerId: 'usr-customer',
     customerName: 'Vertex',
-    customerEmail: 'customer@orbit.io',
+    customerEmail: 'customer@example.com',
     shippingStreet: '500 Pine St',
     shippingCity: 'Boston',
     shippingCountry: 'USA',
@@ -349,7 +349,7 @@ const ORDERS: Order[] = [
     orderNumber: 'ORD-1006',
     customerId: 'usr-customer',
     customerName: 'Echo Systems',
-    customerEmail: 'customer@orbit.io',
+    customerEmail: 'customer@example.com',
     shippingStreet: '600 Oak St',
     shippingCity: 'Chicago',
     shippingCountry: 'USA',
@@ -395,7 +395,7 @@ const SHIPMENTS: Shipment[] = [
     shipmentNumber: 'SHP-5002',
     orderId: 'ord-2',
     orderNumber: 'ORD-1002',
-    recipientName: 'Orbit Labs',
+    recipientName: 'Acme Labs',
     shippingStreet: '200 Congress Ave',
     shippingCity: 'Seattle',
     shippingCountry: 'USA',
@@ -453,8 +453,8 @@ const SHIPMENTS: Shipment[] = [
 ];
 
 const ARCHITECTURE: ArchitectureSnapshot = {
-  authentication: { mode: 'LocalJwt', authorizationModel: 'Orbit RBAC' },
-  service: 'Orbit.Api',
+  authentication: { mode: 'LocalJwt', authorizationModel: 'In-App RBAC' },
+  service: 'Modular Monolith',
   runtime: 'Rust 1.90',
   databaseEngine: 'PostgreSQL 18',
   messagingTransport: 'Bounded Channels',

@@ -4,22 +4,22 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { type OrbitRuntimeInstance, bootstrapOrbitApp } from "../src/api/app.js";
+import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
 import { type IIntegrationEvent, getSpanExporter, setSpanExporter } from "../src/common/application/index.js";
 import { newUuid } from "../src/common/domain/index.js";
 import {
   HmacJwtProvider,
   createIdempotentIntegrationEventHandler,
   createPgPool,
-  loadOrbitConfig,
+  loadAppConfig,
   parseDatabaseConnection,
   runInSchemaTransaction,
   verifyZeroPublicSchemaTables,
 } from "../src/common/infrastructure/index.js";
 
-const TEST_DATABASE_URL = process.env["ORBIT_TEST_DATABASE_URL"]?.trim() ?? "";
+const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 
-async function drainAsyncPipeline(runtime: OrbitRuntimeInstance, timeoutMs = 10_000): Promise<void> {
+async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let consecutiveIdle = 0;
 
@@ -42,7 +42,7 @@ async function drainAsyncPipeline(runtime: OrbitRuntimeInstance, timeoutMs = 10_
 }
 
 async function reqJson<T = Record<string, unknown>>(
-  runtime: OrbitRuntimeInstance,
+  runtime: AppRuntimeInstance,
   method: string,
   path: string,
   options: {
@@ -78,7 +78,7 @@ async function reqJson<T = Record<string, unknown>>(
 }
 
 async function login(
-  runtime: OrbitRuntimeInstance,
+  runtime: AppRuntimeInstance,
   email: string,
   password: string,
 ): Promise<{
@@ -100,10 +100,10 @@ async function login(
 }
 
 describe(
-  "Orbit TypeScript Full-Stack PostgreSQL Integration Tests",
+  "TypeScript Full-Stack PostgreSQL Integration Tests",
   { skip: TEST_DATABASE_URL.length === 0 },
   () => {
-    let runtime: OrbitRuntimeInstance;
+    let runtime: AppRuntimeInstance;
     let adminToken: string;
     let catalogToken: string;
     let warehouseToken: string;
@@ -111,31 +111,31 @@ describe(
     let buyerUserId: string;
 
     before(async () => {
-      const config = loadOrbitConfig({
+      const config = loadAppConfig({
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "true",
         ASPNETCORE_ENVIRONMENT: "Development",
         Database__SeedDemoData: "true",
         Authentication__Mode: "LocalJwt",
-        Jwt__Issuer: "orbit-api",
-        Jwt__Audience: "orbit-web",
+        Jwt__Issuer: "modular-monolith-api",
+        Jwt__Audience: "modular-monolith-web",
         Jwt__SecretKey:
-          "orbit-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
+          "modular-monolith-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
         Jwt__ExpirationInMinutes: "60",
         EventBus__ChannelCapacity: "128",
         EventBus__MaxDeliveryAttempts: "2",
         EventBus__InitialRetryDelayMs: "10",
       });
 
-      runtime = await bootstrapOrbitApp(config);
+      runtime = await bootstrapModularMonolithApp(config);
       await drainAsyncPipeline(runtime);
 
-      const adminAuth = await login(runtime, "admin@orbit.io", "Orbit!Admin123");
+      const adminAuth = await login(runtime, "admin@example.com", "Demo!Admin123");
       adminToken = adminAuth.accessToken;
-      catalogToken = (await login(runtime, "catalog@orbit.io", "Orbit!Catalog123")).accessToken;
-      warehouseToken = (await login(runtime, "warehouse@orbit.io", "Orbit!Warehouse123"))
+      catalogToken = (await login(runtime, "catalog@example.com", "Demo!Catalog123")).accessToken;
+      warehouseToken = (await login(runtime, "warehouse@example.com", "Demo!Warehouse123"))
         .accessToken;
-      const buyerAuth = await login(runtime, "buyer@orbit.io", "Orbit!Buyer123");
+      const buyerAuth = await login(runtime, "buyer@example.com", "Demo!Buyer123");
       buyerToken = buyerAuth.accessToken;
       buyerUserId = buyerAuth.userId;
     });
@@ -287,11 +287,11 @@ describe(
         401,
       );
       const orphanJwt = await new HmacJwtProvider({
-        issuer: "orbit-api",
-        audience: "orbit-web",
-        secretKey: "orbit-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
+        issuer: "modular-monolith-api",
+        audience: "modular-monolith-web",
+        secretKey: "modular-monolith-integration-test-hs512-jwt-signing-key-at-least-64-bytes-2026!",
         expirationInMinutes: 60,
-      }).createToken(newUuid(), newUuid(), "ghost@orbit.io", ["Admin"]);
+      }).createToken(newUuid(), newUuid(), "ghost@example.com", ["Admin"]);
       assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: orphanJwt })).status, 401);
 
       // Verify zero public tables
@@ -312,7 +312,7 @@ describe(
       assert.equal(
         (
           await reqJson(runtime, "POST", "/api/users/login", {
-            body: { email: "buyer@orbit.io", password: "WrongPassword!" },
+            body: { email: "buyer@example.com", password: "WrongPassword!" },
           })
         ).status,
         400,
@@ -330,11 +330,11 @@ describe(
       );
 
       // Register fresh user
-      const uniqueEmail = `int-${newUuid().slice(0, 8)}@orbit.io`;
+      const uniqueEmail = `int-${newUuid().slice(0, 8)}@example.com`;
       const regOk = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
         body: {
           email: uniqueEmail,
-          password: "Orbit!User123",
+          password: "Demo!User123",
           firstName: "Grace",
           lastName: "Hopper",
         },
@@ -346,7 +346,7 @@ describe(
       const regDup = await reqJson(runtime, "POST", "/api/users/register", {
         body: {
           email: uniqueEmail,
-          password: "Orbit!User123",
+          password: "Demo!User123",
           firstName: "Grace",
           lastName: "Hopper",
         },
@@ -355,7 +355,7 @@ describe(
 
       await drainAsyncPipeline(runtime);
 
-      const newUserAuth = await login(runtime, uniqueEmail, "Orbit!User123");
+      const newUserAuth = await login(runtime, uniqueEmail, "Demo!User123");
       const userToken = newUserAuth.accessToken;
 
       // GET /api/users/me twice (second request hits 5-min permission cache)
@@ -1190,8 +1190,8 @@ describe(
       const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
       assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
 
-      const otherEmail = "other-" + newUuid() + "@orbit.test";
-      const password = "Orbit!SeparateCustomer123";
+      const otherEmail = "other-" + newUuid() + "@example.test";
+      const password = "Demo!SeparateCustomer123";
       const registered = await reqJson(runtime, "POST", "/api/users/register", {
         body: { email: otherEmail, password, firstName: "Another", lastName: "Buyer" },
       });
@@ -1639,7 +1639,7 @@ describe(
         );
         await drainAsyncPipeline(runtime);
       }
-      await stage("orders", "Orbit.Modules.Orders.Domain.Orders.OrderCancelledDomainEvent", {
+      await stage("orders", "ModularMonolith.Modules.Orders.Domain.Orders.OrderCancelledDomainEvent", {
         OrderId: orderId, OrderNumber: orderNumber, Reason: "Cancelled before fulfillment",
       });
       const snapshot = {
@@ -1647,7 +1647,7 @@ describe(
         shippingCountry: "UK", shippingPostalCode: "LS1",
       };
       await stage("orders", "OrderPlacedDomainEvent.v1", {
-        ...snapshot, customerName: "Buyer", customerEmail: "buyer@orbit.test", items: [],
+        ...snapshot, customerName: "Buyer", customerEmail: "buyer@example.test", items: [],
       });
       await stage("inventory", "OrderStockReservedDomainEvent", {
         ...snapshot, recipientName: "Buyer", reservedItems: [],
@@ -1699,19 +1699,19 @@ describe(
       };
 
       const prevExporter = getSpanExporter();
-      const oidcConfig = loadOrbitConfig({
+      const oidcConfig = loadAppConfig({
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "false",
         Database__SeedDemoData: "false",
         Authentication__Mode: "Oidc",
         Authentication__Oidc__Authority: authority,
-        Authentication__Oidc__Audience: "orbit-web",
+        Authentication__Oidc__Audience: "modular-monolith-web",
         Authentication__Oidc__RequireHttpsMetadata: "false",
         Authentication__Oidc__AutoProvisionUsers: "true",
         OTEL_EXPORTER_OTLP_ENDPOINT: authority,
       });
 
-      const oidcRuntime = await bootstrapOrbitApp(oidcConfig);
+      const oidcRuntime = await bootstrapModularMonolithApp(oidcConfig);
       try {
         // Local register/login disabled in OIDC mode
         assert.equal(
@@ -1734,14 +1734,14 @@ describe(
         const nowSec = Math.floor(Date.now() / 1000);
         // Brand-new external user -> JIT provisioned automatically
         const extSub = `oidc-${newUuid().slice(0, 8)}`;
-        const extEmail = `${extSub}@sso.orbit.io`;
+        const extEmail = `${extSub}@sso.example.com`;
         const extToken = signOidc({
           sub: extSub,
           email: extEmail,
           given_name: "External",
           family_name: "Buyer",
           iss: authority,
-          aud: "orbit-web",
+          aud: "modular-monolith-web",
           exp: nowSec + 300,
         });
 
@@ -1783,11 +1783,11 @@ describe(
         // External user matching existing local email must not link the new subject
         const linkToken = signOidc({
           sub: `linked-${newUuid().slice(0, 8)}`,
-          email: "buyer@orbit.io",
+          email: "buyer@example.com",
           given_name: "Liam",
           family_name: "O'Connor",
           iss: authority,
-          aud: "orbit-web",
+          aud: "modular-monolith-web",
           exp: nowSec + 300,
         });
         const linkedMe = await reqJson<{ email: string }>(oidcRuntime, "GET", "/api/users/me", {
@@ -1798,7 +1798,7 @@ describe(
         // Token with no identity claim -> 401
         const noSubToken = signOidc({
           iss: authority,
-          aud: "orbit-web",
+          aud: "modular-monolith-web",
           exp: nowSec + 300,
         });
         assert.equal(
@@ -1831,7 +1831,7 @@ describe(
         assert.equal(innerInvocations, 1, "Concurrent deliveries must run the subscriber once");
         const legacyReceipt = await oidcRuntime.pool.query(
           "UPDATE orders.inbox_message_consumers SET name = $1 WHERE inbox_message_id = $2 AND name = $3",
-          ["Orbit.Modules.Orders.TestIdempotentConsumer", dummyEvent.id, "test.idempotent"],
+          ["ModularMonolith.Modules.Orders.TestIdempotentConsumer", dummyEvent.id, "test.idempotent"],
         );
         assert.equal(legacyReceipt.rowCount, 1);
         await idempotentHandler.handle(dummyEvent);

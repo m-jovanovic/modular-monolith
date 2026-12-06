@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Orbit.Modules.Shipments.Database.Migrations;
+namespace ModularMonolith.Modules.Shipments.Database.Migrations;
 
 /// <inheritdoc />
 public partial class _20261204143419_CancellationAndOwnership : Migration
@@ -11,7 +11,7 @@ public partial class _20261204143419_CancellationAndOwnership : Migration
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        // Another Orbit runtime may already have applied these shared-schema changes.
+        // Another runtime may already have applied these shared-schema changes.
         migrationBuilder.Sql(
             """
             CREATE TABLE IF NOT EXISTS shipments.cancelled_orders (order_id uuid PRIMARY KEY);

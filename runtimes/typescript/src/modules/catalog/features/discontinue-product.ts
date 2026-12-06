@@ -4,7 +4,7 @@ import { type DomainError, Errors, Result } from "../../../common/domain/index.j
 import { CatalogErrors, type ProductDiscontinuedDomainEvent } from "../domain/index.js";
 import { createProductDiscontinuedIntegrationEvent } from "../contracts/product-discontinued-integration-event.js";
 import type { Hono } from "hono";
-import { type OrbitHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/presentation/index.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface DiscontinueProductCommand {
@@ -70,7 +70,7 @@ export function createProductDiscontinuedDomainEventHandler(deps: {
 }
 
 export function registerDiscontinueProductEndpoint(
-  router: Hono<OrbitHttpEnv>,
+  router: Hono<AppHttpEnv>,
   deps: {
     readonly discontinueProductHandler: DiscontinueProductCommandHandler;
   },

@@ -131,7 +131,13 @@ b {
   font-weight: 630;
   letter-spacing: -0.07em;
 }
+.brand-name {
+  font-size: 20px;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
 .brand-icon {
+  flex: none;
   height: 37px;
   width: 37px;
   display: grid;

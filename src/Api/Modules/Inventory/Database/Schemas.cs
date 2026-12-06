@@ -1,4 +1,4 @@
-namespace Orbit.Modules.Inventory.Database;
+namespace ModularMonolith.Modules.Inventory.Database;
 
 public static class Schemas
 {

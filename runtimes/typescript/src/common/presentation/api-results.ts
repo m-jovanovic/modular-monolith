@@ -3,7 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuthenticatedPrincipal } from "../application/index.js";
 import { type DomainError, ErrorType, Errors, type Result, isValidationError } from "../domain/index.js";
 
-export interface OrbitHttpEnv {
+export interface AppHttpEnv {
   Variables: {
     principal?: AuthenticatedPrincipal;
     authError?: "missing" | "invalid";
@@ -78,14 +78,14 @@ export function toProblemDetails(error: DomainError): {
   return { status, body };
 }
 
-export function problemResponse(c: Context<OrbitHttpEnv>, error: DomainError): Response {
+export function problemResponse(c: Context<AppHttpEnv>, error: DomainError): Response {
   const { status, body } = toProblemDetails(error);
   return c.json(body, status, {
     "Content-Type": "application/problem+json; charset=utf-8",
   });
 }
 
-export function resultProblemResponse<T>(c: Context<OrbitHttpEnv>, result: Result<T>): Response {
+export function resultProblemResponse<T>(c: Context<AppHttpEnv>, result: Result<T>): Response {
   if (result.isSuccess) {
     throw new Error("Cannot convert a successful Result into a ProblemDetails response.");
   }
@@ -93,7 +93,7 @@ export function resultProblemResponse<T>(c: Context<OrbitHttpEnv>, result: Resul
 }
 
 export async function parseJsonBody<T extends Record<string, unknown>>(
-  c: Context<OrbitHttpEnv>,
+  c: Context<AppHttpEnv>,
   allowEmpty = false,
 ): Promise<Result<T>> {
   const rawText = await c.req.text();
@@ -141,7 +141,7 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
   }
 }
 
-export function requirePermission(permission: string): MiddlewareHandler<OrbitHttpEnv> {
+export function requirePermission(permission: string): MiddlewareHandler<AppHttpEnv> {
   return async (c, next) => {
     const principal = c.get("principal");
     if (!principal) {

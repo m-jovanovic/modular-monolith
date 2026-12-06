@@ -2,14 +2,14 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.Web;
-using Orbit.Modules.Inventory.Database;
-using Orbit.Modules.Inventory.Domain.PurchaseOrders;
-using Orbit.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Inventory.Database;
+using ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
+using ModularMonolith.Modules.Inventory.Domain.Stock;
 
-namespace Orbit.Modules.Inventory.Features.PurchaseOrders;
+namespace ModularMonolith.Modules.Inventory.Features.PurchaseOrders;
 
 public sealed record CreatePurchaseOrderCommand(Guid ProductId, string Supplier, int Quantity);
 

@@ -34,7 +34,7 @@ static int ListRuntimes(string root)
         ("java", "Java 21 LTS (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
     ];
 
-    Console.WriteLine("Orbit Polyglot Modular Monolith Runtimes");
+    Console.WriteLine("Polyglot Modular Monolith Runtimes");
     Console.WriteLine(new string('=', 116));
     Console.WriteLine($"{"Runtime",-12} {"Language / Platform",-28} {"Bounded Channel",-28} {"Status",-10} {"Dockerfile"}");
     Console.WriteLine(new string('-', 116));
@@ -47,7 +47,7 @@ static int ListRuntimes(string root)
 
     Console.WriteLine();
     Console.WriteLine("Boot any runtime against shared PostgreSQL 18 + Traefik v3 + Grafana OTel + React 19 UI:");
-    Console.WriteLine("  ORBIT_RUNTIME=<dotnet|rust|go|typescript|python|java> docker compose up -d --build");
+    Console.WriteLine("  APP_RUNTIME=<dotnet|rust|go|typescript|python|java> docker compose up -d --build");
     return 0;
 }
 
@@ -86,8 +86,8 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     AddTarget("rust", "runtimes/rust/crates/modules/src", "*.rs");
     AddTarget("go", "runtimes/go/internal/modules", "*.go");
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
-    AddTarget("python", "runtimes/python/orbit/modules", "*.py");
-    AddTarget("java", "runtimes/java/src/main/java/io/orbit/modules", "*.java");
+    AddTarget("python", "runtimes/python/modular_monolith/modules", "*.py");
+    AddTarget("java", "runtimes/java/src/main/java/io/modularmonolith/modules", "*.java");
 
     Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
@@ -192,7 +192,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
     {
         case "rust":
         {
-            // One orbit-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
+            // One modular-monolith-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
             string modulesSrc = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src");
             string modDir = Path.Combine(modulesSrc, schemaName);
             foreach (string part in new[] { "contracts", "domain", "features", "database" })
@@ -249,7 +249,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         }
         case "python":
         {
-            string modDir = Path.Combine(root, "runtimes", "python", "orbit", "modules", schemaName);
+            string modDir = Path.Combine(root, "runtimes", "python", "modular_monolith", "modules", schemaName);
             Directory.CreateDirectory(modDir);
             foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
@@ -259,7 +259,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
             File.WriteAllText(Path.Combine(modDir, "database", "schema.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
             File.WriteAllText(
                 Path.Combine(modDir, "__init__.py"),
-                $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom orbit.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
+                $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
                 utf8);
             Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
@@ -267,7 +267,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         case "java":
         {
             string pkgSlug = schemaName.Replace("_", "");
-            string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "orbit", "modules", pkgSlug);
+            string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "modularmonolith", "modules", pkgSlug);
             var folders = new (string Name, string Purpose)[]
             {
                 ("contracts", "Integration events and read-only APIs other modules may depend on."),
@@ -281,12 +281,12 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 Directory.CreateDirectory(folderDir);
                 File.WriteAllText(
                     Path.Combine(folderDir, "package-info.java"),
-                    $"/** {moduleName} {name}: {purpose} */\npackage io.orbit.modules.{pkgSlug}.{name};\n",
+                    $"/** {moduleName} {name}: {purpose} */\npackage io.modularmonolith.modules.{pkgSlug}.{name};\n",
                     utf8);
             }
             File.WriteAllText(
                 Path.Combine(modDir, $"{moduleName}Module.java"),
-                $"package io.orbit.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
+                $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
                 utf8);
             Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
             return 0;
@@ -347,7 +347,7 @@ static string FindRepoRoot()
     DirectoryInfo? dir = new(Directory.GetCurrentDirectory());
     while (dir is not null)
     {
-        if (File.Exists(Path.Combine(dir.FullName, "Orbit.slnx")))
+        if (File.Exists(Path.Combine(dir.FullName, "ModularMonolith.slnx")))
         {
             return dir.FullName;
         }

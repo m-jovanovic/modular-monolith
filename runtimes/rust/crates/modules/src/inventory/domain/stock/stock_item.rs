@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use orbit_common_domain::{DomainEventEnvelope, OrbitResult};
+use modular_monolith_common_domain::{AppResult, DomainEventEnvelope};
 use uuid::Uuid;
 
 use crate::inventory::domain::InventoryErrors;
@@ -98,7 +98,7 @@ impl StockItem {
         quantity: i32,
         reference: &str,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<StockMovement> {
+    ) -> AppResult<StockMovement> {
         if self.is_discontinued {
             return Err(InventoryErrors::discontinued_restock_forbidden());
         }
@@ -129,7 +129,7 @@ impl StockItem {
         new_reorder_threshold: Option<i32>,
         reason: &str,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<StockMovement> {
+    ) -> AppResult<StockMovement> {
         let projected_on_hand = self.quantity_on_hand + quantity_delta;
         if projected_on_hand < self.quantity_reserved {
             return Err(InventoryErrors::negative_on_hand());
@@ -162,7 +162,7 @@ impl StockItem {
         quantity: i32,
         order_number: &str,
         utc_now: DateTime<Utc>,
-    ) -> OrbitResult<StockMovement> {
+    ) -> AppResult<StockMovement> {
         if quantity <= 0 {
             return Err(InventoryErrors::invalid_quantity());
         }

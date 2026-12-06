@@ -1,12 +1,12 @@
 using Microsoft.EntityFrameworkCore;
-using Orbit.Common;
-using Orbit.Common.Domain;
-using Orbit.Common.EventBus;
-using Orbit.Modules.Orders.Database;
-using Orbit.Modules.Orders.Domain.Customers;
-using Orbit.Modules.Users.Contracts;
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Modules.Orders.Database;
+using ModularMonolith.Modules.Orders.Domain.Customers;
+using ModularMonolith.Modules.Users.Contracts;
 
-namespace Orbit.Modules.Orders.Features.Customers;
+namespace ModularMonolith.Modules.Orders.Features.Customers;
 
 public sealed record UpsertCustomerCommand(
     Guid CustomerId,
@@ -59,7 +59,7 @@ internal sealed class UserRegisteredIntegrationEventHandler(
 
         if (result.IsFailure)
         {
-            throw new OrbitException(nameof(UpsertCustomerCommand), result.Error);
+            throw new AppException(nameof(UpsertCustomerCommand), result.Error);
         }
     }
 }

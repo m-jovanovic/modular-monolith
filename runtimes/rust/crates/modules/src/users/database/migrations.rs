@@ -1,5 +1,5 @@
 use crate::users::domain::permissions;
-use orbit_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
+use modular_monolith_common_infrastructure::{define_module_messaging_sql, ModuleMessagingSql};
 use sqlx::PgPool;
 
 pub(crate) const MESSAGING_SQL: ModuleMessagingSql =

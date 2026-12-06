@@ -1,5 +1,5 @@
 [package]
-name = "orbit-common-infrastructure"
+name = "modular-monolith-common-infrastructure"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,9 +11,9 @@ base64.workspace = true
 chrono.workspace = true
 hex.workspace = true
 jsonwebtoken.workspace = true
-orbit-common-application.workspace = true
-orbit-common-domain.workspace = true
-orbit-common-event-bus.workspace = true
+modular-monolith-common-application.workspace = true
+modular-monolith-common-domain.workspace = true
+modular-monolith-common-event-bus.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
 reqwest.workspace = true

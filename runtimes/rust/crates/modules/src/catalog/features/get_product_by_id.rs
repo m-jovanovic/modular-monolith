@@ -7,12 +7,12 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use orbit_common_domain::iso_utc;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
-use orbit_common_presentation::parse_uuid_param;
-use orbit_common_presentation::RawIdPath;
+use modular_monolith_common_domain::iso_utc;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
+use modular_monolith_common_presentation::parse_uuid_param;
+use modular_monolith_common_presentation::RawIdPath;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::Serialize;
@@ -46,7 +46,7 @@ pub struct ProductResponse {
 pub struct GetProductByIdHandler;
 
 impl GetProductByIdHandler {
-    pub async fn handle(pool: &PgPool, product_id: Uuid) -> OrbitResult<ProductResponse> {
+    pub async fn handle(pool: &PgPool, product_id: Uuid) -> AppResult<ProductResponse> {
         query_get_product_by_id(pool, product_id)
             .await?
             .ok_or_else(|| CatalogErrors::product_not_found(product_id))
@@ -70,7 +70,7 @@ pub(crate) async fn get_product_by_id(
 pub(crate) async fn query_get_product_by_id(
     pool: &PgPool,
     product_id: Uuid,
-) -> OrbitResult<Option<ProductResponse>> {
+) -> AppResult<Option<ProductResponse>> {
     let row_opt = sqlx::query(
         r#"SELECT
             p.id,

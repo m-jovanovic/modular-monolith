@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build context MUST be repository root (`.`):
-#   docker build -f runtimes/typescript/Dockerfile -t orbit-api-typescript:dev .
+#   docker build -f runtimes/typescript/Dockerfile -t modular-monolith-api-typescript:dev .
 
 FROM node:26-alpine AS build
 WORKDIR /app

@@ -19,7 +19,7 @@ set -- "${POSITIONAL[@]}"
 
 MODULE_NAME="$1"
 SCHEMA_NAME="${2:-$(echo "$MODULE_NAME" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')}"
-PREFIX="${3:-Orbit}"
+PREFIX="${3:-ModularMonolith}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ "$RUNTIME" != "dotnet" ]; then

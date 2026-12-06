@@ -31,16 +31,16 @@ use database::MESSAGING_SQL;
 use features::discontinue_product::ProductDiscontinuedDomainEventHandler;
 use features::publish_product::ProductPublishedDomainEventHandler;
 use features::update_product_price::ProductPriceUpdatedDomainEventHandler;
-use orbit_common_application::DateTimeProvider;
-use orbit_common_application::EventBus;
-use orbit_common_application::SpanSink;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_infrastructure::spawn_module_outbox_processor;
-use orbit_common_infrastructure::ModuleOutboxDispatcher;
-use orbit_common_infrastructure::OutboxActivityTracker;
-use orbit_common_infrastructure::OutboxWakeupSignal;
-use orbit_common_infrastructure::RegisteredModuleSchema;
+use modular_monolith_common_application::DateTimeProvider;
+use modular_monolith_common_application::EventBus;
+use modular_monolith_common_application::SpanSink;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_infrastructure::spawn_module_outbox_processor;
+use modular_monolith_common_infrastructure::ModuleOutboxDispatcher;
+use modular_monolith_common_infrastructure::OutboxActivityTracker;
+use modular_monolith_common_infrastructure::OutboxWakeupSignal;
+use modular_monolith_common_infrastructure::RegisteredModuleSchema;
 use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -150,7 +150,7 @@ impl ModuleOutboxDispatcher for OutboxDispatcher {
         _event_type: &str,
         occurred_on_utc: DateTime<Utc>,
         content: &serde_json::Value,
-    ) -> OrbitResult<()> {
+    ) -> AppResult<()> {
         match handler_name {
             "ProductPublishedDomainEventHandler" => {
                 let ev: ProductPublishedDomainEvent = serde_json::from_value(content.clone())

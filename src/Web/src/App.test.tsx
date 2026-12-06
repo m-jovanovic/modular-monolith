@@ -56,7 +56,7 @@ describe('workspace account and navigation', () => {
     expect(JSON.parse(localStorage.getItem(SESSION_KEY)!)).toEqual(ADMIN_SESSION);
     fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
     fireEvent.click(screen.getByText('Sample accounts'));
-    fireEvent.change(screen.getByLabelText('Account'), { target: { value: 'warehouse@orbit.io' } });
+    fireEvent.change(screen.getByLabelText('Account'), { target: { value: 'warehouse@example.com' } });
     click('Switch account');
     await screen.findByRole('button', { name: /Marcus Cole/ });
     fireEvent.click(screen.getByRole('button', { name: /Marcus Cole/ }));

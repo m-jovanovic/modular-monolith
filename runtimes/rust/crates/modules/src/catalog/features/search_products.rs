@@ -7,10 +7,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use orbit_common_application::PagedList;
-use orbit_common_domain::AppError;
-use orbit_common_domain::OrbitResult;
-use orbit_common_presentation::api_problem;
+use modular_monolith_common_application::PagedList;
+use modular_monolith_common_domain::AppError;
+use modular_monolith_common_domain::AppResult;
+use modular_monolith_common_presentation::api_problem;
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ impl SearchProductsHandler {
     pub async fn handle(
         pool: &PgPool,
         query: SearchProductsQuery,
-    ) -> OrbitResult<PagedList<ProductResponse>> {
+    ) -> AppResult<PagedList<ProductResponse>> {
         let page = query.page.max(1);
         let page_size = query.page_size.clamp(1, 100);
         let search = query
@@ -105,7 +105,7 @@ pub(crate) async fn query_search_products(
     status: Option<&str>,
     page: i32,
     page_size: i32,
-) -> OrbitResult<PagedList<ProductResponse>> {
+) -> AppResult<PagedList<ProductResponse>> {
     let pattern = search_term.map(|s| format!("%{s}%"));
     let offset = (page - 1) * page_size;
 
