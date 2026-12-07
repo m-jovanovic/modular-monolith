@@ -5,7 +5,6 @@ use std::fmt::Write;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::SaltString;
 use argon2::{
     Algorithm as Argon2Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier,
     Version,
@@ -111,8 +110,6 @@ pub fn hash_password(password: &str) -> String {
 }
 
 pub fn hash_password_with_salt(password: &str, salt: &[u8]) -> String {
-    let salt_string =
-        SaltString::encode_b64(salt).expect("salt encoding into PHC base64 must succeed");
     let params = Params::new(
         ARGON2_MEMORY_KIB,
         ARGON2_ITERATIONS,
@@ -122,7 +119,7 @@ pub fn hash_password_with_salt(password: &str, salt: &[u8]) -> String {
     .expect("valid Argon2id parameters");
     let argon2 = Argon2::new(Argon2Algorithm::Argon2id, Version::V0x13, params);
     argon2
-        .hash_password(password.as_bytes(), &salt_string)
+        .hash_password_with_salt(password.as_bytes(), salt)
         .expect("Argon2id password hashing must succeed")
         .to_string()
 }
@@ -237,7 +234,8 @@ pub fn issue_hs512_jwt(
     encode(
         &Header::new(Algorithm::HS512),
         &claims,
-        &EncodingKey::from_secret(config.jwt_secret_key.as_bytes()),
+        &EncodingKey::from_secret(config.jwt_secret_key.as_bytes())
+            .map_err(|e| AppError::failure("Auth.TokenIssueFailed", e.to_string()))?,
     )
     .map_err(|e| AppError::failure("Auth.TokenIssueFailed", e.to_string()))
 }
@@ -253,7 +251,7 @@ pub fn verify_hs512_jwt(config: &AuthConfig, token: &str) -> Result<JwtClaims, S
 
     decode::<JwtClaims>(
         token,
-        &DecodingKey::from_secret(config.jwt_secret_key.as_bytes()),
+        &DecodingKey::from_secret(config.jwt_secret_key.as_bytes()).map_err(|e| e.to_string())?,
         &validation,
     )
     .map(|data| data.claims)

@@ -13,7 +13,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-argon2 = "0.5"
+argon2 = "0.6"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json", "macros"] }
 base64 = "0.23"
@@ -21,7 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # aws_lc_rs verifies RS*/ES*/PS* OIDC tokens without the `rsa` crate (RUSTSEC-2023-0071).
-jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 lapin = { version = "4", default-features = false, features = ["tokio"] }
 rand = "0.10"
 regex = "1"
