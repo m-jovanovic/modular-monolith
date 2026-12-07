@@ -1,6 +1,6 @@
 {
   "name": "create-modular-monolith",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Scaffold a production-grade Modular Monolith Software Factory in .NET, Rust, Go, TypeScript, Python, or Java with PostgreSQL 18 schema isolation, Traefik v3, Grafana OpenTelemetry, and universal AI agent skills.",
   "type": "module",
   "bin": {
