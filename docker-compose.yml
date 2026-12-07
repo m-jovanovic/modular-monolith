@@ -123,7 +123,7 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: modular-monolith-keycloak
     profiles: ["keycloak"]
     restart: unless-stopped
