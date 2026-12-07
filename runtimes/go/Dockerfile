@@ -8,7 +8,7 @@ RUN go mod download
 COPY runtimes/go/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/modular-monolith-api ./cmd/modular-monolith-api
 
-FROM alpine:3.24 AS final
+FROM alpine:3.25 AS final
 RUN apk --no-cache add ca-certificates tzdata \
     && adduser -D -u 10001 modular_monolith
 WORKDIR /app
