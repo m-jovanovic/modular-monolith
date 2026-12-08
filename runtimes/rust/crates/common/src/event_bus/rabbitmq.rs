@@ -169,7 +169,7 @@ impl Inner {
                     BasicQosOptions::default(),
                 )
                 .await?;
-            let tag = ShortString::from(format!("{}-{}", sub.name, Uuid::new_v4()));
+            let tag = ShortString::from(format!("{}-{}", sub.name, Uuid::now_v7()));
             let mut consumer = channel
                 .basic_consume(
                     sub.name.as_str().into(),

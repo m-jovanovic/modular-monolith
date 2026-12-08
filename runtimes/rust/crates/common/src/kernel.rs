@@ -43,6 +43,19 @@ pub struct PagedList<T> {
     pub has_previous_page: bool,
 }
 
+pub const DEFAULT_PAGE_SIZE: i32 = 25;
+pub const MAX_PAGE_SIZE: i32 = 100;
+
+/// Clamps a requested page to at least 1 and the page size to `1..=MAX_PAGE_SIZE`; returns
+/// `(page, page_size, offset)`.
+pub fn normalize_paging(page: Option<i32>, page_size: Option<i32>) -> (i32, i32, i64) {
+    let page = page.unwrap_or(1).max(1);
+    let page_size = page_size
+        .unwrap_or(DEFAULT_PAGE_SIZE)
+        .clamp(1, MAX_PAGE_SIZE);
+    (page, page_size, i64::from(page - 1) * i64::from(page_size))
+}
+
 impl<T> PagedList<T> {
     pub fn new(items: Vec<T>, page: i32, page_size: i32, total_count: i32) -> Self {
         let has_next_page = (page as i64) * (page_size as i64) < (total_count as i64);
@@ -153,6 +166,9 @@ mod tests {
         }
         assert_eq!(Clock::from_fn(epoch).utc_now(), DateTime::UNIX_EPOCH);
 
+        assert_eq!(super::normalize_paging(None, None), (1, 25, 0));
+        assert_eq!(super::normalize_paging(Some(0), Some(500)), (1, 100, 0));
+        assert_eq!(super::normalize_paging(Some(3), Some(0)), (3, 1, 2));
         let p1 = PagedList::new(vec![1, 2], 1, 2, 5);
         assert!(p1.has_next_page);
         assert!(!p1.has_previous_page);
@@ -164,7 +180,7 @@ mod tests {
         ok_v.not_empty("hello", "Name");
         ok_v.min_len("password", 8, "Password");
         ok_v.max_len("abc", 5, "Code");
-        ok_v.not_nil_uuid(Uuid::new_v4(), "Id");
+        ok_v.not_nil_uuid(Uuid::now_v7(), "Id");
         ok_v.email("user@example.com", "Email");
         assert!(ok_v.finish().is_ok());
 

@@ -33,8 +33,6 @@ pub struct CreateProductCommand {
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,
-    pub initial_stock_quantity: i32,
-    pub reorder_threshold: i32,
     pub publish_immediately: bool,
 }
 
@@ -74,16 +72,6 @@ impl CreateProductHandler {
             "WeightGrams.GreaterThan",
             "'WeightGrams' must be greater than zero.",
         );
-        v.check(
-            cmd.initial_stock_quantity >= 0,
-            "InitialStockQuantity.GreaterThanOrEqual",
-            "'InitialStockQuantity' must be non-negative.",
-        );
-        v.check(
-            cmd.reorder_threshold >= 0,
-            "ReorderThreshold.GreaterThanOrEqual",
-            "'ReorderThreshold' must be non-negative.",
-        );
         v.finish()?;
 
         if db.get_category_by_id(cmd.category_id).await?.is_none() {
@@ -104,8 +92,6 @@ impl CreateProductHandler {
             cmd.unit_price,
             &cmd.currency,
             cmd.weight_grams,
-            cmd.initial_stock_quantity,
-            cmd.reorder_threshold,
             now,
         )?;
 
@@ -117,10 +103,6 @@ impl CreateProductHandler {
         db.insert_product(&product, &events).await?;
         Ok(product.id)
     }
-}
-
-fn default_reorder_threshold() -> i32 {
-    5
 }
 
 fn default_publish_immediately() -> bool {
@@ -142,10 +124,6 @@ pub(crate) struct CreateProductRequest {
     currency: Option<String>,
     #[serde(default)]
     weight_grams: i32,
-    #[serde(default)]
-    initial_stock_quantity: i32,
-    #[serde(default = "default_reorder_threshold")]
-    reorder_threshold: i32,
     #[serde(default = "default_publish_immediately")]
     publish_immediately: bool,
 }
@@ -169,8 +147,6 @@ pub(crate) async fn create_product(
             unit_price: req.unit_price,
             currency: req.currency.unwrap_or_else(|| "USD".to_string()),
             weight_grams: req.weight_grams,
-            initial_stock_quantity: req.initial_stock_quantity,
-            reorder_threshold: req.reorder_threshold,
             publish_immediately: req.publish_immediately,
         },
     )

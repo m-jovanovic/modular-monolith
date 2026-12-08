@@ -497,7 +497,7 @@ mod tests {
                 .into(),
             jwt_expiration_minutes: 60,
         };
-        let uid = Uuid::new_v4();
+        let uid = Uuid::now_v7();
         let token = issue_hs512_jwt(
             &cfg,
             uid,

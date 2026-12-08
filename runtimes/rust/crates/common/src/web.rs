@@ -1,7 +1,7 @@
 //! HTTP edge: auth guards, ProblemDetails, JSON extractors, rate limiting and route-recording routing.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -237,11 +237,143 @@ struct FixedWindow {
     count: u32,
 }
 
+/// An IP network: an address and how many leading bits must match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IpNetwork {
+    address: IpAddr,
+    prefix_len: u8,
+}
+
+impl IpNetwork {
+    fn parse(entry: &str) -> Result<Self, String> {
+        let invalid = || {
+            format!(
+                "ForwardedHeaders__TrustedProxies: '{entry}' is not an IP address or CIDR range"
+            )
+        };
+        let (raw_address, raw_prefix) = match entry.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (entry, None),
+        };
+        let address = unmap(
+            raw_address
+                .trim()
+                .parse::<IpAddr>()
+                .map_err(|_| invalid())?,
+        );
+        let max_len = if address.is_ipv4() { 32 } else { 128 };
+        let prefix_len = match raw_prefix {
+            Some(p) => p.trim().parse::<u8>().map_err(|_| invalid())?,
+            None => max_len,
+        };
+        if prefix_len > max_len {
+            return Err(invalid());
+        }
+        Ok(Self {
+            address,
+            prefix_len,
+        })
+    }
+
+    fn contains(&self, candidate: IpAddr) -> bool {
+        match (self.address, unmap(candidate)) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => prefix_matches(
+                u128::from(u32::from(net)),
+                u128::from(u32::from(ip)),
+                self.prefix_len,
+                32,
+            ),
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                prefix_matches(u128::from(net), u128::from(ip), self.prefix_len, 128)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn prefix_matches(network: u128, candidate: u128, prefix_len: u8, bits: u8) -> bool {
+    let shift = u32::from(bits - prefix_len);
+    shift >= u32::from(bits) || network.checked_shr(shift) == candidate.checked_shr(shift)
+}
+
+fn unmap(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(address, IpAddr::V4),
+        IpAddr::V4(_) => address,
+    }
+}
+
+/// Resolves the real client address behind the gateway. `X-Forwarded-For` is read only when the
+/// connection comes from a trusted proxy, and entries are taken from the right until the first
+/// untrusted one, so a client cannot choose its own address (and rate-limit bucket) by sending the
+/// header itself.
+#[derive(Debug, Clone)]
+pub struct TrustedProxies {
+    networks: Vec<IpNetwork>,
+}
+
+impl Default for TrustedProxies {
+    fn default() -> Self {
+        Self {
+            networks: vec![
+                IpNetwork {
+                    address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    prefix_len: 8,
+                },
+                IpNetwork {
+                    address: IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    prefix_len: 128,
+                },
+            ],
+        }
+    }
+}
+
+impl TrustedProxies {
+    /// Reads comma-separated IPs or CIDR ranges; loopback is always trusted.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let mut proxies = Self::default();
+        for entry in value.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            proxies.networks.push(IpNetwork::parse(entry)?);
+        }
+        Ok(proxies)
+    }
+
+    fn trusts(&self, address: IpAddr) -> bool {
+        self.networks.iter().any(|n| n.contains(address))
+    }
+
+    /// The address of the client that made the request.
+    pub fn client_ip(&self, peer: IpAddr, headers: &axum::http::HeaderMap) -> IpAddr {
+        let mut client = unmap(peer);
+        if !self.trusts(client) {
+            return client;
+        }
+        let hops: Vec<&str> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .collect();
+        for hop in hops.iter().rev() {
+            let Ok(address) = hop.trim().parse::<IpAddr>() else {
+                break;
+            };
+            client = unmap(address);
+            if !self.trusts(client) {
+                break;
+            }
+        }
+        client
+    }
+}
+
 /// A fixed-window limit per client IP. Over the limit, requests get `429` with `Retry-After`.
 pub struct FixedWindowRateLimiter {
     permits: u32,
     window: Duration,
     windows: Mutex<HashMap<String, FixedWindow>>,
+    trusted_proxies: TrustedProxies,
 }
 
 impl FixedWindowRateLimiter {
@@ -250,7 +382,15 @@ impl FixedWindowRateLimiter {
             permits: permits.max(1),
             window: window.max(Duration::from_secs(1)),
             windows: Mutex::new(HashMap::new()),
+            trusted_proxies: TrustedProxies::default(),
         }
+    }
+
+    /// Keys clients by the address the trusted gateway saw, not the gateway's own address.
+    #[must_use]
+    pub fn with_trusted_proxies(mut self, trusted_proxies: TrustedProxies) -> Self {
+        self.trusted_proxies = trusted_proxies;
+        self
     }
 
     /// `Ok` when allowed, otherwise how long until the client's window resets.
@@ -293,7 +433,15 @@ pub async fn rate_limit(
     let key = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map_or_else(|| "unknown".to_string(), |c| c.0.ip().to_string());
+        .map_or_else(
+            || "unknown".to_string(),
+            |c| {
+                limiter
+                    .trusted_proxies
+                    .client_ip(c.0.ip(), req.headers())
+                    .to_string()
+            },
+        );
     match limiter.try_acquire(&key, Instant::now()) {
         Ok(()) => next.run(req).await,
         Err(retry_after) => {
@@ -486,11 +634,88 @@ mod tests {
     }
 
     #[test]
+    fn trusted_proxies_resolve_the_rightmost_untrusted_hop() {
+        let proxies = TrustedProxies::parse(" 172.16.0.0/12, 10.1.2.3 ,, fd00::/8, 0.0.0.0/0 ")
+            .expect("valid proxies");
+        let narrow = TrustedProxies::parse(" 172.16.0.0/12, 10.1.2.3 ,, fd00::/8 ").unwrap();
+        let cases = [
+            (
+                "172.18.0.5",
+                "198.51.100.7, 203.0.113.9, 172.18.0.3",
+                "203.0.113.9",
+            ),
+            ("127.0.0.1", "203.0.113.9", "203.0.113.9"),
+            ("::ffff:172.18.0.5", "203.0.113.9", "203.0.113.9"),
+            ("10.1.2.3", "10.1.2.3", "10.1.2.3"),
+            ("198.51.100.1", "203.0.113.9", "198.51.100.1"),
+            ("172.18.0.5", "", "172.18.0.5"),
+            ("172.18.0.5", "not-an-ip, 203.0.113.9", "203.0.113.9"),
+            ("172.18.0.5", "203.0.113.9, not-an-ip", "172.18.0.5"),
+            ("fd00::1", "2001:db8::5", "2001:db8::5"),
+        ];
+        for (peer, forwarded, want) in cases {
+            let mut headers = axum::http::HeaderMap::new();
+            if !forwarded.is_empty() {
+                headers.insert("x-forwarded-for", forwarded.parse().unwrap());
+            }
+            let got = narrow.client_ip(peer.parse().unwrap(), &headers);
+            assert_eq!(
+                got.to_string(),
+                want,
+                "peer {peer}, X-Forwarded-For {forwarded:?}"
+            );
+        }
+        // A catch-all range trusts every hop, so the leftmost address wins.
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "198.51.100.7, 203.0.113.9".parse().unwrap(),
+        );
+        let got = proxies.client_ip("172.18.0.5".parse().unwrap(), &headers);
+        assert_eq!(got.to_string(), "198.51.100.7");
+        // Only loopback is trusted by default.
+        let got = TrustedProxies::default().client_ip("10.0.0.1".parse().unwrap(), &headers);
+        assert_eq!(got.to_string(), "10.0.0.1");
+        for bad in ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x"] {
+            assert!(
+                TrustedProxies::parse(bad).is_err(),
+                "expected {bad} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_keys_clients_by_the_forwarded_address_behind_a_trusted_proxy() {
+        let limiter = Arc::new(
+            FixedWindowRateLimiter::new(1, Duration::from_secs(60))
+                .with_trusted_proxies(TrustedProxies::default()),
+        );
+        let app = Router::new()
+            .route("/login", axum::routing::post(|| async { StatusCode::OK }))
+            .route_layer(axum::middleware::from_fn_with_state(limiter, rate_limit));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/login", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::new();
+        let send = |ip: &'static str| client.post(&url).header("X-Forwarded-For", ip).send();
+        assert_eq!(send("203.0.113.1").await.unwrap().status(), 200);
+        assert_eq!(send("203.0.113.2").await.unwrap().status(), 200);
+        assert_eq!(send("203.0.113.1").await.unwrap().status(), 429);
+    }
+
+    #[test]
     fn auth_guards_and_problem_details_and_uuid_parser_cover_all_branches() {
         let mut perms = HashSet::new();
         perms.insert("orders:read".to_string());
         let principal = AuthenticatedPrincipal {
-            user_id: Uuid::new_v4(),
+            user_id: Uuid::now_v7(),
             identity_id: "id-1".into(),
             email: Some("a@b.io".into()),
             permissions: perms,
@@ -545,7 +770,7 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR
         );
 
-        let valid_id = Uuid::new_v4();
+        let valid_id = Uuid::now_v7();
         assert_eq!(
             parse_uuid_param(&valid_id.to_string(), "id").unwrap(),
             valid_id

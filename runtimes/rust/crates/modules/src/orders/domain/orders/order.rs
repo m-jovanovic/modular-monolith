@@ -27,6 +27,8 @@ pub struct Order {
     pub tracking_code: Option<String>,
     pub rejection_reason: Option<String>,
     pub cancellation_reason: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub fulfilment_started_at_utc: Option<DateTime<Utc>>,
     pub created_at_utc: DateTime<Utc>,
     pub updated_at_utc: DateTime<Utc>,
     pub items: Vec<OrderItem>,
@@ -46,15 +48,16 @@ impl Order {
         shipping_postal_code: &str,
         currency: &str,
         line_snapshots: Vec<OrderLineSnapshot>,
+        idempotency_key: Option<&str>,
         utc_now: DateTime<Utc>,
     ) -> AppResult<Self> {
         if line_snapshots.is_empty() {
             return Err(OrderErrors::empty_order());
         }
 
-        let order_id = Uuid::new_v4();
+        let order_id = Uuid::now_v7();
         let simple_hex = order_id.simple().to_string().to_ascii_uppercase();
-        let short_token = &simple_hex[..8];
+        let short_token = &simple_hex[20..];
         let order_number = format!("ORD-{}-{short_token}", utc_now.format("%Y%m%d"));
 
         let mut items = Vec::with_capacity(line_snapshots.len());
@@ -63,7 +66,7 @@ impl Order {
             let line_total = (line.unit_price * Decimal::from(line.quantity)).round_dp(2);
             total += line_total;
             items.push(OrderItem {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 order_id,
                 product_id: line.product_id,
                 sku: line.sku.clone(),
@@ -122,6 +125,11 @@ impl Order {
             tracking_code: None,
             rejection_reason: None,
             cancellation_reason: None,
+            idempotency_key: idempotency_key
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(str::to_string),
+            fulfilment_started_at_utc: None,
             created_at_utc: utc_now,
             updated_at_utc: utc_now,
             items,
@@ -147,6 +155,8 @@ impl Order {
         tracking_code: Option<String>,
         rejection_reason: Option<String>,
         cancellation_reason: Option<String>,
+        idempotency_key: Option<String>,
+        fulfilment_started_at_utc: Option<DateTime<Utc>>,
         created_at_utc: DateTime<Utc>,
         updated_at_utc: DateTime<Utc>,
         items: Vec<OrderItem>,
@@ -168,6 +178,8 @@ impl Order {
             tracking_code,
             rejection_reason,
             cancellation_reason,
+            idempotency_key,
+            fulfilment_started_at_utc,
             created_at_utc,
             updated_at_utc,
             items,
@@ -199,6 +211,9 @@ impl Order {
         ) {
             return Err(OrderErrors::cannot_cancel(self.status));
         }
+        if self.fulfilment_started_at_utc.is_some() {
+            return Err(OrderErrors::fulfilment_started());
+        }
         let clean_reason = if reason.trim().is_empty() {
             "Customer requested cancellation".to_string()
         } else {
@@ -217,6 +232,15 @@ impl Order {
             },
         ));
         Ok(())
+    }
+
+    /// Records that the warehouse started picking, after which the order can no longer be cancelled.
+    pub fn mark_fulfilment_started(&mut self, utc_now: DateTime<Utc>) {
+        if self.fulfilment_started_at_utc.is_some() {
+            return;
+        }
+        self.fulfilment_started_at_utc = Some(utc_now);
+        self.updated_at_utc = utc_now;
     }
 
     pub fn mark_shipped(&mut self, carrier: &str, tracking_code: &str, utc_now: DateTime<Utc>) {
@@ -254,7 +278,7 @@ mod tests {
     fn order_state_machine_enforces_cancellation_and_fulfillment_transitions() {
         let now = Utc::now();
         let mut order = Order::create(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "Liam O'Connor",
             None,
             "buyer@example.com",
@@ -264,15 +288,18 @@ mod tests {
             "78701",
             "USD",
             vec![OrderLineSnapshot {
-                product_id: Uuid::new_v4(),
+                product_id: Uuid::now_v7(),
                 sku: "SW-TOR-400G".into(),
                 product_name: "Switch".into(),
                 quantity: 2,
                 unit_price: Decimal::new(610000, 2),
             }],
+            Some(" retry-1 "),
             now,
         )
         .expect("order created");
+        assert_eq!(order.idempotency_key.as_deref(), Some("retry-1"));
+        assert!(order.order_number.len() == "ORD-20261208-".len() + 12);
 
         assert_eq!(order.total_amount, Decimal::new(1220000, 2));
         assert!(order.order_number.starts_with("ORD-"));
@@ -304,7 +331,7 @@ mod tests {
             assert_eq!(OrderStatus::parse(raw), st);
         }
 
-        let mut customer = Customer::create(Uuid::new_v4(), " A@B.IO ", " Ada ", " Lovelace ", now);
+        let mut customer = Customer::create(Uuid::now_v7(), " A@B.IO ", " Ada ", " Lovelace ", now);
         assert_eq!(customer.email, "a@b.io");
         assert_eq!(customer.full_name(), "Ada Lovelace");
         customer.update_name("Grace", "Hopper");
@@ -322,6 +349,7 @@ mod tests {
             "10001",
             "usd",
             vec![],
+            None,
             now
         )
         .is_err());
@@ -337,15 +365,17 @@ mod tests {
             "10001",
             "usd",
             vec![OrderLineSnapshot {
-                product_id: Uuid::new_v4(),
+                product_id: Uuid::now_v7(),
                 sku: "SKU-1".into(),
                 product_name: "Item".into(),
                 quantity: 1,
                 unit_price: Decimal::new(5000, 2),
             }],
+            Some("   "),
             now,
         )
         .expect("order");
+        assert!(o.idempotency_key.is_none());
         let _ = o.take_domain_events();
         // mark_delivered on PendingStock is noop
         o.mark_delivered(now);
@@ -365,7 +395,7 @@ mod tests {
         assert_eq!(o.status, OrderStatus::Cancelled);
 
         let mut rejected = Order::rehydrate(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "ORD-20261203-11111111".into(),
             customer.id,
             "Grace".into(),
@@ -381,6 +411,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
             now,
             now,
             vec![],
@@ -391,7 +423,42 @@ mod tests {
 
         let _ = OrderErrors::not_found(o.id);
         let _ = OrderErrors::customer_not_found(customer.id);
-        let _ = OrderErrors::product_unavailable(Uuid::new_v4());
+        let _ = OrderErrors::product_unavailable(Uuid::now_v7());
         let _ = OrderErrors::mixed_currencies();
+        let _ = OrderErrors::idempotency_key_conflict();
+    }
+
+    #[test]
+    fn order_cannot_be_cancelled_once_the_warehouse_started_fulfilment() {
+        let now = Utc::now();
+        let mut order = Order::create(
+            Uuid::now_v7(),
+            "Ada Lovelace",
+            None,
+            "ada@example.com",
+            "1 Main",
+            "London",
+            "UK",
+            "N1",
+            "GBP",
+            vec![OrderLineSnapshot {
+                product_id: Uuid::now_v7(),
+                sku: "SKU-1".into(),
+                product_name: "Item".into(),
+                quantity: 1,
+                unit_price: Decimal::new(5000, 2),
+            }],
+            None,
+            now,
+        )
+        .expect("order");
+        order.confirm_stock(now);
+        order.mark_fulfilment_started(now);
+        let first = order.fulfilment_started_at_utc;
+        order.mark_fulfilment_started(now + chrono::Duration::minutes(5));
+        assert_eq!(order.fulfilment_started_at_utc, first);
+        let err = order.cancel("too late", now).expect_err("refused");
+        assert_eq!(err.code, "Orders.FulfilmentStarted");
+        assert_eq!(order.status, OrderStatus::Confirmed);
     }
 }

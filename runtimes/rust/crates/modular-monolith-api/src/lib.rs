@@ -131,10 +131,13 @@ pub async fn build_app_with_span_sink(
     };
 
     let cache = Arc::new(InMemoryCache::default());
-    let auth_rate_limit = Arc::new(FixedWindowRateLimiter::new(
-        config.auth_rate_limit_permits,
-        Duration::from_secs(config.auth_rate_limit_window_seconds),
-    ));
+    let auth_rate_limit = Arc::new(
+        FixedWindowRateLimiter::new(
+            config.auth_rate_limit_permits,
+            Duration::from_secs(config.auth_rate_limit_window_seconds),
+        )
+        .with_trusted_proxies(config.trusted_proxies.clone()),
+    );
     let users = UsersModule::new(
         &ctx,
         config.auth_config.clone(),
@@ -163,6 +166,7 @@ pub async fn build_app_with_span_sink(
     let background_handles: Vec<JoinHandle<()>> = outboxes.iter().map(|o| o.spawn()).collect();
 
     if config.seed_demo_data {
+        inventory.enable_demo_opening_stock();
         seed::seed_demo_workspace(&users, &catalog, &runtime.diagnostics, &outboxes).await;
     }
 

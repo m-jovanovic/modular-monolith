@@ -10,7 +10,10 @@ use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
 use database::SCHEMA;
 use database::{lock_order_and_track_cancellation, ShipmentsDb};
-use domain::{ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent};
+use domain::{
+    ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent,
+    ShipmentFulfilmentStartedDomainEvent,
+};
 use features::cancel_shipment_by_order::OrderCancelledIntegrationEventHandler;
 use features::confirm_shipment_delivery::{confirm_delivery, ShipmentDeliveredDomainEventHandler};
 use features::create_shipment_for_order::OrderStockReservedIntegrationEventHandler;
@@ -18,7 +21,9 @@ use features::dispatch_shipment::{dispatch_shipment, ShipmentDispatchedDomainEve
 use features::get_shipment_by_id::get_shipment_by_id;
 use features::get_shipments::get_shipments;
 use features::mark_shipment_packed::mark_packed;
-use features::start_shipment_picking::start_picking;
+use features::start_shipment_picking::{
+    start_picking, ShipmentFulfilmentStartedDomainEventHandler,
+};
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::database::RegisteredModuleSchema;
 use modular_monolith_common::domain::AppError;
@@ -83,6 +88,18 @@ impl ShipmentsModule {
                 let bus = Arc::clone(&bus);
                 async move {
                     ShipmentDeliveredDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            ShipmentFulfilmentStartedDomainEvent::EVENT_TYPE,
+            "ShipmentFulfilmentStartedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    ShipmentFulfilmentStartedDomainEventHandler::handle(bus.as_ref(), id, at, ev)
+                        .await
                 }
             },
         );

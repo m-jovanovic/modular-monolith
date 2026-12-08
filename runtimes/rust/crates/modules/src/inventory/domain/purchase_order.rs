@@ -61,7 +61,7 @@ impl PurchaseOrder {
         check_quantity(&mut v, quantity);
         v.finish()?;
         Ok(Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             product_id,
             supplier: supplier.to_owned(),
             ordered_quantity: quantity,

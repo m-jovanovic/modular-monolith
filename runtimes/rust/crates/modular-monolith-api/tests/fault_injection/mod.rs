@@ -200,7 +200,7 @@ async fn exec(pool: &sqlx::PgPool, sql: &str) {
 }
 
 fn short() -> String {
-    Uuid::new_v4().simple().to_string()[..10].to_string()
+    Uuid::now_v7().simple().to_string()[22..].to_string()
 }
 
 struct FaultWorkload<'a> {
@@ -216,6 +216,7 @@ struct FaultWorkload<'a> {
     strict: bool,
     step: String,
     server_errors: usize,
+    idempotency_key: Option<String>,
 }
 
 impl<'a> FaultWorkload<'a> {
@@ -239,6 +240,7 @@ impl<'a> FaultWorkload<'a> {
             strict: true,
             step: "setup".into(),
             server_errors: 0,
+            idempotency_key: None,
         };
         w.flush().await;
         let token = w.catalog.clone();
@@ -275,6 +277,9 @@ impl<'a> FaultWorkload<'a> {
             .request(method.clone(), format!("{}{path}", self.base));
         if !token.is_empty() {
             request = request.bearer_auth(token);
+        }
+        if let Some(key) = &self.idempotency_key {
+            request = request.header("Idempotency-Key", key);
         }
         if let Some(body) = body {
             request = request.json(&body);
@@ -328,19 +333,45 @@ impl<'a> FaultWorkload<'a> {
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }
 
+    /// Publishes a product and, once Inventory has provisioned it, counts in its opening stock.
     async fn create_product(&mut self, stock: i32) -> String {
         let token = self.catalog.clone();
         let body = json!({
             "categoryId": self.category_id, "sku": format!("FLT-{}", short()), "name": "Fault probe",
-            "unitPrice": 12.5, "currency": "USD", "weightGrams": 100, "initialStockQuantity": stock,
-            "reorderThreshold": 1, "publishImmediately": true,
+            "unitPrice": 12.5, "currency": "USD", "weightGrams": 100, "publishImmediately": true,
         });
-        field(
+        let id = field(
             &self
                 .call(Method::POST, "/api/catalog/products", &token, Some(body))
                 .await,
             "productId",
-        )
+        );
+        if !id.is_empty() && stock > 0 {
+            self.flush().await;
+            let warehouse = self.warehouse.clone();
+            self.call(
+                Method::PUT,
+                &format!("/api/inventory/stock/{id}/adjust"),
+                &warehouse,
+                Some(json!({"quantityDelta": stock, "reorderThreshold": 1, "reason": "Opening stock"})),
+            )
+            .await;
+        }
+        id
+    }
+
+    /// Places an order with an Idempotency-Key and retries it, as a client would after a timeout.
+    async fn place_order_twice(&mut self, product_id: &str) -> String {
+        self.idempotency_key = Some(format!("fault-{}", short()));
+        let first = self.place_order(product_id).await;
+        let retried = self.place_order(product_id).await;
+        self.idempotency_key = None;
+        assert!(
+            first.is_empty() || retried.is_empty() || retried == first,
+            "[{}] a retried order with the same Idempotency-Key created {retried} after {first}",
+            self.step
+        );
+        first
     }
 
     async fn place_order(&mut self, product_id: &str) -> String {
@@ -505,7 +536,7 @@ impl<'a> FaultWorkload<'a> {
         }
 
         // Orders: one order goes all the way to delivery, another is cancelled.
-        let shipped_order_id = self.place_order(&probe).await;
+        let shipped_order_id = self.place_order_twice(&probe).await;
         let cancelled_order_id = self.place_order(&probe).await;
         self.flush().await;
         if !cancelled_order_id.is_empty() {
@@ -522,7 +553,7 @@ impl<'a> FaultWorkload<'a> {
             let shipments = self
                 .call(Method::GET, "/api/shipments", &warehouse, None)
                 .await;
-            let ids: Vec<String> = shipments
+            let ids: Vec<String> = shipments["items"]
                 .as_array()
                 .into_iter()
                 .flatten()

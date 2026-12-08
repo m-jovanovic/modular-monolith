@@ -1,5 +1,7 @@
+use crate::shipments::contracts::ShipmentFulfilmentStartedIntegrationEvent;
 use crate::shipments::database::ShipmentsDb;
 use crate::shipments::domain::ShipmentErrors;
+use crate::shipments::domain::ShipmentFulfilmentStartedDomainEvent;
 use crate::shipments::features::permissions::PERM_MANAGE_SHIPMENTS;
 use crate::shipments::ShipmentsModule;
 use axum::extract::Extension;
@@ -7,7 +9,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
+use chrono::{DateTime, Utc};
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
@@ -50,5 +55,28 @@ pub(crate) async fn start_picking(
     match StartShipmentPickingHandler::handle(&module.db, &module.clock, id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => api_problem(err),
+    }
+}
+
+pub struct ShipmentFulfilmentStartedDomainEventHandler;
+
+impl ShipmentFulfilmentStartedDomainEventHandler {
+    pub async fn handle(
+        event_bus: &dyn EventBus,
+        event_id: Uuid,
+        occurred_on_utc: DateTime<Utc>,
+        ev: ShipmentFulfilmentStartedDomainEvent,
+    ) -> AppResult<()> {
+        publish_integration_event(
+            event_bus,
+            &ShipmentFulfilmentStartedIntegrationEvent {
+                id: event_id,
+                occurred_on_utc,
+                shipment_id: ev.shipment_id,
+                shipment_number: ev.shipment_number,
+                order_id: ev.order_id,
+            },
+        )
+        .await
     }
 }

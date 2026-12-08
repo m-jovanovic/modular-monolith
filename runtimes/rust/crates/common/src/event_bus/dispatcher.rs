@@ -209,7 +209,7 @@ impl SubscriptionDispatcher {
         // A redelivered event keeps its dead-letter id, so a replay link stays valid.
         let id = letters
             .get(&key)
-            .map_or_else(Uuid::new_v4, |entry| entry.item.id);
+            .map_or_else(Uuid::now_v7, |entry| entry.item.id);
         letters.insert(
             key,
             StoredDeadLetter {

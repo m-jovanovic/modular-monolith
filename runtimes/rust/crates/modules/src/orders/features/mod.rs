@@ -4,6 +4,7 @@ pub mod get_order_by_id;
 pub mod get_orders;
 pub mod get_orders_overview;
 pub mod mark_order_delivered;
+pub mod mark_order_fulfilment_started;
 pub mod mark_order_shipped;
 pub(crate) mod permissions;
 pub mod place_order;

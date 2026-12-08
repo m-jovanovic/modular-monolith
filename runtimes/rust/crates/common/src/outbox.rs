@@ -3,7 +3,8 @@
 //! Batches are claimed with `FOR UPDATE SKIP LOCKED`, so several instances can poll the same schema
 //! without running a handler twice. A failed row is retried after `retry_delay_seconds` until it
 //! reaches `max_attempts`; then it stays parked with its last error. Only `<EventName>.v1` rows are
-//! dispatched; anything else is a failure.
+//! dispatched; anything else is a failure. Processed outbox rows and inbox records older than
+//! `retention_days` are deleted in batches about once an hour, so the tables stay bounded.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -31,6 +32,8 @@ const FALLBACK_POLL: Duration = Duration::from_secs(2);
 pub struct OutboxOptions {
     pub max_attempts: i32,
     pub retry_delay_seconds: i64,
+    /// Processed outbox rows and inbox records older than this are deleted; zero or less keeps them.
+    pub retention_days: i32,
 }
 
 impl Default for OutboxOptions {
@@ -38,8 +41,30 @@ impl Default for OutboxOptions {
         Self {
             max_attempts: 10,
             retry_delay_seconds: 30,
+            retention_days: 7,
         }
     }
+}
+
+const RETENTION_BATCH_SIZE: i64 = 1000;
+const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Deletes one batch of expired processed messages and their consumer rows, returning the count.
+fn purge_sql(messages: &str, consumers: &str, foreign_key: &str) -> String {
+    format!(
+        "WITH expired AS (
+            DELETE FROM {messages}
+            WHERE id IN (
+                SELECT id FROM {messages}
+                WHERE processed_on_utc < now() - make_interval(days => $1)
+                ORDER BY processed_on_utc
+                LIMIT {RETENTION_BATCH_SIZE})
+            RETURNING id
+        ), consumers AS (
+            DELETE FROM {consumers} WHERE {foreign_key} IN (SELECT id FROM expired)
+        )
+        SELECT COUNT(*)::bigint FROM expired"
+    )
 }
 
 type HandlerFuture = Pin<Box<dyn Future<Output = AppResult<()>> + Send>>;
@@ -81,6 +106,7 @@ pub struct OutboxProcessor {
     context_name: &'static str,
     messages_table: String,
     consumers_table: String,
+    purge_queries: [String; 2],
     routes: OutboxRoutes,
     wakeup: OutboxWakeupSignal,
     options: OutboxOptions,
@@ -103,11 +129,24 @@ impl OutboxProcessor {
             context_name,
             messages_table: qualified_table(schema, "outbox_messages"),
             consumers_table: qualified_table(schema, "outbox_message_consumers"),
+            purge_queries: [
+                purge_sql(
+                    &qualified_table(schema, "outbox_messages"),
+                    &qualified_table(schema, "outbox_message_consumers"),
+                    "outbox_message_id",
+                ),
+                purge_sql(
+                    &qualified_table(schema, "inbox_messages"),
+                    &qualified_table(schema, "inbox_message_consumers"),
+                    "inbox_message_id",
+                ),
+            ],
             routes,
             wakeup,
             options: OutboxOptions {
                 max_attempts: options.max_attempts.max(1),
                 retry_delay_seconds: options.retry_delay_seconds.max(0),
+                retention_days: options.retention_days,
             },
             span_sink,
             busy: AtomicUsize::new(0),
@@ -122,13 +161,52 @@ impl OutboxProcessor {
     pub fn spawn(self: &Arc<Self>) -> JoinHandle<()> {
         let processor = Arc::clone(self);
         tokio::spawn(async move {
+            let mut next_purge = tokio::time::Instant::now();
             loop {
                 if let Err(error) = processor.process_pending().await {
                     tracing::warn!(context = processor.context_name, %error, "Outbox cycle failed; will retry");
                 }
+                if tokio::time::Instant::now() >= next_purge {
+                    next_purge = tokio::time::Instant::now() + RETENTION_INTERVAL;
+                    match processor.purge_expired().await {
+                        Ok(0) => {}
+                        Ok(purged) => {
+                            tracing::info!(
+                                context = processor.context_name,
+                                purged,
+                                "Purged expired outbox and inbox messages"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(context = processor.context_name, %error, "Purging expired messages failed");
+                        }
+                    }
+                }
                 processor.wakeup.wait_or_timeout(FALLBACK_POLL).await;
             }
         })
+    }
+
+    /// Deletes processed outbox messages and inbox records older than `retention_days`, in batches.
+    pub async fn purge_expired(&self) -> Result<i64, String> {
+        if self.options.retention_days <= 0 {
+            return Ok(0);
+        }
+        let mut purged = 0;
+        for sql in &self.purge_queries {
+            loop {
+                let deleted: i64 = sqlx::query_scalar(sql)
+                    .bind(self.options.retention_days)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                purged += deleted;
+                if deleted < RETENTION_BATCH_SIZE {
+                    break;
+                }
+            }
+        }
+        Ok(purged)
     }
 
     /// Dispatches batches until no message is due.

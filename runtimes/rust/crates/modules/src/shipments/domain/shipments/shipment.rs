@@ -4,8 +4,8 @@ use modular_monolith_common::domain::DomainEventEnvelope;
 use uuid::Uuid;
 
 use super::{
-    ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentErrors, ShipmentItem,
-    ShipmentItemInput, ShipmentStatus,
+    ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentErrors,
+    ShipmentFulfilmentStartedDomainEvent, ShipmentItem, ShipmentItemInput, ShipmentStatus,
 };
 
 #[derive(Debug, Clone)]
@@ -43,14 +43,14 @@ impl Shipment {
         items_input: Vec<ShipmentItemInput>,
         utc_now: DateTime<Utc>,
     ) -> Self {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let simple_hex = id.simple().to_string().to_ascii_uppercase();
-        let shipment_number = format!("SHP-{}-{}", utc_now.format("%Y%m%d"), &simple_hex[..8]);
+        let shipment_number = format!("SHP-{}-{}", utc_now.format("%Y%m%d"), &simple_hex[20..]);
 
         let items = items_input
             .into_iter()
             .map(|i| ShipmentItem {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 shipment_id: id,
                 product_id: i.product_id,
                 sku: i.sku,
@@ -123,6 +123,23 @@ impl Shipment {
         }
     }
 
+    /// The first move out of `Pending` tells Orders the warehouse has started, so the order can no
+    /// longer be cancelled while its stock is being picked.
+    fn raise_fulfilment_started(&mut self, utc_now: DateTime<Utc>) {
+        if self.status != ShipmentStatus::Pending {
+            return;
+        }
+        self.domain_events.push(DomainEventEnvelope::new(
+            ShipmentFulfilmentStartedDomainEvent::EVENT_TYPE,
+            utc_now,
+            &ShipmentFulfilmentStartedDomainEvent {
+                shipment_id: self.id,
+                shipment_number: self.shipment_number.clone(),
+                order_id: self.order_id,
+            },
+        ));
+    }
+
     pub fn start_picking(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status != ShipmentStatus::Pending {
             return Err(ShipmentErrors::invalid_transition(
@@ -130,6 +147,7 @@ impl Shipment {
                 "start-picking",
             ));
         }
+        self.raise_fulfilment_started(utc_now);
         self.status = ShipmentStatus::Picking;
         self.updated_at_utc = utc_now;
         Ok(())
@@ -145,6 +163,7 @@ impl Shipment {
                 "mark-packed",
             ));
         }
+        self.raise_fulfilment_started(utc_now);
         self.status = ShipmentStatus::Packed;
         self.updated_at_utc = utc_now;
         Ok(())
@@ -173,10 +192,11 @@ impl Shipment {
             Some(code) => code.to_ascii_uppercase(),
             None => {
                 let hex = self.id.simple().to_string().to_ascii_uppercase();
-                format!("TRK-{}", &hex[..10])
+                format!("TRK-{}", &hex[20..])
             }
         };
 
+        self.raise_fulfilment_started(utc_now);
         self.status = ShipmentStatus::Dispatched;
         self.carrier = Some(clean_carrier.clone());
         self.tracking_code = Some(resolved_tracking.clone());
@@ -249,7 +269,7 @@ mod tests {
     fn shipment_lifecycle_enforces_pick_pack_dispatch_and_deliver_rules() {
         let now = Utc::now();
         let mut s = Shipment::create(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "ORD-20261203-AAAAAAAA".into(),
             "Liam O'Connor".into(),
             "100 Main".into(),
@@ -266,7 +286,14 @@ mod tests {
         assert!(s.tracking_code.as_deref().unwrap().starts_with("TRK-"));
         assert!(s.cancel_before_dispatch(now).is_err());
         s.confirm_delivery(now).expect("delivered");
-        assert_eq!(s.take_domain_events().len(), 2);
+        // Fulfilment started (once, on leaving Pending), dispatched, delivered.
+        let events = s.take_domain_events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0].event_type,
+            ShipmentFulfilmentStartedDomainEvent::EVENT_TYPE
+        );
+        assert_eq!(s.tracking_code.as_deref().map(str::len), Some(16));
     }
 
     #[test]
@@ -285,7 +312,7 @@ mod tests {
         }
 
         let mut s = Shipment::create(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "ORD-20261203-BBBBBBBB".into(),
             "Buyer".into(),
             "1 Main".into(),
@@ -293,7 +320,7 @@ mod tests {
             "US".into(),
             "10001".into(),
             vec![ShipmentItemInput {
-                product_id: Uuid::new_v4(),
+                product_id: Uuid::now_v7(),
                 sku: "SKU-1".into(),
                 product_name: "Item".into(),
                 quantity: 2,
@@ -308,9 +335,9 @@ mod tests {
         assert!(s.dispatch("DHL", None, now).is_err());
 
         let mut rehydrated = Shipment::rehydrate(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "SHP-20261203-11111111".into(),
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "ORD-1".into(),
             "Buyer".into(),
             "1".into(),
