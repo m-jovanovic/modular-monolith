@@ -134,12 +134,12 @@ type Processor struct {
 	sql      queries
 	signal   *Signal
 	handlers map[string][]Handler
-	tracer   *common.OTLPTracer
+	tracer   *common.Telemetry
 	opts     Options
 	busy     atomic.Int64
 }
 
-func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, handlers map[string][]Handler, tracer *common.OTLPTracer, opts Options) *Processor {
+func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, handlers map[string][]Handler, tracer *common.Telemetry, opts Options) *Processor {
 	return &Processor{
 		module:   module,
 		pool:     pool,
@@ -220,8 +220,10 @@ func (p *Processor) processBatch(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		if dispatchErr == nil {
+			p.tracer.Metrics().Add(common.MetricOutboxDispatched, 1, map[string]string{"context": p.module})
 			_, err = tx.Exec(ctx, p.sql.markProcessed, msg.id)
 		} else {
+			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
 			p.logFailure(ctx, msg, dispatchErr)
 			_, err = tx.Exec(ctx, p.sql.markFailed, msg.id, truncate(dispatchErr.Error()), p.opts.RetryDelay)
 		}

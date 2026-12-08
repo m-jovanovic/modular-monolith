@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all runtime configuration loaded from environment variables.
@@ -47,6 +48,8 @@ type Config struct {
 	OtelEndpoint     string
 	OtelHttpEndpoint string
 	OtelProtocol     string
+	// OtelMetricExportInterval is OTEL_METRIC_EXPORT_INTERVAL (milliseconds, default 60000).
+	OtelMetricExportInterval time.Duration
 }
 
 func LoadConfigFromEnv() (Config, error) {
@@ -142,10 +145,11 @@ func LoadConfigFromEnv() (Config, error) {
 
 		CorsAllowedOrigins: origins,
 
-		OtelServiceName:  FirstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
-		OtelEndpoint:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
-		OtelHttpEndpoint: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
-		OtelProtocol:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
+		OtelServiceName:          FirstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
+		OtelEndpoint:             strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		OtelHttpEndpoint:         strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
+		OtelProtocol:             strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
+		OtelMetricExportInterval: time.Duration(parseIntEnv([]string{"OTEL_METRIC_EXPORT_INTERVAL"}, 60000)) * time.Millisecond,
 	}, nil
 }
 

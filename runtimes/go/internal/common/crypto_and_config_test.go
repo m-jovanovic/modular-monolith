@@ -343,7 +343,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	}
 }
 
-func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
+func TestClockCacheSignalAndTelemetry(t *testing.T) {
 	clk := common.Clock(common.SystemClock)
 	if clk.NowUTC().IsZero() {
 		t.Fatal("SystemClock returned zero time")
@@ -400,7 +400,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	}
 
 	// Disabled tracer
-	disabled := common.NewOTLPTracer(common.Config{OtelServiceName: "ModularMonolith.Test"})
+	disabled := common.NewTelemetry(common.Config{OtelServiceName: "ModularMonolith.Test"})
 	if disabled.Enabled() || disabled.DisplayEndpoint() != nil {
 		t.Fatal("expected tracer without endpoint to be disabled")
 	}
@@ -410,7 +410,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	}
 
 	// gRPC-only endpoint sets display endpoint without HTTP export
-	grpcOnly := common.NewOTLPTracer(common.Config{
+	grpcOnly := common.NewTelemetry(common.Config{
 		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    "http://otel:4317",
 		OtelProtocol:    "grpc",
@@ -429,7 +429,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tracer := common.NewOTLPTracer(common.Config{
+	tracer := common.NewTelemetry(common.Config{
 		OtelServiceName: "ModularMonolith.Test",
 		OtelEndpoint:    srv.URL + "/",
 	})
@@ -450,7 +450,7 @@ func TestClockCacheSignalAndOTLPTracer(t *testing.T) {
 		tracer.RecordSpan("test.span", common.SpanKindInternal, incoming, now, end, map[string]string{"k": "v"}, errMsg)
 	}
 	// Also verify explicit /v1/traces suffix config
-	tracerSuffix := common.NewOTLPTracer(common.Config{
+	tracerSuffix := common.NewTelemetry(common.Config{
 		OtelServiceName:  "ModularMonolith.Test",
 		OtelHttpEndpoint: srv.URL + "/v1/traces",
 	})

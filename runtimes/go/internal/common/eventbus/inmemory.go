@@ -21,13 +21,13 @@ type envelope struct {
 type InMemoryBus struct {
 	subs       *Subscriptions
 	dispatcher *Dispatcher
-	tracer     *common.OTLPTracer
+	tracer     *common.Telemetry
 
 	startOnce sync.Once
 	channels  map[string]chan envelope
 }
 
-func NewInMemoryBus(subs *Subscriptions, dispatcher *Dispatcher, tracer *common.OTLPTracer) *InMemoryBus {
+func NewInMemoryBus(subs *Subscriptions, dispatcher *Dispatcher, tracer *common.Telemetry) *InMemoryBus {
 	return &InMemoryBus{subs: subs, dispatcher: dispatcher, tracer: tracer}
 }
 
@@ -65,7 +65,7 @@ func (b *InMemoryBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 	}
 
 	topic := BuildTopicName(evt.EventTypeName())
-	b.dispatcher.recordPublished()
+	b.dispatcher.recordPublished(topic)
 	subs := b.subs.ForTopic(topic)
 	if len(subs) == 0 {
 		return nil

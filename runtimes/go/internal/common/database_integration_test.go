@@ -152,7 +152,7 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	// Processor: H1 succeeds, H2 fails once with an over-long error. With no retry delay the same
 	// pass claims the row again, skips H1 (already recorded) and runs H2 a second time.
 	var h1Calls, h2Calls int
-	tracer := common.NewOTLPTracer(common.Config{OtelServiceName: "Test"})
+	tracer := common.NewTelemetry(common.Config{OtelServiceName: "Test"})
 	proc := outbox.NewProcessor("InfraTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
 		"TestEvt": {
 			{Name: "H1", Dispatch: func(_ context.Context, _ []byte) error {

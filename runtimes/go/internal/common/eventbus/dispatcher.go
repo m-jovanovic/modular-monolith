@@ -45,7 +45,7 @@ type storedDeadLetter struct {
 // exponential backoff, consumer spans, delivery counters and the dead-letter list.
 type Dispatcher struct {
 	opts   Options
-	tracer *common.OTLPTracer
+	tracer *common.Telemetry
 
 	inFlight  atomic.Int64
 	published atomic.Int64
@@ -54,14 +54,21 @@ type Dispatcher struct {
 	deadLetters map[deadLetterKey]storedDeadLetter
 }
 
-func NewDispatcher(opts Options, tracer *common.OTLPTracer) *Dispatcher {
+func NewDispatcher(opts Options, tracer *common.Telemetry) *Dispatcher {
 	opts.MaxDeliveryAttempts = max(1, opts.MaxDeliveryAttempts)
 	opts.InitialRetryDelayMs = max(1, opts.InitialRetryDelayMs)
 	opts.ChannelCapacity = max(16, opts.ChannelCapacity)
 	return &Dispatcher{opts: opts, tracer: tracer, deadLetters: make(map[deadLetterKey]storedDeadLetter)}
 }
 
-func (d *Dispatcher) recordPublished() { d.published.Add(1) }
+func (d *Dispatcher) recordPublished(topic string) {
+	d.published.Add(1)
+	d.tracer.Metrics().Add(common.MetricEventBusPublished, 1, map[string]string{"topic": topic})
+}
+
+func (d *Dispatcher) count(name string, sub *Subscription) {
+	d.tracer.Metrics().Add(name, 1, map[string]string{"topic": sub.TopicName, "subscription": sub.Name})
+}
 
 // Deliver returns true once the handler succeeds, or false after the last attempt is dead-lettered.
 func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt IntegrationEvent, traceParent, transport string) bool {
@@ -89,6 +96,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 			delete(d.deadLetters, key)
 			d.mu.Unlock()
 			sub.delivered.Add(1)
+			d.count(common.MetricEventBusDelivered, sub)
 			return true
 		}
 		if ctx.Err() != nil {
@@ -99,6 +107,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 				"subscription", sub.Name, "eventId", evt.EventID(), "attempts", attempt, "error", err)
 			d.recordDeadLetter(key, sub, evt, attempt, err)
 			sub.deadLettered.Add(1)
+			d.count(common.MetricEventBusDeadLettered, sub)
 			return false
 		}
 
@@ -106,6 +115,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 		slog.WarnContext(ctx, "subscription failed; retrying",
 			"subscription", sub.Name, "eventId", evt.EventID(), "attempt", attempt, "backoff", backoff, "error", err)
 		sub.retried.Add(1)
+		d.count(common.MetricEventBusRetried, sub)
 		select {
 		case <-ctx.Done():
 			return false

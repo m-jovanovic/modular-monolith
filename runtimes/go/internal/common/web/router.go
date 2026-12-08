@@ -36,6 +36,9 @@ func (r *Router) Handle(pattern string, h http.HandlerFunc) {
 // ServeHTTP dispatches to the matching route. Unknown paths and unsupported methods get a ProblemDetails body.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	h, pattern := r.mux.Handler(req)
+	if route, ok := req.Context().Value(routeKey{}).(*string); ok {
+		*route = pattern
+	}
 	if pattern != "" {
 		r.mux.ServeHTTP(w, req)
 		return

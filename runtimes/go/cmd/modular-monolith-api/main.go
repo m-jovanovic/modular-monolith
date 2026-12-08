@@ -82,7 +82,7 @@ type App struct {
 	Cache       *auth.Cache
 	Hasher      *auth.Argon2idPasswordHasher
 	JWTMgr      *auth.JWTManager
-	Tracer      *common.OTLPTracer
+	Tracer      *common.Telemetry
 	Bus         eventbus.Bus
 	Diagnostics *eventbus.Diagnostics
 	Guard       *auth.Guard
@@ -98,8 +98,10 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	cache := auth.NewCache()
 	hasher := auth.NewArgon2idPasswordHasher()
 	jwtMgr := auth.NewJWTManager(cfg)
-	tracer := common.NewOTLPTracer(cfg)
+	tracer := common.NewTelemetry(cfg)
 	tracer.Start(ctx)
+	// Every log record also goes to OTLP /v1/logs with the request's trace id when an endpoint is configured.
+	slog.SetDefault(slog.New(tracer.LogHandler(slog.NewTextHandler(os.Stderr, nil))))
 
 	subs := eventbus.NewSubscriptions()
 	dispatcher := eventbus.NewDispatcher(eventbus.Options{
@@ -314,7 +316,7 @@ func mapSystemEndpoints(
 	router *web.Router,
 	pool *pgxpool.Pool,
 	cfg common.Config,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	bus eventbus.Bus,
 	diagnostics *eventbus.Diagnostics,
 	guard *auth.Guard,

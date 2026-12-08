@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -257,16 +259,34 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
+// routeKey carries a *string the Router fills with the matched "METHOD /pattern", so the
+// request-duration metric is labelled by route template, never by raw path.
+type routeKey struct{}
+
+// recordRequestDuration records http.server.request.duration with the semantic-convention attributes.
+func recordRequestDuration(telemetry *common.Telemetry, method, route string, status int, start time.Time) {
+	attrs := map[string]string{
+		"http.request.method":       method,
+		"http.response.status_code": strconv.Itoa(status),
+	}
+	if _, template, ok := strings.Cut(route, " "); ok {
+		attrs["http.route"] = template
+	}
+	telemetry.Metrics().Record(common.MetricHTTPServerRequestDuration, time.Since(start).Seconds(), attrs)
+}
+
 // TraceAndRecoveryMiddleware extracts or generates W3C traceparent, recovers panics as 500 ProblemDetails, and records HTTP server spans.
-func TraceAndRecoveryMiddleware(tracer *common.OTLPTracer, next http.Handler) http.Handler {
+func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		incomingTP := strings.TrimSpace(r.Header.Get("traceparent"))
 		activeTP := ensureValidTraceParent(incomingTP)
 		w.Header().Set("traceparent", activeTP)
 
-		ctx := common.WithTraceParent(r.Context(), activeTP)
+		route := new(string)
+		ctx := context.WithValue(common.WithTraceParent(r.Context(), activeTP), routeKey{}, route)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		startUTC := time.Now().UTC()
+		defer func() { recordRequestDuration(tracer, r.Method, *route, rec.status, startUTC) }()
 
 		defer func() {
 			if recovered := recover(); recovered != nil {

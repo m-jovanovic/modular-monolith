@@ -43,7 +43,7 @@ func New(
 	clock common.Clock,
 	eventBus eventbus.Bus,
 	subs *eventbus.Subscriptions,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	outboxOpts outbox.Options,
 ) *Module {
 	signal := outbox.NewSignal()

@@ -28,7 +28,7 @@ type RabbitMQBus struct {
 	opts       RabbitMQOptions
 	subs       *Subscriptions
 	dispatcher *Dispatcher
-	tracer     *common.OTLPTracer
+	tracer     *common.Telemetry
 
 	mu      sync.Mutex
 	conn    *amqp.Connection
@@ -39,7 +39,7 @@ type RabbitMQBus struct {
 	startOnce sync.Once
 }
 
-func NewRabbitMQBus(opts RabbitMQOptions, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.OTLPTracer) *RabbitMQBus {
+func NewRabbitMQBus(opts RabbitMQOptions, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.Telemetry) *RabbitMQBus {
 	if opts.PrefetchCount < 1 {
 		opts.PrefetchCount = 1
 	}
@@ -200,7 +200,7 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 		return errors.New("integration event must not be nil")
 	}
 	topic := BuildTopicName(evt.EventTypeName())
-	b.dispatcher.recordPublished()
+	b.dispatcher.recordPublished(topic)
 
 	body, err := json.Marshal(evt)
 	if err != nil {
