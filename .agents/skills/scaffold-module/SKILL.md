@@ -28,12 +28,13 @@ description: >-
 3. **Add Use Cases**: follow `../add-vertical-slice/SKILL.md` for each feature (one file per use case in `Features/<Area>/`).
 
 4. **Register Permissions (If Needed)**:
-   - Add module permission constants (`<schema>:read`, `<schema>:modify`) to `ModularMonolith.Modules.Users.Domain.Users.Permission` and `RoleConfiguration` in `src/Api/Modules/Users/Database/`, then add a `UsersDbContext` migration.
+   - Add module permission constants (`<schema>:read`, `<schema>:modify`) to `ModularMonolith.Modules.Users.Domain.Users.Permission` and `RoleConfiguration` in `src/Api/Modules/Users/Database/`, then regenerate the `UsersDbContext` `InitialCreate` migration (see `../database-migrations/SKILL.md`; there is only ever one migration per module).
 
 5. **Generate Initial EF Core Migration**:
    - Build the solution first: `dotnet build ModularMonolith.slnx`
    - Generate the schema-scoped migration:
-     `dotnet ef migrations add InitialCreate --project src/Api/ModularMonolith.Api.csproj --startup-project src/Api/ModularMonolith.Api.csproj --context <ModuleName>DbContext --output-dir <ModuleName>/Database/Migrations --namespace ModularMonolith.Modules.<ModuleName>.Database.Migrations --no-build`
+     `dotnet ef migrations add InitialCreate --project src/Api/ModularMonolith.Api.csproj --startup-project src/Api/ModularMonolith.Api.csproj --context <ModuleName>DbContext --output-dir Modules/<ModuleName>/Database/Migrations --namespace ModularMonolith.Modules.<ModuleName>.Database.Migrations --no-build`
+   - This is the module's only migration. Generate the other runtimes' schema files from it with `dotnet run scripts/SyncRuntimeSchemas.cs` (scaffold the module in those runtimes first with `dotnet run scripts/PolyglotCli.cs -- scaffold <ModuleName> --runtime <runtime>`).
 
 6. **Register in Guardrail Tests (Mandatory)**:
    - Add `<ModuleName>` to `ModuleDescriptorCatalog.All` in `tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs`.

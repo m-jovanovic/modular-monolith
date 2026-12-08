@@ -210,6 +210,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
             }
             Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            PrintSchemaNextSteps(moduleName, schemaName, runtime);
             return 0;
         }
         case "go":
@@ -228,6 +229,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
                 utf8);
             Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            PrintSchemaNextSteps(moduleName, schemaName, runtime);
             return 0;
         }
         case "typescript":
@@ -245,6 +247,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
                 utf8);
             Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            PrintSchemaNextSteps(moduleName, schemaName, runtime);
             return 0;
         }
         case "python":
@@ -262,6 +265,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
                 utf8);
             Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            PrintSchemaNextSteps(moduleName, schemaName, runtime);
             return 0;
         }
         case "java":
@@ -289,12 +293,32 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
                 utf8);
             Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+            PrintSchemaNextSteps(moduleName, schemaName, runtime);
             return 0;
         }
         default:
             Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
             return 1;
     }
+}
+
+// The schema is not written by hand per runtime: the .NET module's single cumulative EF Core migration is the
+// source of truth, and scripts/SyncRuntimeSchemas.cs turns it into the SQL file every runtime applies.
+static void PrintSchemaNextSteps(string moduleName, string schemaName, string runtime)
+{
+    string applier = runtime switch
+    {
+        "rust" => "database::apply_module_schema(pool, include_str!(\"database/schema.sql\"))",
+        "go" => "common.ApplyModuleSchema(ctx, pool, schemaDDL) over an embedded database/schema.sql",
+        "typescript" => "applyModuleSchema(pool, <SCHEMA>_SCHEMA_SQL) from database/schema-sql.ts",
+        "python" => "apply_module_schema(pool, load_module_schema(...))",
+        _ => "ModuleSchemaScript.apply(jdbc, \"db/" + schemaName + ".sql\")"
+    };
+    Console.WriteLine("Next steps for the schema (one cumulative migration per module):");
+    Console.WriteLine($"  1. Model {moduleName} in .NET and add its only migration: dotnet ef migrations add InitialCreate --context {moduleName}DbContext");
+    Console.WriteLine("  2. Generate the runtime schema files: dotnet run scripts/SyncRuntimeSchemas.cs");
+    Console.WriteLine($"  3. Apply it at startup with {applier}.");
+    Console.WriteLine("  Later schema changes go into that same InitialCreate migration (remove it and add it again), never a second one.");
 }
 
 static bool LooksLikeSql(string text) =>
