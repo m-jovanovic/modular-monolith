@@ -168,8 +168,8 @@ class DomainAndFacadeUnitTests {
         assertEquals(prod.id(), m1.productId());
         assertEquals("SKU-2", m1.sku());
         assertEquals(NOW, m1.occurredAtUtc());
-        assertTrue(si.reserve(0, "ORB-1", NOW).isFailure());
-        assertTrue(si.reserve(5, "ORB-1", NOW).isSuccess());
+        assertTrue(si.reserve(0, "ORD-1", NOW).isFailure());
+        assertTrue(si.reserve(5, "ORD-1", NOW).isSuccess());
         assertTrue(si.adjust(-6, null, "drop below reserved", NOW).isFailure());
         StockMovement adj = si.adjust(-2, 4, null, NOW).value();
         assertEquals("Inventory cycle count adjustment", adj.reference());
@@ -179,7 +179,7 @@ class DomainAndFacadeUnitTests {
         assertTrue(si.restock(5, "ref", NOW).isFailure());
 
         StockReservation resv = StockReservation.createReserved(
-                UUID.randomUUID(), UUID.randomUUID(), "ORB-1", "Buyer", "St", "City", "US", "10001",
+                UUID.randomUUID(), UUID.randomUUID(), "ORD-1", "Buyer", "St", "City", "US", "10001",
                 List.of(new ReservedLineSnapshot(prod.id(), "SKU-2", "Node", 2)), NOW);
         assertEquals(ReservationStatus.Reserved, resv.status());
         assertTrue(resv.markReleased(NOW));
@@ -194,7 +194,7 @@ class DomainAndFacadeUnitTests {
         assertEquals(NOW, resv.updatedAtUtc());
         assertNull(resv.rejectionReason());
 
-        StockReservation rej = StockReservation.createRejected(UUID.randomUUID(), "ORB-2", null, "shortage", NOW);
+        StockReservation rej = StockReservation.createRejected(UUID.randomUUID(), "ORD-2", null, "shortage", NOW);
         assertEquals(ReservationStatus.Rejected, rej.status());
         assertEquals("", rej.recipientName());
         assertEquals("shortage", rej.rejectionReason());
@@ -314,11 +314,11 @@ class DomainAndFacadeUnitTests {
         assertThrows(AppException.class, () -> new ProductDiscontinuedIntegrationEventHandler(invFacade::markDiscontinued)
                 .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
         assertThrows(AppException.class, () -> new OrderPlacedIntegrationEventHandler(invFacade::reserveOrderStock)
-                .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", UUID.randomUUID(),
+                .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", UUID.randomUUID(),
                         "Buyer", "Recipient", "b@example.com", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
         assertThrows(AppException.class, () -> new OrderCancelledIntegrationEventHandler(invFacade::releaseOrderStock)
-                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
+                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
         assertThrows(AppException.class, () -> new ShipmentDispatchedIntegrationEventHandler(invFacade::commitDispatchedStock)
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
@@ -340,12 +340,12 @@ class DomainAndFacadeUnitTests {
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "A", "B")));
         assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(
                         cmd -> ordFacade.confirmStock(cmd.orderId()))
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORB-1",
+                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new OrderStockRejectedIntegrationEventHandler(
                         cmd -> ordFacade.rejectStock(cmd.orderId(), cmd.reason()))
-                .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "short")));
+                .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "short")));
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.orders.features.MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
                         cmd -> ordFacade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode()))
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
@@ -359,12 +359,12 @@ class DomainAndFacadeUnitTests {
         when(shpFacade.cancelByOrder(any())).thenReturn(fail);
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORB-1",
+                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
                         cmd -> shpFacade.cancelByOrder(cmd.orderId()))
-                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORB-1", "reason")));
+                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
         // Verify unused helper references compile cleanly
         assertNotNull(new InventoryModule(invRead, Clock.fixed(NOW), invUow));

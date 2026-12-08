@@ -123,7 +123,7 @@ export class Order extends Entity {
 
     const orderId = newUuid();
     const shortToken = compactUuidPrefixUpper(orderId, 8);
-    const orderNumber = `ORB-${formatDateStampUtc(params.utcNow)}-${shortToken}`;
+    const orderNumber = `ORD-${formatDateStampUtc(params.utcNow)}-${shortToken}`;
 
     const items: OrderItem[] = [];
     let total = 0;

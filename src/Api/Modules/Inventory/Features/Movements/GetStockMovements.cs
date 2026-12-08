@@ -41,7 +41,7 @@ internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
                 m.occurred_at_utc AS OccurredAtUtc
             FROM inventory.stock_movements m
             WHERE (@ProductId IS NULL OR m.product_id = @ProductId)
-            ORDER BY m.occurred_at_utc DESC
+            ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
             LIMIT @Limit
             """;
 

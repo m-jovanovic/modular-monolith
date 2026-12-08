@@ -403,9 +403,15 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
     "title": "General.Validation",
     "status": 400,
     "detail": "One or more validation errors occurred.",
-    "errors": [{ "code": "Field.Invalid", "description": "Human-readable validation message.", "type": 1 }]
+    "errors": [{ "code": "Email.InvalidFormat", "description": "Human-readable validation message.", "type": 1 }]
   }
   ```
+  - Every `errors[]` entry has `type: 1` and a `code` of the form `<Field>.<Rule>`. `<Field>` is the request field in PascalCase (`Email`, `ShippingStreet`, `RecipientName`); items in a list are indexed (`Items[0].Quantity`).
+  - `<Rule>` is one of: `NotEmpty` (missing, blank, empty UUID or empty list), `MinLength`, `MaxLength`, `Length` (exact length), `InvalidFormat` (email, slug, SKU pattern), `GreaterThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `OutOfRange` (inclusive range).
+  - Each field reports **at most one** error: the first failing rule, checked in the order `NotEmpty`, length rules, `InvalidFormat`, numeric rules. All fields are validated (no stopping at the first invalid field). `description` is free text and not part of the contract.
+  - Strings are trimmed only where a rule says so (supplier name, receipt reference, recipient name). A missing JSON field or `null` string is treated as its default (`""`, `0`, empty UUID) and validated normally.
+- Unreadable request body (`400`): malformed JSON, a missing body on an endpoint that takes one, or a JSON value of the wrong type (a number where a string is expected, `null` or a string for a number, UUID or boolean) returns `General.Validation` with exactly one error, `{ "code": "Request.InvalidJson", "type": 1 }`. It is never a `500`.
+- Unknown route (`404`) and a path id that is not a UUID (`404`): `{ "title": "General.NotFound", "status": 404 }`. Known path with an unsupported method (`405`): `{ "title": "General.MethodNotAllowed", "status": 405 }`.
 - Domain Problem (`400`), NotFound (`404`), Conflict (`409`):
   ```json
   {
@@ -415,7 +421,8 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
     "detail": "A product with the specified SKU already exists."
   }
   ```
-- `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`.
+- `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`. `page` below 1 becomes 1 and `pageSize` is clamped to 1–100.
+- Money: prices are decimals rounded to 2 places with banker's rounding (half to even): `12.345` is stored as `12.34`, `12.355` as `12.36`. Runtimes MUST NOT do money arithmetic in binary floating point.
 - Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenue` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
 
 ### 5.2 System (7 Endpoints)
@@ -474,7 +481,7 @@ Register and login share a fixed-window limit per client IP (`RateLimiting__Auth
 2. `GET /api/inventory/stock/{productId}` (Anon) -> `200 OK` `StockItemResponse` or `404` *(lookup by `product_id`!)*.
 3. `POST /api/inventory/stock/{productId}/restock` (`inventory:modify`) -> `{ quantity, reference? }` -> `204 No Content` (`400` if `quantity <= 0` or `isDiscontinued`, `404`). Default reference: `"Manual warehouse restock"`.
 4. `PUT /api/inventory/stock/{productId}/adjust` (`inventory:modify`) -> `{ quantityDelta, reorderThreshold?, reason }` -> `204 No Content` (`400` if `quantityOnHand + quantityDelta < quantityReserved` or empty reason, `404`).
-5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`).
+5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`, then `sku ASC`, then `movement_type ASC`).
 
 #### Supplier purchase orders
 
@@ -491,7 +498,7 @@ Order and receipt quantities must be whole numbers between 1 and 1,000,000. Supp
 
 A receipt locks the purchase order before checking its delivery reference. A matching prior reference and quantity returns `204`, even after closure. Reusing that reference with a different quantity returns `409`. A new receipt locks the stock item and commits the receipt, purchase order update, on-hand increment and one positive `Restock` movement together. The movement carries the trimmed delivery reference.
 
-The following conflicts return `409`: ordering or receiving a discontinued SKU, receiving more than the outstanding balance, receiving on a closed order, exceeding stock capacity, or cancelling a fully received order. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
+The following conflicts return `409` with these titles: ordering or receiving a discontinued SKU (`Inventory.ProductDiscontinued`), receiving more than the outstanding balance (`Inventory.OverReceipt`), receiving on a closed order or cancelling a fully received order (`Inventory.PurchaseOrderClosed`), reusing a delivery reference with a different quantity (`Inventory.ReceiptConflict`), or exceeding stock capacity (`Inventory.StockCapacityExceeded`). A missing purchase order is `404` `Inventory.PurchaseOrderNotFound`. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
 
 Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurrently, races two deliveries against the final units, and checks the resulting stock movements. It also verifies cancellation after partial delivery, missing identifiers, and buyer access restrictions.
 
@@ -500,7 +507,7 @@ Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurren
    - Consolidates duplicate `productId` lines by summing quantities.
    - Calls `CatalogPublicApi.GetActiveProductsByIds(productIds)` synchronously (400 `Orders.ProductUnavailable` if any missing/not `Active`; 400 `Orders.MixedCurrencies` if >1 currency).
    - Resolves customer from `orders.customers` by `customerId` (or creates fallback customer from JWT `email` + `recipientName`). Note: if `orders.customers` exists, `order.customerName` is `customer.firstName + " " + customer.lastName` trimmed, while `recipientName` (fallback to `order.customerName`) is passed on `OrderPlacedDomainEvent` -> `Inventory` -> `Shipments.recipientName`!
-   - Order number format: `ORB-YYYYMMDD-<FIRST_8_HEX_UPPERCASE_OF_UUID>`.
+   - Order number format: `ORD-YYYYMMDD-<FIRST_8_HEX_UPPERCASE_OF_UUID>`.
    - Saves `Order` in `"PendingStock"` + `OrderPlacedDomainEvent` in `orders.outbox_messages`.
    - Returns `201 Created` `{ "orderId": "..." }`.
 2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.

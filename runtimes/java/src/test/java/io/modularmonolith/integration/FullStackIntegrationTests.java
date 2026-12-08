@@ -855,11 +855,11 @@ class FullStackIntegrationTests {
     void cancellationBeforeCreationPreventsLateReservationAndShipment() {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
-        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORB-TEST")).isSuccess());
+        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
         assertTrue(shipmentsFacade.cancelByOrder(orderId).isSuccess());
-        assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORB-TEST", "Recipient",
+        assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
-        assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORB-TEST",
+        assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",
                 "Recipient", "Street", "City", "US", "10000", List.of())).isSuccess());
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inventory.stock_reservations WHERE order_id = ?", Integer.class, orderId));
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM shipments.shipments WHERE order_id = ?", Integer.class, orderId));

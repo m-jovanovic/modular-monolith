@@ -58,8 +58,13 @@ internal sealed class CreatePurchaseOrderCommandValidator : AbstractValidator<Cr
     public CreatePurchaseOrderCommandValidator()
     {
         RuleFor(c => c.ProductId).NotEmpty();
-        RuleFor(c => c.Supplier).Must(PurchaseOrder.IsValidSupplier)
-            .WithMessage($"Supplier must be between 1 and {PurchaseOrder.SupplierMaxLength} characters.");
+        RuleFor(c => c.Supplier)
+            .Must(supplier => !string.IsNullOrWhiteSpace(supplier))
+            .WithErrorCode(ValidationRules.NotEmpty)
+            .WithMessage("Supplier is required.")
+            .Must(PurchaseOrder.IsValidSupplier)
+            .WithErrorCode(ValidationRules.MaxLength)
+            .WithMessage($"Supplier must be at most {PurchaseOrder.SupplierMaxLength} characters.");
         RuleFor(c => c.Quantity).InclusiveBetween(1, PurchaseOrder.MaxQuantity);
     }
 }

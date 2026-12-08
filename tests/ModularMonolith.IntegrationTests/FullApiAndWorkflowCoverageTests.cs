@@ -459,7 +459,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         ReleaseOrderStockCommandHandler releaseStock =
             scope.ServiceProvider.GetRequiredService<ReleaseOrderStockCommandHandler>();
-        Assert.True((await releaseStock.Handle(new ReleaseOrderStockCommand(Guid.NewGuid(), "ORB-NONE"))).IsSuccess);
+        Assert.True((await releaseStock.Handle(new ReleaseOrderStockCommand(Guid.NewGuid(), "ORD-NONE"))).IsSuccess);
 
         CommitDispatchedStockCommandHandler commitStock =
             scope.ServiceProvider.GetRequiredService<CommitDispatchedStockCommandHandler>();
@@ -471,7 +471,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             scope.ServiceProvider.GetRequiredService<ReserveOrderStockCommandHandler>();
         ReserveOrderStockCommand reserveCmd = new(
             unprovisionedOrderId,
-            "ORB-UNPROV",
+            "ORD-UNPROV",
             "Test",
             "1 St",
             "Austin",
@@ -706,7 +706,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         CreateShipmentForOrderCommandHandler createShipment =
             scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Result<Guid> existingShipRes = await createShipment.Handle(new CreateShipmentForOrderCommand(
-            placed.OrderId, "ORB-X", "R", "S", "C", "CO", "P",
+            placed.OrderId, "ORD-X", "R", "S", "C", "CO", "P",
             [new ShipmentItemInput(usdProduct.ProductId, "SKU", "Name", 1)]));
         Assert.True(existingShipRes.IsSuccess);
         Assert.Equal(shipment.Id, existingShipRes.ValueOrThrow);

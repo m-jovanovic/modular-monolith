@@ -179,6 +179,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("1 Schema-per-module isolation", () => VerifySchemaIsolationAsync(runtime, db));
         await Phase("2 System, readiness and OpenAPI surface", () => VerifySystemSurfaceAsync(runtime, anonClient));
         await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, baseUri));
+        await Phase("3b Error contract (validation codes, bad JSON, 404/405, domain codes)", () => VerifyErrorContractAsync(runtime, baseUri, anonClient));
         await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
         await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
         await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
@@ -245,7 +246,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = @EventId", new { EventId = eventId }));
 
         using HttpClient warehouse = await CreateAuthenticatedClientAsync(successorUri, "warehouse@example.com", "Demo!Warehouse123");
-        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, cancelledPurchase.Id,
+        Assert.Equal(NoContent, await ReceiveAsync(warehouse, cancelledPurchase.Id,
             cancelledPurchase.ReceivedQuantity, SupplierReceiptReference));
         PurchaseOrderDto replayed = await ReadSupplierOrderAsync(warehouse, cancelledPurchase.Id);
         Assert.Equal(cancelledPurchase.Status, replayed.Status);
@@ -519,7 +520,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         OrderDto confirmedOrder = (await buyerClient.GetFromJsonAsync<OrderDto>($"/api/orders/{placedOrder.OrderId}"))!;
         Assert.Equal("Confirmed", confirmedOrder.Status);
-        Assert.StartsWith("ORB-", confirmedOrder.OrderNumber, StringComparison.Ordinal);
+        Assert.StartsWith("ORD-", confirmedOrder.OrderNumber, StringComparison.Ordinal);
         Assert.Equal(3750.00m, confirmedOrder.TotalAmount);
         Assert.Equal("Liam O'Connor", confirmedOrder.CustomerName);
 

@@ -2,9 +2,9 @@ package features
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -45,8 +45,8 @@ func NewPlaceOrderHandler(db *database.DB, catalog catcontracts.CatalogPublicAPI
 }
 
 func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (domain.Result[uuid.UUID], error) {
-	if verrs := validatePlaceOrder(cmd); len(verrs) > 0 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(verrs...)), nil
+	if verr, failed := validatePlaceOrder(cmd); failed {
+		return domain.Failure[uuid.UUID](verr), nil
 	}
 
 	now := h.clock.NowUTC()
@@ -130,43 +130,26 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 	return domain.Success(created.Value().ID), nil
 }
 
-func validatePlaceOrder(cmd PlaceOrderCommand) []domain.Error {
-	var verrs []domain.Error
-	if cmd.CustomerID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("CustomerId.Invalid", "CustomerId is required."))
+func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
+	v := domain.NewValidator()
+	v.NotEmptyUUID("CustomerId", cmd.CustomerID)
+	v.MaxLength("RecipientName", strings.TrimSpace(cmd.RecipientName), 200)
+	v.NotEmpty("ShippingStreet", cmd.ShippingStreet).MaxLength("ShippingStreet", cmd.ShippingStreet, 250)
+	v.NotEmpty("ShippingCity", cmd.ShippingCity).MaxLength("ShippingCity", cmd.ShippingCity, 100)
+	v.NotEmpty("ShippingCountry", cmd.ShippingCountry).MaxLength("ShippingCountry", cmd.ShippingCountry, 100)
+	v.NotEmpty("ShippingPostalCode", cmd.ShippingPostalCode).MaxLength("ShippingPostalCode", cmd.ShippingPostalCode, 30)
+	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.")
+	for i, item := range cmd.Items {
+		prefix := fmt.Sprintf("Items[%d].", i)
+		v.NotEmptyUUID(prefix+"ProductId", item.ProductID)
+		v.GreaterThan(prefix+"Quantity", float64(item.Quantity), 0).LessThanOrEqual(prefix+"Quantity", float64(item.Quantity), 10_000)
 	}
-	if utf8.RuneCountInString(strings.TrimSpace(cmd.RecipientName)) > 200 {
-		verrs = append(verrs, domain.NewValidationFieldError("RecipientName.MaxLength", "Recipient name must be at most 200 characters."))
-	}
-	if strings.TrimSpace(cmd.ShippingStreet) == "" || len(strings.TrimSpace(cmd.ShippingStreet)) > 250 {
-		verrs = append(verrs, domain.NewValidationFieldError("ShippingStreet.Invalid", "ShippingStreet is required and up to 250 characters."))
-	}
-	if strings.TrimSpace(cmd.ShippingCity) == "" || len(strings.TrimSpace(cmd.ShippingCity)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("ShippingCity.Invalid", "ShippingCity is required and up to 100 characters."))
-	}
-	if strings.TrimSpace(cmd.ShippingCountry) == "" || len(strings.TrimSpace(cmd.ShippingCountry)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("ShippingCountry.Invalid", "ShippingCountry is required and up to 100 characters."))
-	}
-	if strings.TrimSpace(cmd.ShippingPostalCode) == "" || len(strings.TrimSpace(cmd.ShippingPostalCode)) > 30 {
-		verrs = append(verrs, domain.NewValidationFieldError("ShippingPostalCode.Invalid", "ShippingPostalCode is required and up to 30 characters."))
-	}
-	if len(cmd.Items) == 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("Items.Empty", "At least one order line item is required."))
-	}
-	for _, item := range cmd.Items {
-		if item.ProductID == uuid.Nil {
-			verrs = append(verrs, domain.NewValidationFieldError("Items.ProductId.Invalid", "ProductId is required."))
-		}
-		if item.Quantity <= 0 || item.Quantity > 10_000 {
-			verrs = append(verrs, domain.NewValidationFieldError("Items.Quantity.Invalid", "Quantity must be between 1 and 10,000."))
-		}
-	}
-	return verrs
+	return v.Err()
 }
 
 type orderLineInput struct {
-	ProductID string `json:"productId"`
-	Quantity  int    `json:"quantity"`
+	ProductID uuid.UUID `json:"productId"`
+	Quantity  int       `json:"quantity"`
 }
 
 type placeOrderRequest struct {
@@ -195,9 +178,8 @@ func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 
 		lines := make([]PlaceOrderLineRequest, 0, len(req.Items))
 		for _, i := range req.Items {
-			pid, _ := uuid.Parse(strings.TrimSpace(i.ProductID))
 			lines = append(lines, PlaceOrderLineRequest{
-				ProductID: pid,
+				ProductID: i.ProductID,
 				Quantity:  i.Quantity,
 			})
 		}

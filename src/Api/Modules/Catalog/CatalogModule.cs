@@ -114,7 +114,7 @@ public static class CatalogModule
                 computeCategoryId,
                 "GPU-MOD-H200",
                 "Tensor Accelerator Module 141GB",
-                "High-bandwidth PCIe Gen5 inference accelerator card â€” scarce allocation.",
+                "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
                 8900.00m,
                 "USD",
                 3200,

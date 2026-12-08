@@ -29,15 +29,11 @@ func NewUpdateProductPriceHandler(db *database.DB, clock common.Clock) *UpdatePr
 }
 
 func (h *UpdateProductPriceHandler) Handle(ctx context.Context, cmd UpdateProductPriceCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.ProductID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."))
-	}
-	if cmd.UnitPrice <= 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("UnitPrice.Invalid", "Unit price must be greater than zero."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ProductId", cmd.ProductID)
+	v.GreaterThan("UnitPrice", cmd.UnitPrice, 0)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)

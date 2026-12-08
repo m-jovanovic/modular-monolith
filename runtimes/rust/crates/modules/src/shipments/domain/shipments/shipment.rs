@@ -250,7 +250,7 @@ mod tests {
         let now = Utc::now();
         let mut s = Shipment::create(
             Uuid::new_v4(),
-            "ORB-20261203-AAAAAAAA".into(),
+            "ORD-20261203-AAAAAAAA".into(),
             "Liam O'Connor".into(),
             "100 Main".into(),
             "Austin".into(),
@@ -286,7 +286,7 @@ mod tests {
 
         let mut s = Shipment::create(
             Uuid::new_v4(),
-            "ORB-20261203-BBBBBBBB".into(),
+            "ORD-20261203-BBBBBBBB".into(),
             "Buyer".into(),
             "1 Main".into(),
             "NYC".into(),
@@ -311,7 +311,7 @@ mod tests {
             Uuid::new_v4(),
             "SHP-20261203-11111111".into(),
             Uuid::new_v4(),
-            "ORB-1".into(),
+            "ORD-1".into(),
             "Buyer".into(),
             "1".into(),
             "NYC".into(),

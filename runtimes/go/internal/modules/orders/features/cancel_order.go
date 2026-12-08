@@ -32,8 +32,8 @@ func NewCancelOrderHandler(db *database.DB, clock common.Clock) *CancelOrderHand
 }
 
 func (h *CancelOrderHandler) Handle(ctx context.Context, cmd CancelOrderCommand) (domain.Result[struct{}], error) {
-	if verrs := validateCancelOrder(cmd); len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	if verr, failed := validateCancelOrder(cmd); failed {
+		return domain.FailureUnit(verr), nil
 	}
 	order, err := h.db.GetOrder(ctx, cmd.OrderID)
 	if err != nil {
@@ -51,15 +51,11 @@ func (h *CancelOrderHandler) Handle(ctx context.Context, cmd CancelOrderCommand)
 	return domain.SuccessUnit(), nil
 }
 
-func validateCancelOrder(cmd CancelOrderCommand) []domain.Error {
-	var verrs []domain.Error
-	if cmd.OrderID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("OrderId.Invalid", "OrderId is required."))
-	}
-	if len(cmd.Reason) > 500 {
-		verrs = append(verrs, domain.NewValidationFieldError("Reason.Invalid", "Reason must not exceed 500 characters."))
-	}
-	return verrs
+func validateCancelOrder(cmd CancelOrderCommand) (domain.Error, bool) {
+	v := domain.NewValidator()
+	v.NotEmptyUUID("OrderId", cmd.OrderID)
+	v.MaxLength("Reason", cmd.Reason, 500)
+	return v.Err()
 }
 
 type cancelOrderRequest struct {

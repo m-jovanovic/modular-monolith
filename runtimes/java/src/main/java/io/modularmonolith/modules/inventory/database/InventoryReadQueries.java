@@ -37,7 +37,7 @@ public final class InventoryReadQueries {
             sql.append(" WHERE product_id = ?");
             params.add(productId);
         }
-        sql.append(" ORDER BY occurred_at_utc DESC LIMIT ?");
+        sql.append(" ORDER BY occurred_at_utc DESC, sku ASC, movement_type ASC LIMIT ?");
         params.add(limit);
 
         return jdbc.query(

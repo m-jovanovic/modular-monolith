@@ -85,7 +85,7 @@ class Order(Entity):
 
         order_id = uuid4()
         short_token = order_id.hex[:8].upper()
-        order_number = f"ORB-{utc_now:%Y%m%d}-{short_token}"
+        order_number = f"ORD-{utc_now:%Y%m%d}-{short_token}"
 
         items: list[OrderItem] = []
         total = Decimal("0.00")

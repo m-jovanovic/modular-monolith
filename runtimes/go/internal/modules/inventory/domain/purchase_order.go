@@ -3,7 +3,6 @@ package domain
 import (
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -29,30 +28,26 @@ type PurchaseOrder struct {
 	UpdatedAtUTC     time.Time
 }
 
+// MaxPurchaseQuantity is the largest quantity one purchase order or receipt may carry.
+const MaxPurchaseQuantity = 1_000_000
+
 var (
 	ErrPurchaseOrderNotFound     = domain.NewNotFound("Inventory.PurchaseOrderNotFound", "Purchase order was not found.")
-	ErrPurchaseOrderDiscontinued = domain.NewConflict("Inventory.DiscontinuedProduct", "Cannot order or receive a discontinued product.")
-	ErrPurchaseOrderClosed       = domain.NewConflict("Inventory.PurchaseOrderClosed", "This purchase order is closed.")
-	ErrReceiptReferenceConflict  = domain.NewConflict("Inventory.ReceiptReferenceConflict", "This receipt reference was already used with a different quantity.")
+	ErrPurchaseOrderDiscontinued = domain.NewConflict("Inventory.ProductDiscontinued", "This product is discontinued.")
+	ErrPurchaseOrderClosed       = domain.NewConflict("Inventory.PurchaseOrderClosed", "The purchase order is closed.")
+	ErrReceiptReferenceConflict  = domain.NewConflict("Inventory.ReceiptConflict", "This receipt reference was used for a different quantity.")
+	ErrStockCapacityExceeded     = domain.NewConflict("Inventory.StockCapacityExceeded", "Receipt would exceed stock capacity.")
+	ErrOverReceipt               = domain.NewConflict("Inventory.OverReceipt", "Quantity exceeds the outstanding balance.")
 )
-
-func validatePurchaseQuantity(quantity int) domain.Error {
-	if quantity < 1 || quantity > 1000000 {
-		return domain.NewValidation(domain.NewValidationFieldError("Quantity.Invalid", "Quantity must be between 1 and 1,000,000."))
-	}
-	return domain.Error{}
-}
 
 func NewPurchaseOrder(productID uuid.UUID, supplier string, quantity int, now time.Time) domain.Result[*PurchaseOrder] {
 	supplier = strings.TrimSpace(supplier)
-	if productID == uuid.Nil {
-		return domain.Failure[*PurchaseOrder](domain.NewValidation(domain.NewValidationFieldError("ProductId.Invalid", "A product is required.")))
-	}
-	if supplier == "" || utf8.RuneCountInString(supplier) > 120 {
-		return domain.Failure[*PurchaseOrder](domain.NewValidation(domain.NewValidationFieldError("Supplier.Invalid", "Supplier must have between 1 and 120 characters.")))
-	}
-	if err := validatePurchaseQuantity(quantity); !err.IsZero() {
-		return domain.Failure[*PurchaseOrder](err)
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ProductId", productID)
+	v.NotEmpty("Supplier", supplier).MaxLength("Supplier", supplier, 120)
+	v.Between("Quantity", float64(quantity), 1, MaxPurchaseQuantity)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[*PurchaseOrder](verr)
 	}
 	return domain.Success(&PurchaseOrder{ID: uuid.New(), ProductID: productID, Supplier: supplier, OrderedQuantity: quantity, Status: PurchaseOrderOpen, CreatedAtUTC: now, UpdatedAtUTC: now})
 }
@@ -64,11 +59,11 @@ type PurchaseReceipt struct {
 
 func NewPurchaseReceipt(quantity int, reference string) domain.Result[PurchaseReceipt] {
 	reference = strings.TrimSpace(reference)
-	if err := validatePurchaseQuantity(quantity); !err.IsZero() {
-		return domain.Failure[PurchaseReceipt](err)
-	}
-	if reference == "" || utf8.RuneCountInString(reference) > 100 {
-		return domain.Failure[PurchaseReceipt](domain.NewValidation(domain.NewValidationFieldError("ReceiptReference.Invalid", "Receipt reference must have between 1 and 100 characters.")))
+	v := domain.NewValidator()
+	v.Between("Quantity", float64(quantity), 1, MaxPurchaseQuantity)
+	v.NotEmpty("ReceiptReference", reference).MaxLength("ReceiptReference", reference, 100)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[PurchaseReceipt](verr)
 	}
 	return domain.Success(PurchaseReceipt{Quantity: quantity, Reference: reference})
 }
@@ -78,7 +73,7 @@ func (p *PurchaseOrder) Receive(receipt PurchaseReceipt, now time.Time) domain.R
 		return domain.FailureUnit(ErrPurchaseOrderClosed)
 	}
 	if receipt.Quantity > p.OrderedQuantity-p.ReceivedQuantity {
-		return domain.FailureUnit(domain.NewConflict("Inventory.OverReceipt", "Quantity exceeds the remaining purchase order balance."))
+		return domain.FailureUnit(ErrOverReceipt)
 	}
 	p.ReceivedQuantity += receipt.Quantity
 	p.Status = PurchaseOrderPartial

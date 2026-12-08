@@ -17,7 +17,6 @@ internal sealed class StockItemConfiguration : IEntityTypeConfiguration<StockIte
 
         builder.Property<uint>("xmin").IsRowVersion();
 
-        builder.HasIndex(s => s.ProductId).IsUnique();
         builder.HasIndex(s => s.Sku).IsUnique();
     }
 }

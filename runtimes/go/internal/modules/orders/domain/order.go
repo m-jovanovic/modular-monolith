@@ -46,7 +46,7 @@ func CreateOrder(
 	ts := now.UTC()
 	orderID := uuid.New()
 	shortToken := strings.ToUpper(strings.ReplaceAll(orderID.String(), "-", "")[:8])
-	orderNumber := fmt.Sprintf("ORB-%s-%s", ts.Format("20060102"), shortToken)
+	orderNumber := fmt.Sprintf("ORD-%s-%s", ts.Format("20060102"), shortToken)
 
 	items := make([]OrderItem, 0, len(lineSnapshots))
 	var total float64

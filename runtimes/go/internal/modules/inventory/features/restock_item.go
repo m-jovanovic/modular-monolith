@@ -28,18 +28,12 @@ func NewRestockItemHandler(db *database.DB, clock common.Clock) *RestockItemHand
 }
 
 func (h *RestockItemHandler) Handle(ctx context.Context, cmd RestockItemCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.ProductID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."))
-	}
-	if cmd.Quantity <= 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("Quantity.Invalid", "Quantity must be greater than zero."))
-	}
-	if len(cmd.Reference) > 250 {
-		verrs = append(verrs, domain.NewValidationFieldError("Reference.Invalid", "Reference must not exceed 250 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ProductId", cmd.ProductID)
+	v.GreaterThan("Quantity", float64(cmd.Quantity), 0)
+	v.MaxLength("Reference", cmd.Reference, 250)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	var outRes domain.Result[struct{}]

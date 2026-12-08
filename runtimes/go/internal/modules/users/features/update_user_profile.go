@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -32,18 +31,12 @@ func NewUpdateUserProfileHandler(db *database.DB, clock common.Clock) *UpdateUse
 }
 
 func (h *UpdateUserProfileHandler) Handle(ctx context.Context, cmd UpdateUserProfileCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.UserID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("UserId.Invalid", "UserId is required."))
-	}
-	if strings.TrimSpace(cmd.FirstName) == "" || len(strings.TrimSpace(cmd.FirstName)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("FirstName.Invalid", "FirstName is required and must not exceed 100 characters."))
-	}
-	if strings.TrimSpace(cmd.LastName) == "" || len(strings.TrimSpace(cmd.LastName)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("LastName.Invalid", "LastName is required and must not exceed 100 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("UserId", cmd.UserID)
+	v.NotEmpty("FirstName", cmd.FirstName).MaxLength("FirstName", cmd.FirstName, 100)
+	v.NotEmpty("LastName", cmd.LastName).MaxLength("LastName", cmd.LastName, 100)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	user, err := h.db.GetByID(ctx, cmd.UserID)

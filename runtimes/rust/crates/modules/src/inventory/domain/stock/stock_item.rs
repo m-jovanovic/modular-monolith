@@ -269,19 +269,19 @@ mod tests {
         assert!(init_mov.is_some());
         assert_eq!(item.available_quantity(), 5);
 
-        item.reserve(3, "ORB-1", now).expect("reserved 3");
+        item.reserve(3, "ORD-1", now).expect("reserved 3");
         assert_eq!(item.quantity_reserved, 3);
         assert_eq!(item.available_quantity(), 2);
         // Low stock threshold reached (2 <= 2)
         assert_eq!(item.take_domain_events().len(), 1);
 
-        assert!(item.reserve(3, "ORB-2", now).is_err());
+        assert!(item.reserve(3, "ORD-2", now).is_err());
 
         item.commit_dispatch(2, "SHP-1", now);
         assert_eq!(item.quantity_on_hand, 3);
         assert_eq!(item.quantity_reserved, 1);
 
-        item.release_reservation(1, "ORB-1", now);
+        item.release_reservation(1, "ORD-1", now);
         assert_eq!(item.quantity_reserved, 0);
         assert_eq!(item.available_quantity(), 3);
     }
@@ -312,7 +312,7 @@ mod tests {
         let product_id = Uuid::new_v4();
         let (mut item, no_mov) = StockItem::provision(product_id, "sku-zero", "Zero", 0, 2, now);
         assert!(no_mov.is_none());
-        assert!(item.reserve(0, "ORB-0", now).is_err());
+        assert!(item.reserve(0, "ORD-0", now).is_err());
         assert!(item.restock(0, "", now).is_err());
 
         let m_default = item.restock(10, "  ", now).expect("restock default ref");
@@ -353,7 +353,7 @@ mod tests {
         let mut res = StockReservation::create_reserved(
             Uuid::new_v4(),
             None,
-            "ORB-100".into(),
+            "ORD-100".into(),
             "Buyer".into(),
             "Street".into(),
             "City".into(),
@@ -375,7 +375,7 @@ mod tests {
         let mut res2 = StockReservation::rehydrate(
             Uuid::new_v4(),
             Uuid::new_v4(),
-            "ORB-101".into(),
+            "ORD-101".into(),
             "Buyer".into(),
             "Street".into(),
             "City".into(),
@@ -392,7 +392,7 @@ mod tests {
 
         let mut rejected = StockReservation::create_rejected(
             Uuid::new_v4(),
-            "ORB-102".into(),
+            "ORD-102".into(),
             "Buyer".into(),
             "Out".into(),
             now,

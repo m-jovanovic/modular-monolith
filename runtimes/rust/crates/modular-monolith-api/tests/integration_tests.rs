@@ -2286,7 +2286,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         ReserveOrderStockCommand {
             customer_id: None,
             order_id: unprov_order_id,
-            order_number: "ORB-UNPROV".into(),
+            order_number: "ORD-UNPROV".into(),
             recipient_name: "Test".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),
@@ -2307,7 +2307,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let reserve_cmd = ReserveOrderStockCommand {
         customer_id: None,
         order_id: direct_order_id,
-        order_number: "ORB-DIRECT".into(),
+        order_number: "ORD-DIRECT".into(),
         recipient_name: "Test".into(),
         shipping_street: "1".into(),
         shipping_city: "C".into(),
@@ -2331,7 +2331,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.inventory.db,
         &app.inventory.clock,
         Uuid::new_v4(),
-        "ORB-NONE",
+        "ORD-NONE",
     )
     .await
     .expect("release missing noop");
@@ -2339,7 +2339,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.inventory.db,
         &app.inventory.clock,
         direct_order_id,
-        "ORB-DIRECT",
+        "ORD-DIRECT",
     )
     .await
     .expect("release outside tx");
@@ -2347,7 +2347,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.inventory.db,
         &app.inventory.clock,
         direct_order_id,
-        "ORB-DIRECT",
+        "ORD-DIRECT",
     )
     .await
     .expect("release already released noop");
@@ -2463,7 +2463,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
-            order_number: "ORB-TX".into(),
+            order_number: "ORD-TX".into(),
             recipient_name: "Direct".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),
@@ -2481,7 +2481,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
-            order_number: "ORB-TX".into(),
+            order_number: "ORD-TX".into(),
             recipient_name: "Direct".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),

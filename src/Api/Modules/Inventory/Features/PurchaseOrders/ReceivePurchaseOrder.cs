@@ -84,8 +84,13 @@ internal sealed class ReceivePurchaseOrderCommandValidator : AbstractValidator<R
     {
         RuleFor(c => c.Id).NotEmpty();
         RuleFor(c => c.Quantity).InclusiveBetween(1, PurchaseOrder.MaxQuantity);
-        RuleFor(c => c.ReceiptReference).Must(PurchaseOrder.IsValidReceiptReference)
-            .WithMessage($"Receipt reference must be between 1 and {PurchaseOrder.ReferenceMaxLength} characters.");
+        RuleFor(c => c.ReceiptReference)
+            .Must(reference => !string.IsNullOrWhiteSpace(reference))
+            .WithErrorCode(ValidationRules.NotEmpty)
+            .WithMessage("Receipt reference is required.")
+            .Must(PurchaseOrder.IsValidReceiptReference)
+            .WithErrorCode(ValidationRules.MaxLength)
+            .WithMessage($"Receipt reference must be at most {PurchaseOrder.ReferenceMaxLength} characters.");
     }
 }
 

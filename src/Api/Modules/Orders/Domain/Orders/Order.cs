@@ -76,7 +76,7 @@ public sealed class Order : Entity
 
         Guid orderId = Guid.NewGuid();
         string shortToken = orderId.ToString("N")[..8].ToUpperInvariant();
-        string orderNumber = $"ORB-{utcNow:yyyyMMdd}-{shortToken}";
+        string orderNumber = $"ORD-{utcNow:yyyyMMdd}-{shortToken}";
 
         Order order = new()
         {

@@ -2,6 +2,7 @@ using ModularMonolith.Api.Extensions;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog;
 using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Orders;
@@ -60,6 +61,7 @@ app.MapOpenApi();
 app.MapScalarApiReference();
 
 app.UseExceptionHandler();
+app.UseRoutingProblemDetails();
 app.UseCors("Web");
 
 app.UseAuthentication();

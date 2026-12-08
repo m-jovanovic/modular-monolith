@@ -71,7 +71,7 @@ public final class Order extends Entity {
 
         Order o = new Order();
         o.id = orderId;
-        o.orderNumber = "ORB-" + DATE_FMT.format(utcNow) + "-" + shortHex;
+        o.orderNumber = "ORD-" + DATE_FMT.format(utcNow) + "-" + shortHex;
         o.customerId = customerId;
         o.customerName = customerName.trim();
         o.customerEmail = customerEmail.trim().toLowerCase(Locale.ROOT);

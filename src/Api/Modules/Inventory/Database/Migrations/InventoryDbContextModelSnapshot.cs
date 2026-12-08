@@ -16,7 +16,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083824_OutboxRetries";
+    public override string LastMigrationId => "20261208115348_DropDuplicateStockItemProductIdIndex";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -419,10 +419,6 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
 
                 b.HasAlternateKey("ProductId")
                     .HasName("ak_stock_items_product_id");
-
-                b.HasIndex("ProductId")
-                    .IsUnique()
-                    .HasDatabaseName("ix_stock_items_product_id");
 
                 b.HasIndex("Sku")
                     .IsUnique()

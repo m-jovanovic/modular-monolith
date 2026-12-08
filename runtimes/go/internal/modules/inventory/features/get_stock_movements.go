@@ -85,7 +85,7 @@ func queryStockMovements(ctx context.Context, pool *pgxpool.Pool, productID *uui
 		SELECT m.id, m.product_id, m.sku, m.movement_type, m.quantity_delta, m.reference, m.occurred_at_utc
 		FROM inventory.stock_movements m
 		WHERE ($1::uuid IS NULL OR m.product_id = $1)
-		ORDER BY m.occurred_at_utc DESC
+		ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
 		LIMIT $2`
 
 	rows, err := pool.Query(ctx, sql, productID, limit)

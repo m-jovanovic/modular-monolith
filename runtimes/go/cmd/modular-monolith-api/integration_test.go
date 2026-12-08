@@ -245,8 +245,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/system/event-bus/dead-letters/"+uuid.New().String()+"/replay", buyerAuth.AccessToken, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 for buyer, got %d", rec.Code)
 		}
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/system/event-bus/dead-letters/not-uuid/replay", adminAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 invalid uuid, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/system/event-bus/dead-letters/not-uuid/replay", adminAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 invalid uuid, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/system/event-bus/dead-letters/"+uuid.New().String()+"/replay", adminAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 unknown dead letter, got %d", rec.Code)
@@ -370,8 +370,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		flushAllOutboxesAndBus(t, ctx, app)
 
 		// PUT /api/users/{id}/role (bad uuid, bad json, invalid role, not found, valid role change)
-		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/users/bad-id/role", adminAuth.AccessToken, map[string]string{"roleName": "Admin"}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad uuid, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/users/bad-id/role", adminAuth.AccessToken, map[string]string{"roleName": "Admin"}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad uuid, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/users/"+newUserID+"/role", adminAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json, got %d", rec.Code)
@@ -436,7 +436,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 400 bad json product, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
-			"categoryId": uuid.New().String(), "sku": "PDU-MISSING-CAT", "name": "P", "unitPrice": 100, "weightGrams": 100,
+			"categoryId": uuid.New().String(), "sku": "PDU-MISSING-CAT", "name": "P", "unitPrice": 100, "currency": "USD", "weightGrams": 100,
 		}); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 missing category, got %d", rec.Code)
 		}
@@ -462,7 +462,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		// Duplicate SKU -> 409
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
-			"categoryId": customCategoryID, "sku": "PDU-30A-01", "name": "Dup", "unitPrice": 550.00, "weightGrams": 1000,
+			"categoryId": customCategoryID, "sku": "PDU-30A-01", "name": "Dup", "unitPrice": 550.00, "currency": "USD", "weightGrams": 1000,
 		}); rec.Code != http.StatusConflict {
 			t.Fatalf("expected 409 duplicate SKU, got %d", rec.Code)
 		}
@@ -497,8 +497,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 1 draft PDU product, got %d", pagedProds.TotalCount)
 		}
 
-		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/catalog/products/bad-uuid", "", nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad uuid, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/catalog/products/bad-uuid", "", nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad uuid, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/catalog/products/"+uuid.New().String(), "", nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 unknown product, got %d", rec.Code)
@@ -508,8 +508,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Update details & update price & publish
-		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/bad-id", catalogAuth.AccessToken, map[string]any{"name": "X", "weightGrams": 1}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id update details, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/bad-id", catalogAuth.AccessToken, map[string]any{"name": "X", "weightGrams": 1}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id update details, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/"+customProductID, catalogAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json update details, got %d", rec.Code)
@@ -520,8 +520,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 204 update details, got %d: %s", rec.Code, rec.Body.String())
 		}
 
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/bad-id/publish", catalogAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id publish, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/bad-id/publish", catalogAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id publish, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/"+customProductID+"/publish", catalogAuth.AccessToken, nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 publish, got %d: %s", rec.Code, rec.Body.String())
@@ -532,8 +532,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Update price on active product -> emits ProductPriceUpdatedDomainEvent
-		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/bad-id/price", catalogAuth.AccessToken, map[string]any{"unitPrice": 600}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id price, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/bad-id/price", catalogAuth.AccessToken, map[string]any{"unitPrice": 600}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id price, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/catalog/products/"+customProductID+"/price", catalogAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json price, got %d", rec.Code)
@@ -572,8 +572,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock?lowStockOnly=true", "", nil); rec.Code != http.StatusOK {
 			t.Fatalf("GET stock lowStockOnly failed: %d", rec.Code)
 		}
-		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock/bad-id", "", nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad stock id, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock/bad-id", "", nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad stock id, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock/"+uuid.New().String(), "", nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 unknown stock, got %d", rec.Code)
@@ -583,8 +583,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/inventory/stock/"+customProductID+"/restock", buyerAuth.AccessToken, map[string]any{"quantity": 5}); rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 buyer restock, got %d", rec.Code)
 		}
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/inventory/stock/bad-id/restock", warehouseAuth.AccessToken, map[string]any{"quantity": 5}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id restock, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/inventory/stock/bad-id/restock", warehouseAuth.AccessToken, map[string]any{"quantity": 5}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id restock, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/inventory/stock/"+customProductID+"/restock", warehouseAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json restock, got %d", rec.Code)
@@ -596,8 +596,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Adjust down to reorder threshold (triggers LowStockDetectedDomainEvent -> Outbox)
-		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/inventory/stock/bad-id/adjust", warehouseAuth.AccessToken, map[string]any{"quantityDelta": -1, "reason": "x"}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id adjust, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/inventory/stock/bad-id/adjust", warehouseAuth.AccessToken, map[string]any{"quantityDelta": -1, "reason": "x"}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id adjust, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/inventory/stock/"+customProductID+"/adjust", warehouseAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json adjust, got %d", rec.Code)
@@ -633,8 +633,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Discontinue EUR product -> marks stock discontinued via Outbox -> EventBus -> Inbox
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/bad-id/discontinue", catalogAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id discontinue, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products/bad-id/discontinue", catalogAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id discontinue, got %d", rec.Code)
 		}
 		// Create a throwaway active product to test discontinue -> inventory discontinued -> restock fails
 		discProdRec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
@@ -814,8 +814,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Shipment GET by ID + bad UUID + 404
-		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments/bad-id", warehouseAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad shipment id, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments/bad-id", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad shipment id, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments/"+uuid.New().String(), warehouseAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 unknown shipment, got %d", rec.Code)
@@ -825,8 +825,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Transition: start-picking -> pack -> dispatch -> deliver + invalid transition/validation checks
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/start-picking", warehouseAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id start-picking, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/start-picking", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id start-picking, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/start-picking", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 start-picking, got %d: %s", rec.Code, rec.Body.String())
@@ -835,15 +835,15 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 409 double start-picking, got %d", rec.Code)
 		}
 
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/pack", warehouseAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id pack, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/pack", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id pack, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/pack", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 pack, got %d", rec.Code)
 		}
 
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/dispatch", warehouseAuth.AccessToken, map[string]any{"carrier": "DHL"}); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id dispatch, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/dispatch", warehouseAuth.AccessToken, map[string]any{"carrier": "DHL"}); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id dispatch, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/dispatch", warehouseAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json dispatch, got %d", rec.Code)
@@ -851,7 +851,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/dispatch", warehouseAuth.AccessToken, map[string]any{"carrier": ""}); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 empty carrier dispatch, got %d", rec.Code)
 		}
-		trk := "ORB-TRK-001"
+		trk := "ORD-TRK-001"
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/dispatch", warehouseAuth.AccessToken, map[string]any{
 			"carrier": "FedEx Freight", "trackingCode": trk,
 		}); rec.Code != http.StatusNoContent {
@@ -866,8 +866,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			return orderDetail.Status == "Shipped"
 		}, "order Shipped")
 
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/deliver", warehouseAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id deliver, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/bad-id/deliver", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id deliver, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/shipments/"+happyShipmentID+"/deliver", warehouseAuth.AccessToken, nil); rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 deliver, got %d", rec.Code)
@@ -927,8 +927,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			return orderDetail.Status == "Confirmed"
 		}, "cancel target order Confirmed")
 
-		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/orders/bad-id/cancel", buyerAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad id cancel, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/orders/bad-id/cancel", buyerAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad id cancel, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/orders/"+cancelOrderID+"/cancel", buyerAuth.AccessToken, "{bad"); rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 bad json cancel, got %d", rec.Code)
@@ -978,8 +978,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/orders/overview", adminAuth.AccessToken, nil); rec.Code != http.StatusOK {
 			t.Fatalf("GET orders overview failed: %d", rec.Code)
 		}
-		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/orders/bad-id", buyerAuth.AccessToken, nil); rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 bad order id, got %d", rec.Code)
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/orders/bad-id", buyerAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 bad order id, got %d", rec.Code)
 		}
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/orders/"+uuid.New().String(), buyerAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 unknown order, got %d", rec.Code)

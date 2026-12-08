@@ -215,14 +215,14 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatalf("unexpected threshold adjust: %+v", r)
 	}
 
-	if badQty := item.Reserve(0, "ORB-1", now); badQty.IsSuccess() {
+	if badQty := item.Reserve(0, "ORD-1", now); badQty.IsSuccess() {
 		t.Fatal("expected non-positive reserve to fail")
 	}
-	if over := item.Reserve(6, "ORB-20261203-AAAAAAAA", now); over.IsSuccess() {
+	if over := item.Reserve(6, "ORD-20261203-AAAAAAAA", now); over.IsSuccess() {
 		t.Fatal("expected reserving more than available quantity to fail")
 	}
 
-	resMv := item.Reserve(3, "ORB-20261203-AAAAAAAA", now)
+	resMv := item.Reserve(3, "ORD-20261203-AAAAAAAA", now)
 	if resMv.IsFailure() {
 		t.Fatalf("Reserve failed: %v", resMv.Error())
 	}
@@ -234,10 +234,10 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	}
 
 	// Release negative & clamped
-	if negRel := item.ReleaseReservation(-1, "ORB-1", now); negRel.QuantityDelta != 0 {
+	if negRel := item.ReleaseReservation(-1, "ORD-1", now); negRel.QuantityDelta != 0 {
 		t.Fatal("expected negative release to clamp to 0")
 	}
-	relMv := item.ReleaseReservation(1, "ORB-20261203-AAAAAAAA", now)
+	relMv := item.ReleaseReservation(1, "ORD-20261203-AAAAAAAA", now)
 	if relMv.QuantityDelta != 1 || item.QuantityReserved != 2 || item.AvailableQuantity() != 3 {
 		t.Fatalf("unexpected state after release: %+v", item)
 	}
@@ -252,7 +252,7 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatal("expected negative commit to clamp to 0")
 	}
 	extraItem.QuantityReserved = 1
-	relClamp := extraItem.ReleaseReservation(5, "ORB-CLAMP", now)
+	relClamp := extraItem.ReleaseReservation(5, "ORD-CLAMP", now)
 	if relClamp.QuantityDelta != 1 || extraItem.QuantityReserved != 0 {
 		t.Fatalf("unexpected clamped release: %+v", relClamp)
 	}
@@ -268,17 +268,17 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	}
 
 	// Reservation aggregate transitions
-	resv := invdomain.CreateReservedReservation(uuid.New(), "ORB-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
+	resv := invdomain.CreateReservedReservation(uuid.New(), "ORD-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
 		{ProductID: item.ProductID, SKU: item.SKU, ProductName: item.ProductName, Quantity: 1},
 	}, now, nil)
 	if !resv.MarkReleased(now) || resv.MarkReleased(now) || resv.MarkCommitted(now) {
 		t.Fatal("unexpected MarkReleased / MarkCommitted transition")
 	}
-	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORB-2", "Rec", "St", "City", "US", "10001", nil, now, nil)
+	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORD-2", "Rec", "St", "City", "US", "10001", nil, now, nil)
 	if !resv2.MarkCommitted(now) || resv2.MarkCommitted(now) {
 		t.Fatal("unexpected MarkCommitted transition")
 	}
-	rej := invdomain.CreateRejectedReservation(uuid.New(), "ORB-3", "Rec", "St", "City", "US", "10001", "out of stock", now)
+	rej := invdomain.CreateRejectedReservation(uuid.New(), "ORD-3", "Rec", "St", "City", "US", "10001", "out of stock", now)
 	if rej.Status != invdomain.ReservationStatusRejected || len(rej.DomainEvents()) != 1 {
 		t.Fatalf("unexpected rejected reservation: %+v", rej)
 	}
@@ -326,7 +326,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatalf("CreateOrder failed: %v", ordRes.Error())
 	}
 	ord := ordRes.Value()
-	if !strings.HasPrefix(ord.OrderNumber, "ORB-20261203-") || ord.TotalAmount != 1170.00 {
+	if !strings.HasPrefix(ord.OrderNumber, "ORD-20261203-") || ord.TotalAmount != 1170.00 {
 		t.Fatalf("unexpected order number or total: %+v", ord)
 	}
 
@@ -413,12 +413,12 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	}
 
 	// Shipment explicit tracking code + CancelBeforeDispatch idempotency
-	sh2 := shpdomain.CreateShipment(uuid.New(), "ORB-X", "Rec", "St", "City", "US", "1", nil, now)
+	sh2 := shpdomain.CreateShipment(uuid.New(), "ORD-X", "Rec", "St", "City", "US", "1", nil, now)
 	trk := " fedex-123 "
 	if r := sh2.Dispatch("FedEx", &trk, now); r.IsFailure() || *sh2.TrackingCode != "FEDEX-123" {
 		t.Fatalf("expected uppercased tracking code, got %v", sh2.TrackingCode)
 	}
-	sh3 := shpdomain.CreateShipment(uuid.New(), "ORB-Y", "Rec", "St", "City", "US", "1", nil, now)
+	sh3 := shpdomain.CreateShipment(uuid.New(), "ORD-Y", "Rec", "St", "City", "US", "1", nil, now)
 	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() || sh3.Status != shpdomain.ShipmentStatusCancelled {
 		t.Fatal("expected CancelBeforeDispatch on Pending to succeed")
 	}

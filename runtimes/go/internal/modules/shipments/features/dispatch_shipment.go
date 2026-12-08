@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -31,8 +30,8 @@ func NewDispatchShipmentHandler(db *database.DB, clock common.Clock) *DispatchSh
 }
 
 func (h *DispatchShipmentHandler) Handle(ctx context.Context, cmd DispatchShipmentCommand) (domain.Result[struct{}], error) {
-	if verrs := validateDispatchShipment(cmd); len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	if verr, failed := validateDispatchShipment(cmd); failed {
+		return domain.FailureUnit(verr), nil
 	}
 	sh, err := h.db.GetShipment(ctx, cmd.ShipmentID)
 	if err != nil {
@@ -50,18 +49,14 @@ func (h *DispatchShipmentHandler) Handle(ctx context.Context, cmd DispatchShipme
 	return domain.SuccessUnit(), nil
 }
 
-func validateDispatchShipment(cmd DispatchShipmentCommand) []domain.Error {
-	var verrs []domain.Error
-	if cmd.ShipmentID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("ShipmentId.Invalid", "ShipmentId is required."))
+func validateDispatchShipment(cmd DispatchShipmentCommand) (domain.Error, bool) {
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ShipmentId", cmd.ShipmentID)
+	v.NotEmpty("Carrier", cmd.Carrier).MaxLength("Carrier", cmd.Carrier, 80)
+	if cmd.TrackingCode != nil {
+		v.MaxLength("TrackingCode", *cmd.TrackingCode, 80)
 	}
-	if strings.TrimSpace(cmd.Carrier) == "" || len(strings.TrimSpace(cmd.Carrier)) > 80 {
-		verrs = append(verrs, domain.NewValidationFieldError("Carrier.Invalid", "Carrier is required and must not exceed 80 characters."))
-	}
-	if cmd.TrackingCode != nil && len(*cmd.TrackingCode) > 80 {
-		verrs = append(verrs, domain.NewValidationFieldError("TrackingCode.Invalid", "TrackingCode must not exceed 80 characters."))
-	}
-	return verrs
+	return v.Err()
 }
 
 type dispatchShipmentRequest struct {

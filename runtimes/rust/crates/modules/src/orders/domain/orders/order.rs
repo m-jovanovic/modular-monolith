@@ -55,7 +55,7 @@ impl Order {
         let order_id = Uuid::new_v4();
         let simple_hex = order_id.simple().to_string().to_ascii_uppercase();
         let short_token = &simple_hex[..8];
-        let order_number = format!("ORB-{}-{short_token}", utc_now.format("%Y%m%d"));
+        let order_number = format!("ORD-{}-{short_token}", utc_now.format("%Y%m%d"));
 
         let mut items = Vec::with_capacity(line_snapshots.len());
         let mut total = Decimal::ZERO;
@@ -275,7 +275,7 @@ mod tests {
         .expect("order created");
 
         assert_eq!(order.total_amount, Decimal::new(1220000, 2));
-        assert!(order.order_number.starts_with("ORB-"));
+        assert!(order.order_number.starts_with("ORD-"));
         assert_eq!(order.take_domain_events().len(), 1);
 
         order.confirm_stock(now);
@@ -366,7 +366,7 @@ mod tests {
 
         let mut rejected = Order::rehydrate(
             Uuid::new_v4(),
-            "ORB-20261203-11111111".into(),
+            "ORD-20261203-11111111".into(),
             customer.id,
             "Grace".into(),
             "a@b.io".into(),

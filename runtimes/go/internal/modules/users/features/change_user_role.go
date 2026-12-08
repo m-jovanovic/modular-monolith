@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
@@ -28,15 +27,11 @@ func NewChangeUserRoleHandler(db *database.DB, cache *auth.Cache) *ChangeUserRol
 }
 
 func (h *ChangeUserRoleHandler) Handle(ctx context.Context, cmd ChangeUserRoleCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.UserID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("UserId.Invalid", "UserId is required."))
-	}
-	if strings.TrimSpace(cmd.RoleName) == "" || len(strings.TrimSpace(cmd.RoleName)) > 50 {
-		verrs = append(verrs, domain.NewValidationFieldError("RoleName.Invalid", "RoleName is required and must not exceed 50 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("UserId", cmd.UserID)
+	v.NotEmpty("RoleName", cmd.RoleName).MaxLength("RoleName", cmd.RoleName, 50)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	role, ok := usersdomain.RoleFromName(cmd.RoleName)

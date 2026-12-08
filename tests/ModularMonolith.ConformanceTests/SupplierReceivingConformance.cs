@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Text.Json;
 using Xunit;
 
 namespace ModularMonolith.ConformanceTests;
@@ -7,6 +9,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
 {
     private const string PurchaseOrdersPath = "/api/inventory/purchase-orders";
     private const string SupplierReceiptReference = "Delivery 71";
+    private const string NoContent = "204";
+    private const string PurchaseOrderNotFound = "404 Inventory.PurchaseOrderNotFound";
+    private const string PurchaseOrderClosed = "409 Inventory.PurchaseOrderClosed";
 
     private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(Uri baseUri, HttpClient anonClient)
     {
@@ -18,11 +23,15 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync(PurchaseOrdersPath)).StatusCode);
         var payload = new { item.ProductId, supplier = "Northline", quantity = 7 };
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.PostAsJsonAsync(PurchaseOrdersPath, payload)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await warehouse.PostAsJsonAsync(PurchaseOrdersPath,
-            new { productId = Guid.NewGuid(), supplier = "Northline", quantity = 7 })).StatusCode);
+        using (HttpResponseMessage unknownProduct = await warehouse.PostAsJsonAsync(PurchaseOrdersPath,
+            new { productId = Guid.NewGuid(), supplier = "Northline", quantity = 7 }))
+        {
+            Assert.Equal("404 Inventory.StockItemNotFound", await OutcomeAsync(unknownProduct));
+        }
+
         Guid missing = Guid.NewGuid();
-        Assert.Equal(HttpStatusCode.NotFound, await ReceiveAsync(warehouse, missing, 1, "Unknown order"));
-        Assert.Equal(HttpStatusCode.NotFound, await CancelSupplierOrderAsync(warehouse, missing));
+        Assert.Equal(PurchaseOrderNotFound, await ReceiveAsync(warehouse, missing, 1, "Unknown order"));
+        Assert.Equal(PurchaseOrderNotFound, await CancelSupplierOrderAsync(warehouse, missing));
 
         string supplier = new string('A', 119) + "\U0001F4E6";
         Guid first = await CreateSupplierOrderAsync(warehouse, item.ProductId, $" {supplier} ", 7);
@@ -35,38 +44,38 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(7, opened.OrderedQuantity);
         Assert.Equal(0, opened.ReceivedQuantity);
         Assert.NotEqual(default, opened.CreatedAtUtc);
-        Assert.Equal(HttpStatusCode.Forbidden, await ReceiveAsync(buyer, first, 3, "Delivery 71"));
-        Assert.Equal(HttpStatusCode.Forbidden, await CancelSupplierOrderAsync(buyer, first));
+        Assert.StartsWith("403", await ReceiveAsync(buyer, first, 3, "Delivery 71"), StringComparison.Ordinal);
+        Assert.StartsWith("403", await CancelSupplierOrderAsync(buyer, first), StringComparison.Ordinal);
 
-        HttpStatusCode[] duplicates = await Task.WhenAll(
+        string[] duplicates = await Task.WhenAll(
             ReceiveAsync(warehouse, first, 3, SupplierReceiptReference),
             ReceiveAsync(warehouse, first, 3, SupplierReceiptReference));
-        Assert.All(duplicates, status => Assert.Equal(HttpStatusCode.NoContent, status));
+        Assert.All(duplicates, outcome => Assert.Equal(NoContent, outcome));
 
         PurchaseOrderDto partial = await ReadSupplierOrderAsync(warehouse, first);
         Assert.Equal("PartiallyReceived", partial.Status);
         Assert.Equal(3, partial.ReceivedQuantity);
         Assert.True(partial.UpdatedAtUtc >= opened.CreatedAtUtc);
-        Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 2, SupplierReceiptReference));
-        Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 5, "Too many units"));
-        Assert.Equal(HttpStatusCode.NoContent, await CancelSupplierOrderAsync(warehouse, first));
-        Assert.Equal(HttpStatusCode.NoContent, await CancelSupplierOrderAsync(warehouse, first));
-        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, first, 3, SupplierReceiptReference));
-        Assert.Equal(HttpStatusCode.Conflict, await ReceiveAsync(warehouse, first, 1, "After cancellation"));
+        Assert.Equal("409 Inventory.ReceiptConflict", await ReceiveAsync(warehouse, first, 2, SupplierReceiptReference));
+        Assert.Equal("409 Inventory.OverReceipt", await ReceiveAsync(warehouse, first, 5, "Too many units"));
+        Assert.Equal(NoContent, await CancelSupplierOrderAsync(warehouse, first));
+        Assert.Equal(NoContent, await CancelSupplierOrderAsync(warehouse, first));
+        Assert.Equal(NoContent, await ReceiveAsync(warehouse, first, 3, SupplierReceiptReference));
+        Assert.Equal(PurchaseOrderClosed, await ReceiveAsync(warehouse, first, 1, "After cancellation"));
         PurchaseOrderDto cancelled = await ReadSupplierOrderAsync(warehouse, first);
         Assert.Equal("Cancelled", cancelled.Status);
         Assert.Equal(3, cancelled.ReceivedQuantity);
 
         Guid second = await CreateSupplierOrderAsync(warehouse, item.ProductId, "Northline", 2);
-        HttpStatusCode[] competing = await Task.WhenAll(
+        string[] competing = await Task.WhenAll(
             ReceiveAsync(warehouse, second, 2, "Truck A"),
             ReceiveAsync(warehouse, second, 2, "Truck B"));
-        Assert.Single(competing, status => status == HttpStatusCode.NoContent);
-        Assert.Single(competing, status => status == HttpStatusCode.Conflict);
+        Assert.Single(competing, outcome => outcome == NoContent);
+        Assert.Single(competing, outcome => outcome is "409 Inventory.OverReceipt" or PurchaseOrderClosed);
         PurchaseOrderDto completed = await ReadSupplierOrderAsync(warehouse, second);
         Assert.Equal("Received", completed.Status);
         Assert.Equal(2, completed.ReceivedQuantity);
-        Assert.Equal(HttpStatusCode.Conflict, await CancelSupplierOrderAsync(warehouse, second));
+        Assert.Equal(PurchaseOrderClosed, await CancelSupplierOrderAsync(warehouse, second));
 
         StockItemDto finalStock = (await anonClient.GetFromJsonAsync<StockItemDto>($"/api/inventory/stock/{item.ProductId}"))!;
         Assert.Equal(item.QuantityOnHand + 5, finalStock.QuantityOnHand);
@@ -86,17 +95,34 @@ public sealed partial class PolyglotRuntimeConformanceTests
         return (await created.Content.ReadFromJsonAsync<CreatedPurchaseOrderDto>())!.PurchaseOrderId;
     }
 
-    private static async Task<HttpStatusCode> ReceiveAsync(HttpClient client, Guid id, int quantity, string reference)
+    private static async Task<string> ReceiveAsync(HttpClient client, Guid id, int quantity, string reference)
     {
         using HttpResponseMessage response = await client.PostAsJsonAsync($"{PurchaseOrdersPath}/{id}/receive",
             new { quantity, receiptReference = reference });
-        return response.StatusCode;
+        return await OutcomeAsync(response);
     }
 
-    private static async Task<HttpStatusCode> CancelSupplierOrderAsync(HttpClient client, Guid id)
+    private static async Task<string> CancelSupplierOrderAsync(HttpClient client, Guid id)
     {
         using HttpResponseMessage response = await client.PostAsync($"{PurchaseOrdersPath}/{id}/cancel", null);
-        return response.StatusCode;
+        return await OutcomeAsync(response);
+    }
+
+    /// <summary>"204", or "409 Inventory.OverReceipt": the status plus the ProblemDetails title when there is one.</summary>
+    private static async Task<string> OutcomeAsync(HttpResponseMessage response)
+    {
+        string body = await response.Content.ReadAsStringAsync();
+        string? title = null;
+        if (body.StartsWith('{'))
+        {
+            using JsonDocument doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("title", out JsonElement t))
+            {
+                title = t.GetString();
+            }
+        }
+
+        return title is null ? ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture) : $"{(int)response.StatusCode} {title}";
     }
 
     private static async Task<PurchaseOrderDto> ReadSupplierOrderAsync(HttpClient warehouse, Guid id) =>

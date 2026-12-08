@@ -740,13 +740,13 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(4, item.available_quantity)
 
         # Reserve invalid qty and over-reservation
-        self.assertEqual("Inventory.InvalidQuantity", item.reserve(0, "ORB-1", now).error.code)
-        over = item.reserve(5, "ORB-1", now)
+        self.assertEqual("Inventory.InvalidQuantity", item.reserve(0, "ORD-1", now).error.code)
+        over = item.reserve(5, "ORD-1", now)
         self.assertTrue(over.is_failure)
         self.assertEqual("Inventory.InsufficientStock", over.error.code)
 
         # Reserving 3 leaves 1 <= reorder_threshold (2) -> raises LowStockDetectedDomainEvent
-        res = item.reserve(3, "ORB-1", now)
+        res = item.reserve(3, "ORD-1", now)
         self.assertTrue(res.is_success)
         self.assertEqual(1, item.available_quantity)
         self.assertEqual(1, len(item.domain_events))
@@ -773,7 +773,7 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(5, item.quantity_on_hand)
         self.assertEqual(1, item.quantity_reserved)
 
-        item.release_reservation(1, "ORB-1", now)
+        item.release_reservation(1, "ORD-1", now)
         self.assertEqual(5, item.available_quantity)
 
         # Discontinued cannot be restocked
@@ -783,7 +783,7 @@ class DomainInvariantsTests(unittest.TestCase):
         # StockReservation state transitions
         resv = StockReservation.create_reserved(
             uuid4(),
-            "ORB-2",
+            "ORD-2",
             "Alice",
             "1 Main St",
             "Austin",
@@ -798,11 +798,11 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertFalse(resv.mark_released(now))
         self.assertFalse(resv.mark_committed(now))
 
-        resv2 = StockReservation.create_reserved(uuid4(), "ORB-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now)
+        resv2 = StockReservation.create_reserved(uuid4(), "ORD-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now)
         self.assertTrue(resv2.mark_committed(now))
         self.assertFalse(resv2.mark_committed(now))
 
-        rej = StockReservation.create_rejected(uuid4(), "ORB-4", "Bob", "Out of stock", now)
+        rej = StockReservation.create_rejected(uuid4(), "ORD-4", "Bob", "Out of stock", now)
         self.assertEqual(ReservationStatus.REJECTED, rej.status)
         self.assertEqual("Inventory.ReservationNotFound", InventoryErrors.reservation_not_found(uuid4()).code)
 
@@ -833,7 +833,7 @@ class DomainInvariantsTests(unittest.TestCase):
         )
         self.assertTrue(order_res.is_success)
         order = order_res.value
-        self.assertTrue(order.order_number.startswith("ORB-"))
+        self.assertTrue(order.order_number.startswith("ORD-"))
         self.assertEqual(Decimal("2500.00"), order.total_amount)
         self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
 
@@ -1053,7 +1053,7 @@ class AuthRateLimitTests(unittest.TestCase):
 
 class SerializationTests(unittest.TestCase):
     def test_events_round_trip_through_the_camel_case_wire_format(self) -> None:
-        event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-1")
+        event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-1")
         data = encode(event)
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
@@ -1115,7 +1115,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
                 subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "late.sub", "LateHandler", _healthy_sub)
 
             await bus.publish(unsubscribed)
-            event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
+            event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-100")
             # Publish waits for every subscriber and fails when one dead-letters, so the outbox retries the row.
             with self.assertLogs("modular_monolith.event_bus", level="WARNING") as bus_logs:
                 with self.assertRaisesRegex(RuntimeError, "dead-lettered event"):
@@ -1124,7 +1124,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("dead-lettered" in line for line in bus_logs.output))
 
             snap = await diagnostics.snapshot()
-            self.assertEqual(["ORB-100"], healthy_received)
+            self.assertEqual(["ORD-100"], healthy_received)
             self.assertEqual(2, flaky_attempts)
             self.assertEqual(2, snap.total_published)
             self.assertEqual(2, snap.total_delivered)
@@ -1160,7 +1160,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         try:
             publish = asyncio.create_task(
                 runtime.bus.publish(
-                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-SLOW")
+                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-SLOW")
                 )
             )
             await asyncio.sleep(0.02)

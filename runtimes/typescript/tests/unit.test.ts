@@ -976,16 +976,16 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(item.rowXmin, null);
 
     // Invalid reserve quantity
-    assert.equal(item.reserve(0, "ORB-0", FIXED_NOW).isFailure, true);
+    assert.equal(item.reserve(0, "ORD-0", FIXED_NOW).isFailure, true);
 
-    const reserveRes = item.reserve(3, "ORB-1001", FIXED_NOW);
+    const reserveRes = item.reserve(3, "ORD-1001", FIXED_NOW);
     assert.equal(reserveRes.isSuccess, true);
     assert.equal(item.quantityOnHand, 5);
     assert.equal(item.quantityReserved, 3);
     assert.equal(item.availableQuantity, 2);
     assert.equal(item.domainEvents[0]?.eventType, "Inventory.LowStockDetectedDomainEvent");
 
-    const overReserve = item.reserve(3, "ORB-1002", FIXED_NOW);
+    const overReserve = item.reserve(3, "ORD-1002", FIXED_NOW);
     assert.equal(overReserve.isFailure, true);
     if (overReserve.isFailure) {
       assert.equal(overReserve.error.type, ErrorType.Conflict);
@@ -1008,7 +1008,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(item.quantityOnHand, 8);
     assert.equal(item.quantityReserved, 1);
 
-    item.releaseReservation(1, "ORB-1001", FIXED_NOW);
+    item.releaseReservation(1, "ORD-1001", FIXED_NOW);
     assert.equal(item.quantityReserved, 0);
 
     item.markDiscontinued(FIXED_NOW);
@@ -1018,7 +1018,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     // StockReservation transitions
     const reserved = StockReservation.createReserved({
       orderId: newUuid(),
-      orderNumber: "ORB-1",
+      orderNumber: "ORD-1",
       recipientName: "Liam",
       shippingStreet: "1 Main",
       shippingCity: "SF",
@@ -1035,7 +1035,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
 
     const rejected = StockReservation.createRejected({
       orderId: newUuid(),
-      orderNumber: "ORB-2",
+      orderNumber: "ORD-2",
       recipientName: "Liam",
       reason: "Out of stock",
       utcNow: FIXED_NOW,
@@ -1186,7 +1186,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
 
     const cancelable = Shipment.create({
       orderId: newUuid(),
-      orderNumber: "ORB-C1",
+      orderNumber: "ORD-C1",
       recipientName: "Liam",
       shippingStreet: "1 Main",
       shippingCity: "SF",

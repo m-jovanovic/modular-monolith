@@ -114,14 +114,14 @@ func TestDecodeJSONAndParsePathUUID(t *testing.T) {
 
 	wBad := httptest.NewRecorder()
 	mux.ServeHTTP(wBad, httptest.NewRequest(http.MethodGet, "/items/not-a-uuid", nil))
-	if wBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid UUID, got %d", wBad.Code)
+	if wBad.Code != http.StatusNotFound || !strings.Contains(wBad.Body.String(), "General.NotFound") {
+		t.Fatalf("expected 404 General.NotFound for invalid UUID, got %d %s", wBad.Code, wBad.Body.String())
 	}
 
 	wNil := httptest.NewRecorder()
 	mux.ServeHTTP(wNil, httptest.NewRequest(http.MethodGet, "/items/"+uuid.Nil.String(), nil))
-	if wNil.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for nil UUID, got %d", wNil.Code)
+	if wNil.Code != http.StatusOK {
+		t.Fatalf("expected the nil UUID to reach the handler (its validation decides), got %d", wNil.Code)
 	}
 
 	wGood := httptest.NewRecorder()
@@ -184,5 +184,76 @@ func TestCORSAndTraceAndRecoveryMiddleware(t *testing.T) {
 	h.ServeHTTP(w, panicReq)
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
 		t.Fatalf("unexpected panic recovery: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestDecodeJSONRejectsNullForValueFieldsAndWrongTypes(t *testing.T) {
+	type line struct {
+		ProductID uuid.UUID `json:"productId"`
+		Quantity  int       `json:"quantity"`
+	}
+	type payload struct {
+		Name     string  `json:"name"`
+		Note     *string `json:"note"`
+		Price    float64 `json:"price"`
+		Items    []line  `json:"items"`
+		Internal string  `json:"-"`
+		Untagged int
+	}
+	decode := func(body string) bool {
+		var p payload
+		_, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &p)
+		return ok
+	}
+	accepted := []string{
+		`{"name":null,"note":null,"items":null,"price":1}`,
+		`{"NAME":"case-insensitive","items":[{"productId":"` + uuid.NewString() + `","quantity":1}]}`,
+		`{"unknown":null}`,
+	}
+	for _, body := range accepted {
+		if !decode(body) {
+			t.Errorf("expected %s to decode", body)
+		}
+	}
+	rejected := []string{
+		`{"price":null}`,
+		`{"price":"ten"}`,
+		`{"name":5}`,
+		`{"items":[null]}`,
+		`{"items":[{"productId":null,"quantity":1}]}`,
+		`{"items":[{"productId":"x","quantity":1}]}`,
+		`{"items":[{"productId":"` + uuid.NewString() + `","quantity":null}]}`,
+	}
+	for _, body := range rejected {
+		var p payload
+		verr, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &p)
+		if ok || len(verr.ValidationErrors) != 1 || verr.ValidationErrors[0].Code != "Request.InvalidJson" {
+			t.Errorf("expected %s to be Request.InvalidJson, got %+v", body, verr)
+		}
+	}
+}
+
+func TestRouterAnswersUnknownRoutesAndMethodsWithProblemDetails(t *testing.T) {
+	router := web.NewRouter()
+	router.Handle("GET /api/items", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	cases := []struct {
+		method, path, title string
+		status              int
+	}{
+		{http.MethodGet, "/api/items", "", http.StatusOK},
+		{http.MethodGet, "/api/missing", "General.NotFound", http.StatusNotFound},
+		{http.MethodDelete, "/api/items", "General.MethodNotAllowed", http.StatusMethodNotAllowed},
+	}
+	for _, c := range cases {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(c.method, c.path, nil))
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.title) {
+			t.Errorf("%s %s: got %d %s", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/items", nil))
+	if w.Header().Get("Allow") == "" {
+		t.Error("expected the 405 to keep the Allow header")
 	}
 }
