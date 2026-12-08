@@ -188,16 +188,21 @@ run_k6() {
 }
 
 measure_phase() {
-  local runtime="$1" phase="$2" out="$3" samples before after drain
+  local runtime="$1" phase="$2" out="$3" samples before after drain phase_started
   samples="$out/samples-$phase.ndjson"
   : > "$samples"
   psql_q "SELECT bench.pg_stat_statements_reset()" >/dev/null
   before="$(psql_q "$DB_STATS_SQL")"
+  phase_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   start_sampler "$samples"
   run_k6 workload.js -e PHASE="$phase" -e RATE="$RATE" -e VUS="$VUS" -e DURATION="$DURATION"
   stop_sampler
   after="$(psql_q "$DB_STATS_SQL")"
   cp "$SCRATCH/k6-$phase.json" "$out/k6-$phase.json"
+  # Keep the runtime's warnings and errors from this phase next to the results, for diagnosing failures.
+  $COMPOSE logs --no-color --no-log-prefix --since "$phase_started" api 2>&1 \
+    | grep -iE 'error|fail|exception|panic|warn|timeout|refused' | tail -n 300 > "$out/api-$phase.log" || true
+  [ -s "$out/api-$phase.log" ] || rm -f "$out/api-$phase.log"
   drain="$(wait_for_drain)"
   log "  $phase: async backlog drained in ${drain}s"
   jq -n \
