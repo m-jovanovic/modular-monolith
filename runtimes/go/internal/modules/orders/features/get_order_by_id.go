@@ -21,11 +21,11 @@ type GetOrderByIDQuery struct {
 }
 
 type OrderItemResponse struct {
-	ID          string  `json:"id"`
-	ProductID   string  `json:"productId"`
-	SKU         string  `json:"sku"`
-	ProductName string  `json:"productName"`
-	Quantity    int     `json:"quantity"`
+	ID          string       `json:"id"`
+	ProductID   string       `json:"productId"`
+	SKU         string       `json:"sku"`
+	ProductName string       `json:"productName"`
+	Quantity    int          `json:"quantity"`
 	UnitPrice   domain.Money `json:"unitPrice"`
 	LineTotal   domain.Money `json:"lineTotal"`
 }
@@ -41,7 +41,7 @@ type OrderResponse struct {
 	ShippingCountry    string              `json:"shippingCountry"`
 	ShippingPostalCode string              `json:"shippingPostalCode"`
 	Currency           string              `json:"currency"`
-	TotalAmount        domain.Money             `json:"totalAmount"`
+	TotalAmount        domain.Money        `json:"totalAmount"`
 	Status             string              `json:"status"`
 	Carrier            *string             `json:"carrier"`
 	TrackingCode       *string             `json:"trackingCode"`

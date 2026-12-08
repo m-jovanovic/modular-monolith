@@ -9,11 +9,11 @@ const EventTypeProductPublished = "ProductPublishedDomainEvent"
 
 type ProductPublishedDomainEvent struct {
 	domain.BaseDomainEvent
-	ProductID            uuid.UUID `json:"productId"`
-	SKU                  string    `json:"sku"`
-	Name                 string    `json:"name"`
-	UnitPrice            domain.Money   `json:"unitPrice"`
-	Currency             string    `json:"currency"`
-	InitialStockQuantity int       `json:"initialStockQuantity"`
-	ReorderThreshold     int       `json:"reorderThreshold"`
+	ProductID            uuid.UUID    `json:"productId"`
+	SKU                  string       `json:"sku"`
+	Name                 string       `json:"name"`
+	UnitPrice            domain.Money `json:"unitPrice"`
+	Currency             string       `json:"currency"`
+	InitialStockQuantity int          `json:"initialStockQuantity"`
+	ReorderThreshold     int          `json:"reorderThreshold"`
 }

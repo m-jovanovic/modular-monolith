@@ -99,16 +99,16 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 }
 
 type createProductRequest struct {
-	CategoryID           uuid.UUID `json:"categoryId"`
-	SKU                  string    `json:"sku"`
-	Name                 string    `json:"name"`
-	Description          *string   `json:"description"`
-	UnitPrice            domain.Money   `json:"unitPrice"`
-	Currency             *string   `json:"currency"`
-	WeightGrams          int       `json:"weightGrams"`
-	InitialStockQuantity *int      `json:"initialStockQuantity"`
-	ReorderThreshold     *int      `json:"reorderThreshold"`
-	PublishImmediately   *bool     `json:"publishImmediately"`
+	CategoryID           uuid.UUID    `json:"categoryId"`
+	SKU                  string       `json:"sku"`
+	Name                 string       `json:"name"`
+	Description          *string      `json:"description"`
+	UnitPrice            domain.Money `json:"unitPrice"`
+	Currency             *string      `json:"currency"`
+	WeightGrams          int          `json:"weightGrams"`
+	InitialStockQuantity *int         `json:"initialStockQuantity"`
+	ReorderThreshold     *int         `json:"reorderThreshold"`
+	PublishImmediately   *bool        `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
