@@ -200,9 +200,13 @@ measure_phase() {
   after="$(psql_q "$DB_STATS_SQL")"
   cp "$SCRATCH/k6-$phase.json" "$out/k6-$phase.json"
   # Keep the runtime's warnings and errors from this phase next to the results, for diagnosing failures.
-  $COMPOSE logs --no-color --no-log-prefix --since "$phase_started" api 2>&1 \
-    | grep -iE 'error|fail|exception|panic|warn|timeout|refused' | tail -n 300 > "$out/api-$phase.log" || true
-  [ -s "$out/api-$phase.log" ] || rm -f "$out/api-$phase.log"
+  # Kept whole (stack traces included) only when it mentions a failure.
+  $COMPOSE logs --no-color --no-log-prefix --since "$phase_started" api > "$out/api-$phase.log" 2>&1 || true
+  if grep -qiE 'error|fail|exception|panic|timeout|refused' "$out/api-$phase.log"; then
+    tail -n 5000 "$out/api-$phase.log" > "$out/api-$phase.log.tmp" && mv "$out/api-$phase.log.tmp" "$out/api-$phase.log"
+  else
+    rm -f "$out/api-$phase.log"
+  fi
   drain="$(wait_for_drain)"
   log "  $phase: async backlog drained in ${drain}s"
   jq -n \

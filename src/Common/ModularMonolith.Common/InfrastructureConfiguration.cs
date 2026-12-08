@@ -43,6 +43,28 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
             return true;
         }
 
+        if (exception is DbUpdateConcurrencyException)
+        {
+            // Two requests changed the same aggregate at once (its xmin moved under us). The other runtimes
+            // serialize these with FOR UPDATE and answer the loser with a 409, so this is a conflict, not a fault.
+            logger.LogInformation(
+                "Concurrency conflict on {Method} {Path}",
+                httpContext.Request.Method,
+                httpContext.Request.Path);
+
+            ProblemDetails conflict = new()
+            {
+                Status = StatusCodes.Status409Conflict,
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+                Title = "General.ConcurrencyConflict",
+                Detail = "The resource was changed by another request. Reload it and try again."
+            };
+
+            httpContext.Response.StatusCode = StatusCodes.Status409Conflict;
+            await httpContext.Response.WriteAsJsonAsync(conflict, cancellationToken);
+            return true;
+        }
+
         logger.LogError(
             exception,
             "Unhandled exception occurred on {Method} {Path}",
