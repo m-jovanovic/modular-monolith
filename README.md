@@ -184,6 +184,14 @@ On Linux/macOS:
 ./scripts/verify.sh --runtime all --conformance
 ```
 
+### Runtime Benchmarks
+
+`benchmarks/run.sh` boots every runtime against a fresh PostgreSQL 18 and drives the same realistic storefront workload with k6 (catalog browsing, signed-in buyers, idempotent order placement, warehouse fulfilment and Argon2id sign-ins). It reports throughput, latency percentiles, CPU, memory, database load per request and saga catch-up time. See [`benchmarks/README.md`](benchmarks/README.md); the published results are at [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/).
+
+```sh
+benchmarks/run.sh --publish
+```
+
 ---
 
 ## Universal AI Agent Support (`AGENTS.md` + `CLAUDE.md` + `.mcp.json` + `.agents/skills/`)
