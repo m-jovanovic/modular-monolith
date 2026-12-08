@@ -3,6 +3,8 @@ import { type DomainEventHandler } from "../kernel.js";
 import { getCurrentTraceParent, runWithSpan } from "../telemetry.js";
 import type { Entity, IDomainEvent } from "../domain/index.js";
 import type { PgPool, PgPoolClient, SchemaTransactionContext } from "../database.js";
+import { logger } from "../logger.js";
+import { MetricNames, metrics } from "../metrics.js";
 
 const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
 
@@ -209,7 +211,7 @@ export class ModuleOutboxProcessor {
       try {
         await this.processPending();
       } catch (err) {
-        console.error(`Outbox processing failed for ${this.contextName}:`, err);
+        logger.error(`Outbox processing failed for ${this.contextName}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (this.stopping) {
         break;
@@ -253,6 +255,7 @@ export class ModuleOutboxProcessor {
         }
 
         if (errorMessage === null) {
+          metrics.add(MetricNames.outboxDispatched, 1, { context: this.contextName });
           await client.query(
             `UPDATE ${this.schemaName}.outbox_messages
              SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
@@ -260,6 +263,7 @@ export class ModuleOutboxProcessor {
             [row.id],
           );
         } else {
+          metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
           this.logFailure(row, errorMessage);
           await client.query(
             `UPDATE ${this.schemaName}.outbox_messages
@@ -319,9 +323,9 @@ export class ModuleOutboxProcessor {
   private logFailure(row: OutboxRow, errorMessage: string): void {
     const attempt = row.attempt_count + 1;
     if (attempt >= this.options.maxAttempts) {
-      console.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempt} attempts and stays parked: ${errorMessage}`);
+      logger.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempt} attempts and stays parked: ${errorMessage}`);
       return;
     }
-    console.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempt}; retrying in ${this.options.retryDelaySeconds}s: ${errorMessage}`);
+    logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempt}; retrying in ${this.options.retryDelaySeconds}s: ${errorMessage}`);
   }
 }

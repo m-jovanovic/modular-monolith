@@ -52,6 +52,8 @@ export interface AppConfig {
   readonly otel: {
     readonly serviceName: string;
     readonly otlpEndpoint: string | null;
+    /** OTEL_METRIC_EXPORT_INTERVAL in milliseconds (default 60000). */
+    readonly metricExportIntervalMs: number;
   };
 }
 
@@ -293,6 +295,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     otel: {
       serviceName: (env["OTEL_SERVICE_NAME"] ?? "ModularMonolith.Api").trim(),
       otlpEndpoint: rawOtlp.length > 0 ? rawOtlp : null,
+      metricExportIntervalMs: Math.max(100, parseIntOrDefault(env["OTEL_METRIC_EXPORT_INTERVAL"], 60_000)),
     },
   };
 }

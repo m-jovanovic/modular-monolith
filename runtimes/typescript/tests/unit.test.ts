@@ -20,7 +20,9 @@ import { InMemoryCacheService } from "../src/common/auth/cache.js";
 import { systemClock } from "../src/common/kernel.js";
 import { insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
-import { OtlpHttpSpanExporter } from "../src/common/otel.js";
+import { OtlpHttpExporter } from "../src/common/otel.js";
+import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
+import { logger } from "../src/common/logger.js";
 import { type AppHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
@@ -506,7 +508,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.match(appErr.message, /TestOp/);
   });
 
-  it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpSpanExporter flush", async () => {
+  it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpExporter flush", async () => {
     assert.equal(parseTraceParent(null), null);
     assert.equal(parseTraceParent("invalid"), null);
     assert.equal(parseTraceParent("00-00000000000000000000000000000000-0123456789abcdef-01"), null);
@@ -534,7 +536,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     const port = (otlpServer.address() as AddressInfo).port;
 
     const prevExporter: SpanExporter = getSpanExporter();
-    const otlpExporter = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/`, "ModularMonolith.Test");
+    const otlpExporter = new OtlpHttpExporter(`http://127.0.0.1:${port}/`, "ModularMonolith.Test");
     setSpanExporter(otlpExporter);
 
     try {
@@ -561,7 +563,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       );
 
       // Verify already-suffixed /v1/traces URL & queue cap
-      const suffixed = new OtlpHttpSpanExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test");
+      const suffixed = new OtlpHttpExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test");
       const sampleSpan: RecordedSpan = {
         traceId: rootCtx.traceId,
         spanId: rootCtx.spanId,
@@ -581,6 +583,77 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     } finally {
       setSpanExporter(prevExporter);
       otlpServer.close();
+    }
+  });
+
+  it("OtlpHttpExporter sends metrics and trace-correlated logs as OTLP JSON", async () => {
+    const received: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const sink = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push({ path: req.url ?? "", body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown> });
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => sink.listen(0, "127.0.0.1", resolve));
+    const port = (sink.address() as AddressInfo).port;
+
+    const registry = new Metrics();
+    const exporter = new OtlpHttpExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test", registry, 100);
+    try {
+      const empty = received.length;
+      await exporter.exportMetrics();
+      assert.equal(received.length, empty, "an empty registry exports nothing");
+
+      registry.add(MetricNames.outboxDispatched, 2, { context: "orders" });
+      registry.add(MetricNames.outboxDispatched, 1, { context: "orders" });
+      registry.add(MetricNames.outboxFailed, 1);
+      registry.record(MetricNames.httpServerRequestDuration, 0.003, { "http.route": "/api/orders" });
+      registry.record(MetricNames.httpServerRequestDuration, 42, { "http.route": "/api/orders" });
+
+      const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+      await runWithSpan("logs", "INTERNAL", {}, async () => logger.warn("stock is low", { sku: "GPU-1" }), tp);
+      logger.error("boom");
+      logger.info("info");
+      logger.debug("debug");
+      for (let i = 0; i < 64; i += 1) {
+        logger.info(`bulk ${i}`);
+      }
+      await exporter.shutdown();
+      logger.info("after shutdown, nothing is exported");
+
+      const metricBodies = received.filter((r) => r.path === "/v1/metrics");
+      assert.ok(metricBodies.length >= 1);
+      const last = metricBodies.at(-1)!.body as { resourceMetrics: Array<{ scopeMetrics: Array<{ metrics: Array<Record<string, any>> }> }> };
+      const byName = new Map(last.resourceMetrics[0]!.scopeMetrics[0]!.metrics.map((m) => [m["name"] as string, m]));
+      const dispatched = byName.get(MetricNames.outboxDispatched)!;
+      assert.equal(dispatched["sum"].isMonotonic, true);
+      assert.equal(dispatched["sum"].aggregationTemporality, 2);
+      assert.equal(dispatched["sum"].dataPoints[0].asInt, "3");
+      const histogram = byName.get(MetricNames.httpServerRequestDuration)!;
+      assert.equal(histogram["unit"], "s");
+      const point = histogram["histogram"].dataPoints[0];
+      assert.equal(point.count, "2");
+      assert.equal(point.bucketCounts.length, HTTP_DURATION_BOUNDS.length + 1);
+      assert.equal(point.bucketCounts[0], "1");
+      assert.equal(point.bucketCounts.at(-1), "1");
+
+      const records = received
+        .filter((r) => r.path === "/v1/logs")
+        .flatMap((r) => (r.body as { resourceLogs: Array<{ scopeLogs: Array<{ logRecords: Array<Record<string, any>> }> }> }).resourceLogs[0]!.scopeLogs[0]!.logRecords);
+      assert.equal(records.length, 68);
+      const warn = records[0]!;
+      assert.equal(warn["severityText"], "WARN");
+      assert.equal(warn["severityNumber"], 13);
+      assert.equal(warn["traceId"], "4bf92f3577b34da6a3ce929d0e0e4736");
+      assert.equal(warn["body"].stringValue, "stock is low");
+      assert.deepEqual(warn["attributes"], [{ key: "sku", value: { stringValue: "GPU-1" } }]);
+      assert.equal(records[1]!["severityNumber"], 17);
+      assert.equal(records[1]!["traceId"], undefined);
+      assert.equal(records[3]!["severityText"], "DEBUG");
+    } finally {
+      sink.close();
     }
   });
 

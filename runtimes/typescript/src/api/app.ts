@@ -16,7 +16,10 @@ import { systemClock } from "../common/kernel.js";
 import { type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
 import { ModuleSchemaRegistry } from "../common/migration.js";
 import { type AppConfig } from "../common/config.js";
-import { OtlpHttpSpanExporter } from "../common/otel.js";
+import { OtlpHttpExporter } from "../common/otel.js";
+import { logger } from "../common/logger.js";
+import { MetricNames, metrics } from "../common/metrics.js";
+import { routePath } from "hono/route";
 import { type AppHttpEnv, isMappedForAnotherMethod, routingProblemResponse } from "../common/web/api-results.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
@@ -36,9 +39,23 @@ export interface AppRuntimeInstance {
   shutdown(): Promise<void>;
 }
 
+/** http.server.request.duration, labelled by route template ("/api/orders/{id}"), never by raw path. */
+function recordRequestDuration(method: string, matchedRoute: string, status: number, startedMs: number): void {
+  const attributes: Record<string, string> = {
+    "http.request.method": method,
+    "http.response.status_code": status.toString(),
+  };
+  if (matchedRoute && matchedRoute !== "*" && matchedRoute !== "/*") {
+    attributes["http.route"] = matchedRoute.replace(/:(\w+)/g, "{$1}");
+  }
+  metrics.record(MetricNames.httpServerRequestDuration, (performance.now() - startedMs) / 1000, attributes);
+}
+
 export async function bootstrapModularMonolithApp(config: AppConfig): Promise<AppRuntimeInstance> {
   if (config.otel.otlpEndpoint) {
-    setSpanExporter(new OtlpHttpSpanExporter(config.otel.otlpEndpoint, config.otel.serviceName));
+    setSpanExporter(
+      new OtlpHttpExporter(config.otel.otlpEndpoint, config.otel.serviceName, metrics, config.otel.metricExportIntervalMs),
+    );
   }
 
   const pool = createPgPool(config.database);
@@ -159,7 +176,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
-    console.error(`Unhandled exception on ${c.req.method} ${c.req.path}:`, err);
+    logger.error(`Unhandled exception on ${c.req.method} ${c.req.path}`, {
+      "exception.message": err instanceof Error ? err.message : String(err),
+      "exception.stacktrace": err instanceof Error ? (err.stack ?? "") : "",
+    });
     return c.json(
       {
         type: "https://datatracker.ietf.org/doc/html/rfc9110#section-15.6.1",
@@ -203,7 +223,12 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       },
       async (ctx) => {
         c.header("traceparent", ctx.traceParent);
-        await next();
+        const started = performance.now();
+        try {
+          await next();
+        } finally {
+          recordRequestDuration(c.req.method, routePath(c, -1), c.res.status, started);
+        }
       },
       incomingTraceParent,
     );
