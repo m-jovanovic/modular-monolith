@@ -21,6 +21,8 @@ string root = FindRepositoryRoot();
 (string Folder, string Schema)[] modules = DiscoverModules(root);
 
 RunDotNet(root, "tool restore");
+// Restore and build once (a fresh checkout has no project.assets.json), then script every module without rebuilding.
+RunDotNet(root, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
 
 string tempDir = Directory.CreateTempSubdirectory("mm-schema-").FullName;
 var stale = new List<string>();
@@ -30,7 +32,7 @@ foreach ((string pascal, string module) in modules)
     string efScript = Path.Combine(tempDir, $"{module}.sql");
     RunDotNet(
         root,
-        $"ef migrations script --no-color --project src/Api/ModularMonolith.Api.csproj --context {pascal}DbContext --output \"{efScript}\"");
+        $"ef migrations script --no-color --no-build --project src/Api/ModularMonolith.Api.csproj --context {pascal}DbContext --output \"{efScript}\"");
 
     string canonical = Canonicalize(module, await File.ReadAllTextAsync(efScript));
 
