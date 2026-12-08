@@ -1,5 +1,6 @@
 package io.modularmonolith.common.eventbus;
 
+import io.modularmonolith.common.domain.Uuids;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions.Subscription;
 import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
@@ -133,7 +134,7 @@ public final class SubscriptionDispatcher {
         DeadLetterKey key = new DeadLetterKey(event.id(), subscription.name());
         // A redelivery that fails again keeps the existing id, so it stays stable for replay.
         StoredDeadLetter existing = deadLetters.get(key);
-        UUID id = existing != null ? existing.item().id() : UUID.randomUUID();
+        UUID id = existing != null ? existing.item().id() : Uuids.newUuid();
         String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         DeadLetterItem item = new DeadLetterItem(
                 id, event.id(), subscription.topicName(), subscription.name(), message, attempts, Instant.now());

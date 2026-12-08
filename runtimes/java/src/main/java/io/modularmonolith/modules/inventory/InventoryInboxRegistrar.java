@@ -14,7 +14,7 @@ public final class InventoryInboxRegistrar {
 
     public static void registerAll(EventBusSubscriptions subscriptions, InventoryModule facade, Inbox inbox) {
         inbox.subscribe(subscriptions, "inventory.product-published",
-                new ProductPublishedIntegrationEventHandler(facade::provisionStockItem));
+                new ProductPublishedIntegrationEventHandler(facade::provisionStockItem, facade.demoOpeningStock()));
         inbox.subscribe(subscriptions, "inventory.product-discontinued",
                 new ProductDiscontinuedIntegrationEventHandler(facade::markDiscontinued));
         inbox.subscribe(subscriptions, "inventory.order-placed",

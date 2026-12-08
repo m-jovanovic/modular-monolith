@@ -35,8 +35,6 @@ public final class CreateProduct {
             BigDecimal unitPrice,
             String currency,
             int weightGrams,
-            int initialStockQuantity,
-            int reorderThreshold,
             boolean publishImmediately) {
     }
 
@@ -62,8 +60,6 @@ public final class CreateProduct {
                     .greaterThanZero("UnitPrice", cmd.unitPrice())
                     .notBlank("Currency", curr).exactLength("Currency", curr, 3)
                     .greaterThanZero("WeightGrams", cmd.weightGrams())
-                    .nonNegative("InitialStockQuantity", cmd.initialStockQuantity())
-                    .nonNegative("ReorderThreshold", cmd.reorderThreshold())
                     .build();
             if (err.isPresent()) {
                 return Result.failure(err.get());
@@ -87,8 +83,6 @@ public final class CreateProduct {
                         cmd.unitPrice(),
                         curr,
                         cmd.weightGrams(),
-                        cmd.initialStockQuantity(),
-                        cmd.reorderThreshold(),
                         now);
                 if (draft.isFailure()) {
                     return Result.failure(draft.error());
@@ -118,8 +112,6 @@ public final class CreateProduct {
                 BigDecimal unitPrice,
                 String currency,
                 int weightGrams,
-                Integer initialStockQuantity,
-                Integer reorderThreshold,
                 Boolean publishImmediately) {
         }
 
@@ -140,8 +132,6 @@ public final class CreateProduct {
                     p.unitPrice(),
                     p.currency() != null ? p.currency() : "",
                     p.weightGrams(),
-                    p.initialStockQuantity() != null ? p.initialStockQuantity() : 0,
-                    p.reorderThreshold() != null ? p.reorderThreshold() : 5,
                     p.publishImmediately() == null || p.publishImmediately());
             return createProductHandler.handle(cmd)
                     .match(id -> ApiResults.created("/api/catalog/products/" + id, Map.of("productId", id)), ApiResults::problem);

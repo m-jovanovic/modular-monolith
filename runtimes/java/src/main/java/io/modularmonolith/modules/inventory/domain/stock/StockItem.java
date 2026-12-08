@@ -2,6 +2,7 @@ package io.modularmonolith.modules.inventory.domain.stock;
 
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
@@ -32,7 +33,7 @@ public final class StockItem extends Entity {
             Instant utcNow) {
         int safeInitial = Math.max(0, initialQuantity);
         StockItem item = new StockItem();
-        item.id = UUID.randomUUID();
+        item.id = Uuids.newUuid();
         item.productId = productId;
         item.sku = sku.trim().toUpperCase(Locale.ROOT);
         item.productName = productName.trim();
@@ -44,7 +45,7 @@ public final class StockItem extends Entity {
 
         StockMovement mov = safeInitial > 0
                 ? StockMovement.create(item.id, item.productId, item.sku, StockMovementType.InitialStock,
-                        safeInitial, "Catalog publish provisioning", utcNow)
+                        safeInitial, "Opening stock", utcNow)
                 : null;
         return new ProvisionedStock(item, mov);
     }
@@ -129,6 +130,19 @@ public final class StockItem extends Entity {
         updatedAtUtc = utcNow;
         return StockMovement.create(
                 id, productId, sku, StockMovementType.Dispatched, -committed, "Dispatched in shipment " + shipmentNumber, utcNow);
+    }
+
+    /**
+     * Takes shipped units off the shelf when their reservation was already released, without touching what other
+     * orders hold reserved.
+     */
+    public StockMovement dispatchReleased(int quantity, String shipmentNumber, Instant utcNow) {
+        int dispatched = Math.max(0, Math.min(quantity, quantityOnHand));
+        quantityOnHand -= dispatched;
+        updatedAtUtc = utcNow;
+        return StockMovement.create(
+                id, productId, sku, StockMovementType.Dispatched, -dispatched,
+                "Dispatched in shipment " + shipmentNumber + " after its order was cancelled", utcNow);
     }
 
     public void markDiscontinued(Instant utcNow) {

@@ -7,6 +7,7 @@ import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.modules.catalog.CatalogModule;
+import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.users.UsersModule;
 import java.time.Duration;
 import java.util.List;
@@ -34,6 +35,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
     private final OutboxActivityTracker outboxTracker;
     private final UsersModule usersFacade;
     private final CatalogModule catalogFacade;
+    private final InventoryModule inventoryFacade;
 
     public WorkspaceBootstrap(
             AppEnvironmentConfig config,
@@ -44,7 +46,8 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             List<OutboxProcessor> outboxWorkers,
             OutboxActivityTracker outboxTracker,
             UsersModule usersFacade,
-            CatalogModule catalogFacade) {
+            CatalogModule catalogFacade,
+            InventoryModule inventoryFacade) {
         this.config = config;
         this.jdbcTemplate = jdbcTemplate;
         this.migrations = migrations;
@@ -54,6 +57,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
         this.outboxTracker = outboxTracker;
         this.usersFacade = usersFacade;
         this.catalogFacade = catalogFacade;
+        this.inventoryFacade = inventoryFacade;
     }
 
     @Override
@@ -103,6 +107,7 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             usersFacade.registerDemoUser(p.email(), p.password(), p.firstName(), p.lastName(), p.role());
         }
 
+        inventoryFacade.enableDemoOpeningStock();
         catalogFacade.seedDemoCatalog();
     }
 

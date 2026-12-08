@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.catalog.domain.products;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.domain.Uuids;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
@@ -21,6 +22,6 @@ public record ProductPriceUpdatedDomainEvent(
             BigDecimal newUnitPrice,
             String currency,
             Instant occurredOnUtc) {
-        this(UUID.randomUUID(), occurredOnUtc, productId, sku, previousUnitPrice, newUnitPrice, currency);
+        this(Uuids.newUuid(), occurredOnUtc, productId, sku, previousUnitPrice, newUnitPrice, currency);
     }
 }

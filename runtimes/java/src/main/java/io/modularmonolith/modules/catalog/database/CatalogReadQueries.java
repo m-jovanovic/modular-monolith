@@ -30,7 +30,7 @@ public final class CatalogReadQueries {
     public Optional<ProductRow> findProductById(UUID productId) {
         List<ProductRow> rows = jdbc.query(
                 "SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency, "
-                        + "p.weight_grams, p.initial_stock_quantity, p.reorder_threshold, p.status, p.created_at_utc, p.updated_at_utc "
+                        + "p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id WHERE p.id = ?",
                 (rs, n) -> mapProductRow(rs),
                 productId);
@@ -70,7 +70,7 @@ public final class CatalogReadQueries {
 
         List<ProductRow> items = jdbc.query(
                 "SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency, "
-                        + "p.weight_grams, p.initial_stock_quantity, p.reorder_threshold, p.status, p.created_at_utc, p.updated_at_utc "
+                        + "p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
                         + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?",
                 (rs, n) -> mapProductRow(rs),
@@ -90,8 +90,6 @@ public final class CatalogReadQueries {
                 rs.getBigDecimal("unit_price"),
                 rs.getString("currency"),
                 rs.getInt("weight_grams"),
-                rs.getInt("initial_stock_quantity"),
-                rs.getInt("reorder_threshold"),
                 rs.getString("status"),
                 rs.getTimestamp("created_at_utc").toInstant(),
                 rs.getTimestamp("updated_at_utc").toInstant());

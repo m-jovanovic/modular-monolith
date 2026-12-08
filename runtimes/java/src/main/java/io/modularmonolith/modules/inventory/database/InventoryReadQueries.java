@@ -14,12 +14,21 @@ public final class InventoryReadQueries {
     public InventoryReadQueries(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
-    public List<StockItemRow> findStockItems(boolean lowStockOnly) {
+    private static final String LOW_STOCK_FILTER =
+            " WHERE ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)";
+
+    public int countStockItems(boolean lowStockOnly) {
+        Integer total = jdbc.queryForObject(
+                "SELECT COUNT(*)::int FROM inventory.stock_items" + (lowStockOnly ? LOW_STOCK_FILTER : ""), Integer.class);
+        return total == null ? 0 : total;
+    }
+
+    public List<StockItemRow> findStockItems(boolean lowStockOnly, int limit, int offset) {
         String sql = "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
                 + "FROM inventory.stock_items"
-                + (lowStockOnly ? " WHERE ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)" : "")
-                + " ORDER BY sku ASC";
-        return jdbc.query(sql, (rs, n) -> mapStockItemRow(rs));
+                + (lowStockOnly ? LOW_STOCK_FILTER : "")
+                + " ORDER BY sku ASC LIMIT ? OFFSET ?";
+        return jdbc.query(sql, (rs, n) -> mapStockItemRow(rs), limit, offset);
     }
     public Optional<StockItemRow> findStockByProductId(UUID productId) {
         List<StockItemRow> rows = jdbc.query(
@@ -52,18 +61,25 @@ public final class InventoryReadQueries {
                         rs.getTimestamp("occurred_at_utc").toInstant()),
                 params.toArray());
     }
-    public List<PurchaseOrderResponse> findPurchaseOrders() {
+    public int countPurchaseOrders() {
+        Integer total = jdbc.queryForObject("SELECT COUNT(*)::int FROM inventory.purchase_orders", Integer.class);
+        return total == null ? 0 : total;
+    }
+
+    public List<PurchaseOrderResponse> findPurchaseOrders(int limit, int offset) {
         return jdbc.query("""
                 SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
                        p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc
                 FROM inventory.purchase_orders p
                 JOIN inventory.stock_items s ON s.product_id = p.product_id
                 ORDER BY p.created_at_utc DESC, p.id DESC
+                LIMIT ? OFFSET ?
                 """, (rs, n) -> new PurchaseOrderResponse(
                         rs.getObject("id", UUID.class), rs.getObject("product_id", UUID.class),
                         rs.getString("sku"), rs.getString("product_name"), rs.getString("supplier"),
                         rs.getInt("ordered_quantity"), rs.getInt("received_quantity"), rs.getString("status"),
-                        rs.getTimestamp("created_at_utc").toInstant(), rs.getTimestamp("updated_at_utc").toInstant()));
+                        rs.getTimestamp("created_at_utc").toInstant(), rs.getTimestamp("updated_at_utc").toInstant()),
+                limit, offset);
     }
 
     private static StockItemRow mapStockItemRow(ResultSet rs) throws SQLException {

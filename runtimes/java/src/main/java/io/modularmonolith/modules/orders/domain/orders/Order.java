@@ -2,6 +2,7 @@ package io.modularmonolith.modules.orders.domain.orders;
 
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -44,6 +45,8 @@ public final class Order extends Entity {
     private String trackingCode;
     private String rejectionReason;
     private String cancellationReason;
+    private String idempotencyKey;
+    private Instant fulfilmentStartedAtUtc;
     private Instant createdAtUtc;
     private Instant updatedAtUtc;
     private final List<OrderItem> items = new ArrayList<>();
@@ -63,11 +66,28 @@ public final class Order extends Entity {
             String currency,
             List<OrderLineSnapshot> lineSnapshots,
             Instant utcNow) {
+        return create(customerId, customerName, recipientName, customerEmail, shippingStreet, shippingCity,
+                shippingCountry, shippingPostalCode, currency, lineSnapshots, utcNow, null);
+    }
+
+    public static Result<Order> create(
+            UUID customerId,
+            String customerName,
+            String recipientName,
+            String customerEmail,
+            String shippingStreet,
+            String shippingCity,
+            String shippingCountry,
+            String shippingPostalCode,
+            String currency,
+            List<OrderLineSnapshot> lineSnapshots,
+            Instant utcNow,
+            String idempotencyKey) {
         if (lineSnapshots == null || lineSnapshots.isEmpty()) {
             return Result.failure(OrderErrors.EMPTY_ORDER);
         }
-        UUID orderId = UUID.randomUUID();
-        String shortHex = orderId.toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
+        UUID orderId = Uuids.newUuid();
+        String shortHex = orderId.toString().replace("-", "").substring(20).toUpperCase(Locale.ROOT);
 
         Order o = new Order();
         o.id = orderId;
@@ -81,6 +101,7 @@ public final class Order extends Entity {
         o.shippingPostalCode = shippingPostalCode.trim();
         o.currency = currency.trim().toUpperCase(Locale.ROOT);
         o.status = OrderStatus.PendingStock;
+        o.idempotencyKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
         o.createdAtUtc = utcNow;
         o.updatedAtUtc = utcNow;
 
@@ -90,7 +111,7 @@ public final class Order extends Entity {
                     .multiply(BigDecimal.valueOf(line.quantity()))
                     .setScale(2, RoundingMode.HALF_EVEN);
             o.items.add(new OrderItem(
-                    UUID.randomUUID(), orderId, line.productId(), line.sku(), line.productName(),
+                    Uuids.newUuid(), orderId, line.productId(), line.sku(), line.productName(),
                     line.quantity(), line.unitPrice(), lineTotal));
             sum = sum.add(lineTotal);
         }
@@ -124,6 +145,8 @@ public final class Order extends Entity {
             String trackingCode,
             String rejectionReason,
             String cancellationReason,
+            String idempotencyKey,
+            Instant fulfilmentStartedAtUtc,
             Instant createdAtUtc,
             Instant updatedAtUtc,
             List<OrderItem> existingItems) {
@@ -144,6 +167,8 @@ public final class Order extends Entity {
         o.trackingCode = trackingCode;
         o.rejectionReason = rejectionReason;
         o.cancellationReason = cancellationReason;
+        o.idempotencyKey = idempotencyKey;
+        o.fulfilmentStartedAtUtc = fulfilmentStartedAtUtc;
         o.createdAtUtc = createdAtUtc;
         o.updatedAtUtc = updatedAtUtc;
         o.items.addAll(existingItems);
@@ -169,12 +194,23 @@ public final class Order extends Entity {
         if (status != OrderStatus.PendingStock && status != OrderStatus.Confirmed) {
             return Result.failure(OrderErrors.cannotCancelInStatus(status));
         }
+        if (fulfilmentStartedAtUtc != null) {
+            return Result.failure(OrderErrors.FULFILMENT_STARTED);
+        }
         String cleanReason = (reason == null || reason.isBlank()) ? "Customer requested cancellation" : reason.trim();
         status = OrderStatus.Cancelled;
         cancellationReason = cleanReason;
         updatedAtUtc = utcNow;
         raise(new OrderCancelledDomainEvent(id, orderNumber, cleanReason, utcNow));
         return Result.success();
+    }
+
+    /** The warehouse started picking: from here on the stock is leaving, so cancelling is refused. */
+    public void markFulfilmentStarted(Instant utcNow) {
+        if (fulfilmentStartedAtUtc == null) {
+            fulfilmentStartedAtUtc = utcNow;
+            updatedAtUtc = utcNow;
+        }
     }
 
     public void markShipped(String newCarrier, String newTrackingCode, Instant utcNow) {
@@ -256,6 +292,14 @@ public final class Order extends Entity {
 
     public String cancellationReason() {
         return cancellationReason;
+    }
+
+    public String idempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public Instant fulfilmentStartedAtUtc() {
+        return fulfilmentStartedAtUtc;
     }
 
     public Instant createdAtUtc() {

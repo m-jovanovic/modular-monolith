@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.inventory.domain.reservations;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -29,7 +30,7 @@ public record OrderStockReservedDomainEvent(
             String shippingPostalCode,
             List<ReservedLineSnapshot> reservedItems,
             Instant occurredOnUtc) {
-        this(UUID.randomUUID(), occurredOnUtc, orderId, customerId, orderNumber, recipientName,
+        this(Uuids.newUuid(), occurredOnUtc, orderId, customerId, orderNumber, recipientName,
                 shippingStreet, shippingCity, shippingCountry, shippingPostalCode, List.copyOf(reservedItems));
     }
 }

@@ -5,6 +5,7 @@ import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -75,15 +76,43 @@ public final class OrdersDb {
             String trackingCode,
             String rejectionReason,
             String cancellationReason,
+            String idempotencyKey,
+            Instant fulfilmentStartedAtUtc,
             Instant createdAtUtc,
             Instant updatedAtUtc) {
+    }
+
+    /** The unique index on (customer_id, idempotency_key). */
+    public static final String IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key";
+
+    /** True when the failure is the unique violation of (customer_id, idempotency_key). */
+    public static boolean isIdempotencyKeyConflict(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
+                    && String.valueOf(sql.getMessage()).contains(IDEMPOTENCY_KEY_INDEX)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The order this customer already placed with {@code key}, if any. */
+    public Optional<UUID> findOrderIdByIdempotencyKey(UUID customerId, String key) {
+        return jdbc.query(
+                "SELECT id FROM orders.orders WHERE customer_id = ? AND idempotency_key = ?",
+                (rs, n) -> rs.getObject("id", UUID.class),
+                customerId, key).stream().findFirst();
+    }
+
+    private static Instant instantOrNull(Timestamp ts) {
+        return ts == null ? null : ts.toInstant();
     }
 
 
     public Optional<Order> getOrderById(UUID id) {
         List<HeadRow> heads = jdbc.query(
-                "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc "
-                        + "FROM orders.orders WHERE id = ?",
+                "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc "
+                        + "FROM orders.orders WHERE id = ? FOR UPDATE",
                 (rs, n) -> new HeadRow(
                         rs.getObject("id", UUID.class),
                         rs.getString("order_number"),
@@ -101,6 +130,8 @@ public final class OrdersDb {
                         rs.getString("tracking_code"),
                         rs.getString("rejection_reason"),
                         rs.getString("cancellation_reason"),
+                        rs.getString("idempotency_key"),
+                        instantOrNull(rs.getTimestamp("fulfilment_started_at_utc")),
                         rs.getTimestamp("created_at_utc").toInstant(),
                         rs.getTimestamp("updated_at_utc").toInstant()),
                 id);
@@ -125,16 +156,18 @@ public final class OrdersDb {
                 h.id(), h.orderNumber(), h.customerId(), h.customerName(), h.customerEmail(),
                 h.street(), h.city(), h.country(), h.postal(), h.currency(), h.totalAmount(),
                 OrderStatus.valueOf(h.status()), h.carrier(), h.trackingCode(),
-                h.rejectionReason(), h.cancellationReason(), h.createdAtUtc(), h.updatedAtUtc(), items));
+                h.rejectionReason(), h.cancellationReason(), h.idempotencyKey(), h.fulfilmentStartedAtUtc(),
+                h.createdAtUtc(), h.updatedAtUtc(), items));
     }
     public void insert(Order o) {
         jdbc.update(
-                "INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 o.id(), o.orderNumber(), o.customerId(), o.customerName(), o.customerEmail(),
                 o.shippingStreet(), o.shippingCity(), o.shippingCountry(), o.shippingPostalCode(),
                 o.currency(), o.totalAmount(), o.status().name(), o.carrier(), o.trackingCode(),
-                o.rejectionReason(), o.cancellationReason(),
+                o.rejectionReason(), o.cancellationReason(), o.idempotencyKey(),
+                o.fulfilmentStartedAtUtc() == null ? null : Timestamp.from(o.fulfilmentStartedAtUtc()),
                 Timestamp.from(o.createdAtUtc()), Timestamp.from(o.updatedAtUtc()));
         for (Order.OrderItem i : o.items()) {
             jdbc.update(
@@ -146,8 +179,9 @@ public final class OrdersDb {
     }
     public void update(Order o) {
         jdbc.update(
-                "UPDATE orders.orders SET status = ?, carrier = ?, tracking_code = ?, rejection_reason = ?, cancellation_reason = ?, updated_at_utc = ? WHERE id = ?",
+                "UPDATE orders.orders SET status = ?, carrier = ?, tracking_code = ?, rejection_reason = ?, cancellation_reason = ?, fulfilment_started_at_utc = ?, updated_at_utc = ? WHERE id = ?",
                 o.status().name(), o.carrier(), o.trackingCode(), o.rejectionReason(), o.cancellationReason(),
+                o.fulfilmentStartedAtUtc() == null ? null : Timestamp.from(o.fulfilmentStartedAtUtc()),
                 Timestamp.from(o.updatedAtUtc()), o.id());
         outbox.persistDomainEvents(List.of(o));
     }

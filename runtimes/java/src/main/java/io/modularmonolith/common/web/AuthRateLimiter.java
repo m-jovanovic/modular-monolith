@@ -1,5 +1,6 @@
 package io.modularmonolith.common.web;
 
+import io.modularmonolith.common.TrustedProxies;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,8 +27,14 @@ public final class AuthRateLimiter extends OncePerRequestFilter {
     private final int permits;
     private final long windowNanos;
     private final Map<String, Window> windows = new ConcurrentHashMap<>();
+    private final TrustedProxies trustedProxies;
 
     public AuthRateLimiter(int permits, Duration window) {
+        this(permits, window, TrustedProxies.loopbackOnly());
+    }
+
+    public AuthRateLimiter(int permits, Duration window, TrustedProxies trustedProxies) {
+        this.trustedProxies = trustedProxies;
         this.permits = Math.max(1, permits);
         this.windowNanos = Math.max(1, window.toNanos());
     }
@@ -55,7 +62,7 @@ public final class AuthRateLimiter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        String client = request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
+        String client = trustedProxies.clientIp(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
         long retryAfter = tryAcquire(client, System.nanoTime());
         if (retryAfter == 0) {
             chain.doFilter(request, response);

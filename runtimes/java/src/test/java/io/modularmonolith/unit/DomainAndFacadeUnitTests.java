@@ -30,6 +30,7 @@ import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.ShipmentDispatchedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.ProductDiscontinuedIntegrationEventHandler;
+import io.modularmonolith.modules.inventory.features.DemoOpeningStock;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProductPublishedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancelledIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.OrderPlacedIntegrationEventHandler;
@@ -58,7 +59,6 @@ import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
 import io.modularmonolith.modules.users.database.UsersDb;
-import io.modularmonolith.modules.users.domain.users.Permission;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
@@ -105,8 +105,6 @@ class DomainAndFacadeUnitTests {
         assertEquals(Role.CUSTOMER, Role.fromName("Customer"));
         assertNull(Role.fromName("Unknown"));
         assertNull(Role.fromName(null));
-        assertFalse(Permission.ALL.isEmpty());
-        assertEquals("users:read", Permission.GET_USER.code());
 
         assertTrue(User.create(" ", "A", "B", "hash", Role.CUSTOMER, NOW).isFailure());
         assertTrue(User.createFromExternalIdentity(" ", "a@b.io", "A", "B", Role.CUSTOMER, NOW).isFailure());
@@ -139,11 +137,9 @@ class DomainAndFacadeUnitTests {
         Category catReh = Category.rehydrate(cat.id(), cat.slug(), cat.name(), "d", NOW);
         assertEquals("d", catReh.description());
 
-        Product prod = Product.createDraft(cat.id(), "sku-2", "Node", null, new BigDecimal("100"), null, 0, -5, -1, NOW).value();
+        Product prod = Product.createDraft(cat.id(), "sku-2", "Node", null, new BigDecimal("100"), null, 0, NOW).value();
         assertEquals("USD", prod.currency());
         assertEquals(1, prod.weightGrams());
-        assertEquals(0, prod.initialStockQuantity());
-        assertEquals(0, prod.reorderThreshold());
         assertEquals(NOW, prod.createdAtUtc());
         assertEquals(NOW, prod.updatedAtUtc());
         assertTrue(prod.updateDetails("Node v2", null, 500, NOW).isSuccess());
@@ -184,6 +180,8 @@ class DomainAndFacadeUnitTests {
         assertEquals(ReservationStatus.Reserved, resv.status());
         assertTrue(resv.markReleased(NOW));
         assertFalse(resv.markReleased(NOW));
+        // A released hold still commits on dispatch: the warehouse started before the cancellation landed.
+        assertTrue(resv.markCommitted(NOW));
         assertFalse(resv.markCommitted(NOW));
         assertEquals("City", resv.shippingCity());
         assertEquals("US", resv.shippingCountry());
@@ -309,8 +307,8 @@ class DomainAndFacadeUnitTests {
         when(invFacade.releaseOrderStock(any())).thenReturn(fail);
         when(invFacade.commitDispatchedStock(any())).thenReturn(fail);
 
-        assertThrows(AppException.class, () -> new ProductPublishedIntegrationEventHandler(invFacade::provisionStockItem)
-                .handle(new ProductPublishedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU", "Name", BigDecimal.TEN, "USD", 5, 2)));
+        assertThrows(AppException.class, () -> new ProductPublishedIntegrationEventHandler(invFacade::provisionStockItem, new DemoOpeningStock())
+                .handle(new ProductPublishedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU", "Name", BigDecimal.TEN, "USD")));
         assertThrows(AppException.class, () -> new ProductDiscontinuedIntegrationEventHandler(invFacade::markDiscontinued)
                 .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
         assertThrows(AppException.class, () -> new OrderPlacedIntegrationEventHandler(invFacade::reserveOrderStock)

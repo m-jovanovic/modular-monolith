@@ -4,6 +4,7 @@ import io.modularmonolith.common.eventbus.EventBusSubscriptions;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.modules.orders.features.ConfirmOrderStock.OrderStockReservedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.MarkOrderDelivered.ShipmentDeliveredIntegrationEventHandler;
+import io.modularmonolith.modules.orders.features.MarkOrderFulfilmentStarted.ShipmentFulfilmentStartedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.RejectOrderStock.OrderStockRejectedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
@@ -28,5 +29,7 @@ public final class OrdersInboxRegistrar {
                         facade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode())));
         inbox.subscribe(subscriptions, "orders.shipment-delivered",
                 new ShipmentDeliveredIntegrationEventHandler(cmd -> facade.markDelivered(cmd.orderId())));
+        inbox.subscribe(subscriptions, "orders.shipment-fulfilment-started",
+                new ShipmentFulfilmentStartedIntegrationEventHandler(cmd -> facade.markFulfilmentStarted(cmd.orderId())));
     }
 }

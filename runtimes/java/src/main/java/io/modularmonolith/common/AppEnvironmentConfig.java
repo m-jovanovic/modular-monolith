@@ -40,6 +40,7 @@ public final class AppEnvironmentConfig {
     private final OutboxOptions outboxOptions;
     private final int authRateLimitPermits;
     private final int authRateLimitWindowSeconds;
+    private final TrustedProxies trustedProxies;
     private final List<String> corsAllowedOrigins;
     private final String otelServiceName;
     private final String otlpHttpTracesUrl;
@@ -141,9 +142,11 @@ public final class AppEnvironmentConfig {
             throw new IllegalStateException(
                     "Outbox:MaxAttempts must be positive and Outbox:RetryDelaySeconds non-negative.");
         }
-        this.outboxOptions = new OutboxOptions(outboxAttempts, outboxDelay);
+        this.outboxOptions = new OutboxOptions(
+                outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7));
         this.authRateLimitPermits = parseInt(firstNonBlank(env, "RateLimiting__AuthPermitLimit"), 20);
         this.authRateLimitWindowSeconds = parseInt(firstNonBlank(env, "RateLimiting__AuthWindowSeconds"), 60);
+        this.trustedProxies = TrustedProxies.parse(firstNonBlank(env, "ForwardedHeaders__TrustedProxies"));
         if (authRateLimitPermits < 1 || authRateLimitWindowSeconds < 1) {
             throw new IllegalStateException(
                     "RateLimiting:AuthPermitLimit and RateLimiting:AuthWindowSeconds must be positive.");
@@ -389,6 +392,10 @@ public final class AppEnvironmentConfig {
 
     public int authRateLimitWindowSeconds() {
         return authRateLimitWindowSeconds;
+    }
+
+    public TrustedProxies trustedProxies() {
+        return trustedProxies;
     }
 
     public List<String> corsAllowedOrigins() {

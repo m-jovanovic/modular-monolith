@@ -58,7 +58,7 @@ public final class CatalogDb {
 
     public Optional<Product> getProductById(UUID id) {
         List<Product> rows = jdbc.query(
-                "SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams, initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc FROM catalog.products WHERE id = ?",
+                "SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc FROM catalog.products WHERE id = ?",
                 (rs, n) -> Product.rehydrate(
                         rs.getObject("id", UUID.class),
                         rs.getObject("category_id", UUID.class),
@@ -68,8 +68,6 @@ public final class CatalogDb {
                         rs.getBigDecimal("unit_price"),
                         rs.getString("currency"),
                         rs.getInt("weight_grams"),
-                        rs.getInt("initial_stock_quantity"),
-                        rs.getInt("reorder_threshold"),
                         ProductStatus.valueOf(rs.getString("status")),
                         rs.getTimestamp("created_at_utc").toInstant(),
                         rs.getTimestamp("updated_at_utc").toInstant()),
@@ -83,9 +81,9 @@ public final class CatalogDb {
     }
     public void insert(Product p) {
         jdbc.update(
-                "INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 p.id(), p.categoryId(), p.sku(), p.name(), p.description(), p.unitPrice(), p.currency(),
-                p.weightGrams(), p.initialStockQuantity(), p.reorderThreshold(), p.status().name(),
+                p.weightGrams(), p.status().name(),
                 Timestamp.from(p.createdAtUtc()), Timestamp.from(p.updatedAtUtc()));
         outbox.persistDomainEvents(List.of(p));
     }

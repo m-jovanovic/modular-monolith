@@ -160,7 +160,10 @@ public class CommonInfrastructureConfiguration {
 
     @Bean
     public AuthRateLimiter authRateLimiter(AppEnvironmentConfig config) {
-        return new AuthRateLimiter(config.authRateLimitPermits(), Duration.ofSeconds(config.authRateLimitWindowSeconds()));
+        return new AuthRateLimiter(
+                config.authRateLimitPermits(),
+                Duration.ofSeconds(config.authRateLimitWindowSeconds()),
+                config.trustedProxies());
     }
 
     @Bean

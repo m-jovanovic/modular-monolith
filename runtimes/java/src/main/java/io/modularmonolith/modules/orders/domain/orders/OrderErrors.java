@@ -8,6 +8,9 @@ public final class OrderErrors {
             DomainError.problem("Orders.EmptyItems", "An order must contain at least one line item.");
     public static final DomainError MIXED_CURRENCIES =
             DomainError.problem("Orders.MixedCurrencies", "All items in an order must share the same currency.");
+    public static final DomainError FULFILMENT_STARTED = DomainError.conflict(
+            "Orders.FulfilmentStarted",
+            "The warehouse has started picking this order, so it can no longer be cancelled.");
 
     private OrderErrors() {
     }

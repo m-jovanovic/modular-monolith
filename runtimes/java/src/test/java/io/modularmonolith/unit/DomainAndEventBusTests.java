@@ -141,11 +141,11 @@ class DomainAndEventBusTests {
                 EventBusSubscriptions.buildTopicName(OrderStockReservedIntegrationEvent.class));
 
         Result<Product> zeroPrice = Product.createDraft(
-                UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, 10, 2, NOW);
+                UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, NOW);
         assertTrue(zeroPrice.isFailure());
 
         Product product = Product.createDraft(
-                UUID.randomUUID(), "srv-01", "Blade", "Desc", new BigDecimal("1500.00"), "usd", 5000, 10, 2, NOW)
+                UUID.randomUUID(), "srv-01", "Blade", "Desc", new BigDecimal("1500.00"), "usd", 5000, NOW)
                 .value();
         assertEquals("SRV-01", product.sku());
         assertEquals(ProductStatus.Draft, product.status());

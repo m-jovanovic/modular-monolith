@@ -2,6 +2,7 @@ package io.modularmonolith.modules.inventory.domain.purchaseorders;
 
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -19,7 +20,7 @@ public record PurchaseOrder(UUID id, UUID productId, String supplier, int ordere
             DomainError.conflict("Inventory.StockCapacityExceeded", "Receipt would exceed stock capacity.");
 
     public static PurchaseOrder open(UUID productId, String supplier, int quantity, Instant now) {
-        return new PurchaseOrder(UUID.randomUUID(), productId, supplier, quantity, 0, Status.Open, now, now);
+        return new PurchaseOrder(Uuids.newUuid(), productId, supplier, quantity, 0, Status.Open, now, now);
     }
 
     public Result<PurchaseOrder> receive(int quantity, Instant now) {
