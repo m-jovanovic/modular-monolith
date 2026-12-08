@@ -62,8 +62,8 @@ try {
                     --collect:"XPlat Code Coverage" `
                     --results-directory (Join-Path $DotNetCoverageDir "integration")
 
-                Write-Host "==> [.NET 11] Enforcing >= 90% merged line coverage gate..." -ForegroundColor Cyan
-                dotnet run scripts/CheckDotNetCoverage.cs -- $DotNetCoverageDir --min 90
+                Write-Host "==> [.NET 11] Enforcing >= 95% merged line coverage gate..." -ForegroundColor Cyan
+                dotnet run scripts/CheckDotNetCoverage.cs -- $DotNetCoverageDir --min 95
             }
         }
     }
@@ -78,7 +78,7 @@ try {
             Write-Host "==> [$lang] Running Fast Build, Architecture/SQL Guardrails & Unit Tests..." -ForegroundColor Cyan
             & pwsh -NoProfile -File $langVerify -Fast
         } else {
-            Write-Host "==> [$lang] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 90% Coverage..." -ForegroundColor Cyan
+            Write-Host "==> [$lang] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 95% Coverage..." -ForegroundColor Cyan
             & pwsh -NoProfile -File $langVerify
         }
         if ($LASTEXITCODE -ne 0) {

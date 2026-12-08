@@ -430,7 +430,7 @@ jobs:
           npm pack --dry-run
 
   # ---------------------------------------------------------------------------
-  # 5a. Polyglot Runtime Unit, Integration, Guardrails & >= 90% Coverage
+  # 5a. Polyglot Runtime Unit, Integration, Guardrails & >= 95% Coverage
   #     Runs in PARALLEL with 5b (zero .NET overhead!)
   # ---------------------------------------------------------------------------
   verify-polyglot-runtime:
@@ -498,7 +498,7 @@ jobs:
           cache: "maven"
           cache-dependency-path: runtimes/java/pom.xml
 
-      - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 90% Coverage)
+      - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 95% Coverage)
         run: bash "./runtimes/${{ matrix.runtime }}/verify.sh"
 
   # ---------------------------------------------------------------------------

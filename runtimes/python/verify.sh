@@ -189,8 +189,8 @@ if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
     echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
     "$PYTHON_BIN" -B -m coverage run -m unittest discover -s tests -v
 
-    echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
-    "$PYTHON_BIN" -m coverage report --fail-under=90
+    echo "==> [4/4] Enforcing >= 95% line/statement coverage gate..."
+    "$PYTHON_BIN" -m coverage report --fail-under=95
 else
     if ! command -v docker >/dev/null 2>&1; then
         echo "Local Python lacks runtime/test dependencies and Docker is not available." >&2
@@ -246,8 +246,8 @@ echo "==> [2/4] Running ruff linter (zero-warning gate)..."
 echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
 PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
 
-echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
-"$VENV/bin/coverage" report --data-file=/tmp/.coverage --fail-under=90
+echo "==> [4/4] Enforcing >= 95% line/statement coverage gate..."
+"$VENV/bin/coverage" report --data-file=/tmp/.coverage --fail-under=95
 EOF
 
     docker run --rm \
@@ -264,4 +264,4 @@ EOF
         bash -c "$CONTAINER_SCRIPT"
 fi
 
-echo "Python runtime verification PASSED (>= 90% coverage)."
+echo "Python runtime verification PASSED (>= 95% coverage)."
