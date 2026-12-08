@@ -28,10 +28,6 @@ public sealed class Product : Entity
 
     public int WeightGrams { get; private set; }
 
-    public int InitialStockQuantity { get; private set; }
-
-    public int ReorderThreshold { get; private set; }
-
     public ProductStatus Status { get; private set; }
 
     public DateTime CreatedAtUtc { get; private set; }
@@ -46,8 +42,6 @@ public sealed class Product : Entity
         decimal unitPrice,
         string currency,
         int weightGrams,
-        int initialStockQuantity,
-        int reorderThreshold,
         DateTime createdAtUtc)
     {
         if (unitPrice <= 0)
@@ -57,7 +51,7 @@ public sealed class Product : Entity
 
         return new Product
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             CategoryId = categoryId,
             Sku = sku.Trim().ToUpperInvariant(),
             Name = name.Trim(),
@@ -65,8 +59,6 @@ public sealed class Product : Entity
             UnitPrice = decimal.Round(unitPrice, 2),
             Currency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant(),
             WeightGrams = Math.Max(1, weightGrams),
-            InitialStockQuantity = Math.Max(0, initialStockQuantity),
-            ReorderThreshold = Math.Max(0, reorderThreshold),
             Status = ProductStatus.Draft,
             CreatedAtUtc = createdAtUtc,
             UpdatedAtUtc = createdAtUtc
@@ -98,9 +90,7 @@ public sealed class Product : Entity
             Sku,
             Name,
             UnitPrice,
-            Currency,
-            InitialStockQuantity,
-            ReorderThreshold));
+            Currency));
 
         return Result.Success();
     }

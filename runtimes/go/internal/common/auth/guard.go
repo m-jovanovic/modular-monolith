@@ -120,7 +120,7 @@ func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (Use
 		return UserPermissions{}, false, nil
 	}
 
-	g.cache.Set(cacheKey, res.Value(), 5*time.Minute)
+	g.cache.Set(cacheKey, res.Value(), time.Minute)
 	return res.Value(), true, nil
 }
 

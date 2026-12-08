@@ -17,7 +17,7 @@ public static class SystemPermissions
 /// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role changes.</summary>
 public static class PermissionCache
 {
-    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
 
     public static string Key(string identityId) => $"auth:permissions:{identityId}";
 

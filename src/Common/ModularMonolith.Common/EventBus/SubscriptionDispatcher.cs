@@ -152,7 +152,7 @@ public sealed class SubscriptionDispatcher(
         // A redelivery that fails again updates the existing entry, so its id stays stable for replay.
         Guid id = _deadLetters.TryGetValue((integrationEvent.Id, subscription.Name), out StoredDeadLetter? existing)
             ? existing.Item.Id
-            : Guid.NewGuid();
+            : Guid.CreateVersion7();
         DeadLetterItem item = new(
             id,
             integrationEvent.Id,

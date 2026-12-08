@@ -34,6 +34,7 @@ public static class ShipmentsModule
 
         services.AddScoped<IDomainEventHandler<ShipmentDeliveredDomainEvent>, ShipmentDeliveredDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ShipmentDispatchedDomainEvent>, ShipmentDispatchedDomainEventHandler>();
+        services.AddScoped<IDomainEventHandler<ShipmentFulfilmentStartedDomainEvent>, ShipmentFulfilmentStartedDomainEventHandler>();
 
         services.AddModuleDatabase<ShipmentsDbContext>(moduleName: "Shipments", schemaName: Schemas.Shipments);
 

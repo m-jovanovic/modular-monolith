@@ -121,6 +121,7 @@ public static class InfrastructureConfiguration
 
         services.AddHealthChecks();
         services.AddAppRateLimiting(configuration);
+        services.AddTrustedProxyForwarding(configuration);
 
         ConfigureOpenTelemetry(services, configuration, serviceName);
 

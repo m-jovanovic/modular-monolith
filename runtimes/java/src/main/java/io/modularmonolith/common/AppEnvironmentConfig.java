@@ -88,7 +88,7 @@ public final class AppEnvironmentConfig {
         }
         this.jwtExpirationMinutes = parseInt(
                 firstNonBlank(env, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-                480);
+                60);
 
         if (!isOidcMode()) {
             if (jwtSecretKey.isBlank()) {

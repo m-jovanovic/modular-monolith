@@ -127,7 +127,7 @@ func LoadConfigFromEnv() (Config, error) {
 		JwtIssuer:              FirstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "modular-monolith-api"),
 		JwtAudience:            FirstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "modular-monolith-web"),
 		JwtSecretKey:           secretKey,
-		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 480),
+		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 60),
 
 		EventBusChannelCapacity:     parseIntEnv([]string{"EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"}, 1024),
 		EventBusMaxDeliveryAttempts: parseIntEnv([]string{"EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"}, 3),

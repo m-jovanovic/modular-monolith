@@ -34,7 +34,7 @@ public sealed class PurchaseOrder : Entity
 
         return new PurchaseOrder
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             ProductId = productId,
             Supplier = supplier.Trim(),
             OrderedQuantity = quantity,

@@ -54,7 +54,7 @@ public sealed class StockReservation : Entity
         DateTime utcNow,
         Guid? customerId = null)
     {
-        Guid reservationId = Guid.NewGuid();
+        Guid reservationId = Guid.CreateVersion7();
         StockReservation reservation = new()
         {
             Id = reservationId,
@@ -103,7 +103,7 @@ public sealed class StockReservation : Entity
     {
         StockReservation reservation = new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             OrderId = orderId,
             OrderNumber = orderNumber,
             RecipientName = recipientName,
@@ -129,9 +129,13 @@ public sealed class StockReservation : Entity
         return true;
     }
 
+    /// <summary>
+    /// The goods left the warehouse. A released reservation can still be committed: the cancellation reached
+    /// Inventory before the dispatch did, but the goods are gone all the same.
+    /// </summary>
     public bool MarkCommitted(DateTime utcNow)
     {
-        if (Status != ReservationStatus.Reserved)
+        if (Status is not (ReservationStatus.Reserved or ReservationStatus.Released))
         {
             return false;
         }

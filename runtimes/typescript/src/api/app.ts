@@ -28,7 +28,7 @@ import { registerShipmentsModule, migrateShipmentsModule } from "../modules/ship
 import { registerUsersModule, type UsersModuleRegistration, migrateUsersModule } from "../modules/users/index.js";
 import { createSystemRouter, DEMO_PERSONAS } from "./system.js";
 import { buildOpenApiDocument } from "./openapi.js";
-const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+const PERMISSION_CACHE_TTL_MS = 60_000;
 
 export interface AppRuntimeInstance {
   readonly app: Hono<AppHttpEnv>;

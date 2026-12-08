@@ -122,7 +122,7 @@ impl AppConfig {
         let jwt_expiration_minutes = read_parsed(
             &lookup,
             &["Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"],
-            480,
+            60,
         );
 
         let auth_config = AuthConfig {

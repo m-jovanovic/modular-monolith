@@ -22,8 +22,6 @@ public sealed class DomainInvariantsTests
             0m,
             "USD",
             1000,
-            10,
-            2,
             Now);
         Assert.True(zeroPrice.IsFailure);
 
@@ -35,8 +33,6 @@ public sealed class DomainInvariantsTests
             1500m,
             "usd",
             5000,
-            10,
-            2,
             Now).ValueOrThrow;
 
         Assert.Equal("SRV-01", product.Sku);

@@ -147,3 +147,24 @@ func RunInTx(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Contex
 	}
 	return nil
 }
+
+// migrationLockKey serialises schema migrations across every runtime and instance that shares the database.
+const migrationLockKey = "modular-monolith:migrations"
+
+// ApplyModuleSchema applies a module's single cumulative migration. The DDL is idempotent and matches the .NET
+// runtime's EF Core InitialCreate exactly (including its __EFMigrationsHistory row), so any runtime can start
+// on a database another runtime created.
+func ApplyModuleSchema(ctx context.Context, pool *pgxpool.Pool, ddl string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", migrationLockKey); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, ddl); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

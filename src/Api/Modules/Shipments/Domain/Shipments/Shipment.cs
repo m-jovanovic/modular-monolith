@@ -65,8 +65,9 @@ public sealed class Shipment : Entity
         DateTime utcNow,
         Guid? customerId = null)
     {
-        Guid id = Guid.NewGuid();
-        string token = id.ToString("N")[..8].ToUpperInvariant();
+        Guid id = Guid.CreateVersion7();
+        // The last 12 hex digits are random in a UUIDv7 (the leading ones encode the timestamp).
+        string token = id.ToString("N")[^12..].ToUpperInvariant();
         string shipmentNumber = $"SHP-{utcNow:yyyyMMdd}-{token}";
 
         Shipment shipment = new()
@@ -106,6 +107,7 @@ public sealed class Shipment : Entity
             return Result.Failure(ShipmentErrors.InvalidTransition(Status, "start-picking"));
         }
 
+        StartFulfilment();
         Status = ShipmentStatus.Picking;
         UpdatedAtUtc = utcNow;
         return Result.Success();
@@ -118,9 +120,18 @@ public sealed class Shipment : Entity
             return Result.Failure(ShipmentErrors.InvalidTransition(Status, "mark-packed"));
         }
 
+        StartFulfilment();
         Status = ShipmentStatus.Packed;
         UpdatedAtUtc = utcNow;
         return Result.Success();
+    }
+
+    private void StartFulfilment()
+    {
+        if (Status == ShipmentStatus.Pending)
+        {
+            Raise(new ShipmentFulfilmentStartedDomainEvent(Id, ShipmentNumber, OrderId));
+        }
     }
 
     public Result Dispatch(string carrier, string? trackingCode, DateTime utcNow)
@@ -132,9 +143,10 @@ public sealed class Shipment : Entity
 
         string cleanCarrier = string.IsNullOrWhiteSpace(carrier) ? "DHL Express" : carrier.Trim();
         string resolvedTracking = string.IsNullOrWhiteSpace(trackingCode)
-            ? $"TRK-{Id.ToString("N")[..10].ToUpperInvariant()}"
+            ? $"TRK-{Id.ToString("N")[^12..].ToUpperInvariant()}"
             : trackingCode.Trim().ToUpperInvariant();
 
+        StartFulfilment();
         Status = ShipmentStatus.Dispatched;
         Carrier = cleanCarrier;
         TrackingCode = resolvedTracking;

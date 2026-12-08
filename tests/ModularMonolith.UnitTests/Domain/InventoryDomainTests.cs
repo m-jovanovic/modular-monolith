@@ -89,7 +89,10 @@ public sealed class InventoryDomainTests
         Assert.True(reserved.MarkReleased(Now.AddMinutes(1)));
         Assert.Equal(ReservationStatus.Released, reserved.Status);
         Assert.False(reserved.MarkReleased(Now.AddMinutes(2)));
-        Assert.False(reserved.MarkCommitted(Now.AddMinutes(3)));
+        // Goods dispatched after the cancellation reached Inventory still leave the warehouse.
+        Assert.True(reserved.MarkCommitted(Now.AddMinutes(3)));
+        Assert.Equal(ReservationStatus.Committed, reserved.Status);
+        Assert.False(reserved.MarkCommitted(Now.AddMinutes(4)));
 
         StockReservation reserved2 = StockReservation.CreateReserved(
             Guid.NewGuid(),

@@ -8,7 +8,12 @@ internal sealed class StockItemConfiguration : IEntityTypeConfiguration<StockIte
 {
     public void Configure(EntityTypeBuilder<StockItem> builder)
     {
-        builder.ToTable("stock_items");
+        builder.ToTable("stock_items", table =>
+        {
+            table.HasCheckConstraint("ck_stock_items_quantity_on_hand", "quantity_on_hand >= 0");
+            table.HasCheckConstraint("ck_stock_items_quantity_reserved", "quantity_reserved >= 0");
+            table.HasCheckConstraint("ck_stock_items_reorder_threshold", "reorder_threshold >= 0");
+        });
         builder.HasKey(s => s.Id);
 
         builder.Property(s => s.Sku).HasMaxLength(40).IsRequired();

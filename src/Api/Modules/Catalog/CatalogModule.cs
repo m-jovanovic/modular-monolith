@@ -106,8 +106,6 @@ public static class CatalogModule
                 4250.00m,
                 "USD",
                 14800,
-                InitialStockQuantity: 18,
-                ReorderThreshold: 5,
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
@@ -118,8 +116,6 @@ public static class CatalogModule
                 8900.00m,
                 "USD",
                 3200,
-                InitialStockQuantity: 2,
-                ReorderThreshold: 3,
                 PublishImmediately: true));
         }
 
@@ -133,8 +129,6 @@ public static class CatalogModule
                 6100.00m,
                 "USD",
                 9400,
-                InitialStockQuantity: 12,
-                ReorderThreshold: 4,
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
@@ -145,8 +139,6 @@ public static class CatalogModule
                 390.00m,
                 "USD",
                 180,
-                InitialStockQuantity: 60,
-                ReorderThreshold: 15,
                 PublishImmediately: true));
         }
 
@@ -160,8 +152,6 @@ public static class CatalogModule
                 1150.00m,
                 "USD",
                 2100,
-                InitialStockQuantity: 24,
-                ReorderThreshold: 6,
                 PublishImmediately: true));
 
             await createProduct.Handle(new CreateProductCommand(
@@ -172,8 +162,6 @@ public static class CatalogModule
                 780.00m,
                 "USD",
                 950,
-                InitialStockQuantity: 15,
-                ReorderThreshold: 5,
                 PublishImmediately: false));
         }
     }

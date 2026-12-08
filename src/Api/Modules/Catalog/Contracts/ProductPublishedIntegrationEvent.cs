@@ -9,6 +9,4 @@ public sealed record ProductPublishedIntegrationEvent(
     string Sku,
     string Name,
     decimal UnitPrice,
-    string Currency,
-    int InitialStockQuantity,
-    int ReorderThreshold) : IntegrationEvent(Id, OccurredOnUtc);
+    string Currency) : IntegrationEvent(Id, OccurredOnUtc);

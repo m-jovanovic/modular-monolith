@@ -8,7 +8,13 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
 {
     public void Configure(EntityTypeBuilder<Order> builder)
     {
-        builder.ToTable("orders");
+        builder.ToTable("orders", table =>
+        {
+            table.HasCheckConstraint(
+                "ck_orders_status",
+                "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')");
+            table.HasCheckConstraint("ck_orders_total_amount", "total_amount >= 0");
+        });
         builder.HasKey(o => o.Id);
 
         builder.Property(o => o.OrderNumber).HasMaxLength(40).IsRequired();
@@ -24,6 +30,7 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.TrackingCode).HasMaxLength(80);
         builder.Property(o => o.RejectionReason).HasMaxLength(1000);
         builder.Property(o => o.CancellationReason).HasMaxLength(500);
+        builder.Property(o => o.IdempotencyKey).HasMaxLength(100);
         builder.Property(o => o.Status)
             .HasConversion<string>()
             .HasMaxLength(30)
@@ -41,5 +48,9 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.HasIndex(o => o.OrderNumber).IsUnique();
         builder.HasIndex(o => new { o.CustomerId, o.CreatedAtUtc });
         builder.HasIndex(o => o.Status);
+        builder.HasIndex(o => o.CreatedAtUtc);
+        builder.HasIndex(o => new { o.CustomerId, o.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("idempotency_key IS NOT NULL");
     }
 }

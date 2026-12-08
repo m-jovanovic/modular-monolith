@@ -31,7 +31,7 @@ public sealed class Category : Entity
 
         return new Category
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             Slug = slug.Trim().ToLowerInvariant(),
             Name = name.Trim(),
             Description = description.Trim(),

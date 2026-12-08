@@ -10,7 +10,7 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-// Cache is a thread-safe in-memory TTL cache (used for 5-minute RBAC permission caching).
+// Cache is a thread-safe in-memory TTL cache (used for 1-minute RBAC permission caching).
 type Cache struct {
 	mu    sync.RWMutex
 	items map[string]cacheEntry

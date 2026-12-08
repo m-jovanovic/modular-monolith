@@ -117,7 +117,7 @@ class Hs512JwtProvider:
         issuer: str,
         audience: str,
         secret_key: str,
-        expiration_minutes: int = 480,
+        expiration_minutes: int = 60,
     ) -> None:
         self._issuer = issuer
         self._audience = audience

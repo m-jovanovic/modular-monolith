@@ -16,7 +16,7 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083828_OutboxRetries";
+    public override string LastMigrationId => "20261208151228_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -56,6 +56,9 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_inbox_messages");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_inbox_messages_processed_on_utc");
 
                 b.ToTable("inbox_messages", "orders");
             });
@@ -126,8 +129,13 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_outbox_messages");
 
-                b.HasIndex("ProcessedOnUtc", "OccurredOnUtc")
-                    .HasDatabaseName("ix_outbox_messages_processed_on_utc_occurred_on_utc");
+                b.HasIndex("OccurredOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_pending")
+                    .HasFilter("processed_on_utc IS NULL");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+                    .HasFilter("processed_on_utc IS NOT NULL");
 
                 b.ToTable("outbox_messages", "orders");
             });
@@ -230,6 +238,15 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(200)")
                     .HasColumnName("customer_name");
 
+                b.Property<DateTime?>("FulfilmentStartedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("fulfilment_started_at_utc");
+
+                b.Property<string>("IdempotencyKey")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("idempotency_key");
+
                 b.Property<string>("OrderNumber")
                     .IsRequired()
                     .HasMaxLength(40)
@@ -294,6 +311,9 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_orders");
 
+                b.HasIndex("CreatedAtUtc")
+                    .HasDatabaseName("ix_orders_created_at_utc");
+
                 b.HasIndex("OrderNumber")
                     .IsUnique()
                     .HasDatabaseName("ix_orders_order_number");
@@ -304,7 +324,17 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CustomerId", "CreatedAtUtc")
                     .HasDatabaseName("ix_orders_customer_id_created_at_utc");
 
-                b.ToTable("orders", "orders");
+                b.HasIndex("CustomerId", "IdempotencyKey")
+                    .IsUnique()
+                    .HasDatabaseName("ix_orders_customer_id_idempotency_key")
+                    .HasFilter("idempotency_key IS NOT NULL");
+
+                b.ToTable("orders", "orders", t =>
+                    {
+                        t.HasCheckConstraint("ck_orders_status", "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')");
+
+                        t.HasCheckConstraint("ck_orders_total_amount", "total_amount >= 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Orders.Domain.Orders.OrderItem", b =>
@@ -354,7 +384,14 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OrderId")
                     .HasDatabaseName("ix_order_items_order_id");
 
-                b.ToTable("order_items", "orders");
+                b.ToTable("order_items", "orders", t =>
+                    {
+                        t.HasCheckConstraint("ck_order_items_line_total", "line_total >= 0");
+
+                        t.HasCheckConstraint("ck_order_items_quantity", "quantity > 0");
+
+                        t.HasCheckConstraint("ck_order_items_unit_price", "unit_price >= 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Orders.Domain.Orders.OrderItem", b =>

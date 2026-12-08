@@ -44,6 +44,8 @@ public sealed class InboxMessageConfiguration : IEntityTypeConfiguration<InboxMe
 
         builder.Property(i => i.Type).HasMaxLength(300).IsRequired();
         builder.Property(i => i.Content).HasColumnType("jsonb").IsRequired();
+
+        builder.HasIndex(i => i.ProcessedOnUtc);
     }
 }
 

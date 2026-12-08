@@ -26,7 +26,8 @@ public sealed record PlaceOrderCommand(
     string ShippingCity,
     string ShippingCountry,
     string ShippingPostalCode,
-    IReadOnlyCollection<PlaceOrderLineRequest> Items);
+    IReadOnlyCollection<PlaceOrderLineRequest> Items,
+    string? IdempotencyKey = null);
 
 public sealed record PlaceOrderLineRequest(Guid ProductId, int Quantity);
 
@@ -41,6 +42,12 @@ internal sealed class PlaceOrderCommandHandler(
         if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
         {
             return validationError;
+        }
+
+        string? idempotencyKey = string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim();
+        if (idempotencyKey is not null && await FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken) is Guid replayedOrderId)
+        {
+            return replayedOrderId;
         }
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
@@ -112,7 +119,8 @@ internal sealed class PlaceOrderCommandHandler(
             orderCurrency ?? "USD",
             snapshots,
             utcNow,
-            recipientName: command.FallbackCustomerName);
+            recipientName: command.FallbackCustomerName,
+            idempotencyKey: idempotencyKey);
 
         if (createResult is not Order order)
         {
@@ -120,10 +128,27 @@ internal sealed class PlaceOrderCommandHandler(
         }
 
         dbContext.Orders.Add(order);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (idempotencyKey is not null)
+        {
+            // A concurrent retry with the same key placed the order first; anything else is a real failure.
+            dbContext.ChangeTracker.Clear();
+            return await FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken)
+                ?? throw new InvalidOperationException("Placing the order failed and no order exists for its idempotency key.");
+        }
 
         return order.Id;
     }
+
+    private Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
+        dbContext.Orders
+            .AsNoTracking()
+            .Where(o => o.CustomerId == customerId && o.IdempotencyKey == idempotencyKey)
+            .Select(o => (Guid?)o.Id)
+            .SingleOrDefaultAsync(cancellationToken);
 }
 
 internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderCommand>
@@ -140,6 +165,7 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
         RuleFor(c => c.ShippingCountry).NotEmpty().MaximumLength(100);
         RuleFor(c => c.ShippingPostalCode).NotEmpty().MaximumLength(30);
         RuleFor(c => c.Items).NotEmpty();
+        RuleFor(c => c.IdempotencyKey).MaximumLength(100).OverridePropertyName("IdempotencyKey");
         RuleForEach(c => c.Items).ChildRules(line =>
         {
             line.RuleFor(x => x.ProductId).NotEmpty();
@@ -155,6 +181,7 @@ internal static class PlaceOrderEndpoint
         app.MapPost("api/orders", async (
             ClaimsPrincipal claims,
             Request request,
+            [Microsoft.AspNetCore.Mvc.FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
             PlaceOrderCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
@@ -181,7 +208,8 @@ internal static class PlaceOrderEndpoint
                     request.ShippingCity,
                     request.ShippingCountry,
                     request.ShippingPostalCode,
-                    lines),
+                    lines,
+                    idempotencyKey),
                 cancellationToken);
 
             return result.Match(

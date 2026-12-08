@@ -8,7 +8,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 #nullable disable
 
-namespace ModularMonolith.Modules.Users.Database.Migrations;
+namespace ModularMonolith.Api.Modules.Users.Database.Migrations;
 
 [DbContext(typeof(UsersDbContext))]
 partial class UsersDbContextModelSnapshot : ModelSnapshot
@@ -16,7 +16,7 @@ partial class UsersDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083815_OutboxRetries";
+    public override string LastMigrationId => "20261208152053_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -56,6 +56,9 @@ partial class UsersDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_inbox_messages");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_inbox_messages_processed_on_utc");
 
                 b.ToTable("inbox_messages", "users");
             });
@@ -126,8 +129,13 @@ partial class UsersDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_outbox_messages");
 
-                b.HasIndex("ProcessedOnUtc", "OccurredOnUtc")
-                    .HasDatabaseName("ix_outbox_messages_processed_on_utc_occurred_on_utc");
+                b.HasIndex("OccurredOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_pending")
+                    .HasFilter("processed_on_utc IS NULL");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+                    .HasFilter("processed_on_utc IS NOT NULL");
 
                 b.ToTable("outbox_messages", "users");
             });
@@ -293,6 +301,9 @@ partial class UsersDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_users");
+
+                b.HasIndex("CreatedAtUtc")
+                    .HasDatabaseName("ix_users_created_at_utc");
 
                 b.HasIndex("Email")
                     .IsUnique()
@@ -468,11 +479,6 @@ partial class UsersDbContextModelSnapshot : ModelSnapshot
                     {
                         role_name = "Customer",
                         permission_code = "catalog:read"
-                    },
-                    new
-                    {
-                        role_name = "Customer",
-                        permission_code = "inventory:read"
                     },
                     new
                     {

@@ -253,7 +253,7 @@ async fn get_cached_or_load_permissions(
     if let Ok(json_val) = serde_json::to_value(&loaded) {
         state
             .cache
-            .set_json(&cache_key, json_val, Duration::from_secs(300));
+            .set_json(&cache_key, json_val, Duration::from_secs(60));
     }
     Some(loaded)
 }

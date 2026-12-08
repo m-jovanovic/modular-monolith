@@ -60,6 +60,7 @@ if (seedDemoData)
 app.MapOpenApi();
 app.MapScalarApiReference();
 
+app.UseTrustedProxyForwarding();
 app.UseExceptionHandler();
 app.UseRoutingProblemDetails();
 app.UseCors("Web");

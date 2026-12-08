@@ -11,9 +11,9 @@ internal sealed class PurchaseOrderConfiguration : IEntityTypeConfiguration<Purc
     {
         builder.ToTable("purchase_orders", table =>
         {
-            table.HasCheckConstraint("purchase_orders_ordered_quantity_check", "ordered_quantity BETWEEN 1 AND 1000000");
-            table.HasCheckConstraint("purchase_orders_received_quantity_check", "received_quantity BETWEEN 0 AND ordered_quantity");
-            table.HasCheckConstraint("purchase_orders_status_check", "status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')");
+            table.HasCheckConstraint("ck_purchase_orders_ordered_quantity", "ordered_quantity BETWEEN 1 AND 1000000");
+            table.HasCheckConstraint("ck_purchase_orders_received_quantity", "received_quantity BETWEEN 0 AND ordered_quantity");
+            table.HasCheckConstraint("ck_purchase_orders_status", "status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')");
         });
         builder.HasKey(p => p.Id);
         builder.Property(p => p.Supplier).HasMaxLength(PurchaseOrder.SupplierMaxLength);

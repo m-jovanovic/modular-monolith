@@ -1,4 +1,5 @@
 using System.Net;
+using ModularMonolith.Common;
 using ModularMonolith.Modules.Inventory.Features.Movements;
 using ModularMonolith.Modules.Inventory.Features.PurchaseOrders;
 using ModularMonolith.Modules.Inventory.Features.Stock;
@@ -15,7 +16,7 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
     {
         await factory.WaitForAsyncProcessingAsync();
         using HttpClient client = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
-        StockItemResponse stock = (await client.GetFromJsonAsync<StockItemResponse[]>("/api/inventory/stock"))!
+        StockItemResponse stock = (await client.GetFromJsonAsync<PagedList<StockItemResponse>>("/api/inventory/stock?pageSize=100"))!.Items
             .First(s => !s.IsDiscontinued);
         using HttpResponseMessage created = await client.PostAsJsonAsync(BasePath, new
         {
@@ -64,7 +65,7 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
         using HttpClient anon = factory.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anon.GetAsync(BasePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync(BasePath)).StatusCode);
-        Guid productId = (await warehouse.GetFromJsonAsync<StockItemResponse[]>("/api/inventory/stock"))!.First(s => !s.IsDiscontinued).ProductId;
+        Guid productId = (await warehouse.GetFromJsonAsync<PagedList<StockItemResponse>>("/api/inventory/stock?pageSize=100"))!.Items.First(s => !s.IsDiscontinued).ProductId;
         var order = new { productId, supplier = "Meridian", quantity = 8 };
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.PostAsJsonAsync(BasePath, order)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await warehouse.PostAsJsonAsync(BasePath, new { productId, supplier = " ", quantity = 1 })).StatusCode);
@@ -86,7 +87,7 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
     }
 
     private static async Task<PurchaseOrderResponse> ReadAsync(HttpClient client, Guid id) =>
-        Assert.Single((await client.GetFromJsonAsync<PurchaseOrderResponse[]>(BasePath))!, p => p.Id == id);
+        Assert.Single((await client.GetFromJsonAsync<PagedList<PurchaseOrderResponse>>($"{BasePath}?pageSize=100"))!.Items, p => p.Id == id);
 
     private sealed record CreatedPurchaseOrder(Guid PurchaseOrderId);
 }

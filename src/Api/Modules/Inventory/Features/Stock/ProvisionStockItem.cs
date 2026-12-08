@@ -12,12 +12,11 @@ namespace ModularMonolith.Modules.Inventory.Features.Stock;
 public sealed record ProvisionStockItemCommand(
     Guid ProductId,
     string Sku,
-    string ProductName,
-    int InitialQuantity,
-    int ReorderThreshold);
+    string ProductName);
 
 internal sealed class ProvisionStockItemCommandHandler(
     TimeProvider timeProvider,
+    DemoOpeningStock demoOpeningStock,
     IValidator<ProvisionStockItemCommand> validator,
     InventoryDbContext dbContext)
 {
@@ -36,12 +35,13 @@ internal sealed class ProvisionStockItemCommandHandler(
             return Result.Success();
         }
 
+        (int openingQuantity, int reorderThreshold) = demoOpeningStock.For(command.Sku);
         (StockItem item, StockMovement? initialMovement) = StockItem.Provision(
             command.ProductId,
             command.Sku,
             command.ProductName,
-            command.InitialQuantity,
-            command.ReorderThreshold,
+            openingQuantity,
+            reorderThreshold,
             timeProvider.GetUtcNow().UtcDateTime);
 
         dbContext.StockItems.Add(item);
@@ -62,8 +62,6 @@ internal sealed class ProvisionStockItemCommandValidator : AbstractValidator<Pro
         RuleFor(c => c.ProductId).NotEmpty();
         RuleFor(c => c.Sku).NotEmpty();
         RuleFor(c => c.ProductName).NotEmpty();
-        RuleFor(c => c.InitialQuantity).GreaterThanOrEqualTo(0);
-        RuleFor(c => c.ReorderThreshold).GreaterThanOrEqualTo(0);
     }
 }
 
@@ -79,9 +77,7 @@ internal sealed class ProductPublishedIntegrationEventHandler(
             new ProvisionStockItemCommand(
                 integrationEvent.ProductId,
                 integrationEvent.Sku,
-                integrationEvent.Name,
-                integrationEvent.InitialStockQuantity,
-                integrationEvent.ReorderThreshold),
+                integrationEvent.Name),
             cancellationToken);
 
         if (result.IsFailure)

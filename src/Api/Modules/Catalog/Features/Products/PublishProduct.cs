@@ -82,9 +82,7 @@ internal sealed class ProductPublishedDomainEventHandler(IEventBus eventBus)
                 domainEvent.Sku,
                 domainEvent.Name,
                 domainEvent.UnitPrice,
-                domainEvent.Currency,
-                domainEvent.InitialStockQuantity,
-                domainEvent.ReorderThreshold),
+                domainEvent.Currency),
             cancellationToken);
     }
 }

@@ -160,7 +160,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         }
 
         // 6. Admin lists all users and updates user role (valid + invalid role + unknown user + validation error)
-        UserResponse[] allUsers = (await adminClient.GetFromJsonAsync<UserResponse[]>("/api/users"))!;
+        UserResponse[] allUsers = (await adminClient.GetFromJsonAsync<PagedList<UserResponse>>("/api/users?pageSize=100"))!.Items.ToArray();
         Assert.Contains(allUsers, u => u.Id == createdUser.UserId);
 
         Assert.Equal(
@@ -265,8 +265,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
                 unitPrice = 100m,
                 currency = "USD",
                 weightGrams = 500,
-                initialStockQuantity = 5,
-                reorderThreshold = 2,
                 publishImmediately = false
             })).StatusCode);
 
@@ -281,8 +279,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
                 unitPrice = 0m,
                 currency = "US",
                 weightGrams = 0,
-                initialStockQuantity = -1,
-                reorderThreshold = -1,
                 publishImmediately = false
             })).StatusCode);
 
@@ -297,8 +293,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             unitPrice = 450.00m,
             currency = "USD",
             weightGrams = 2200,
-            initialStockQuantity = 6,
-            reorderThreshold = 2,
             publishImmediately = false
         });
         Assert.Equal(HttpStatusCode.Created, draftResp.StatusCode);
@@ -315,8 +309,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
                 unitPrice = 450.00m,
                 currency = "USD",
                 weightGrams = 2200,
-                initialStockQuantity = 1,
-                reorderThreshold = 1,
                 publishImmediately = false
             })).StatusCode);
 
@@ -363,12 +355,13 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             (await catalogClient.PutAsJsonAsync($"/api/catalog/products/{product.ProductId}/price", new { unitPrice = 0m })).StatusCode);
 
         await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(product.ProductId, 6, 2);
 
         // 6. Inventory queries, restock, adjust (including low-stock detection), movements, and error paths
-        StockItemResponse[] allStock = (await warehouseClient.GetFromJsonAsync<StockItemResponse[]>("/api/inventory/stock"))!;
+        StockItemResponse[] allStock = (await warehouseClient.GetFromJsonAsync<PagedList<StockItemResponse>>("/api/inventory/stock?pageSize=100"))!.Items.ToArray();
         Assert.Contains(allStock, s => s.ProductId == product.ProductId);
 
-        StockItemResponse[] lowStock = (await warehouseClient.GetFromJsonAsync<StockItemResponse[]>("/api/inventory/stock?lowStockOnly=true"))!;
+        StockItemResponse[] lowStock = (await warehouseClient.GetFromJsonAsync<PagedList<StockItemResponse>>("/api/inventory/stock?lowStockOnly=true"))!.Items.ToArray();
         Assert.NotNull(lowStock);
 
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.GetAsync($"/api/inventory/stock/{Guid.NewGuid()}")).StatusCode);
@@ -451,7 +444,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
         ProvisionStockItemCommandHandler provisionStock =
             scope.ServiceProvider.GetRequiredService<ProvisionStockItemCommandHandler>();
-        Assert.True((await provisionStock.Handle(new ProvisionStockItemCommand(product.ProductId, sku, "Dup", 1, 1))).IsSuccess);
+        Assert.True((await provisionStock.Handle(new ProvisionStockItemCommand(product.ProductId, sku, "Dup"))).IsSuccess);
 
         MarkStockDiscontinuedCommandHandler discontinueStock =
             scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>();
@@ -503,8 +496,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             unitPrice = 200m,
             currency = "USD",
             weightGrams = 1000,
-            initialStockQuantity = 10,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         CreatedProductDto usdProduct = (await usdResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
@@ -518,13 +509,13 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             unitPrice = 180m,
             currency = "EUR",
             weightGrams = 1000,
-            initialStockQuantity = 10,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         CreatedProductDto eurProduct = (await eurResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(usdProduct.ProductId, 10, 2);
+        await warehouseClient.StockAsync(eurProduct.ProductId, 10, 2);
 
         // 1. PlaceOrder error paths: validation error, unavailable product, mixed currencies
         Assert.Equal(
@@ -610,10 +601,10 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             (await buyerClient.PostAsJsonAsync($"/api/orders/{Guid.NewGuid()}/cancel", new { reason = "Missing" })).StatusCode);
 
         // 4. Shipments queries & error paths (404s, empty status, invalid state transitions, validation error)
-        ShipmentResponse[] allShipments = (await warehouseClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!;
+        ShipmentResponse[] allShipments = (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!.Items.ToArray();
         ShipmentResponse shipment = Assert.Single(allShipments, s => s.OrderId == placed.OrderId);
 
-        ShipmentResponse[] emptyShipments = (await warehouseClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments?status=NoSuchStatus"))!;
+        ShipmentResponse[] emptyShipments = (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?status=NoSuchStatus"))!.Items.ToArray();
         Assert.Empty(emptyShipments);
 
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.GetAsync($"/api/shipments/{Guid.NewGuid()}")).StatusCode);

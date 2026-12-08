@@ -181,7 +181,7 @@ class AppSettings:
 
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-            480,
+            60,
         )
 
         bus_cap = max(16, _parse_int(_env("EventBus__ChannelCapacity"), 1024))

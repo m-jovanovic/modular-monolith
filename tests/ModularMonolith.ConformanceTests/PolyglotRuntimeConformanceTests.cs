@@ -120,7 +120,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             .WithEnvironment("Jwt__Issuer", "modular-monolith-api")
             .WithEnvironment("Jwt__Audience", "modular-monolith-web")
             .WithEnvironment("Jwt__SecretKey", jwtSecret)
-            .WithEnvironment("Jwt__ExpirationInMinutes", "480")
+            .WithEnvironment("Jwt__ExpirationInMinutes", "60")
             .WithEnvironment("RateLimiting__AuthPermitLimit", "10000")
             .WithEnvironment("EventBus__Transport", rabbitMq is null ? "InMemory" : "RabbitMq")
             .WithEnvironment("EventBus__RabbitMq__ConnectionString", $"amqp://guest:guest@{rabbitAlias}:5672/")

@@ -35,7 +35,7 @@ public sealed class OrderItem : Entity
         decimal unitPrice) =>
         new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             OrderId = orderId,
             ProductId = productId,
             Sku = sku,

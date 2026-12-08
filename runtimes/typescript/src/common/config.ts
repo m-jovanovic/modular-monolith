@@ -215,7 +215,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     secretKey: resolvedSecret,
     expirationInMinutes: parseIntOrDefault(
       env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
-      480,
+      60,
     ),
   };
 

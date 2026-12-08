@@ -10,7 +10,7 @@ from modular_monolith.modules.users.features.provision_external_user import Prov
 
 
 class UsersPermissionService:
-    CACHE_TTL_SECONDS = 300
+    CACHE_TTL_SECONDS = 60
 
     def __init__(
         self,

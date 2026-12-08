@@ -41,7 +41,7 @@ public sealed class StockItem : Entity
         int safeInitial = Math.Max(0, initialQuantity);
         StockItem item = new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             ProductId = productId,
             Sku = sku.Trim().ToUpperInvariant(),
             ProductName = productName.Trim(),
@@ -59,7 +59,7 @@ public sealed class StockItem : Entity
                 item.Sku,
                 StockMovementType.InitialStock,
                 safeInitial,
-                "Catalog publish provisioning",
+                "Opening stock",
                 utcNow)
             : null;
 
@@ -158,6 +158,26 @@ public sealed class StockItem : Entity
             StockMovementType.Released,
             released,
             $"Released from cancelled order {orderNumber}",
+            utcNow);
+    }
+
+    /// <summary>
+    /// Goods for a cancelled order were dispatched anyway (the cancellation reached Inventory first). Their
+    /// reservation is already released, so only the stock on hand goes down.
+    /// </summary>
+    public StockMovement DispatchReleased(int quantity, string shipmentNumber, DateTime utcNow)
+    {
+        int dispatched = Math.Min(QuantityOnHand, Math.Max(0, quantity));
+        QuantityOnHand -= dispatched;
+        UpdatedAtUtc = utcNow;
+
+        return StockMovement.Create(
+            Id,
+            ProductId,
+            Sku,
+            StockMovementType.Dispatched,
+            -dispatched,
+            $"Dispatched in shipment {shipmentNumber} after its order was cancelled",
             utcNow);
     }
 
