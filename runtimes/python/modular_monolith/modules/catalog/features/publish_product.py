@@ -59,8 +59,6 @@ class ProductPublishedDomainEventHandler:
                 name=ev.name,
                 unit_price=ev.unit_price,
                 currency=ev.currency,
-                initial_stock_quantity=ev.initial_stock_quantity,
-                reorder_threshold=ev.reorder_threshold,
             )
         )
 

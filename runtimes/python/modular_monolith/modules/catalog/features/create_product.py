@@ -28,8 +28,6 @@ class CreateProductCommand:
     unit_price: Decimal
     currency: str
     weight_grams: int
-    initial_stock_quantity: int
-    reorder_threshold: int
     publish_immediately: bool
 
 
@@ -52,8 +50,6 @@ class CreateProductCommandHandler:
             .not_empty("Currency", command.currency)
             .exact_length("Currency", command.currency, 3)
             .greater_than("WeightGrams", command.weight_grams, 0)
-            .greater_than_or_equal("InitialStockQuantity", command.initial_stock_quantity, 0)
-            .greater_than_or_equal("ReorderThreshold", command.reorder_threshold, 0)
             .build_error()
         )
         if err is not None:
@@ -76,8 +72,6 @@ class CreateProductCommandHandler:
             unit_price=command.unit_price,
             currency=command.currency,
             weight_grams=command.weight_grams,
-            initial_stock_quantity=command.initial_stock_quantity,
-            reorder_threshold=command.reorder_threshold,
             created_at_utc=now,
         )
         if draft_res.is_failure:
@@ -103,8 +97,6 @@ class CreateProductRequest(RequestModel):
     unitPrice: JsonDecimal = Decimal("0")
     currency: StrictStr | None = None
     weightGrams: StrictInt = 0
-    initialStockQuantity: StrictInt = 0
-    reorderThreshold: StrictInt = 5
     publishImmediately: StrictBool = True
 
 
@@ -125,8 +117,6 @@ def register_create_product_endpoint(
                 unit_price=body.unitPrice,
                 currency=body.currency or "",
                 weight_grams=body.weightGrams,
-                initial_stock_quantity=body.initialStockQuantity,
-                reorder_threshold=body.reorderThreshold,
                 publish_immediately=body.publishImmediately,
             )
         )

@@ -4,9 +4,9 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import utc_now
+from modular_monolith.common.domain import new_uuid, utc_now
 from modular_monolith.common.event_bus.events import IntegrationEvent
 from modular_monolith.common.event_bus.subscriptions import Subscription
 from modular_monolith.common.metrics import (
@@ -136,7 +136,7 @@ class SubscriptionDispatcher:
                     existing = self._dead_letters.get(key)
                     self._dead_letters[key] = _StoredDeadLetter(
                         item=DeadLetterItem(
-                            id=existing.item.id if existing else uuid4(),
+                            id=existing.item.id if existing else new_uuid(),
                             event_id=event.id,
                             topic_name=subscription.topic_name,
                             subscription_name=subscription.name,

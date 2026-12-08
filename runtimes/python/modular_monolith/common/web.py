@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Error, ErrorType, ValidationError
+from modular_monolith.common.trusted_proxies import TrustedProxies
 
 logger = logging.getLogger("modular_monolith.web")
 
@@ -184,7 +185,10 @@ def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[Aut
 class FixedWindowRateLimiter:
     """A fixed-window limit per client IP, used on the anonymous login and register endpoints."""
 
-    def __init__(self, permit_limit: int, window_seconds: int) -> None:
+    def __init__(
+        self, permit_limit: int, window_seconds: int, trusted_proxies: TrustedProxies | None = None
+    ) -> None:
+        self._trusted_proxies = trusted_proxies or TrustedProxies()
         self._permits = max(1, permit_limit)
         self._window = float(max(1, window_seconds))
         self._windows: dict[str, tuple[float, int]] = {}
@@ -202,7 +206,8 @@ class FixedWindowRateLimiter:
         return None
 
     async def __call__(self, request: Request) -> None:
-        key = request.client.host if request.client else "unknown"
+        peer = request.client.host if request.client else "unknown"
+        key = self._trusted_proxies.client_ip(peer, request.headers.get("x-forwarded-for"))
         retry_after = self._try_acquire(key, time.monotonic())
         if retry_after is not None:
             raise RateLimitExceeded(max(1, math.ceil(retry_after)))

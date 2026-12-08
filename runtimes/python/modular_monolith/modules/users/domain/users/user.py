@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Error, Result
+from modular_monolith.common.domain import Entity, Error, Result, new_uuid
 from modular_monolith.modules.users.domain.users.role import Role
 from modular_monolith.modules.users.domain.users.user_profile_updated_domain_event import UserProfileUpdatedDomainEvent
 from modular_monolith.modules.users.domain.users.user_registered_domain_event import UserRegisteredDomainEvent
@@ -48,7 +48,7 @@ class User(Entity):
     ) -> Result[User]:
         if not email or not email.strip():
             return Result.failure(Error.problem("Users.InvalidEmail", "Email is required."))
-        uid = uuid4()
+        uid = new_uuid()
         user = User(
             user_id=uid,
             email=email.strip().lower(),
@@ -76,7 +76,7 @@ class User(Entity):
             return Result.failure(Error.problem("Users.InvalidIdentityId", "External identity subject is required."))
         if not email or not email.strip():
             return Result.failure(Error.problem("Users.InvalidEmail", "Email is required."))
-        uid = uuid4()
+        uid = new_uuid()
         user = User(
             user_id=uid,
             email=email.strip().lower(),

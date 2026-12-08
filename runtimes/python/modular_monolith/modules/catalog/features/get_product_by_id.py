@@ -32,8 +32,6 @@ class ProductResponse:
     unit_price: Decimal
     currency: str
     weight_grams: int
-    initial_stock_quantity: int
-    reorder_threshold: int
     status: str
     created_at_utc: datetime
     updated_at_utc: datetime
@@ -50,8 +48,6 @@ def map_product_row(r: dict[str, Any]) -> ProductResponse:
         unit_price=Decimal(str(r["unit_price"])),
         currency=str(r["currency"]),
         weight_grams=int(r["weight_grams"]),
-        initial_stock_quantity=int(r["initial_stock_quantity"]),
-        reorder_threshold=int(r["reorder_threshold"]),
         status=str(r["status"]),
         created_at_utc=r["created_at_utc"],
         updated_at_utc=r["updated_at_utc"],
@@ -70,8 +66,6 @@ class GetProductByIdQueryHandler:
             p.unit_price,
             p.currency,
             p.weight_grams,
-            p.initial_stock_quantity,
-            p.reorder_threshold,
             p.status,
             p.created_at_utc,
             p.updated_at_utc
@@ -112,8 +106,6 @@ def serialize_product(p: ProductResponse) -> dict[str, Any]:
         "unitPrice": to_money(p.unit_price),
         "currency": p.currency,
         "weightGrams": p.weight_grams,
-        "initialStockQuantity": p.initial_stock_quantity,
-        "reorderThreshold": p.reorder_threshold,
         "status": p.status,
         "createdAtUtc": format_utc(p.created_at_utc),
         "updatedAtUtc": format_utc(p.updated_at_utc),

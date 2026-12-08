@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Result
+from modular_monolith.common.domain import Entity, Result, new_uuid
 from modular_monolith.modules.catalog.domain.products.catalog_errors import CatalogErrors
 from modular_monolith.modules.catalog.domain.products.product_discontinued_domain_event import (
     ProductDiscontinuedDomainEvent,
@@ -31,8 +31,6 @@ class Product(Entity):
         unit_price: Decimal,
         currency: str,
         weight_grams: int,
-        initial_stock_quantity: int,
-        reorder_threshold: int,
         status: ProductStatus,
         created_at_utc: datetime,
         updated_at_utc: datetime,
@@ -46,8 +44,6 @@ class Product(Entity):
         self.unit_price = unit_price
         self.currency = currency
         self.weight_grams = weight_grams
-        self.initial_stock_quantity = initial_stock_quantity
-        self.reorder_threshold = reorder_threshold
         self.status = status
         self.created_at_utc = created_at_utc
         self.updated_at_utc = updated_at_utc
@@ -61,8 +57,6 @@ class Product(Entity):
         unit_price: Decimal,
         currency: str,
         weight_grams: int,
-        initial_stock_quantity: int,
-        reorder_threshold: int,
         created_at_utc: datetime,
     ) -> Result[Product]:
         if unit_price <= Decimal("0"):
@@ -70,7 +64,7 @@ class Product(Entity):
         clean_currency = currency.strip().upper() if currency and currency.strip() else "USD"
         return Result.success(
             Product(
-                product_id=uuid4(),
+                product_id=new_uuid(),
                 category_id=category_id,
                 sku=sku.strip().upper(),
                 name=name.strip(),
@@ -78,8 +72,6 @@ class Product(Entity):
                 unit_price=_round_money(unit_price),
                 currency=clean_currency,
                 weight_grams=max(1, weight_grams),
-                initial_stock_quantity=max(0, initial_stock_quantity),
-                reorder_threshold=max(0, reorder_threshold),
                 status=ProductStatus.DRAFT,
                 created_at_utc=created_at_utc,
                 updated_at_utc=created_at_utc,
@@ -103,8 +95,6 @@ class Product(Entity):
                 name=self.name,
                 unit_price=self.unit_price,
                 currency=self.currency,
-                initial_stock_quantity=self.initial_stock_quantity,
-                reorder_threshold=self.reorder_threshold,
             )
         )
         return Result.success()

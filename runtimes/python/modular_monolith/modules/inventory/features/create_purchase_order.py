@@ -1,13 +1,13 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import StrictInt
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.domain import Result
+from modular_monolith.common.domain import Result, new_uuid
 from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.common.web import EMPTY_UUID, RequestModel, problem_response, require_permission
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
@@ -47,7 +47,7 @@ class CreatePurchaseOrderHandler:
         if item.is_discontinued:
             return Result.failure(DISCONTINUED)
         now = self.clock()
-        order = PurchaseOrder(uuid4(), cmd.product_id, supplier, cmd.quantity, 0, "Open", now, now)
+        order = PurchaseOrder(new_uuid(), cmd.product_id, supplier, cmd.quantity, 0, "Open", now, now)
         await self._db.insert_purchase_order(order)
         return Result.success(order.id)
 

@@ -22,6 +22,17 @@ class AppException(RuntimeError):
         self.error = error
 
 
+DEFAULT_PAGE_SIZE = 25
+MAX_PAGE_SIZE = 100
+
+
+def normalize_paging(page: int | None, page_size: int | None) -> tuple[int, int, int]:
+    """Clamps paging input to page >= 1 and 1 <= page_size <= 100; returns (page, page_size, offset)."""
+    clean_page = max(1, page if page is not None else 1)
+    clean_size = min(MAX_PAGE_SIZE, max(1, page_size if page_size is not None else DEFAULT_PAGE_SIZE))
+    return clean_page, clean_size, (clean_page - 1) * clean_size
+
+
 @dataclass(frozen=True)
 class PagedList(Generic[T]):
     items: list[T]
@@ -36,6 +47,16 @@ class PagedList(Generic[T]):
     @property
     def has_previous_page(self) -> bool:
         return self.page > 1
+
+    def to_json(self, serialize: Callable[[T], Any]) -> dict[str, Any]:
+        return {
+            "items": [serialize(item) for item in self.items],
+            "page": self.page,
+            "pageSize": self.page_size,
+            "totalCount": self.total_count,
+            "hasNextPage": self.has_next_page,
+            "hasPreviousPage": self.has_previous_page,
+        }
 
 
 class Validator:

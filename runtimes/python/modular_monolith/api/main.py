@@ -171,8 +171,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("4250.00"),
                 currency="USD",
                 weight_grams=14800,
-                initial_stock_quantity=18,
-                reorder_threshold=5,
                 publish_immediately=True,
             )
         )
@@ -185,8 +183,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("8900.00"),
                 currency="USD",
                 weight_grams=3200,
-                initial_stock_quantity=2,
-                reorder_threshold=3,
                 publish_immediately=True,
             )
         )
@@ -201,8 +197,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("6100.00"),
                 currency="USD",
                 weight_grams=9400,
-                initial_stock_quantity=12,
-                reorder_threshold=4,
                 publish_immediately=True,
             )
         )
@@ -215,8 +209,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("390.00"),
                 currency="USD",
                 weight_grams=180,
-                initial_stock_quantity=60,
-                reorder_threshold=15,
                 publish_immediately=True,
             )
         )
@@ -231,8 +223,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("1150.00"),
                 currency="USD",
                 weight_grams=2100,
-                initial_stock_quantity=24,
-                reorder_threshold=6,
                 publish_immediately=True,
             )
         )
@@ -245,8 +235,6 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 unit_price=Decimal("780.00"),
                 currency="USD",
                 weight_grams=950,
-                initial_stock_quantity=15,
-                reorder_threshold=5,
                 publish_immediately=False,
             )
         )
@@ -385,8 +373,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
     )
     event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics
-    outbox_options = OutboxOptions(cfg.outbox_max_attempts, cfg.outbox_retry_delay_seconds)
-    auth_rate_limit = FixedWindowRateLimiter(cfg.auth_rate_limit_permits, cfg.auth_rate_limit_window_seconds)
+    outbox_options = OutboxOptions(
+        cfg.outbox_max_attempts, cfg.outbox_retry_delay_seconds, cfg.outbox_retention_days
+    )
+    auth_rate_limit = FixedWindowRateLimiter(
+        cfg.auth_rate_limit_permits, cfg.auth_rate_limit_window_seconds, cfg.trusted_proxies
+    )
 
     users = build_users_module(
         pool, query_executor, event_bus, cache, clock, cfg, jwt_provider, outbox_options, auth_rate_limit
@@ -419,6 +411,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             await outbox.start()
 
         if cfg.seed_demo_data:
+            inventory.enable_demo_opening_stock()
             await _seed_demo_workspace(users, catalog)
             await _wait_for_seed_drain(outboxes, diagnostics)
 
@@ -610,7 +603,8 @@ def run() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = AppSettings.from_env()
-    uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.port, log_level="info")
+    # Forwarded headers are resolved by TrustedProxies (ForwardedHeaders__TrustedProxies), not by uvicorn.
+    uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.port, log_level="info", proxy_headers=False)
 
 
 if __name__ == "__main__":

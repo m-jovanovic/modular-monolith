@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from modular_monolith.common.trusted_proxies import TrustedProxies
 
 
 def _env(*names: str) -> str | None:
@@ -111,9 +113,11 @@ class AppSettings:
     rabbitmq_prefetch_count: int = 1
     outbox_max_attempts: int = 10
     outbox_retry_delay_seconds: int = 30
+    outbox_retention_days: int = 7
     auth_rate_limit_permits: int = 20
     auth_rate_limit_window_seconds: int = 60
     otel_metric_export_interval_ms: int = 60_000
+    trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -244,6 +248,8 @@ class AppSettings:
             rabbitmq_prefetch_count=max(1, _parse_int(_env("EventBus__RabbitMq__PrefetchCount"), 1)),
             outbox_max_attempts=max(1, _parse_int(_env("Outbox__MaxAttempts"), 10)),
             outbox_retry_delay_seconds=max(0, _parse_int(_env("Outbox__RetryDelaySeconds"), 30)),
+            outbox_retention_days=_parse_int(_env("Outbox__RetentionDays"), 7),
             auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
             auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
+            trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),
         )

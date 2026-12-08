@@ -15,7 +15,11 @@ from modular_monolith.modules.inventory.contracts import OrderStockReservedInteg
 from modular_monolith.modules.orders.contracts import OrderCancelledIntegrationEvent
 from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
-from modular_monolith.modules.shipments.domain import ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent
+from modular_monolith.modules.shipments.domain import (
+    ShipmentDeliveredDomainEvent,
+    ShipmentDispatchedDomainEvent,
+    ShipmentFulfilmentStartedDomainEvent,
+)
 from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
     CancelShipmentByOrderCommandHandler,
     OrderCancelledIntegrationEventHandler,
@@ -47,6 +51,7 @@ from modular_monolith.modules.shipments.features.mark_shipment_packed import (
     register_mark_shipment_packed_endpoint,
 )
 from modular_monolith.modules.shipments.features.start_shipment_picking import (
+    ShipmentFulfilmentStartedDomainEventHandler,
     StartShipmentPickingCommandHandler,
     register_start_shipment_picking_endpoint,
 )
@@ -80,6 +85,12 @@ def build_shipments_module(
     delivered_ev_h = ShipmentDeliveredDomainEventHandler(event_bus)
     db.on(ShipmentDispatchedDomainEvent, "ShipmentDispatchedDomainEventHandler", dispatched_ev_h.handle)
     db.on(ShipmentDeliveredDomainEvent, "ShipmentDeliveredDomainEventHandler", delivered_ev_h.handle)
+    fulfilment_ev_h = ShipmentFulfilmentStartedDomainEventHandler(event_bus)
+    db.on(
+        ShipmentFulfilmentStartedDomainEvent,
+        "ShipmentFulfilmentStartedDomainEventHandler",
+        fulfilment_ev_h.handle,
+    )
     stock_reserved_ie_h = OrderStockReservedIntegrationEventHandler(create_for_order_h)
     order_cancelled_ie_h = OrderCancelledIntegrationEventHandler(cancel_by_order_h)
     subscribe_idempotent(

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Error, Result
+from modular_monolith.common.domain import Entity, Error, Result, new_uuid
 
 
 class Category(Entity):
@@ -28,7 +28,7 @@ class Category(Entity):
             return Result.failure(Error.problem("Catalog.InvalidCategory", "Category slug and name are required."))
         return Result.success(
             Category(
-                category_id=uuid4(),
+                category_id=new_uuid(),
                 slug=slug.strip().lower(),
                 name=name.strip(),
                 description=description.strip(),

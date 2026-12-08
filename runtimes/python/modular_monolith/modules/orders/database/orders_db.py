@@ -8,6 +8,16 @@ from modular_monolith.common.database import ModuleDatabase
 from modular_monolith.modules.orders.database.schema import ORDERS_SCHEMA
 from modular_monolith.modules.orders.domain import Customer, Order, OrderItem, OrderStatus
 
+IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key"
+
+
+def is_idempotency_key_conflict(error: BaseException) -> bool:
+    """True when `error` is the unique violation of (customer_id, idempotency_key)."""
+    diag = getattr(error, "diag", None)
+    return getattr(error, "sqlstate", None) == "23505" and getattr(diag, "constraint_name", None) == (
+        IDEMPOTENCY_KEY_INDEX
+    )
+
 
 class OrdersDb(ModuleDatabase):
     """The orders module database: its unit of work plus every query and write against the `orders` schema."""
@@ -78,9 +88,11 @@ class OrdersDb(ModuleDatabase):
         SELECT id, order_number, customer_id, customer_name, customer_email,
                shipping_street, shipping_city, shipping_country, shipping_postal_code,
                currency, total_amount, status, carrier, tracking_code,
-               rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
+               rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+               created_at_utc, updated_at_utc
         FROM orders.orders
         WHERE id = %s
+        FOR UPDATE
     """
 
     _ORDER_SELECT_ITEMS = """
@@ -94,9 +106,10 @@ class OrdersDb(ModuleDatabase):
             id, order_number, customer_id, customer_name, customer_email,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
             currency, total_amount, status, carrier, tracking_code,
-            rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
+            rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+            created_at_utc, updated_at_utc
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
 
     _ORDER_INSERT_ITEM = """
@@ -113,6 +126,7 @@ class OrdersDb(ModuleDatabase):
             tracking_code = %s,
             rejection_reason = %s,
             cancellation_reason = %s,
+            fulfilment_started_at_utc = %s,
             updated_at_utc = %s
         WHERE id = %s
     """
@@ -160,9 +174,22 @@ class OrdersDb(ModuleDatabase):
             created_at_utc=head["created_at_utc"],
             updated_at_utc=head["updated_at_utc"],
             items=items,
+            idempotency_key=head["idempotency_key"],
+            fulfilment_started_at_utc=head["fulfilment_started_at_utc"],
         )
         scope.track(order)
         return order
+
+    async def find_order_id_by_idempotency_key(self, customer_id: UUID, key: str) -> UUID | None:
+        """The order this customer already placed with `key`, if any."""
+        scope = self.require_scope()
+        async with scope.conn.cursor() as cur:
+            await cur.execute(
+                "SELECT id FROM orders.orders WHERE customer_id = %s AND idempotency_key = %s",
+                (customer_id, key),
+            )
+            row = await cur.fetchone()
+        return None if row is None else row["id"]
 
     def insert_order(self, order: Order) -> None:
         scope = self.require_scope()
@@ -189,6 +216,8 @@ class OrdersDb(ModuleDatabase):
                         order.tracking_code,
                         order.rejection_reason,
                         order.cancellation_reason,
+                        order.idempotency_key,
+                        order.fulfilment_started_at_utc,
                         order.created_at_utc,
                         order.updated_at_utc,
                     ),
@@ -224,6 +253,7 @@ class OrdersDb(ModuleDatabase):
                         order.tracking_code,
                         order.rejection_reason,
                         order.cancellation_reason,
+                        order.fulfilment_started_at_utc,
                         order.updated_at_utc,
                         order.id,
                     ),

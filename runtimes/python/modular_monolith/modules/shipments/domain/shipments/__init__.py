@@ -8,6 +8,9 @@ from modular_monolith.modules.shipments.domain.shipments.shipment_dispatched_dom
     ShipmentDispatchedDomainEvent,
 )
 from modular_monolith.modules.shipments.domain.shipments.shipment_errors import ShipmentErrors
+from modular_monolith.modules.shipments.domain.shipments.shipment_fulfilment_started_domain_event import (
+    ShipmentFulfilmentStartedDomainEvent,
+)
 from modular_monolith.modules.shipments.domain.shipments.shipment_item import ShipmentItem
 from modular_monolith.modules.shipments.domain.shipments.shipment_item_input import ShipmentItemInput
 from modular_monolith.modules.shipments.domain.shipments.shipment_status import ShipmentStatus
@@ -17,6 +20,7 @@ __all__ = [
     "ShipmentDeliveredDomainEvent",
     "ShipmentDispatchedDomainEvent",
     "ShipmentErrors",
+    "ShipmentFulfilmentStartedDomainEvent",
     "ShipmentItem",
     "ShipmentItemInput",
     "ShipmentStatus",

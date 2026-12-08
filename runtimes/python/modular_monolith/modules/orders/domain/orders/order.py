@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Result
+from modular_monolith.common.domain import Entity, Result, new_uuid
 from modular_monolith.modules.orders.domain.orders.order_cancelled_domain_event import OrderCancelledDomainEvent
 from modular_monolith.modules.orders.domain.orders.order_errors import OrderErrors
 from modular_monolith.modules.orders.domain.orders.order_item import OrderItem
@@ -40,6 +40,8 @@ class Order(Entity):
         created_at_utc: datetime,
         updated_at_utc: datetime,
         items: list[OrderItem],
+        idempotency_key: str | None = None,
+        fulfilment_started_at_utc: datetime | None = None,
     ) -> None:
         super().__init__()
         self.id = order_id
@@ -60,6 +62,8 @@ class Order(Entity):
         self.cancellation_reason = cancellation_reason
         self.created_at_utc = created_at_utc
         self.updated_at_utc = updated_at_utc
+        self.idempotency_key = idempotency_key
+        self.fulfilment_started_at_utc = fulfilment_started_at_utc
         self._items = list(items)
 
     @property
@@ -79,12 +83,13 @@ class Order(Entity):
         line_snapshots: Sequence[OrderLineSnapshot],
         utc_now: datetime,
         recipient_name: str | None = None,
+        idempotency_key: str | None = None,
     ) -> Result[Order]:
         if not line_snapshots:
             return Result.failure(OrderErrors.EMPTY_ITEMS)
 
-        order_id = uuid4()
-        short_token = order_id.hex[:8].upper()
+        order_id = new_uuid()
+        short_token = order_id.hex[-12:].upper()
         order_number = f"ORD-{utc_now:%Y%m%d}-{short_token}"
 
         items: list[OrderItem] = []
@@ -126,6 +131,7 @@ class Order(Entity):
             created_at_utc=utc_now,
             updated_at_utc=utc_now,
             items=items,
+            idempotency_key=idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None,
         )
         order._raise(
             OrderPlacedDomainEvent(
@@ -159,12 +165,21 @@ class Order(Entity):
     def cancel(self, reason: str, utc_now: datetime) -> Result[None]:
         if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED):
             return Result.failure(OrderErrors.cannot_cancel_in_status(self.status))
+        if self.fulfilment_started_at_utc is not None:
+            return Result.failure(OrderErrors.FULFILMENT_STARTED)
         clean_reason = reason.strip() if reason and reason.strip() else "Customer requested cancellation"
         self.status = OrderStatus.CANCELLED
         self.cancellation_reason = clean_reason
         self.updated_at_utc = utc_now
         self._raise(OrderCancelledDomainEvent(order_id=self.id, order_number=self.order_number, reason=clean_reason))
         return Result.success()
+
+    def mark_fulfilment_started(self, utc_now: datetime) -> None:
+        """The warehouse started picking: from here on the stock is leaving, so cancelling is refused."""
+        if self.fulfilment_started_at_utc is not None:
+            return
+        self.fulfilment_started_at_utc = utc_now
+        self.updated_at_utc = utc_now
 
     def mark_shipped(self, carrier: str, tracking_code: str, utc_now: datetime) -> None:
         if self.status in (OrderStatus.CANCELLED, OrderStatus.STOCK_REJECTED, OrderStatus.DELIVERED):

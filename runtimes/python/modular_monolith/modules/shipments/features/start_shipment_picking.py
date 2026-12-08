@@ -8,10 +8,12 @@ from fastapi import APIRouter, Depends, Response
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
+from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.modules.shipments.contracts import ShipmentFulfilmentStartedIntegrationEvent
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
-from modular_monolith.modules.shipments.domain import ShipmentErrors
+from modular_monolith.modules.shipments.domain import ShipmentErrors, ShipmentFulfilmentStartedDomainEvent
 from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MANAGE
 
 
@@ -41,6 +43,22 @@ class StartShipmentPickingCommandHandler:
         self._db.update_shipment(shipment)
         await self._db.save_changes()
         return Result.success()
+
+
+class ShipmentFulfilmentStartedDomainEventHandler:
+    def __init__(self, event_bus: EventBus) -> None:
+        self._event_bus = event_bus
+
+    async def handle(self, ev: ShipmentFulfilmentStartedDomainEvent) -> None:
+        await self._event_bus.publish(
+            ShipmentFulfilmentStartedIntegrationEvent(
+                id=ev.id,
+                occurred_on_utc=ev.occurred_on_utc,
+                shipment_id=ev.shipment_id,
+                shipment_number=ev.shipment_number,
+                order_id=ev.order_id,
+            )
+        )
 
 
 def register_start_shipment_picking_endpoint(

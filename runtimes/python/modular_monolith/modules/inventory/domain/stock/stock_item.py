@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Result
+from modular_monolith.common.domain import Entity, Result, new_uuid
 from modular_monolith.modules.inventory.domain.stock.inventory_errors import InventoryErrors
 from modular_monolith.modules.inventory.domain.stock.low_stock_detected_domain_event import LowStockDetectedDomainEvent
 from modular_monolith.modules.inventory.domain.stock.stock_movement import StockMovement
@@ -51,7 +51,7 @@ class StockItem(Entity):
     ) -> tuple[StockItem, StockMovement | None]:
         safe_initial = max(0, initial_quantity)
         item = StockItem(
-            stock_item_id=uuid4(),
+            stock_item_id=new_uuid(),
             product_id=product_id,
             sku=sku.strip().upper(),
             product_name=product_name.strip(),
@@ -68,7 +68,7 @@ class StockItem(Entity):
                 sku=item.sku,
                 movement_type=StockMovementType.INITIAL_STOCK,
                 quantity_delta=safe_initial,
-                reference="Catalog publish provisioning",
+                reference="Opening stock",
                 occurred_at_utc=utc_now,
             )
             if safe_initial > 0
@@ -174,6 +174,22 @@ class StockItem(Entity):
             movement_type=StockMovementType.DISPATCHED,
             quantity_delta=-committed,
             reference=f"Dispatched in shipment {shipment_number}",
+            occurred_at_utc=utc_now,
+        )
+
+    def dispatch_released(self, quantity: int, shipment_number: str, utc_now: datetime) -> StockMovement:
+        """Takes shipped units off the shelf when their reservation was already released, without touching
+        what other orders hold reserved."""
+        dispatched = max(0, min(quantity, self.quantity_on_hand))
+        self.quantity_on_hand -= dispatched
+        self.updated_at_utc = utc_now
+        return StockMovement.create(
+            stock_item_id=self.id,
+            product_id=self.product_id,
+            sku=self.sku,
+            movement_type=StockMovementType.DISPATCHED,
+            quantity_delta=-dispatched,
+            reference=f"Dispatched in shipment {shipment_number} after its order was cancelled",
             occurred_at_utc=utc_now,
         )
 

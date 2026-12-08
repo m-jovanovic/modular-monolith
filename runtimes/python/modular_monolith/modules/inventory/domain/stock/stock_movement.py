@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity
+from modular_monolith.common.domain import Entity, new_uuid
 from modular_monolith.modules.inventory.domain.stock.stock_movement_type import StockMovementType
 
 
@@ -40,7 +40,7 @@ class StockMovement(Entity):
         occurred_at_utc: datetime,
     ) -> StockMovement:
         return StockMovement(
-            movement_id=uuid4(),
+            movement_id=new_uuid(),
             stock_item_id=stock_item_id,
             product_id=product_id,
             sku=sku,
