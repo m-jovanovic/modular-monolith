@@ -139,7 +139,7 @@ if command -v cargo >/dev/null 2>&1; then
         fi
 
         echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-        cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE"
+        cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
     fi
 else
     echo "==> [Rust] Local cargo not found; running verification inside rust:1-trixie Docker container..."
@@ -206,7 +206,7 @@ fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= 95% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines 95
+cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines 95 --show-missing-lines
 '
         docker run --rm \
             "${DOCKER_EXTRA_ARGS[@]}" \

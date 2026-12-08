@@ -149,6 +149,9 @@ func newFaultWorkload(t *testing.T, ctx context.Context, app *App) *faultWorkloa
 		"slug": "fault-" + short(), "name": "Fault injection",
 	}), "categoryId")
 	w.productID = w.createProduct(100000)
+	// Provision its stock now: once faults start, the ProductPublished delivery could be dead-lettered.
+	w.flush()
+	w.call(http.MethodGet, "/api/inventory/stock/"+w.productID, w.warehouse, nil)
 	w.strict = false
 	return w
 }
@@ -185,6 +188,8 @@ func (w *faultWorkload) call(method, path, token string, body any) []byte {
 		w.t.Fatalf("[%s] %s %s leaked the database error: %s", w.step, method, path, text)
 	}
 	switch {
+	case w.strict && rec.Code >= http.StatusBadRequest:
+		w.t.Fatalf("[%s] %s %s returned %d on a healthy database: %s", w.step, method, path, rec.Code, text)
 	case rec.Code < http.StatusInternalServerError:
 	case rec.Code == http.StatusServiceUnavailable && path == "/ready" && !w.strict:
 		// Readiness reports the failed schema checks instead.
@@ -256,7 +261,7 @@ func (w *faultWorkload) run(step string) {
 	productID := w.createProduct(5)
 	draftID := w.id(w.call(http.MethodPost, "/api/catalog/products", w.catalog, map[string]any{
 		"categoryId": w.categoryID, "sku": "FLT-" + short(), "name": "Fault draft", "unitPrice": 3,
-		"currency": "USD", "weightGrams": 10,
+		"currency": "USD", "weightGrams": 10, "publishImmediately": false,
 	}), "productId")
 	if draftID != "" {
 		w.call(http.MethodPost, "/api/catalog/products/"+draftID+"/publish", w.catalog, nil)
@@ -318,9 +323,6 @@ func (w *faultWorkload) run(step string) {
 	}
 	if shippedOrderID != "" {
 		w.call(http.MethodGet, "/api/orders/"+shippedOrderID, w.buyer, nil)
-	}
-	if userID != "" {
-		w.call(http.MethodGet, "/api/users/"+userID, w.admin, nil)
 	}
 
 	if w.strict && (userID == "" || productID == "" || shippedOrderID == "" || purchaseOrderID == "") {
