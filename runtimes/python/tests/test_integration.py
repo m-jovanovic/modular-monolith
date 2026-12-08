@@ -91,6 +91,16 @@ def _poll_until(predicate: Callable[[], Any], timeout: float = 10.0, interval: f
     return last_val
 
 
+def _order_fulfilment_started(order_id: str) -> bool:
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        row = conn.execute(
+            "SELECT fulfilment_started_at_utc IS NOT NULL FROM orders.orders WHERE id = %s", (order_id,)
+        ).fetchone()
+    return bool(row and row[0])
+
+
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
@@ -1285,19 +1295,14 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 f"/api/shipments/{shipment['id']}/start-picking", headers=self.warehouse_headers
             ).status_code,
         )
-        refused = _poll_until(
-            lambda: (
-                r
-                if (r := self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers)).status_code
-                == 409
-                else None
-            )
-        )
-        self.assertIsNotNone(refused)
+        # Wait for Orders to record the fulfilment start before cancelling, so the cancel cannot win the race.
+        self.assertTrue(_poll_until(lambda: _order_fulfilment_started(order_id)))
+        refused = self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers)
+        self.assertEqual(409, refused.status_code)
         self.assertEqual("Orders.FulfilmentStarted", refused.json()["title"])
-        self.assertEqual("Confirmed", self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json()[
-            "status"
-        ])
+        self.assertEqual(
+            "Confirmed", self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json()["status"]
+        )
 
         # Customers see their own orders and shipments, not warehouse stock movements.
         self.assertEqual(403, self.client.get("/api/inventory/movements", headers=self.buyer_headers).status_code)
@@ -1835,7 +1840,13 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
 
             def _reserve(order: UUID, qty: int) -> ReserveOrderStockCommand:
                 return ReserveOrderStockCommand(
-                    order, f"ORD-{order.hex[:6]}", "T", "1 St", "City", "US", "10001",
+                    order,
+                    f"ORD-{order.hex[:6]}",
+                    "T",
+                    "1 St",
+                    "City",
+                    "US",
+                    "10001",
                     (ReserveOrderStockLine(rel_pid, "REL", "Released", qty),),
                 )
 
