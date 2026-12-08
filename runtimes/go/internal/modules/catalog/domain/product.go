@@ -10,30 +10,28 @@ import (
 
 type Product struct {
 	domain.Aggregate
-	ID                   uuid.UUID
-	CategoryID           uuid.UUID
-	SKU                  string
-	Name                 string
-	Description          string
-	UnitPrice            float64
-	Currency             string
-	WeightGrams          int
-	InitialStockQuantity int
-	ReorderThreshold     int
-	Status               ProductStatus
-	CreatedAtUTC         time.Time
-	UpdatedAtUTC         time.Time
+	ID           uuid.UUID
+	CategoryID   uuid.UUID
+	SKU          string
+	Name         string
+	Description  string
+	UnitPrice    domain.Money
+	Currency     string
+	WeightGrams  int
+	Status       ProductStatus
+	CreatedAtUTC time.Time
+	UpdatedAtUTC time.Time
 }
 
 func CreateDraftProduct(
 	categoryID uuid.UUID,
 	sku, name, description string,
-	unitPrice float64,
+	unitPrice domain.Money,
 	currency string,
-	weightGrams, initialStockQty, reorderThreshold int,
+	weightGrams int,
 	now time.Time,
 ) domain.Result[*Product] {
-	if unitPrice <= 0 {
+	if !unitPrice.IsPositive() {
 		return domain.Failure[*Product](ErrNonPositivePrice)
 	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
@@ -43,27 +41,19 @@ func CreateDraftProduct(
 	if weightGrams < 1 {
 		weightGrams = 1
 	}
-	if initialStockQty < 0 {
-		initialStockQty = 0
-	}
-	if reorderThreshold < 0 {
-		reorderThreshold = 0
-	}
 	ts := now.UTC()
 	return domain.Success(&Product{
-		ID:                   uuid.New(),
-		CategoryID:           categoryID,
-		SKU:                  strings.ToUpper(strings.TrimSpace(sku)),
-		Name:                 strings.TrimSpace(name),
-		Description:          strings.TrimSpace(description),
-		UnitPrice:            domain.RoundMoney(unitPrice),
-		Currency:             cur,
-		WeightGrams:          weightGrams,
-		InitialStockQuantity: initialStockQty,
-		ReorderThreshold:     reorderThreshold,
-		Status:               ProductStatusDraft,
-		CreatedAtUTC:         ts,
-		UpdatedAtUTC:         ts,
+		ID:           uuid.Must(uuid.NewV7()),
+		CategoryID:   categoryID,
+		SKU:          strings.ToUpper(strings.TrimSpace(sku)),
+		Name:         strings.TrimSpace(name),
+		Description:  strings.TrimSpace(description),
+		UnitPrice:    domain.RoundMoney(unitPrice),
+		Currency:     cur,
+		WeightGrams:  weightGrams,
+		Status:       ProductStatusDraft,
+		CreatedAtUTC: ts,
+		UpdatedAtUTC: ts,
 	})
 }
 
@@ -74,7 +64,7 @@ func (p *Product) Publish(now time.Time) domain.Result[struct{}] {
 	if p.Status == ProductStatusActive {
 		return domain.FailureUnit(ErrProductAlreadyPublished)
 	}
-	if p.UnitPrice <= 0 {
+	if !p.UnitPrice.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
 	}
 	ts := now.UTC()
@@ -82,17 +72,15 @@ func (p *Product) Publish(now time.Time) domain.Result[struct{}] {
 	p.UpdatedAtUTC = ts
 	p.Raise(ProductPublishedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeProductPublished,
 		},
-		ProductID:            p.ID,
-		SKU:                  p.SKU,
-		Name:                 p.Name,
-		UnitPrice:            p.UnitPrice,
-		Currency:             p.Currency,
-		InitialStockQuantity: p.InitialStockQuantity,
-		ReorderThreshold:     p.ReorderThreshold,
+		ProductID: p.ID,
+		SKU:       p.SKU,
+		Name:      p.Name,
+		UnitPrice: p.UnitPrice,
+		Currency:  p.Currency,
 	})
 	return domain.SuccessUnit()
 }
@@ -111,15 +99,15 @@ func (p *Product) UpdateDetails(name, description string, weightGrams int, now t
 	return domain.SuccessUnit()
 }
 
-func (p *Product) UpdatePrice(newUnitPrice float64, now time.Time) domain.Result[struct{}] {
+func (p *Product) UpdatePrice(newUnitPrice domain.Money, now time.Time) domain.Result[struct{}] {
 	if p.Status == ProductStatusDiscontinued {
 		return domain.FailureUnit(ErrCannotModifyDiscontinued)
 	}
-	if newUnitPrice <= 0 {
+	if !newUnitPrice.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
 	}
 	rounded := domain.RoundMoney(newUnitPrice)
-	if p.UnitPrice == rounded {
+	if p.UnitPrice.Equal(rounded) {
 		return domain.SuccessUnit()
 	}
 	prev := p.UnitPrice
@@ -130,7 +118,7 @@ func (p *Product) UpdatePrice(newUnitPrice float64, now time.Time) domain.Result
 	if p.Status == ProductStatusActive {
 		p.Raise(ProductPriceUpdatedDomainEvent{
 			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.New(),
+				ID:            uuid.Must(uuid.NewV7()),
 				OccurredAtUTC: ts,
 				Type:          EventTypeProductPriceUpdated,
 			},
@@ -156,7 +144,7 @@ func (p *Product) Discontinue(now time.Time) domain.Result[struct{}] {
 	if wasActive {
 		p.Raise(ProductDiscontinuedDomainEvent{
 			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.New(),
+				ID:            uuid.Must(uuid.NewV7()),
 				OccurredAtUTC: ts,
 				Type:          EventTypeProductDiscontinued,
 			},

@@ -12,7 +12,10 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
-type GetUsersQuery struct{}
+type GetUsersQuery struct {
+	Page     int
+	PageSize int
+}
 
 type GetUsersHandler struct {
 	pool *pgxpool.Pool
@@ -22,20 +25,23 @@ func NewGetUsersHandler(pool *pgxpool.Pool) *GetUsersHandler {
 	return &GetUsersHandler{pool: pool}
 }
 
-func (h *GetUsersHandler) Handle(ctx context.Context, _ GetUsersQuery) (domain.Result[[]UserResponse], error) {
-	list, err := queryAllUsers(ctx, h.pool)
+func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (domain.Result[domain.PagedList[UserResponse]], error) {
+	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	var totalCount int
+	if err := h.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM users.users`).Scan(&totalCount); err != nil {
+		return domain.Result[domain.PagedList[UserResponse]]{}, err
+	}
+	list, err := queryUsersPage(ctx, h.pool, pageSize, offset)
 	if err != nil {
-		return domain.Result[[]UserResponse]{}, err
+		return domain.Result[domain.PagedList[UserResponse]]{}, err
 	}
-	if list == nil {
-		list = make([]UserResponse, 0)
-	}
-	return domain.Success(list), nil
+	return domain.Success(domain.NewPagedList(list, page, pageSize, totalCount)), nil
 }
 
 func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		res, err := h.Handle(r.Context(), GetUsersQuery{})
+		page, pageSize := web.PagingFromQuery(r)
+		res, err := h.Handle(r.Context(), GetUsersQuery{Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return
@@ -48,14 +54,19 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	}
 }
 
-func queryAllUsers(ctx context.Context, pool *pgxpool.Pool) ([]UserResponse, error) {
+func queryUsersPage(ctx context.Context, pool *pgxpool.Pool, limit, offset int) ([]UserResponse, error) {
 	const sql = `
 		SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
-		FROM users.users u
+		FROM (
+			SELECT id, email, first_name, last_name, is_active, created_at_utc
+			FROM users.users
+			ORDER BY created_at_utc DESC, id DESC
+			LIMIT $1 OFFSET $2
+		) u
 		LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-		ORDER BY u.created_at_utc DESC`
+		ORDER BY u.created_at_utc DESC, u.id DESC`
 
-	rows, err := pool.Query(ctx, sql)
+	rows, err := pool.Query(ctx, sql, limit, offset)
 	if err != nil {
 		return nil, err
 	}

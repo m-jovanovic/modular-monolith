@@ -16,8 +16,11 @@ import { systemClock } from "../common/kernel.js";
 import { type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
 import { ModuleSchemaRegistry } from "../common/migration.js";
 import { type AppConfig } from "../common/config.js";
-import { OtlpHttpSpanExporter } from "../common/otel.js";
-import type { AppHttpEnv } from "../common/web/api-results.js";
+import { OtlpHttpExporter } from "../common/otel.js";
+import { logger } from "../common/logger.js";
+import { MetricNames, metrics } from "../common/metrics.js";
+import { routePath } from "hono/route";
+import { type AppHttpEnv, isMappedForAnotherMethod, routingProblemResponse } from "../common/web/api-results.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
 import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
@@ -25,7 +28,7 @@ import { registerShipmentsModule, migrateShipmentsModule } from "../modules/ship
 import { registerUsersModule, type UsersModuleRegistration, migrateUsersModule } from "../modules/users/index.js";
 import { createSystemRouter, DEMO_PERSONAS } from "./system.js";
 import { buildOpenApiDocument } from "./openapi.js";
-const PERMISSION_CACHE_TTL_MS = 5 * 60_000;
+const PERMISSION_CACHE_TTL_MS = 60_000;
 
 export interface AppRuntimeInstance {
   readonly app: Hono<AppHttpEnv>;
@@ -36,9 +39,23 @@ export interface AppRuntimeInstance {
   shutdown(): Promise<void>;
 }
 
+/** http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path. */
+function recordRequestDuration(method: string, matchedRoute: string, status: number, startedMs: number): void {
+  const attributes: Record<string, string> = {
+    "http.request.method": method,
+    "http.response.status_code": status.toString(),
+  };
+  if (matchedRoute && matchedRoute !== "*" && matchedRoute !== "/*") {
+    attributes["http.route"] = matchedRoute.replace(/:(\w+)/g, "{$1}");
+  }
+  metrics.record(MetricNames.httpServerRequestDuration, (performance.now() - startedMs) / 1000, attributes);
+}
+
 export async function bootstrapModularMonolithApp(config: AppConfig): Promise<AppRuntimeInstance> {
   if (config.otel.otlpEndpoint) {
-    setSpanExporter(new OtlpHttpSpanExporter(config.otel.otlpEndpoint, config.otel.serviceName));
+    setSpanExporter(
+      new OtlpHttpExporter(config.otel.otlpEndpoint, config.otel.serviceName, metrics, config.otel.metricExportIntervalMs),
+    );
   }
 
   const pool = createPgPool(config.database);
@@ -58,7 +75,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     windowSeconds: config.rateLimiting.authWindowSeconds,
     clientKey: (c) => {
       try {
-        return getConnInfo(c).remote.address ?? "unknown";
+        const peer = getConnInfo(c).remote.address;
+        return peer ? config.trustedProxies.clientIp(peer, c.req.header("X-Forwarded-For")) : "unknown";
       } catch {
         return "unknown";
       }
@@ -147,6 +165,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   }
 
   if (config.seedDemoData) {
+    inventoryModule.enableDemoOpeningStock();
     await seedDemoWorkspace({
       usersModule,
       catalogModule,
@@ -159,7 +178,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
-    console.error(`Unhandled exception on ${c.req.method} ${c.req.path}:`, err);
+    logger.error(`Unhandled exception on ${c.req.method} ${c.req.path}`, {
+      "exception.message": err instanceof Error ? err.message : String(err),
+      "exception.stacktrace": err instanceof Error ? (err.stack ?? "") : "",
+    });
     return c.json(
       {
         type: "https://datatracker.ietf.org/doc/html/rfc9110#section-15.6.1",
@@ -171,6 +193,17 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       { "Content-Type": "application/problem+json; charset=utf-8" },
     );
   });
+
+  // Unknown routes, unsupported methods and path ids that are not UUIDs answer with a ProblemDetails body.
+  app.use("*", async (c, next) => {
+    await next();
+    if (c.res.status === 404 && !c.res.headers.get("content-type")) {
+      c.res = routingProblemResponse(404);
+    }
+  });
+  app.notFound((c) =>
+    routingProblemResponse(isMappedForAnotherMethod(app.routes, c.req.method, c.req.path) ? 405 : 404),
+  );
 
   app.use(
     "*",
@@ -192,7 +225,12 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       },
       async (ctx) => {
         c.header("traceparent", ctx.traceParent);
-        await next();
+        const started = performance.now();
+        try {
+          await next();
+        } finally {
+          recordRequestDuration(c.req.method, routePath(c, -1), c.res.status, started);
+        }
       },
       incomingTraceParent,
     );
@@ -367,8 +405,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 4250.0,
         currency: "USD",
         weightGrams: 14800,
-        initialStockQuantity: 18,
-        reorderThreshold: 5,
         publishImmediately: true,
       });
 
@@ -381,8 +417,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 8900.0,
         currency: "USD",
         weightGrams: 3200,
-        initialStockQuantity: 2,
-        reorderThreshold: 3,
         publishImmediately: true,
       });
     }
@@ -396,8 +430,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 6100.0,
         currency: "USD",
         weightGrams: 9400,
-        initialStockQuantity: 12,
-        reorderThreshold: 4,
         publishImmediately: true,
       });
 
@@ -409,8 +441,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 390.0,
         currency: "USD",
         weightGrams: 180,
-        initialStockQuantity: 60,
-        reorderThreshold: 15,
         publishImmediately: true,
       });
     }
@@ -424,8 +454,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 1150.0,
         currency: "USD",
         weightGrams: 2100,
-        initialStockQuantity: 24,
-        reorderThreshold: 6,
         publishImmediately: true,
       });
 
@@ -438,8 +466,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 780.0,
         currency: "USD",
         weightGrams: 950,
-        initialStockQuantity: 15,
-        reorderThreshold: 5,
         publishImmediately: false,
       });
     }

@@ -46,9 +46,7 @@ public final class PublishProduct {
                     ev.sku(),
                     ev.name(),
                     ev.unitPrice(),
-                    ev.currency(),
-                    ev.initialStockQuantity(),
-                    ev.reorderThreshold()));
+                    ev.currency()));
         }
     }
 

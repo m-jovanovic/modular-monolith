@@ -62,7 +62,7 @@ class CatalogDb(ModuleDatabase):
 
     _PRODUCT_SELECT_BY_ID = """
         SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
-               initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
+               status, created_at_utc, updated_at_utc
         FROM catalog.products
         WHERE id = %s
     """
@@ -72,9 +72,9 @@ class CatalogDb(ModuleDatabase):
     _PRODUCT_INSERT = """
         INSERT INTO catalog.products (
             id, category_id, sku, name, description, unit_price, currency, weight_grams,
-            initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
+            status, created_at_utc, updated_at_utc
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
 
     _PRODUCT_UPDATE = """
@@ -104,8 +104,6 @@ class CatalogDb(ModuleDatabase):
             unit_price=Decimal(str(row["unit_price"])),
             currency=row["currency"],
             weight_grams=int(row["weight_grams"]),
-            initial_stock_quantity=int(row["initial_stock_quantity"]),
-            reorder_threshold=int(row["reorder_threshold"]),
             status=ProductStatus(row["status"]),
             created_at_utc=row["created_at_utc"],
             updated_at_utc=row["updated_at_utc"],
@@ -136,8 +134,6 @@ class CatalogDb(ModuleDatabase):
                         product.unit_price,
                         product.currency,
                         product.weight_grams,
-                        product.initial_stock_quantity,
-                        product.reorder_threshold,
                         str(product.status),
                         product.created_at_utc,
                         product.updated_at_utc,

@@ -105,7 +105,7 @@ pub(crate) async fn query_get_stock_movements(
             m.occurred_at_utc
         FROM inventory.stock_movements m
         WHERE ($1::uuid IS NULL OR m.product_id = $1)
-        ORDER BY m.occurred_at_utc DESC
+        ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
         LIMIT $2"#,
     )
     .bind(product_id)

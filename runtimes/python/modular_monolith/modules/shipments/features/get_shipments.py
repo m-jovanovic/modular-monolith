@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
+from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import problem_response, require_permission
 from modular_monolith.modules.shipments.features.get_shipment_by_id import (
     ShipmentItemResponse,
@@ -23,6 +24,9 @@ from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MA
 @dataclass(frozen=True)
 class GetShipmentsQuery:
     status: str | None = None
+    customer_id: UUID | None = None
+    page: int | None = None
+    page_size: int | None = None
 
 
 class GetShipmentsQueryHandler:
@@ -45,8 +49,13 @@ class GetShipmentsQueryHandler:
             s.delivered_at_utc
         FROM shipments.shipments s
         WHERE (%s::text IS NULL OR s.status = %s::text) AND (%s::uuid IS NULL OR s.customer_id = %s)
-        ORDER BY s.created_at_utc DESC
-        LIMIT 100
+        ORDER BY s.created_at_utc DESC, s.id DESC
+        LIMIT %s OFFSET %s
+    """
+    _COUNT_SQL = """
+        SELECT COUNT(*)::int AS total
+        FROM shipments.shipments s
+        WHERE (%s::text IS NULL OR s.status = %s::text) AND (%s::uuid IS NULL OR s.customer_id = %s)
     """
     _ITEMS_SQL = """
         SELECT
@@ -64,13 +73,15 @@ class GetShipmentsQueryHandler:
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
-    async def handle(
-        self, status: str | None = None, customer_id: UUID | None = None
-    ) -> Result[list[ShipmentResponse]]:
+    async def handle(self, query: GetShipmentsQuery) -> Result[PagedList[ShipmentResponse]]:
+        page, page_size, offset = normalize_paging(query.page, query.page_size)
+        status = query.status
         clean_status = status.strip() if status and status.strip() else None
-        heads = await self._db.fetch_all(self._HEADS_SQL, (clean_status, clean_status, customer_id, customer_id))
+        filters = (clean_status, clean_status, query.customer_id, query.customer_id)
+        total = int(await self._db.fetch_val(self._COUNT_SQL, filters) or 0)
+        heads = await self._db.fetch_all(self._HEADS_SQL, (*filters, page_size, offset))
         if not heads:
-            return Result.success([])
+            return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
 
         shipment_ids = [h["id"] for h in heads]
         item_rows = await self._db.fetch_all(self._ITEMS_SQL, (shipment_ids,))
@@ -85,19 +96,22 @@ class GetShipmentsQueryHandler:
                     quantity=int(r["quantity"]),
                 )
             )
-        return Result.success([map_shipment_head(h, items_by_shipment.get(h["id"], [])) for h in heads])
+        items = [map_shipment_head(h, items_by_shipment.get(h["id"], [])) for h in heads]
+        return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))
 
 
 def register_get_shipments_endpoint(
-    router: APIRouter, handler: Callable[[str | None, UUID | None], Awaitable[Result[list[ShipmentResponse]]]]
+    router: APIRouter, handler: Callable[[GetShipmentsQuery], Awaitable[Result[PagedList[ShipmentResponse]]]]
 ) -> None:
     @router.get("/api/shipments")
     async def get_shipments(
         status: str | None = None,
+        page: int | None = None,
+        pageSize: int | None = None,
         auth: AuthContext = Depends(require_permission(SHIPMENTS_READ)),
     ) -> Response:
         customer_id = None if SHIPMENTS_MANAGE in auth.permissions else auth.user_id
-        res = await handler(status, customer_id)
+        res = await handler(GetShipmentsQuery(status=status, customer_id=customer_id, page=page, page_size=pageSize))
         if res.is_failure:
             return problem_response(res.error)
-        return JSONResponse(status_code=200, content=[serialize_shipment(s) for s in res.value])
+        return JSONResponse(status_code=200, content=res.value.to_json(serialize_shipment))

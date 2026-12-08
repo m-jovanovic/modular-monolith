@@ -8,7 +8,10 @@ internal sealed class StockMovementConfiguration : IEntityTypeConfiguration<Stoc
 {
     public void Configure(EntityTypeBuilder<StockMovement> builder)
     {
-        builder.ToTable("stock_movements");
+        builder.ToTable("stock_movements", table =>
+            table.HasCheckConstraint(
+                "ck_stock_movements_movement_type",
+                "movement_type IN ('InitialStock', 'Restock', 'Adjustment', 'Reserved', 'Released', 'Dispatched')"));
         builder.HasKey(m => m.Id);
 
         builder.Property(m => m.Sku).HasMaxLength(40).IsRequired();
@@ -19,5 +22,6 @@ internal sealed class StockMovementConfiguration : IEntityTypeConfiguration<Stoc
             .IsRequired();
 
         builder.HasIndex(m => new { m.ProductId, m.OccurredAtUtc });
+        builder.HasIndex(m => m.OccurredAtUtc);
     }
 }

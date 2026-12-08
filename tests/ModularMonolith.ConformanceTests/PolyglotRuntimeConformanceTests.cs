@@ -34,6 +34,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         "orders.order-stock-reserved",
         "orders.shipment-delivered",
         "orders.shipment-dispatched",
+        "orders.shipment-fulfilment-started",
         "orders.user-profile-updated",
         "orders.user-registered",
         "shipments.order-cancelled",
@@ -120,7 +121,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             .WithEnvironment("Jwt__Issuer", "modular-monolith-api")
             .WithEnvironment("Jwt__Audience", "modular-monolith-web")
             .WithEnvironment("Jwt__SecretKey", jwtSecret)
-            .WithEnvironment("Jwt__ExpirationInMinutes", "480")
+            .WithEnvironment("Jwt__ExpirationInMinutes", "60")
             .WithEnvironment("RateLimiting__AuthPermitLimit", "10000")
             .WithEnvironment("EventBus__Transport", rabbitMq is null ? "InMemory" : "RabbitMq")
             .WithEnvironment("EventBus__RabbitMq__ConnectionString", $"amqp://guest:guest@{rabbitAlias}:5672/")
@@ -176,14 +177,17 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             }
         }
 
-        await Phase("1 Schema-per-module isolation", () => VerifySchemaIsolationAsync(runtime, db));
+        await Phase("1 Schema-per-module isolation, one cumulative migration", () => VerifySchemaIsolationAsync(runtime, repoRoot, db));
         await Phase("2 System, readiness and OpenAPI surface", () => VerifySystemSurfaceAsync(runtime, anonClient));
         await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, baseUri));
+        await Phase("3b Error contract (validation codes, bad JSON, 404/405, domain codes)", () => VerifyErrorContractAsync(runtime, baseUri, anonClient));
         await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
+        await Phase("4b Money: exact decimals with banker's rounding", () => VerifyMoneyAsync(runtime, baseUri, anonClient, db));
         await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
         await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
         await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
         await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
+        await Phase("8b Idempotent order placement and the fulfilment cancel lock", () => VerifyIdempotentOrdersAndFulfilmentLockAsync(runtime, baseUri, anonClient, db));
 
         PurchaseOrderDto? cancelledPurchase = null;
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
@@ -245,7 +249,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM users.outbox_messages WHERE id = @EventId", new { EventId = eventId }));
 
         using HttpClient warehouse = await CreateAuthenticatedClientAsync(successorUri, "warehouse@example.com", "Demo!Warehouse123");
-        Assert.Equal(HttpStatusCode.NoContent, await ReceiveAsync(warehouse, cancelledPurchase.Id,
+        Assert.Equal(NoContent, await ReceiveAsync(warehouse, cancelledPurchase.Id,
             cancelledPurchase.ReceivedQuantity, SupplierReceiptReference));
         PurchaseOrderDto replayed = await ReadSupplierOrderAsync(warehouse, cancelledPurchase.Id);
         Assert.Equal(cancelledPurchase.Status, replayed.Status);
@@ -255,7 +259,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         Assert.Single(movements, m => m.Reference == SupplierReceiptReference);
     }
 
-    private static async Task VerifySchemaIsolationAsync(string runtime, NpgsqlConnection db)
+    private static async Task VerifySchemaIsolationAsync(string runtime, string repoRoot, NpgsqlConnection db)
     {
         int publicTables = await db.ExecuteScalarAsync<int>(
             "SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';");
@@ -272,10 +276,38 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             Assert.Contains("inbox_messages", tables);
             Assert.Contains("inbox_message_consumers", tables);
             Assert.True(
-                tables.Contains("__EFMigrationsHistory", StringComparer.Ordinal) ||
-                tables.Contains("schema_migrations", StringComparer.Ordinal),
-                $"[{runtime}] Schema '{schema}' must track its own schema migrations.");
+                tables.Contains("__EFMigrationsHistory", StringComparer.Ordinal),
+                $"[{runtime}] Schema '{schema}' must track its migration in {schema}.\"__EFMigrationsHistory\".");
+
+            // Every runtime applies the same single cumulative migration that EF Core generates for the module.
+            string[] applied = (await db.QueryAsync<string>(
+                $"SELECT migration_id FROM {schema}.\"__EFMigrationsHistory\" ORDER BY migration_id;")).ToArray();
+            string expected = InitialMigrationId(repoRoot, schema);
+            Assert.True(
+                applied.Length == 1 && applied[0] == expected,
+                $"[{runtime}] Schema '{schema}' must hold exactly the cumulative migration {expected}, found [{string.Join(", ", applied)}].");
         }
+    }
+
+    private static string InitialMigrationId(string repoRoot, string schema)
+    {
+        string module = char.ToUpperInvariant(schema[0]) + schema[1..];
+        string migrations = Path.Combine(repoRoot, "src", "Api", "Modules", module, "Database", "Migrations");
+        string[] ids = Directory.GetFiles(migrations, "*.cs")
+            .Select(Path.GetFileNameWithoutExtension)
+            .OfType<string>()
+            .Where(name => !name.EndsWith(".Designer", StringComparison.Ordinal) && !name.EndsWith("ModelSnapshot", StringComparison.Ordinal))
+            .ToArray();
+        Assert.True(ids.Length == 1, $"Module '{module}' must have exactly one cumulative EF Core migration, found [{string.Join(", ", ids)}].");
+        return ids[0];
+    }
+
+    /// <summary>Stocks a freshly provisioned product the way a warehouse operator does: one opening adjustment.</summary>
+    private static async Task StockProductAsync(HttpClient inventoryClient, Guid productId, int quantity, int reorderThreshold)
+    {
+        using HttpResponseMessage adjusted = await inventoryClient.PutAsJsonAsync($"/api/inventory/stock/{productId}/adjust",
+            new { quantityDelta = quantity, reorderThreshold, reason = "Opening stock" });
+        Assert.Equal(HttpStatusCode.NoContent, adjusted.StatusCode);
     }
 
     private static async Task VerifySystemSurfaceAsync(string runtime, HttpClient anonClient)
@@ -347,8 +379,11 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         HttpResponseMessage unprovisionedStock = await anonClient.GetAsync($"/api/inventory/stock/{draftProduct.Id}");
         Assert.Equal(HttpStatusCode.NotFound, unprovisionedStock.StatusCode);
 
-        StockItemDto[] lowStock = (await anonClient.GetFromJsonAsync<StockItemDto[]>("/api/inventory/stock?lowStockOnly=true"))!;
-        Assert.Contains(lowStock, s => s.Sku == "GPU-MOD-H200" && s.IsLowStock);
+        PagedDto<StockItemDto> lowStock =
+            (await anonClient.GetFromJsonAsync<PagedDto<StockItemDto>>("/api/inventory/stock?lowStockOnly=true"))!;
+        Assert.Contains(lowStock.Items, s => s.Sku == "GPU-MOD-H200" && s.IsLowStock);
+        Assert.Equal(1, lowStock.Page);
+        Assert.Equal(25, lowStock.PageSize);
 
         using HttpClient catalogMgr = await CreateAuthenticatedClientAsync(baseUri, "catalog@example.com", "Demo!Catalog123");
         HttpResponseMessage pubResp = await catalogMgr.PostAsync($"/api/catalog/products/{draftProduct.Id}/publish", null);
@@ -466,14 +501,18 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             unitPrice = 1250.00m,
             currency = "USD",
             weightGrams = 4200,
-            initialStockQuantity = 4,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, createProdResp.StatusCode);
         CreatedProductDto createdProduct = (await createProdResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
+
+        // Catalog only describes the product: Inventory provisions an empty stock item that the warehouse fills.
+        StockItemDto provisioned =
+            (await anonClient.GetFromJsonAsync<StockItemDto>($"/api/inventory/stock/{createdProduct.ProductId}"))!;
+        Assert.Equal(0, provisioned.QuantityOnHand);
+        await StockProductAsync(adminClient, createdProduct.ProductId, 4, 2);
 
         const string customTraceId = "4bf92f3577b34da6a3ce929d0e0e4736";
         const string traceParentHeader = $"00-{customTraceId}-00f067aa0ba902b7-01";
@@ -519,14 +558,13 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         OrderDto confirmedOrder = (await buyerClient.GetFromJsonAsync<OrderDto>($"/api/orders/{placedOrder.OrderId}"))!;
         Assert.Equal("Confirmed", confirmedOrder.Status);
-        Assert.StartsWith("ORB-", confirmedOrder.OrderNumber, StringComparison.Ordinal);
+        Assert.Matches("^ORD-[0-9]{8}-[0-9A-F]{12}$", confirmedOrder.OrderNumber);
         Assert.Equal(3750.00m, confirmedOrder.TotalAmount);
         Assert.Equal("Liam O'Connor", confirmedOrder.CustomerName);
 
-        ShipmentDto[] shipments = (await warehouseClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!;
-        ShipmentDto shipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
+        ShipmentDto shipment = Assert.Single(await ListShipmentsAsync(warehouseClient), s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", shipment.Status);
-        Assert.StartsWith("SHP-", shipment.ShipmentNumber, StringComparison.Ordinal);
+        Assert.Matches("^SHP-[0-9]{8}-[0-9A-F]{12}$", shipment.ShipmentNumber);
         Assert.Equal("Taylor at the receiving dock", shipment.RecipientName);
 
         string otherEmail = $"isolated-{Guid.NewGuid():N}@example.test";
@@ -540,10 +578,10 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.PostAsJsonAsync(
             $"/api/orders/{placedOrder.OrderId}/cancel", new { reason = "Ownership regression" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/shipments/{shipment.Id}")).StatusCode);
-        Assert.Empty((await otherBuyer.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!);
+        Assert.Empty(await ListShipmentsAsync(otherBuyer));
         using JsonDocument otherOverview = JsonDocument.Parse(await otherBuyer.GetStringAsync("/api/orders/overview"));
         Assert.Equal(0, otherOverview.RootElement.GetProperty("totalOrders").GetInt32());
-        Assert.Contains((await buyerClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!, s => s.Id == shipment.Id);
+        Assert.Contains(await ListShipmentsAsync(buyerClient), s => s.Id == shipment.Id);
         Assert.Equal(HttpStatusCode.OK, (await buyerClient.GetAsync($"/api/shipments/{shipment.Id}")).StatusCode);
 
         // Over-order 2 units when only 1 available -> StockRejected
@@ -617,14 +655,13 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             unitPrice = 9500.00m,
             currency = "USD",
             weightGrams = 3100,
-            initialStockQuantity = 1,
-            reorderThreshold = 1,
             publishImmediately = true
         });
         createResp.EnsureSuccessStatusCode();
         CreatedProductDto scarceProduct = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
+        await StockProductAsync(adminClient, scarceProduct.ProductId, 1, 1);
 
         const int contenders = 5;
         Task<HttpResponseMessage>[] tasks = Enumerable.Range(0, contenders)
@@ -688,14 +725,13 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             unitPrice = 620.00m,
             currency = "USD",
             weightGrams = 3800,
-            initialStockQuantity = 5,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         createResp.EnsureSuccessStatusCode();
         CreatedProductDto product = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
+        await StockProductAsync(adminClient, product.ProductId, 5, 2);
 
         HttpResponseMessage orderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
@@ -711,7 +747,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
-        ShipmentDto[] shipmentsBefore = (await warehouseClient.GetFromJsonAsync<ShipmentDto[]>("/api/shipments"))!;
+        ShipmentDto[] shipmentsBefore = await ListShipmentsAsync(warehouseClient);
         ShipmentDto pendingShipment = Assert.Single(shipmentsBefore, s => s.OrderId == placed.OrderId);
         Assert.Equal("Pending", pendingShipment.Status);
         Assert.Equal("Designated Recipient", pendingShipment.RecipientName);
@@ -1003,7 +1039,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
     private sealed record ProductDto(Guid Id, string Sku, string Status, decimal UnitPrice);
 
-    private sealed record PagedDto<T>(T[] Items, int Page, int PageSize, int TotalCount);
+    private sealed record PagedDto<T>(T[] Items, int Page, int PageSize, int TotalCount, bool HasNextPage, bool HasPreviousPage);
 
     private sealed record CreatedProductDto(Guid ProductId);
 

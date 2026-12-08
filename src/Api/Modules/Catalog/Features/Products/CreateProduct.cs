@@ -20,8 +20,6 @@ public sealed record CreateProductCommand(
     decimal UnitPrice,
     string Currency,
     int WeightGrams,
-    int InitialStockQuantity,
-    int ReorderThreshold,
     bool PublishImmediately);
 
 internal sealed class CreateProductCommandHandler(
@@ -57,8 +55,6 @@ internal sealed class CreateProductCommandHandler(
             command.UnitPrice,
             command.Currency,
             command.WeightGrams,
-            command.InitialStockQuantity,
-            command.ReorderThreshold,
             now);
 
         if (productResult is not Product product)
@@ -93,8 +89,6 @@ internal sealed class CreateProductCommandValidator : AbstractValidator<CreatePr
         RuleFor(c => c.UnitPrice).GreaterThan(0);
         RuleFor(c => c.Currency).NotEmpty().Length(3);
         RuleFor(c => c.WeightGrams).GreaterThan(0);
-        RuleFor(c => c.InitialStockQuantity).GreaterThanOrEqualTo(0);
-        RuleFor(c => c.ReorderThreshold).GreaterThanOrEqualTo(0);
     }
 }
 
@@ -116,8 +110,6 @@ internal static class CreateProductEndpoint
                     request.UnitPrice,
                     request.Currency ?? "USD",
                     request.WeightGrams,
-                    request.InitialStockQuantity,
-                    request.ReorderThreshold,
                     request.PublishImmediately),
                 cancellationToken);
 
@@ -137,7 +129,5 @@ internal static class CreateProductEndpoint
         decimal UnitPrice,
         string? Currency,
         int WeightGrams,
-        int InitialStockQuantity = 0,
-        int ReorderThreshold = 5,
         bool PublishImmediately = true);
 }

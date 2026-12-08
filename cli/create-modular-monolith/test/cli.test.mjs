@@ -199,7 +199,9 @@ describe("create-modular-monolith CLI", () => {
         assert.match(unit, /^class DomainInvariantsTests\(/m);
         assert.match(fs.readFileSync(path.join(targetDir, "pyproject.toml"), "utf8"), /^name = "skel-python"$/m);
       } else if (runtime === "go") {
-        assert.equal(fs.existsSync(path.join(targetDir, "cmd/modular-monolith-api/integration_test.go")), false);
+        for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go"]) {
+          assert.equal(fs.existsSync(path.join(targetDir, "cmd/modular-monolith-api", suite)), false);
+        }
         assert.match(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8"), /^module skel-go$/m);
         const main = fs.readFileSync(path.join(targetDir, "cmd/modular-monolith-api/main.go"), "utf8");
         assert.equal(main.includes("github.com/m-jovanovic/modular-monolith"), false);

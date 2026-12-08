@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -32,15 +31,11 @@ func NewAdjustStockHandler(db *database.DB, clock common.Clock) *AdjustStockHand
 }
 
 func (h *AdjustStockHandler) Handle(ctx context.Context, cmd AdjustStockCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.ProductID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."))
-	}
-	if strings.TrimSpace(cmd.Reason) == "" || len(strings.TrimSpace(cmd.Reason)) > 250 {
-		verrs = append(verrs, domain.NewValidationFieldError("Reason.Invalid", "Reason is required and must not exceed 250 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ProductId", cmd.ProductID)
+	v.NotEmpty("Reason", cmd.Reason).MaxLength("Reason", cmd.Reason, 250)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	var outRes domain.Result[struct{}]

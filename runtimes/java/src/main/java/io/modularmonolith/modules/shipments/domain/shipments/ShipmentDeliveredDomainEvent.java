@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.shipments.domain.shipments;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -17,6 +18,6 @@ public record ShipmentDeliveredDomainEvent(
             String shipmentNumber,
             UUID orderId,
             Instant deliveredAtUtc) {
-        this(UUID.randomUUID(), deliveredAtUtc, shipmentId, shipmentNumber, orderId, deliveredAtUtc);
+        this(Uuids.newUuid(), deliveredAtUtc, shipmentId, shipmentNumber, orderId, deliveredAtUtc);
     }
 }

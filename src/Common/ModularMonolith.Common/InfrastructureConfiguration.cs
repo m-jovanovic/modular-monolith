@@ -19,6 +19,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
@@ -33,6 +34,15 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         Exception exception,
         CancellationToken cancellationToken)
     {
+        if (exception is BadHttpRequestException { StatusCode: StatusCodes.Status400BadRequest })
+        {
+            // Unreadable body (malformed JSON, missing body, wrong JSON types): the client's fault, never a 500.
+            await ApiResults.Problem(new ValidationError(
+                [new Error("Request.InvalidJson", "The request body is missing or is not valid JSON for this endpoint.", ErrorType.Validation)]))
+                .ExecuteAsync(httpContext);
+            return true;
+        }
+
         logger.LogError(
             exception,
             "Unhandled exception occurred on {Method} {Path}",
@@ -86,6 +96,9 @@ public static class InfrastructureConfiguration
 
         DefaultTypeMap.MatchNamesWithUnderscores = true;
 
+        // Binding failures throw in every environment so GlobalExceptionHandler answers them with one 400 contract.
+        services.Configure<Microsoft.AspNetCore.Routing.RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
+
         services.TryAddSingleton(TimeProvider.System);
         services.AddMemoryCache();
 
@@ -108,6 +121,7 @@ public static class InfrastructureConfiguration
 
         services.AddHealthChecks();
         services.AddAppRateLimiting(configuration);
+        services.AddTrustedProxyForwarding(configuration);
 
         ConfigureOpenTelemetry(services, configuration, serviceName);
 

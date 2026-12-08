@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
 from modular_monolith.common.database import ModuleDatabase, qualified_table
+from modular_monolith.common.metrics import OUTBOX_DISPATCHED, OUTBOX_FAILED, metrics
 from modular_monolith.common.serialization import decode
 from modular_monolith.common.telemetry import trace_span
 
@@ -18,6 +20,22 @@ logger = logging.getLogger("modular_monolith.outbox")
 class OutboxOptions:
     max_attempts: int = 10
     retry_delay_seconds: int = 30
+    retention_days: int = 7
+
+
+RETENTION_BATCH_SIZE = 1000
+RETENTION_INTERVAL_SECONDS = 3600.0
+
+
+def _purge_sql(messages: str, consumers: str, foreign_key: str) -> str:
+    """Deletes one batch of expired processed messages and their consumer rows, returning the count."""
+    return (
+        f"WITH expired AS (DELETE FROM {messages} WHERE id IN ("
+        f"SELECT id FROM {messages} WHERE processed_on_utc < now() - make_interval(days => %s) "
+        f"ORDER BY processed_on_utc LIMIT {RETENTION_BATCH_SIZE}) RETURNING id), "
+        f"consumers AS (DELETE FROM {consumers} WHERE {foreign_key} IN (SELECT id FROM expired)) "
+        "SELECT COUNT(*)::int AS deleted FROM expired"
+    )
 
 
 class OutboxProcessor:
@@ -30,9 +48,19 @@ class OutboxProcessor:
 
     def __init__(self, db: ModuleDatabase, options: OutboxOptions) -> None:
         self._db = db
-        self._options = OutboxOptions(max(1, options.max_attempts), max(0, options.retry_delay_seconds))
+        self._options = OutboxOptions(
+            max(1, options.max_attempts), max(0, options.retry_delay_seconds), options.retention_days
+        )
         self._messages = qualified_table(db.schema_name, "outbox_messages")
         self._consumers = qualified_table(db.schema_name, "outbox_message_consumers")
+        self._purge_statements = (
+            _purge_sql(self._messages, self._consumers, "outbox_message_id"),
+            _purge_sql(
+                qualified_table(db.schema_name, "inbox_messages"),
+                qualified_table(db.schema_name, "inbox_message_consumers"),
+                "inbox_message_id",
+            ),
+        )
         self._task: asyncio.Task[None] | None = None
         self._busy = 0
 
@@ -80,12 +108,14 @@ class OutboxProcessor:
                         error = str(exc)[:1900]
                     async with conn.cursor() as cur:
                         if error is None:
+                            metrics.add(OUTBOX_DISPATCHED, 1, {"context": self._db.db_context_name})
                             await cur.execute(
                                 f"UPDATE {self._messages} SET processed_on_utc = now(), error = NULL, "
                                 "next_attempt_on_utc = NULL WHERE id = %s",
                                 (row["id"],),
                             )
                         else:
+                            metrics.add(OUTBOX_FAILED, 1, {"context": self._db.db_context_name})
                             self._log_failure(row, error)
                             await cur.execute(
                                 f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "
@@ -95,6 +125,35 @@ class OutboxProcessor:
                 return len(rows)
         finally:
             self._busy -= 1
+
+    async def purge_expired(self) -> int:
+        """Deletes processed outbox messages and inbox records older than `retention_days`, in batches."""
+        if self._options.retention_days <= 0:
+            return 0
+        purged = 0
+        for sql in self._purge_statements:
+            while True:
+                async with self._db.pool.connection() as conn, conn.cursor() as cur:
+                    await cur.execute(sql, (self._options.retention_days,))
+                    row = await cur.fetchone()
+                deleted = int(row["deleted"]) if row else 0
+                purged += deleted
+                if deleted < RETENTION_BATCH_SIZE:
+                    break
+        return purged
+
+    async def _purge_if_due(self, next_purge: float) -> float:
+        if time.monotonic() < next_purge:
+            return next_purge
+        try:
+            purged = await self.purge_expired()
+            if purged > 0:
+                logger.info("Purged %d expired outbox and inbox messages for %s", purged, self._db.db_context_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Purging expired messages failed for %s: %s", self._db.db_context_name, exc)
+        return time.monotonic() + RETENTION_INTERVAL_SECONDS
 
     async def _dispatch(self, conn: Any, row: dict[str, Any]) -> None:
         with trace_span(
@@ -149,6 +208,7 @@ class OutboxProcessor:
             )
 
     async def _loop(self) -> None:
+        next_purge = time.monotonic()
         while True:
             try:
                 await self.process_pending()
@@ -156,6 +216,7 @@ class OutboxProcessor:
                 raise
             except Exception as exc:
                 logger.warning("Outbox cycle for %s failed: %s", self._db.db_context_name, exc)
+            next_purge = await self._purge_if_due(next_purge)
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._db.wakeup.wait(), timeout=self.FALLBACK_POLL_SECONDS)
             self._db.wakeup.clear()

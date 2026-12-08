@@ -19,7 +19,7 @@ type UserProfileUpdatedDomainEvent struct {
 func NewUserProfileUpdatedDomainEvent(userID uuid.UUID, firstName, lastName string, now time.Time) UserProfileUpdatedDomainEvent {
 	return UserProfileUpdatedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: now.UTC(),
 			Type:          EventTypeUserProfileUpdated,
 		},

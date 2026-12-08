@@ -1,3 +1,5 @@
+import { type LogRecord, type LogSeverity, setLogSink } from "./logger.js";
+import { type Metrics, metrics as processMetrics, toOtlpAttributes } from "./metrics.js";
 import type { RecordedSpan, SpanExporter } from "./telemetry.js";
 
 const SPAN_KIND_MAP: Readonly<Record<RecordedSpan["kind"], number>> = {
@@ -14,100 +16,144 @@ const STATUS_CODE_MAP: Readonly<Record<RecordedSpan["statusCode"], number>> = {
   ERROR: 2,
 };
 
-export class OtlpHttpSpanExporter implements SpanExporter {
-  private readonly tracesUrl: string;
-  private readonly serviceName: string;
-  private readonly queue: RecordedSpan[] = [];
-  private timer: NodeJS.Timeout | null = null;
-  private flushing = false;
+const SEVERITY_NUMBER: Readonly<Record<LogSeverity, number>> = { DEBUG: 5, INFO: 9, WARN: 13, ERROR: 17 };
 
-  public constructor(otlpEndpoint: string, serviceName: string) {
-    const trimmed = otlpEndpoint.replace(/\/+$/, "");
-    this.tracesUrl = trimmed.endsWith("/v1/traces") ? trimmed : `${trimmed}/v1/traces`;
-    this.serviceName = serviceName;
-    this.timer = setInterval(() => {
-      void this.flush();
-    }, 2000);
-    this.timer.unref();
+const SCOPE = { name: "ModularMonolith.Telemetry", version: "1.0.0" };
+
+/**
+ * Ships traces, metrics and logs to an OTLP/HTTP collector (/v1/traces, /v1/metrics, /v1/logs) as OTLP JSON.
+ * Spans and logs are batched and flushed every 2s; metrics are exported every OTEL_METRIC_EXPORT_INTERVAL.
+ */
+export class OtlpHttpExporter implements SpanExporter {
+  private readonly baseUrl: string;
+  private readonly resource: { attributes: unknown[] };
+  private readonly spans: RecordedSpan[] = [];
+  private readonly logs: LogRecord[] = [];
+  private readonly timers: NodeJS.Timeout[] = [];
+  private inflight: Promise<void> | null = null;
+
+  public constructor(
+    otlpEndpoint: string,
+    serviceName: string,
+    private readonly metrics: Metrics = processMetrics,
+    metricIntervalMs = 60_000,
+  ) {
+    this.baseUrl = otlpEndpoint.replace(/\/+$/, "").replace(/\/v1\/traces$/, "");
+    this.resource = {
+      attributes: toOtlpAttributes({ "service.name": serviceName, "telemetry.sdk.language": "nodejs" }),
+    };
+    const flushTimer = setInterval(() => void this.flush(), 2000);
+    const metricTimer = setInterval(() => void this.exportMetrics(), Math.max(100, metricIntervalMs));
+    flushTimer.unref();
+    metricTimer.unref();
+    this.timers.push(flushTimer, metricTimer);
+    setLogSink((record) => this.exportLog(record));
   }
 
   public exportSpan(span: RecordedSpan): void {
-    if (this.queue.length >= 2048) {
-      this.queue.shift();
+    if (this.spans.length >= 2048) {
+      this.spans.shift();
     }
-    this.queue.push(span);
-    if (this.queue.length >= 64) {
+    this.spans.push(span);
+    if (this.spans.length >= 64) {
+      void this.flush();
+    }
+  }
+
+  public exportLog(record: LogRecord): void {
+    if (this.logs.length >= 2048) {
+      this.logs.shift();
+    }
+    this.logs.push(record);
+    if (this.logs.length >= 64) {
       void this.flush();
     }
   }
 
   public async shutdown(): Promise<void> {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+    for (const timer of this.timers.splice(0)) {
+      clearInterval(timer);
     }
+    setLogSink(null);
     await this.flush();
+    await this.exportMetrics();
   }
 
-  private async flush(): Promise<void> {
-    if (this.flushing || this.queue.length === 0) {
+  public async exportMetrics(): Promise<void> {
+    const collected = this.metrics.collect();
+    if (collected.length === 0) {
       return;
     }
-    this.flushing = true;
-    const batch = this.queue.splice(0, 256);
-    try {
-      const payload = {
-        resourceSpans: [
-          {
-            resource: {
-              attributes: [
-                { key: "service.name", value: { stringValue: this.serviceName } },
-                { key: "telemetry.sdk.language", value: { stringValue: "nodejs" } },
-              ],
-            },
-            scopeSpans: [
-              {
-                scope: { name: "ModularMonolith.Telemetry", version: "1.0.0" },
-                spans: batch.map((s) => ({
-                  traceId: s.traceId,
-                  spanId: s.spanId,
-                  parentSpanId: s.parentSpanId ?? "",
-                  name: s.name,
-                  kind: SPAN_KIND_MAP[s.kind],
-                  startTimeUnixNano: s.startTimeUnixNano.toString(),
-                  endTimeUnixNano: s.endTimeUnixNano.toString(),
-                  attributes: Object.entries(s.attributes).map(([k, v]) => ({
-                    key: k,
-                    value:
-                      typeof v === "boolean"
-                        ? { boolValue: v }
-                        : typeof v === "number"
-                          ? Number.isInteger(v)
-                            ? { intValue: v.toString() }
-                            : { doubleValue: v }
-                          : { stringValue: v },
-                  })),
-                  status: {
-                    code: STATUS_CODE_MAP[s.statusCode],
-                    message: s.statusMessage ?? "",
-                  },
-                })),
-              },
-            ],
-          },
-        ],
-      };
+    await this.post("/v1/metrics", {
+      resourceMetrics: [{ resource: this.resource, scopeMetrics: [{ scope: SCOPE, metrics: collected }] }],
+    });
+  }
 
-      await fetch(this.tracesUrl, {
+  /** Sends queued spans and logs. A flush that starts while another runs waits for it, so shutdown loses nothing. */
+  public async flush(): Promise<void> {
+    while (this.inflight) {
+      await this.inflight;
+    }
+    this.inflight = this.drain();
+    try {
+      await this.inflight;
+    } finally {
+      this.inflight = null;
+    }
+  }
+
+  private async drain(): Promise<void> {
+    while (this.spans.length > 0) {
+      const spans = this.spans.splice(0, 256);
+      await this.post("/v1/traces", {
+        resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: SCOPE, spans: spans.map(toOtlpSpan) }] }],
+      });
+    }
+    while (this.logs.length > 0) {
+      const logs = this.logs.splice(0, 256);
+      await this.post("/v1/logs", {
+        resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: SCOPE, logRecords: logs.map(toOtlpLog) }] }],
+      });
+    }
+  }
+
+  private async post(path: string, payload: unknown): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(2500),
       });
     } catch {
-      // Non-fatal: collector may be offline in local dev
-    } finally {
-      this.flushing = false;
+      // Non-fatal: the collector may be offline in local development.
     }
   }
+}
+
+function toOtlpSpan(s: RecordedSpan): unknown {
+  return {
+    traceId: s.traceId,
+    spanId: s.spanId,
+    parentSpanId: s.parentSpanId ?? "",
+    name: s.name,
+    kind: SPAN_KIND_MAP[s.kind],
+    startTimeUnixNano: s.startTimeUnixNano.toString(),
+    endTimeUnixNano: s.endTimeUnixNano.toString(),
+    attributes: toOtlpAttributes(s.attributes),
+    status: { code: STATUS_CODE_MAP[s.statusCode], message: s.statusMessage ?? "" },
+  };
+}
+
+function toOtlpLog(r: LogRecord): unknown {
+  return {
+    timeUnixNano: r.timeUnixNano.toString(),
+    observedTimeUnixNano: r.timeUnixNano.toString(),
+    severityNumber: SEVERITY_NUMBER[r.severity],
+    severityText: r.severity,
+    body: { stringValue: r.message },
+    attributes: toOtlpAttributes(r.attributes),
+    ...(r.traceId ? { traceId: r.traceId } : {}),
+    ...(r.spanId ? { spanId: r.spanId } : {}),
+  };
 }

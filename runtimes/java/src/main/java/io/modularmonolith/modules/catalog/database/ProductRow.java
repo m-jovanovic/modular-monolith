@@ -14,8 +14,6 @@ public record ProductRow(
         BigDecimal unitPrice,
         String currency,
         int weightGrams,
-        int initialStockQuantity,
-        int reorderThreshold,
         String status,
         Instant createdAtUtc,
         Instant updatedAtUtc) {

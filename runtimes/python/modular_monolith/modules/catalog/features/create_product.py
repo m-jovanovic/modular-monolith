@@ -7,12 +7,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import EMPTY_UUID, JsonDecimal, RequestModel, problem_response, require_permission
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Product
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
@@ -28,8 +28,6 @@ class CreateProductCommand:
     unit_price: Decimal
     currency: str
     weight_grams: int
-    initial_stock_quantity: int
-    reorder_threshold: int
     publish_immediately: bool
 
 
@@ -52,8 +50,6 @@ class CreateProductCommandHandler:
             .not_empty("Currency", command.currency)
             .exact_length("Currency", command.currency, 3)
             .greater_than("WeightGrams", command.weight_grams, 0)
-            .greater_than_or_equal("InitialStockQuantity", command.initial_stock_quantity, 0)
-            .greater_than_or_equal("ReorderThreshold", command.reorder_threshold, 0)
             .build_error()
         )
         if err is not None:
@@ -76,8 +72,6 @@ class CreateProductCommandHandler:
             unit_price=command.unit_price,
             currency=command.currency,
             weight_grams=command.weight_grams,
-            initial_stock_quantity=command.initial_stock_quantity,
-            reorder_threshold=command.reorder_threshold,
             created_at_utc=now,
         )
         if draft_res.is_failure:
@@ -94,18 +88,16 @@ class CreateProductCommandHandler:
         return Result.success(product.id)
 
 
-class CreateProductRequest(BaseModel):
+class CreateProductRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    categoryId: UUID
+    categoryId: UUID = EMPTY_UUID
     sku: str = ""
     name: str = ""
-    description: str | None = ""
-    unitPrice: Decimal = Decimal("0")
-    currency: str | None = "USD"
-    weightGrams: int = 0
-    initialStockQuantity: int = 0
-    reorderThreshold: int = 5
-    publishImmediately: bool = True
+    description: StrictStr | None = ""
+    unitPrice: JsonDecimal = Decimal("0")
+    currency: StrictStr | None = None
+    weightGrams: StrictInt = 0
+    publishImmediately: StrictBool = True
 
 
 def register_create_product_endpoint(
@@ -123,10 +115,8 @@ def register_create_product_endpoint(
                 name=body.name,
                 description=body.description or "",
                 unit_price=body.unitPrice,
-                currency=body.currency or "USD",
+                currency=body.currency or "",
                 weight_grams=body.weightGrams,
-                initial_stock_quantity=body.initialStockQuantity,
-                reorder_threshold=body.reorderThreshold,
                 publish_immediately=body.publishImmediately,
             )
         )

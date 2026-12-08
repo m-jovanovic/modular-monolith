@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
@@ -102,30 +103,30 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 		t.Fatalf("unexpected category: %+v", goodCat)
 	}
 
-	if bad := catdomain.CreateDraftProduct(catID, "SKU-1", "Test", "", 0, "USD", 100, 5, 2, now); bad.IsSuccess() {
+	if bad := catdomain.CreateDraftProduct(catID, "SKU-1", "Test", "", domain.MustMoney("0"), "USD", 100, now); bad.IsSuccess() {
 		t.Fatal("expected non-positive unit price to fail")
 	}
 
-	// Test clamping defaults (empty currency -> USD, weight<1 -> 1, stock<0 -> 0, reorder<0 -> 0)
-	clampedRes := catdomain.CreateDraftProduct(catID, " sku-clamp ", "Clamp", "Desc", 10.0, " ", 0, -5, -2, now)
+	// Test clamping defaults (empty currency -> USD, weight<1 -> 1)
+	clampedRes := catdomain.CreateDraftProduct(catID, " sku-clamp ", "Clamp", "Desc", domain.MustMoney("10.0"), " ", 0, now)
 	if clampedRes.IsFailure() {
 		t.Fatalf("CreateDraftProduct clamped failed: %v", clampedRes.Error())
 	}
 	cp := clampedRes.Value()
-	if cp.Currency != "USD" || cp.WeightGrams != 1 || cp.InitialStockQuantity != 0 || cp.ReorderThreshold != 0 {
+	if cp.Currency != "USD" || cp.WeightGrams != 1 {
 		t.Fatalf("unexpected clamped product: %+v", cp)
 	}
 	// UpdateDetails clamping weight < 1 and draft price change (no event) and draft discontinue (no event)
 	if r := cp.UpdateDetails("Clamp 2", "D2", 0, now); r.IsFailure() || cp.WeightGrams != 1 {
 		t.Fatalf("UpdateDetails failed: %+v", cp)
 	}
-	if r := cp.UpdatePrice(10.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+	if r := cp.UpdatePrice(domain.MustMoney("10.0"), now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
 		t.Fatal("same price should be a no-op")
 	}
-	if r := cp.UpdatePrice(12.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+	if r := cp.UpdatePrice(domain.MustMoney("12.0"), now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
 		t.Fatal("draft price update should not raise domain event")
 	}
-	if r := cp.UpdatePrice(-1, now); r.IsSuccess() {
+	if r := cp.UpdatePrice(domain.MustMoney("-1"), now); r.IsSuccess() {
 		t.Fatal("negative price update should fail")
 	}
 	if r := cp.Discontinue(now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
@@ -142,17 +143,17 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	}
 
 	// Zero-price publish guard
-	draftZeroPrice := &catdomain.Product{Status: catdomain.ProductStatusDraft, UnitPrice: 0}
+	draftZeroPrice := &catdomain.Product{Status: catdomain.ProductStatusDraft, UnitPrice: domain.MustMoney("0")}
 	if r := draftZeroPrice.Publish(now); r.IsSuccess() {
 		t.Fatal("publishing zero-price product should fail")
 	}
 
-	draftRes := catdomain.CreateDraftProduct(catID, " sku-blade ", "Blade", "Desc", 4250.556, "usd", 5000, 10, 3, now)
+	draftRes := catdomain.CreateDraftProduct(catID, " sku-blade ", "Blade", "Desc", domain.MustMoney("4250.556"), "usd", 5000, now)
 	if draftRes.IsFailure() {
 		t.Fatalf("CreateDraftProduct failed: %v", draftRes.Error())
 	}
 	p := draftRes.Value()
-	if p.Status != catdomain.ProductStatusDraft || p.UnitPrice != 4250.56 || p.SKU != "SKU-BLADE" {
+	if p.Status != catdomain.ProductStatusDraft || !p.UnitPrice.Equal(domain.MustMoney("4250.56")) || p.SKU != "SKU-BLADE" {
 		t.Fatalf("unexpected draft product fields: %+v", p)
 	}
 
@@ -164,7 +165,7 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	}
 	p.ClearDomainEvents()
 
-	if pr := p.UpdatePrice(4500.00, now); pr.IsFailure() || len(p.DomainEvents()) != 1 {
+	if pr := p.UpdatePrice(domain.MustMoney("4500.00"), now); pr.IsFailure() || len(p.DomainEvents()) != 1 {
 		t.Fatal("expected active product price change to emit ProductPriceUpdatedDomainEvent")
 	}
 	p.ClearDomainEvents()
@@ -172,7 +173,7 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	if disc := p.Discontinue(now); disc.IsFailure() || p.Status != catdomain.ProductStatusDiscontinued || len(p.DomainEvents()) != 1 {
 		t.Fatal("expected discontinuing active product to emit ProductDiscontinuedDomainEvent")
 	}
-	if modErr := p.UpdatePrice(4000, now); modErr.IsSuccess() {
+	if modErr := p.UpdatePrice(domain.MustMoney("4000"), now); modErr.IsSuccess() {
 		t.Fatal("expected modifying discontinued product to fail")
 	}
 }
@@ -215,14 +216,14 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatalf("unexpected threshold adjust: %+v", r)
 	}
 
-	if badQty := item.Reserve(0, "ORB-1", now); badQty.IsSuccess() {
+	if badQty := item.Reserve(0, "ORD-1", now); badQty.IsSuccess() {
 		t.Fatal("expected non-positive reserve to fail")
 	}
-	if over := item.Reserve(6, "ORB-20261203-AAAAAAAA", now); over.IsSuccess() {
+	if over := item.Reserve(6, "ORD-20261203-AAAAAAAA", now); over.IsSuccess() {
 		t.Fatal("expected reserving more than available quantity to fail")
 	}
 
-	resMv := item.Reserve(3, "ORB-20261203-AAAAAAAA", now)
+	resMv := item.Reserve(3, "ORD-20261203-AAAAAAAA", now)
 	if resMv.IsFailure() {
 		t.Fatalf("Reserve failed: %v", resMv.Error())
 	}
@@ -234,10 +235,10 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	}
 
 	// Release negative & clamped
-	if negRel := item.ReleaseReservation(-1, "ORB-1", now); negRel.QuantityDelta != 0 {
+	if negRel := item.ReleaseReservation(-1, "ORD-1", now); negRel.QuantityDelta != 0 {
 		t.Fatal("expected negative release to clamp to 0")
 	}
-	relMv := item.ReleaseReservation(1, "ORB-20261203-AAAAAAAA", now)
+	relMv := item.ReleaseReservation(1, "ORD-20261203-AAAAAAAA", now)
 	if relMv.QuantityDelta != 1 || item.QuantityReserved != 2 || item.AvailableQuantity() != 3 {
 		t.Fatalf("unexpected state after release: %+v", item)
 	}
@@ -252,7 +253,7 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatal("expected negative commit to clamp to 0")
 	}
 	extraItem.QuantityReserved = 1
-	relClamp := extraItem.ReleaseReservation(5, "ORB-CLAMP", now)
+	relClamp := extraItem.ReleaseReservation(5, "ORD-CLAMP", now)
 	if relClamp.QuantityDelta != 1 || extraItem.QuantityReserved != 0 {
 		t.Fatalf("unexpected clamped release: %+v", relClamp)
 	}
@@ -268,17 +269,18 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	}
 
 	// Reservation aggregate transitions
-	resv := invdomain.CreateReservedReservation(uuid.New(), "ORB-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
+	resv := invdomain.CreateReservedReservation(uuid.New(), "ORD-1", "Rec", "St", "City", "US", "10001", []invdomain.ReservedLineSnapshot{
 		{ProductID: item.ProductID, SKU: item.SKU, ProductName: item.ProductName, Quantity: 1},
 	}, now, nil)
-	if !resv.MarkReleased(now) || resv.MarkReleased(now) || resv.MarkCommitted(now) {
+	// A released reservation can still be committed once: the shipment left after the order was cancelled.
+	if !resv.MarkReleased(now) || resv.MarkReleased(now) || !resv.MarkCommitted(now) || resv.MarkCommitted(now) {
 		t.Fatal("unexpected MarkReleased / MarkCommitted transition")
 	}
-	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORB-2", "Rec", "St", "City", "US", "10001", nil, now, nil)
+	resv2 := invdomain.CreateReservedReservation(uuid.New(), "ORD-2", "Rec", "St", "City", "US", "10001", nil, now, nil)
 	if !resv2.MarkCommitted(now) || resv2.MarkCommitted(now) {
 		t.Fatal("unexpected MarkCommitted transition")
 	}
-	rej := invdomain.CreateRejectedReservation(uuid.New(), "ORB-3", "Rec", "St", "City", "US", "10001", "out of stock", now)
+	rej := invdomain.CreateRejectedReservation(uuid.New(), "ORD-3", "Rec", "St", "City", "US", "10001", "out of stock", now)
 	if rej.Status != invdomain.ReservationStatusRejected || len(rej.DomainEvents()) != 1 {
 		t.Fatalf("unexpected rejected reservation: %+v", rej)
 	}
@@ -303,7 +305,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatalf("unexpected updated FullName: %q", cust.FullName())
 	}
 
-	if emptyOrd := orddomain.CreateOrder(cust.ID, cust.FullName(), "", cust.Email, "St", "City", "US", "10001", "USD", nil, now); emptyOrd.IsSuccess() {
+	if emptyOrd := orddomain.CreateOrder(cust.ID, cust.FullName(), "", cust.Email, "St", "City", "US", "10001", "USD", nil, nil, now); emptyOrd.IsSuccess() {
 		t.Fatal("expected empty order to fail")
 	}
 
@@ -318,15 +320,16 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		"78701",
 		"USD",
 		[]orddomain.OrderLineSnapshot{
-			{ProductID: pid, SKU: "OPT-QSFP-DD", ProductName: "Transceiver", Quantity: 3, UnitPrice: 390.00},
+			{ProductID: pid, SKU: "OPT-QSFP-DD", ProductName: "Transceiver", Quantity: 3, UnitPrice: domain.MustMoney("390.00")},
 		},
+		nil,
 		now,
 	)
 	if ordRes.IsFailure() {
 		t.Fatalf("CreateOrder failed: %v", ordRes.Error())
 	}
 	ord := ordRes.Value()
-	if !strings.HasPrefix(ord.OrderNumber, "ORB-20261203-") || ord.TotalAmount != 1170.00 {
+	if !strings.HasPrefix(ord.OrderNumber, "ORD-20261203-") || !ord.TotalAmount.Equal(domain.MustMoney("1170.00")) {
 		t.Fatalf("unexpected order number or total: %+v", ord)
 	}
 
@@ -344,7 +347,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	}
 
 	// Rejection & cancellation on fresh orders
-	rejOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	rejOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, nil, now).Value()
 	rejOrd.RejectNoStock("no stock", now)
 	if rejOrd.Status != orddomain.OrderStatusStockRejected || rejOrd.RejectionReason == nil {
 		t.Fatalf("expected StockRejected, got %+v", rejOrd)
@@ -354,7 +357,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatal("expected MarkShipped on rejected order to be no-op")
 	}
 
-	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, nil, now).Value()
 	if r := cancelOrd.Cancel("   ", now); r.IsFailure() || cancelOrd.CancellationReason == nil || *cancelOrd.CancellationReason != "Customer requested cancellation" {
 		t.Fatalf("expected default cancellation reason, got %+v", cancelOrd)
 	}
@@ -402,8 +405,8 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if r := sh.Dispatch("FedEx", nil, now); r.IsSuccess() {
 		t.Fatal("expected Dispatch on Dispatched shipment to fail")
 	}
-	if sh.TrackingCode == nil || !strings.HasPrefix(*sh.TrackingCode, "TRK-") || len(*sh.TrackingCode) != 14 {
-		t.Fatalf("expected auto-generated TRK-<10HEX> tracking code, got %v", sh.TrackingCode)
+	if sh.TrackingCode == nil || !strings.HasPrefix(*sh.TrackingCode, "TRK-") || len(*sh.TrackingCode) != 16 {
+		t.Fatalf("expected auto-generated TRK-<12HEX> tracking code, got %v", sh.TrackingCode)
 	}
 	if cancelAfterDispatch := sh.CancelBeforeDispatch(now); cancelAfterDispatch.IsSuccess() {
 		t.Fatal("expected cancelling already-dispatched shipment to fail")
@@ -413,12 +416,12 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	}
 
 	// Shipment explicit tracking code + CancelBeforeDispatch idempotency
-	sh2 := shpdomain.CreateShipment(uuid.New(), "ORB-X", "Rec", "St", "City", "US", "1", nil, now)
+	sh2 := shpdomain.CreateShipment(uuid.New(), "ORD-X", "Rec", "St", "City", "US", "1", nil, now)
 	trk := " fedex-123 "
 	if r := sh2.Dispatch("FedEx", &trk, now); r.IsFailure() || *sh2.TrackingCode != "FEDEX-123" {
 		t.Fatalf("expected uppercased tracking code, got %v", sh2.TrackingCode)
 	}
-	sh3 := shpdomain.CreateShipment(uuid.New(), "ORB-Y", "Rec", "St", "City", "US", "1", nil, now)
+	sh3 := shpdomain.CreateShipment(uuid.New(), "ORD-Y", "Rec", "St", "City", "US", "1", nil, now)
 	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() || sh3.Status != shpdomain.ShipmentStatusCancelled {
 		t.Fatal("expected CancelBeforeDispatch on Pending to succeed")
 	}

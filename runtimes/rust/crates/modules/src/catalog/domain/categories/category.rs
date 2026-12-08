@@ -26,7 +26,7 @@ impl Category {
             ));
         }
         Ok(Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             slug: slug.trim().to_ascii_lowercase(),
             name: name.trim().to_string(),
             description: description.trim().to_string(),

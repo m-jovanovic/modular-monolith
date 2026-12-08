@@ -30,7 +30,7 @@ public sealed class CatalogDomainTests
     {
         Guid catId = Guid.NewGuid();
 
-        // Blank currency defaults to USD; negative weight/stock/threshold are clamped
+        // Blank currency defaults to USD; a negative weight is clamped
         Product draft = Product.CreateDraft(
             catId,
             "  sku-abc  ",
@@ -39,15 +39,11 @@ public sealed class CatalogDomainTests
             99.995m,
             "   ",
             -10,
-            -5,
-            -2,
             Now).ValueOrThrow;
 
         Assert.Equal("SKU-ABC", draft.Sku);
         Assert.Equal("USD", draft.Currency);
         Assert.Equal(1, draft.WeightGrams);
-        Assert.Equal(0, draft.InitialStockQuantity);
-        Assert.Equal(0, draft.ReorderThreshold);
         Assert.Equal(100.00m, draft.UnitPrice);
 
         // UpdateDetails on Draft succeeds
@@ -103,7 +99,7 @@ public sealed class CatalogDomainTests
             draft.Publish(Now.AddMinutes(10)).Error);
 
         // Discontinue from Draft does NOT raise ProductDiscontinuedDomainEvent
-        Product draftTwo = Product.CreateDraft(catId, "DRF-2", "Draft 2", "D", 10m, "EUR", 50, 1, 1, Now).ValueOrThrow;
+        Product draftTwo = Product.CreateDraft(catId, "DRF-2", "Draft 2", "D", 10m, "EUR", 50, Now).ValueOrThrow;
         Assert.True(draftTwo.Discontinue(Now).IsSuccess);
         Assert.Empty(draftTwo.DomainEvents);
     }

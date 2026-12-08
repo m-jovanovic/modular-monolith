@@ -1,6 +1,7 @@
 use crate::catalog::contracts::ProductPublishedIntegrationEvent;
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::StockItem;
+use crate::inventory::features::demo_opening_stock::DemoOpeningStock;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
@@ -38,16 +39,18 @@ impl ProductPublishedIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
         clock: &Clock,
+        opening_stock: &DemoOpeningStock,
         ev: ProductPublishedIntegrationEvent,
     ) -> AppResult<()> {
+        let (quantity, reorder_threshold) = opening_stock.for_sku(&ev.sku);
         ProvisionStockItemHandler::handle(
             db,
             clock,
             ev.product_id,
             &ev.sku,
             &ev.name,
-            ev.initial_stock_quantity,
-            ev.reorder_threshold,
+            quantity,
+            reorder_threshold,
         )
         .await
     }

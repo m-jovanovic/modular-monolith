@@ -7,6 +7,4 @@ public sealed record ProductPublishedDomainEvent(
     string Sku,
     string Name,
     decimal UnitPrice,
-    string Currency,
-    int InitialStockQuantity,
-    int ReorderThreshold) : DomainEvent;
+    string Currency) : DomainEvent;

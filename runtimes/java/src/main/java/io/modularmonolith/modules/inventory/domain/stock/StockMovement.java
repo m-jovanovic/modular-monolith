@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.inventory.domain.stock;
 
 import io.modularmonolith.common.domain.Entity;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -26,7 +27,7 @@ public final class StockMovement extends Entity {
             String reference,
             Instant occurredAtUtc) {
         StockMovement m = new StockMovement();
-        m.id = UUID.randomUUID();
+        m.id = Uuids.newUuid();
         m.stockItemId = stockItemId;
         m.productId = productId;
         m.sku = sku;

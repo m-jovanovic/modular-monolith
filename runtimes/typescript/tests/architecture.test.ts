@@ -485,8 +485,9 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
 
       const sqlKeywordCheck =
         /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|INSERT\s+INTO\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
+      // Identifiers may be quoted, as in users."__EFMigrationsHistory"; the quotes are not part of the name.
       const fromJoinIntoRegex =
-        /\b(?:FROM|JOIN|INTO)\s+(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
+        /\b(?:FROM|JOIN|INTO)\s+(?:"?([a-zA-Z_][a-zA-Z0-9_]*)"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
       const updateClauseRegex =
         /(?<!\.)(?<!\bDO\s+)(?<!\bFOR\s+)\bUPDATE\s+(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
 

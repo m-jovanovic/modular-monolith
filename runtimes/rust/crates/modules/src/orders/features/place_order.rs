@@ -12,6 +12,7 @@ use crate::orders::OrdersModule;
 use axum::extract::Extension;
 use axum::extract::State;
 use axum::http::header;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -24,6 +25,7 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -47,6 +49,7 @@ pub struct PlaceOrderCommand {
     pub shipping_country: String,
     pub shipping_postal_code: String,
     pub items: Vec<PlaceOrderLineRequest>,
+    pub idempotency_key: Option<String>,
 }
 
 pub struct PlaceOrderHandler;
@@ -65,6 +68,12 @@ impl PlaceOrderHandler {
             200,
             "RecipientName",
         );
+        let idempotency_key = cmd
+            .idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
+        v.max_len(idempotency_key.unwrap_or_default(), 100, "IdempotencyKey");
         v.not_empty(&cmd.shipping_street, "ShippingStreet");
         v.max_len(&cmd.shipping_street, 250, "ShippingStreet");
         v.not_empty(&cmd.shipping_city, "ShippingCity");
@@ -85,12 +94,27 @@ impl PlaceOrderHandler {
                 "Line item ProductId must not be empty.",
             );
             v.check(
-                line.quantity > 0 && line.quantity <= 10_000,
-                &format!("Items[{idx}].Quantity.Range"),
-                "Line item Quantity must be between 1 and 10000.",
+                line.quantity > 0,
+                &format!("Items[{idx}].Quantity.GreaterThan"),
+                "Line item Quantity must be greater than 0.",
+            );
+            v.check(
+                line.quantity <= 10_000,
+                &format!("Items[{idx}].Quantity.LessThanOrEqual"),
+                "Line item Quantity must be less than or equal to 10000.",
             );
         }
         v.finish()?;
+
+        // A retried request with the same key gets the order the first attempt placed.
+        if let Some(key) = idempotency_key {
+            if let Some(existing) = db
+                .find_order_id_by_idempotency_key(cmd.customer_id, key)
+                .await?
+            {
+                return Ok(existing);
+            }
+        }
 
         let utc_now = clock.utc_now();
 
@@ -175,13 +199,25 @@ impl PlaceOrderHandler {
             &cmd.shipping_postal_code,
             order_currency.as_deref().unwrap_or("USD"),
             snapshots,
+            idempotency_key,
             utc_now,
         )?;
 
         let events = order.take_domain_events();
-        db.insert_order(new_customer_to_insert.as_ref(), &order, &events)
-            .await?;
-        Ok(order.id)
+        match db
+            .insert_order(new_customer_to_insert.as_ref(), &order, &events)
+            .await
+        {
+            Ok(()) => Ok(order.id),
+            Err(err) if err.code == "Orders.IdempotencyKeyConflict" => {
+                // A concurrent retry with the same key placed the order first.
+                let key = idempotency_key.unwrap_or_default();
+                db.find_order_id_by_idempotency_key(cmd.customer_id, key)
+                    .await?
+                    .ok_or(err)
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -230,7 +266,9 @@ impl OrderPlacedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrderLineInput {
+    #[serde(default)]
     product_id: Uuid,
+    #[serde(default)]
     quantity: i32,
 }
 
@@ -238,13 +276,13 @@ pub(crate) struct OrderLineInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaceOrderRequest {
     recipient_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_street: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_city: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_country: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_postal_code: String,
     #[serde(default)]
     items: Vec<OrderLineInput>,
@@ -253,6 +291,7 @@ pub(crate) struct PlaceOrderRequest {
 pub(crate) async fn place_order(
     State(module): State<Arc<OrdersModule>>,
     auth: Option<Extension<AuthOutcome>>,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<PlaceOrderRequest>,
 ) -> Response {
     let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS) {
@@ -282,6 +321,10 @@ pub(crate) async fn place_order(
             shipping_country: req.shipping_country,
             shipping_postal_code: req.shipping_postal_code,
             items: lines,
+            idempotency_key: headers
+                .get("Idempotency-Key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string),
         },
     )
     .await

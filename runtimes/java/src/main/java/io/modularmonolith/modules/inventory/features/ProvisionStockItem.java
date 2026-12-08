@@ -18,9 +18,12 @@ public final class ProvisionStockItem {
     public static final class ProductPublishedIntegrationEventHandler
             implements IIntegrationEventHandler<ProductPublishedIntegrationEvent> {
         private final Function<ProvisionStockItemCommand, Result<Void>> handler;
+        private final DemoOpeningStock openingStock;
 
-        public ProductPublishedIntegrationEventHandler(Function<ProvisionStockItemCommand, Result<Void>> handler) {
+        public ProductPublishedIntegrationEventHandler(
+                Function<ProvisionStockItemCommand, Result<Void>> handler, DemoOpeningStock openingStock) {
             this.handler = handler;
+            this.openingStock = openingStock;
         }
 
         @Override
@@ -30,8 +33,9 @@ public final class ProvisionStockItem {
 
         @Override
         public void handle(ProductPublishedIntegrationEvent ev) {
+            DemoOpeningStock.Level opening = openingStock.levelFor(ev.sku());
             Result<Void> r = handler.apply(new ProvisionStockItemCommand(
-                    ev.productId(), ev.sku(), ev.name(), ev.initialStockQuantity(), ev.reorderThreshold()));
+                    ev.productId(), ev.sku(), ev.name(), opening.quantity(), opening.reorderThreshold()));
             if (r.isFailure()) {
                 throw new AppException("ProvisionStockItemCommand", r.error());
             }

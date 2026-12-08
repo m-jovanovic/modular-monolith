@@ -7,8 +7,6 @@ export interface ProductPublishedIntegrationEvent extends IIntegrationEvent {
   readonly name: string;
   readonly unitPrice: number;
   readonly currency: string;
-  readonly initialStockQuantity: number;
-  readonly reorderThreshold: number;
 }
 
 export function createProductPublishedIntegrationEvent(params: {
@@ -19,8 +17,6 @@ export function createProductPublishedIntegrationEvent(params: {
   name: string;
   unitPrice: number;
   currency: string;
-  initialStockQuantity: number;
-  reorderThreshold: number;
 }): ProductPublishedIntegrationEvent {
   return {
     id: params.id,
@@ -31,7 +27,5 @@ export function createProductPublishedIntegrationEvent(params: {
     name: params.name,
     unitPrice: params.unitPrice,
     currency: params.currency,
-    initialStockQuantity: params.initialStockQuantity,
-    reorderThreshold: params.reorderThreshold,
   };
 }

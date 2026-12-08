@@ -1,3 +1,4 @@
+import { TrustedProxies } from "./web/trusted-proxies.js";
 export interface PgConnectionOptions {
   readonly connectionString?: string;
   readonly host?: string;
@@ -43,15 +44,20 @@ export interface AppConfig {
   readonly outbox: {
     readonly maxAttempts: number;
     readonly retryDelaySeconds: number;
+    readonly retentionDays: number;
   };
   readonly rateLimiting: {
     readonly authPermitLimit: number;
     readonly authWindowSeconds: number;
   };
+  /** Gateways whose X-Forwarded-For is believed (ForwardedHeaders__TrustedProxies). */
+  readonly trustedProxies: TrustedProxies;
   readonly corsAllowedOrigins: readonly string[];
   readonly otel: {
     readonly serviceName: string;
     readonly otlpEndpoint: string | null;
+    /** OTEL_METRIC_EXPORT_INTERVAL in milliseconds (default 60000). */
+    readonly metricExportIntervalMs: number;
   };
 }
 
@@ -213,7 +219,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     secretKey: resolvedSecret,
     expirationInMinutes: parseIntOrDefault(
       env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
-      480,
+      60,
     ),
   };
 
@@ -284,15 +290,18 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     outbox: {
       maxAttempts: Math.max(1, parseIntOrDefault(env["Outbox__MaxAttempts"], 10)),
       retryDelaySeconds: Math.max(0, parseIntOrDefault(env["Outbox__RetryDelaySeconds"], 30)),
+      retentionDays: parseIntOrDefault(env["Outbox__RetentionDays"], 7),
     },
     rateLimiting: {
       authPermitLimit: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthPermitLimit"], 20)),
       authWindowSeconds: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthWindowSeconds"], 60)),
     },
+    trustedProxies: TrustedProxies.parse(env["ForwardedHeaders__TrustedProxies"]),
     corsAllowedOrigins,
     otel: {
       serviceName: (env["OTEL_SERVICE_NAME"] ?? "ModularMonolith.Api").trim(),
       otlpEndpoint: rawOtlp.length > 0 ? rawOtlp : null,
+      metricExportIntervalMs: Math.max(100, parseIntOrDefault(env["OTEL_METRIC_EXPORT_INTERVAL"], 60_000)),
     },
   };
 }

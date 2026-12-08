@@ -141,8 +141,6 @@ export function createCatalogOutboxSerializer(): OutboxSerializerRegistry {
     name: String(raw["name"]),
     unitPrice: Number(raw["unitPrice"]),
     currency: String(raw["currency"]),
-    initialStockQuantity: Number(raw["initialStockQuantity"]),
-    reorderThreshold: Number(raw["reorderThreshold"]),
   }));
   serializer.register("Catalog.ProductPriceUpdatedDomainEvent", (raw) => ({
     id: String(raw["id"]),

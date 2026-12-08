@@ -4,12 +4,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 
 namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
-public sealed record GetStockItemsQuery(bool LowStockOnly = false);
+public sealed record GetStockItemsQuery(bool LowStockOnly = false, int Page = 1, int PageSize = Paging.DefaultPageSize);
 
 public sealed record StockItemResponse(
     Guid Id,
@@ -26,14 +27,19 @@ public sealed record StockItemResponse(
 
 internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
 {
-    public async Task<Result<IReadOnlyCollection<StockItemResponse>>> Handle(
+    public async Task<Result<PagedList<StockItemResponse>>> Handle(
         GetStockItemsQuery query,
         CancellationToken cancellationToken = default)
     {
+        (int page, int pageSize, int offset) = Paging.Normalize(query.Page, query.PageSize);
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         const string sql =
             """
+            SELECT COUNT(*)::int
+            FROM inventory.stock_items s
+            WHERE (NOT @LowStockOnly OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued));
+
             SELECT
                 s.id AS Id,
                 s.product_id AS ProductId,
@@ -49,10 +55,15 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
             FROM inventory.stock_items s
             WHERE (NOT @LowStockOnly OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
             ORDER BY s.sku ASC
+            LIMIT @PageSize OFFSET @Offset
             """;
 
-        StockItemResponse[] items = (await connection.QueryAsync<StockItemResponse>(sql, query)).ToArray();
-        return Result.Success<IReadOnlyCollection<StockItemResponse>>(items);
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+            sql,
+            new { query.LowStockOnly, PageSize = pageSize, Offset = offset });
+        int totalCount = await multi.ReadSingleAsync<int>();
+        StockItemResponse[] items = (await multi.ReadAsync<StockItemResponse>()).ToArray();
+        return new PagedList<StockItemResponse>(items, page, pageSize, totalCount);
     }
 }
 
@@ -62,11 +73,14 @@ internal static class GetStockItemsEndpoint
     {
         app.MapGet("api/inventory/stock", async (
             bool? lowStockOnly,
+            int? page,
+            int? pageSize,
             GetStockItemsQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
-            Result<IReadOnlyCollection<StockItemResponse>> result =
-                await handler.Handle(new GetStockItemsQuery(lowStockOnly ?? false), cancellationToken);
+            Result<PagedList<StockItemResponse>> result = await handler.Handle(
+                new GetStockItemsQuery(lowStockOnly ?? false, page ?? 1, pageSize ?? Paging.DefaultPageSize),
+                cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);
         })

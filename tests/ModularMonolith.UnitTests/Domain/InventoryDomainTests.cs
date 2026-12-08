@@ -72,7 +72,7 @@ public sealed class InventoryDomainTests
 
         StockReservation reserved = StockReservation.CreateReserved(
             orderId,
-            "ORB-100",
+            "ORD-100",
             "Jane Doe",
             "1 Main St",
             "Austin",
@@ -89,11 +89,14 @@ public sealed class InventoryDomainTests
         Assert.True(reserved.MarkReleased(Now.AddMinutes(1)));
         Assert.Equal(ReservationStatus.Released, reserved.Status);
         Assert.False(reserved.MarkReleased(Now.AddMinutes(2)));
-        Assert.False(reserved.MarkCommitted(Now.AddMinutes(3)));
+        // Goods dispatched after the cancellation reached Inventory still leave the warehouse.
+        Assert.True(reserved.MarkCommitted(Now.AddMinutes(3)));
+        Assert.Equal(ReservationStatus.Committed, reserved.Status);
+        Assert.False(reserved.MarkCommitted(Now.AddMinutes(4)));
 
         StockReservation reserved2 = StockReservation.CreateReserved(
             Guid.NewGuid(),
-            "ORB-101",
+            "ORD-101",
             "John Doe",
             "2 Main St",
             "Austin",
@@ -107,7 +110,7 @@ public sealed class InventoryDomainTests
         Assert.False(reserved2.MarkCommitted(Now.AddMinutes(2)));
         Assert.False(reserved2.MarkReleased(Now.AddMinutes(3)));
 
-        StockReservation rejected = StockReservation.CreateRejected(Guid.NewGuid(), "ORB-102", "Jane", "Out of stock", Now);
+        StockReservation rejected = StockReservation.CreateRejected(Guid.NewGuid(), "ORD-102", "Jane", "Out of stock", Now);
         Assert.Equal(ReservationStatus.Rejected, rejected.Status);
         Assert.Equal("Out of stock", rejected.RejectionReason);
         Assert.Single(rejected.DomainEvents.OfType<OrderStockRejectedDomainEvent>());

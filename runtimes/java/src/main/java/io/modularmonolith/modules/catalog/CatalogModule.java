@@ -158,31 +158,31 @@ public final class CatalogModule {
             createProduct(new CreateProductCommand(
                     computeCat.value(), "SRV-BLADE-X2", "Rackmount Blade Server X2 (64-Core)",
                     "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-                    new BigDecimal("4250.00"), "USD", 14800, 18, 5, true));
+                    new BigDecimal("4250.00"), "USD", 14800, true));
             createProduct(new CreateProductCommand(
                     computeCat.value(), "GPU-MOD-H200", "Tensor Accelerator Module 141GB",
                     "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
-                    new BigDecimal("8900.00"), "USD", 3200, 2, 3, true));
+                    new BigDecimal("8900.00"), "USD", 3200, true));
         }
         if (networkCat.isSuccess()) {
             createProduct(new CreateProductCommand(
                     networkCat.value(), "SW-TOR-400G", "32-Port 400GbE Top-of-Rack Switch",
                     "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-                    new BigDecimal("6100.00"), "USD", 9400, 12, 4, true));
+                    new BigDecimal("6100.00"), "USD", 9400, true));
             createProduct(new CreateProductCommand(
                     networkCat.value(), "OPT-QSFP-DD", "400G QSFP-DD Optical Transceiver",
                     "Single-mode 2km optical transceiver module for data center fabrics.",
-                    new BigDecimal("390.00"), "USD", 180, 60, 15, true));
+                    new BigDecimal("390.00"), "USD", 180, true));
         }
         if (edgeCat.isSuccess()) {
             createProduct(new CreateProductCommand(
                     edgeCat.value(), "EDG-GW-PRO", "Rugged Industrial Telemetry Gateway",
                     "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-                    new BigDecimal("1150.00"), "USD", 2100, 24, 6, true));
+                    new BigDecimal("1150.00"), "USD", 2100, true));
             createProduct(new CreateProductCommand(
                     edgeCat.value(), "EDG-NPU-MINI", "Compact Vision Edge Unit (Draft)",
                     "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-                    new BigDecimal("780.00"), "USD", 950, 15, 5, false));
+                    new BigDecimal("780.00"), "USD", 950, false));
         }
     }
 }

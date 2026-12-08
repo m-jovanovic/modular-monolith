@@ -22,6 +22,17 @@ class AppException(RuntimeError):
         self.error = error
 
 
+DEFAULT_PAGE_SIZE = 25
+MAX_PAGE_SIZE = 100
+
+
+def normalize_paging(page: int | None, page_size: int | None) -> tuple[int, int, int]:
+    """Clamps paging input to page >= 1 and 1 <= page_size <= 100; returns (page, page_size, offset)."""
+    clean_page = max(1, page if page is not None else 1)
+    clean_size = min(MAX_PAGE_SIZE, max(1, page_size if page_size is not None else DEFAULT_PAGE_SIZE))
+    return clean_page, clean_size, (clean_page - 1) * clean_size
+
+
 @dataclass(frozen=True)
 class PagedList(Generic[T]):
     items: list[T]
@@ -37,13 +48,30 @@ class PagedList(Generic[T]):
     def has_previous_page(self) -> bool:
         return self.page > 1
 
+    def to_json(self, serialize: Callable[[T], Any]) -> dict[str, Any]:
+        return {
+            "items": [serialize(item) for item in self.items],
+            "page": self.page,
+            "pageSize": self.page_size,
+            "totalCount": self.total_count,
+            "hasNextPage": self.has_next_page,
+            "hasPreviousPage": self.has_previous_page,
+        }
+
 
 class Validator:
+    """Checks every field and keeps at most one error per field: the first rule that fails, coded
+    ``<Field>.<Rule>``. Check rules in the order NotEmpty, length, format, numeric (conformance spec 5.1)."""
+
     def __init__(self) -> None:
         self._errors: list[Error] = []
+        self._failed_fields: set[str] = set()
 
     def add(self, code: str, description: str) -> Validator:
-        self._errors.append(Error.validation(code, description))
+        field_name = code.rsplit(".", 1)[0]
+        if field_name not in self._failed_fields:
+            self._failed_fields.add(field_name)
+            self._errors.append(Error.validation(code, description))
         return self
 
     def not_empty(self, field_name: str, value: str | None) -> Validator:
@@ -62,13 +90,13 @@ class Validator:
         return self
 
     def exact_length(self, field_name: str, value: str | None, length: int) -> Validator:
-        if value is None or len(value.strip()) != length:
+        if value is None or len(value) != length:
             self.add(f"{field_name}.Length", f"'{field_name}' must be exactly {length} characters.")
         return self
 
     def email(self, field_name: str, value: str | None) -> Validator:
         if value is not None and value.strip() and not _EMAIL_RE.match(value.strip()):
-            self.add(f"{field_name}.InvalidEmail", f"'{field_name}' is not a valid email address.")
+            self.add(f"{field_name}.InvalidFormat", f"'{field_name}' is not a valid email address.")
         return self
 
     def matches(self, field_name: str, value: str | None, pattern: re.Pattern[str]) -> Validator:
@@ -95,6 +123,17 @@ class Validator:
     ) -> Validator:
         if value > threshold:
             self.add(f"{field_name}.LessThanOrEqual", f"'{field_name}' must be <= {threshold}.")
+        return self
+
+    def between(
+        self,
+        field_name: str,
+        value: int | float | Decimal,
+        minimum: int | float | Decimal,
+        maximum: int | float | Decimal,
+    ) -> Validator:
+        if not minimum <= value <= maximum:
+            self.add(f"{field_name}.OutOfRange", f"'{field_name}' must be between {minimum} and {maximum}.")
         return self
 
     def not_empty_uuid(self, field_name: str, value: UUID | None) -> Validator:

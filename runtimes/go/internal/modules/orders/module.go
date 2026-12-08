@@ -41,7 +41,7 @@ func New(
 	clock common.Clock,
 	eventBus eventbus.Bus,
 	subs *eventbus.Subscriptions,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	outboxOpts outbox.Options,
 ) *Module {
 	signal := outbox.NewSignal()
@@ -62,6 +62,9 @@ func New(
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
 		features.NewShipmentDispatchedIntegrationEventHandler(features.NewMarkOrderShippedHandler(db, clock)).Handle)
+	inbox.Subscribe(subs, pool, database.SchemaName,
+		"orders.shipment-fulfilment-started", "ShipmentFulfilmentStartedIntegrationEventHandler",
+		features.NewShipmentFulfilmentStartedIntegrationEventHandler(features.NewMarkOrderFulfilmentStartedHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-delivered", "ShipmentDeliveredIntegrationEventHandler",
 		features.NewShipmentDeliveredIntegrationEventHandler(features.NewMarkOrderDeliveredHandler(db, clock)).Handle)

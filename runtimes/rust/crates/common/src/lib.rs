@@ -7,6 +7,7 @@ pub mod domain;
 pub mod event_bus;
 pub mod inbox;
 pub mod kernel;
+pub mod metrics;
 pub mod module;
 pub mod outbox;
 pub mod telemetry;

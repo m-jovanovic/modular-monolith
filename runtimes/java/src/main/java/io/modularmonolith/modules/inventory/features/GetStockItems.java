@@ -1,11 +1,11 @@
 package io.modularmonolith.modules.inventory.features;
 
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.StockItemRow;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,7 +17,10 @@ public final class GetStockItems {
     private GetStockItems() {
     }
 
-    public static record GetStockItemsQuery(boolean lowStockOnly) {
+    public static record GetStockItemsQuery(boolean lowStockOnly, Integer page, Integer pageSize) {
+        public GetStockItemsQuery(boolean lowStockOnly) {
+            this(lowStockOnly, null, null);
+        }
     }
 
     public static final class GetStockItemsQueryHandler {
@@ -26,10 +29,15 @@ public final class GetStockItems {
         public GetStockItemsQueryHandler(InventoryReadQueries readQueries) {
             this.readQueries = readQueries;
         }
-        public Result<List<StockItemResponse>> handle(GetStockItemsQuery query) {
-            return Result.success(readQueries.findStockItems(query.lowStockOnly()).stream()
-                    .map(StockItemResponse::fromRow)
-                    .toList());
+        public Result<PagedList<StockItemResponse>> handle(GetStockItemsQuery query) {
+            PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
+            int total = readQueries.countStockItems(query.lowStockOnly());
+            return Result.success(PagedList.of(
+                    readQueries.findStockItems(query.lowStockOnly(), paging.pageSize(), paging.offset()).stream()
+                            .map(StockItemResponse::fromRow)
+                            .toList(),
+                    paging,
+                    total));
         }
     }
 
@@ -72,8 +80,11 @@ public final class GetStockItems {
 
         @GetMapping("/api/inventory/stock")
         public ResponseEntity<Object> listWarehouseLevels(
-                @RequestParam(name = "lowStockOnly", required = false) Boolean lowStockOnly) {
-            return ApiResults.ok(getStockItemsHandler.handle(new GetStockItemsQuery(Boolean.TRUE.equals(lowStockOnly))));
+                @RequestParam(name = "lowStockOnly", required = false) Boolean lowStockOnly,
+                @RequestParam(required = false) Integer page,
+                @RequestParam(required = false) Integer pageSize) {
+            return ApiResults.ok(getStockItemsHandler.handle(
+                    new GetStockItemsQuery(Boolean.TRUE.equals(lowStockOnly), page, pageSize)));
         }
     }
 }

@@ -1,15 +1,15 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictInt
+from pydantic import StrictInt
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.domain import Result
+from modular_monolith.common.domain import Result, new_uuid
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import EMPTY_UUID, RequestModel, problem_response, require_permission
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
 from modular_monolith.modules.inventory.domain.purchase_orders.purchase_order import DISCONTINUED, PurchaseOrder
@@ -35,8 +35,7 @@ class CreatePurchaseOrderHandler:
             .not_empty_uuid("ProductId", cmd.product_id)
             .not_empty("Supplier", supplier)
             .max_length("Supplier", supplier, 120)
-            .greater_than("Quantity", cmd.quantity, 0)
-            .less_than_or_equal("Quantity", cmd.quantity, 1_000_000)
+            .between("Quantity", cmd.quantity, 1, 1_000_000)
             .build_error()
         )
         if err is not None:
@@ -48,15 +47,15 @@ class CreatePurchaseOrderHandler:
         if item.is_discontinued:
             return Result.failure(DISCONTINUED)
         now = self.clock()
-        order = PurchaseOrder(uuid4(), cmd.product_id, supplier, cmd.quantity, 0, "Open", now, now)
+        order = PurchaseOrder(new_uuid(), cmd.product_id, supplier, cmd.quantity, 0, "Open", now, now)
         await self._db.insert_purchase_order(order)
         return Result.success(order.id)
 
 
-class CreatePurchaseOrderRequest(BaseModel):
-    productId: UUID
-    supplier: str
-    quantity: StrictInt
+class CreatePurchaseOrderRequest(RequestModel):
+    productId: UUID = EMPTY_UUID
+    supplier: str = ""
+    quantity: StrictInt = 0
 
 
 def register_create_purchase_order(

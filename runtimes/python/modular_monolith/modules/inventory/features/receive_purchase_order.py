@@ -3,12 +3,12 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, StrictInt
+from pydantic import StrictInt
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
 from modular_monolith.modules.inventory.domain.purchase_orders.purchase_order import (
@@ -38,8 +38,7 @@ class ReceivePurchaseOrderHandler:
             Validator()
             .not_empty("ReceiptReference", reference)
             .max_length("ReceiptReference", reference, 100)
-            .greater_than("Quantity", cmd.quantity, 0)
-            .less_than_or_equal("Quantity", cmd.quantity, 1_000_000)
+            .between("Quantity", cmd.quantity, 1, 1_000_000)
             .build_error()
         )
         if err is not None:
@@ -74,9 +73,9 @@ class ReceivePurchaseOrderHandler:
         return Result.success()
 
 
-class ReceivePurchaseOrderRequest(BaseModel):
-    receiptReference: str
-    quantity: StrictInt
+class ReceivePurchaseOrderRequest(RequestModel):
+    receiptReference: str = ""
+    quantity: StrictInt = 0
 
 
 def register_receive_purchase_order(

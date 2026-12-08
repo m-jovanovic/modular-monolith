@@ -40,7 +40,7 @@ impl UpdateProductPriceHandler {
         v.not_nil_uuid(product_id, "ProductId");
         v.check(
             unit_price > Decimal::ZERO,
-            "UnitPrice.GreaterThanZero",
+            "UnitPrice.GreaterThan",
             "'UnitPrice' must be greater than zero.",
         );
         v.finish()?;
@@ -82,7 +82,7 @@ impl ProductPriceUpdatedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProductPriceRequest {
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(default, with = "rust_decimal::serde::float")]
     unit_price: Decimal,
 }
 

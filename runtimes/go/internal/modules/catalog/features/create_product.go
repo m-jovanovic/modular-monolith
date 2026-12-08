@@ -14,16 +14,14 @@ import (
 )
 
 type CreateProductCommand struct {
-	CategoryID           uuid.UUID
-	SKU                  string
-	Name                 string
-	Description          string
-	UnitPrice            float64
-	Currency             string
-	WeightGrams          int
-	InitialStockQuantity int
-	ReorderThreshold     int
-	PublishImmediately   bool
+	CategoryID         uuid.UUID
+	SKU                string
+	Name               string
+	Description        string
+	UnitPrice          domain.Money
+	Currency           string
+	WeightGrams        int
+	PublishImmediately bool
 }
 
 type CreateProductHandler struct {
@@ -36,38 +34,16 @@ func NewCreateProductHandler(db *database.DB, clock common.Clock) *CreateProduct
 }
 
 func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductCommand) (domain.Result[uuid.UUID], error) {
-	var verrs []domain.Error
-	if cmd.CategoryID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("CategoryId.Invalid", "CategoryId is required."))
-	}
-	skuTrim := strings.TrimSpace(cmd.SKU)
-	if skuTrim == "" || len(skuTrim) > 40 || !slugAndSKURegex.MatchString(skuTrim) {
-		verrs = append(verrs, domain.NewValidationFieldError("Sku.Invalid", "SKU is required, up to 40 characters, matching ^[a-zA-Z0-9-]+$."))
-	}
-	if strings.TrimSpace(cmd.Name) == "" || len(strings.TrimSpace(cmd.Name)) > 200 {
-		verrs = append(verrs, domain.NewValidationFieldError("Name.Invalid", "Product name is required and must not exceed 200 characters."))
-	}
-	if len(cmd.Description) > 2000 {
-		verrs = append(verrs, domain.NewValidationFieldError("Description.Invalid", "Description must not exceed 2000 characters."))
-	}
-	if cmd.UnitPrice <= 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("UnitPrice.Invalid", "Unit price must be greater than zero."))
-	}
-	curTrim := strings.TrimSpace(cmd.Currency)
-	if len(curTrim) != 3 {
-		verrs = append(verrs, domain.NewValidationFieldError("Currency.Invalid", "Currency must be a 3-letter ISO code."))
-	}
-	if cmd.WeightGrams <= 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("WeightGrams.Invalid", "WeightGrams must be greater than zero."))
-	}
-	if cmd.InitialStockQuantity < 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("InitialStockQuantity.Invalid", "InitialStockQuantity must be >= 0."))
-	}
-	if cmd.ReorderThreshold < 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("ReorderThreshold.Invalid", "ReorderThreshold must be >= 0."))
-	}
-	if len(verrs) > 0 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("CategoryId", cmd.CategoryID)
+	v.NotEmpty("Sku", cmd.SKU).MaxLength("Sku", cmd.SKU, 40).Format("Sku", slugAndSKURegex.MatchString(cmd.SKU))
+	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 200)
+	v.MaxLength("Description", cmd.Description, 2000)
+	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
+	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
+	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[uuid.UUID](verr), nil
 	}
 
 	cat, err := h.db.GetCategoryByID(ctx, cmd.CategoryID)
@@ -78,7 +54,7 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 		return domain.Failure[uuid.UUID](catdomain.ErrCategoryNotFound(cmd.CategoryID)), nil
 	}
 
-	normSKU := strings.ToUpper(skuTrim)
+	normSKU := strings.ToUpper(strings.TrimSpace(cmd.SKU))
 	dup, err := h.db.ProductExistsBySKU(ctx, normSKU)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
@@ -94,10 +70,8 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 		cmd.Name,
 		cmd.Description,
 		cmd.UnitPrice,
-		curTrim,
+		strings.TrimSpace(cmd.Currency),
 		cmd.WeightGrams,
-		cmd.InitialStockQuantity,
-		cmd.ReorderThreshold,
 		now,
 	)
 	if draftRes.IsFailure() {
@@ -119,16 +93,14 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 }
 
 type createProductRequest struct {
-	CategoryID           string  `json:"categoryId"`
-	SKU                  string  `json:"sku"`
-	Name                 string  `json:"name"`
-	Description          *string `json:"description"`
-	UnitPrice            float64 `json:"unitPrice"`
-	Currency             *string `json:"currency"`
-	WeightGrams          int     `json:"weightGrams"`
-	InitialStockQuantity *int    `json:"initialStockQuantity"`
-	ReorderThreshold     *int    `json:"reorderThreshold"`
-	PublishImmediately   *bool   `json:"publishImmediately"`
+	CategoryID         uuid.UUID    `json:"categoryId"`
+	SKU                string       `json:"sku"`
+	Name               string       `json:"name"`
+	Description        *string      `json:"description"`
+	UnitPrice          domain.Money `json:"unitPrice"`
+	Currency           *string      `json:"currency"`
+	WeightGrams        int          `json:"weightGrams"`
+	PublishImmediately *bool        `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
@@ -139,22 +111,13 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 			return
 		}
 
-		catID, _ := uuid.Parse(strings.TrimSpace(req.CategoryID))
 		desc := ""
 		if req.Description != nil {
 			desc = *req.Description
 		}
-		currency := "USD"
-		if req.Currency != nil && strings.TrimSpace(*req.Currency) != "" {
+		currency := ""
+		if req.Currency != nil {
 			currency = *req.Currency
-		}
-		initialStock := 0
-		if req.InitialStockQuantity != nil {
-			initialStock = *req.InitialStockQuantity
-		}
-		reorder := 5
-		if req.ReorderThreshold != nil {
-			reorder = *req.ReorderThreshold
 		}
 		publishImmediately := true
 		if req.PublishImmediately != nil {
@@ -162,16 +125,14 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 		}
 
 		res, err := h.Handle(r.Context(), CreateProductCommand{
-			CategoryID:           catID,
-			SKU:                  req.SKU,
-			Name:                 req.Name,
-			Description:          desc,
-			UnitPrice:            req.UnitPrice,
-			Currency:             currency,
-			WeightGrams:          req.WeightGrams,
-			InitialStockQuantity: initialStock,
-			ReorderThreshold:     reorder,
-			PublishImmediately:   publishImmediately,
+			CategoryID:         req.CategoryID,
+			SKU:                req.SKU,
+			Name:               req.Name,
+			Description:        desc,
+			UnitPrice:          req.UnitPrice,
+			Currency:           currency,
+			WeightGrams:        req.WeightGrams,
+			PublishImmediately: publishImmediately,
 		})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

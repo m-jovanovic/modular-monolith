@@ -75,7 +75,7 @@ public sealed class OrdersAndShipmentsDomainTests
     {
         Shipment shipment = Shipment.Create(
             Guid.NewGuid(),
-            "ORB-20261203-AAAAAAAA",
+            "ORD-20261203-AAAAAAAA",
             "Jane Doe",
             "100 Main St",
             "Seattle",
@@ -112,7 +112,7 @@ public sealed class OrdersAndShipmentsDomainTests
 
         // Cancel idempotency on Pending -> Cancelled -> Cancelled
         Shipment cancellable = Shipment.Create(
-            Guid.NewGuid(), "ORB-2", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
+            Guid.NewGuid(), "ORD-2", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
         Assert.True(cancellable.CancelBeforeDispatch(Now).IsSuccess);
         Assert.True(cancellable.CancelBeforeDispatch(Now).IsSuccess);
         Assert.Equal(ShipmentStatus.Cancelled, cancellable.Status);

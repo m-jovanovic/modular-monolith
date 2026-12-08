@@ -158,7 +158,7 @@ func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 			page = p
 		}
 		pageSize := 25
-		if ps, err := strconv.Atoi(q.Get("pageSize")); err == nil && ps > 0 {
+		if ps, err := strconv.Atoi(q.Get("pageSize")); err == nil {
 			pageSize = ps
 		}
 

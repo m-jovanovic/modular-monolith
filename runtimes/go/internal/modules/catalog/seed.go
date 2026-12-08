@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
 )
 
@@ -45,82 +46,70 @@ func (m *Module) SeedDemoCatalog(ctx context.Context) error {
 
 		if computeCat.IsSuccess() {
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           computeCat.Value(),
-				SKU:                  "SRV-BLADE-X2",
-				Name:                 "Rackmount Blade Server X2 (64-Core)",
-				Description:          "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-				UnitPrice:            4250.00,
-				Currency:             "USD",
-				WeightGrams:          14800,
-				InitialStockQuantity: 18,
-				ReorderThreshold:     5,
-				PublishImmediately:   true,
+				CategoryID:         computeCat.Value(),
+				SKU:                "SRV-BLADE-X2",
+				Name:               "Rackmount Blade Server X2 (64-Core)",
+				Description:        "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
+				UnitPrice:          domain.MustMoney("4250.00"),
+				Currency:           "USD",
+				WeightGrams:        14800,
+				PublishImmediately: true,
 			})
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           computeCat.Value(),
-				SKU:                  "GPU-MOD-H200",
-				Name:                 "Tensor Accelerator Module 141GB",
-				Description:          "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
-				UnitPrice:            8900.00,
-				Currency:             "USD",
-				WeightGrams:          3200,
-				InitialStockQuantity: 2,
-				ReorderThreshold:     3,
-				PublishImmediately:   true,
+				CategoryID:         computeCat.Value(),
+				SKU:                "GPU-MOD-H200",
+				Name:               "Tensor Accelerator Module 141GB",
+				Description:        "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
+				UnitPrice:          domain.MustMoney("8900.00"),
+				Currency:           "USD",
+				WeightGrams:        3200,
+				PublishImmediately: true,
 			})
 		}
 
 		if networkCat.IsSuccess() {
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           networkCat.Value(),
-				SKU:                  "SW-TOR-400G",
-				Name:                 "32-Port 400GbE Top-of-Rack Switch",
-				Description:          "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-				UnitPrice:            6100.00,
-				Currency:             "USD",
-				WeightGrams:          9400,
-				InitialStockQuantity: 12,
-				ReorderThreshold:     4,
-				PublishImmediately:   true,
+				CategoryID:         networkCat.Value(),
+				SKU:                "SW-TOR-400G",
+				Name:               "32-Port 400GbE Top-of-Rack Switch",
+				Description:        "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
+				UnitPrice:          domain.MustMoney("6100.00"),
+				Currency:           "USD",
+				WeightGrams:        9400,
+				PublishImmediately: true,
 			})
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           networkCat.Value(),
-				SKU:                  "OPT-QSFP-DD",
-				Name:                 "400G QSFP-DD Optical Transceiver",
-				Description:          "Single-mode 2km optical transceiver module for data center fabrics.",
-				UnitPrice:            390.00,
-				Currency:             "USD",
-				WeightGrams:          180,
-				InitialStockQuantity: 60,
-				ReorderThreshold:     15,
-				PublishImmediately:   true,
+				CategoryID:         networkCat.Value(),
+				SKU:                "OPT-QSFP-DD",
+				Name:               "400G QSFP-DD Optical Transceiver",
+				Description:        "Single-mode 2km optical transceiver module for data center fabrics.",
+				UnitPrice:          domain.MustMoney("390.00"),
+				Currency:           "USD",
+				WeightGrams:        180,
+				PublishImmediately: true,
 			})
 		}
 
 		if edgeCat.IsSuccess() {
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           edgeCat.Value(),
-				SKU:                  "EDG-GW-PRO",
-				Name:                 "Rugged Industrial Telemetry Gateway",
-				Description:          "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-				UnitPrice:            1150.00,
-				Currency:             "USD",
-				WeightGrams:          2100,
-				InitialStockQuantity: 24,
-				ReorderThreshold:     6,
-				PublishImmediately:   true,
+				CategoryID:         edgeCat.Value(),
+				SKU:                "EDG-GW-PRO",
+				Name:               "Rugged Industrial Telemetry Gateway",
+				Description:        "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
+				UnitPrice:          domain.MustMoney("1150.00"),
+				Currency:           "USD",
+				WeightGrams:        2100,
+				PublishImmediately: true,
 			})
 			_, _ = m.createProduct.Handle(ctx, features.CreateProductCommand{
-				CategoryID:           edgeCat.Value(),
-				SKU:                  "EDG-NPU-MINI",
-				Name:                 "Compact Vision Edge Unit (Draft)",
-				Description:          "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-				UnitPrice:            780.00,
-				Currency:             "USD",
-				WeightGrams:          950,
-				InitialStockQuantity: 15,
-				ReorderThreshold:     5,
-				PublishImmediately:   false,
+				CategoryID:         edgeCat.Value(),
+				SKU:                "EDG-NPU-MINI",
+				Name:               "Compact Vision Edge Unit (Draft)",
+				Description:        "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
+				UnitPrice:          domain.MustMoney("780.00"),
+				Currency:           "USD",
+				WeightGrams:        950,
+				PublishImmediately: false,
 			})
 		}
 	}

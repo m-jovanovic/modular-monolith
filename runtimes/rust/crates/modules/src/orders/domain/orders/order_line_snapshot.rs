@@ -20,7 +20,7 @@ mod tests {
     #[test]
     fn legacy_decimal_strings_and_json_numbers_decode_to_the_same_price() {
         let mut item = serde_json::json!({
-            "productId": Uuid::new_v4(), "sku": "PRICE", "productName": "Fixture",
+            "productId": Uuid::now_v7(), "sku": "PRICE", "productName": "Fixture",
             "quantity": 1, "unitPrice": "19.9500"
         });
         let legacy: OrderLineSnapshot = serde_json::from_value(item.clone()).unwrap();

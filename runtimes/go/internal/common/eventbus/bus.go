@@ -18,7 +18,7 @@ type Bus interface {
 }
 
 // New builds the transport selected by EventBus__Transport.
-func New(cfg common.Config, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.OTLPTracer) (Bus, error) {
+func New(cfg common.Config, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.Telemetry) (Bus, error) {
 	switch cfg.EventBusTransport {
 	case "", "InMemory":
 		return NewInMemoryBus(subs, dispatcher, tracer), nil
@@ -33,7 +33,7 @@ func New(cfg common.Config, subs *Subscriptions, dispatcher *Dispatcher, tracer 
 	}
 }
 
-func recordPublishSpan(ctx context.Context, tracer *common.OTLPTracer, transport, topic string, evt IntegrationEvent) string {
+func recordPublishSpan(ctx context.Context, tracer *common.Telemetry, transport, topic string, evt IntegrationEvent) string {
 	now := time.Now().UTC()
 	return tracer.RecordSpan("publish "+topic, common.SpanKindProducer, common.TraceParentFromContext(ctx), now, now, map[string]string{
 		"messaging.system":           transport,

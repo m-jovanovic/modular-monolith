@@ -26,7 +26,7 @@ impl StockMovement {
         occurred_at_utc: DateTime<Utc>,
     ) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             stock_item_id,
             product_id,
             sku: sku.to_string(),

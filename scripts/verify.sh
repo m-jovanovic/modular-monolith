@@ -143,8 +143,8 @@ if [ "$contains_dotnet" = true ]; then
         exit 1
       fi
 
-      echo "==> [.NET 11] Enforcing >= 90% merged line coverage gate..."
-      dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 90
+      echo "==> [.NET 11] Enforcing >= 95% merged line coverage gate..."
+      dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 95
     else
       echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
       dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
@@ -164,7 +164,7 @@ for r in "${RUNTIMES[@]}"; do
       echo "==> [$r] Running Fast Build, Architecture/SQL Guardrails & Unit Tests..."
       bash "$REPO_ROOT/runtimes/$r/verify.sh" --fast
     else
-      echo "==> [$r] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 90% Coverage..."
+      echo "==> [$r] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 95% Coverage..."
       bash "$REPO_ROOT/runtimes/$r/verify.sh"
     fi
   fi

@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.shipments.contracts import ShipmentDispatchedIntegrationEvent
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
 from modular_monolith.modules.shipments.domain import ShipmentDispatchedDomainEvent, ShipmentErrors
@@ -73,10 +73,10 @@ class ShipmentDispatchedDomainEventHandler:
         )
 
 
-class DispatchShipmentRequest(BaseModel):
+class DispatchShipmentRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     carrier: str = ""
-    trackingCode: str | None = None
+    trackingCode: StrictStr | None = None
 
 
 def register_dispatch_shipment_endpoint(

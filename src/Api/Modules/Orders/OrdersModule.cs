@@ -26,6 +26,7 @@ public static class OrdersModule
         services.AddScoped<GetOrdersOverviewQueryHandler>();
         services.AddScoped<GetOrdersQueryHandler>();
         services.AddScoped<MarkOrderDeliveredCommandHandler>();
+        services.AddScoped<MarkOrderFulfilmentStartedCommandHandler>();
         services.AddScoped<MarkOrderShippedCommandHandler>();
         services.AddScoped<PlaceOrderCommandHandler>();
         services.AddScoped<RejectOrderStockCommandHandler>();
@@ -63,6 +64,11 @@ public static class OrdersModule
             ShipmentDispatchedIntegrationEvent,
             ShipmentDispatchedIntegrationEventHandler,
             OrdersDbContext>("orders.shipment-dispatched");
+
+        services.AddIdempotentIntegrationEventHandler<
+            ShipmentFulfilmentStartedIntegrationEvent,
+            ShipmentFulfilmentStartedIntegrationEventHandler,
+            OrdersDbContext>("orders.shipment-fulfilment-started");
 
         services.AddIdempotentIntegrationEventHandler<
             ShipmentDeliveredIntegrationEvent,

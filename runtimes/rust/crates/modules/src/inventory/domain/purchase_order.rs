@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
-use modular_monolith_common::domain::AppError;
-use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::{AppError, AppResult};
+use modular_monolith_common::kernel::Validator;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -20,26 +20,25 @@ pub struct PurchaseReceipt {
     pub quantity: i32,
 }
 
-fn validate_quantity(quantity: i32) -> AppResult<()> {
-    if !(1..=1_000_000).contains(&quantity) {
-        return Err(AppError::single_validation(
-            "Quantity.Invalid",
-            "Quantity must be between 1 and 1,000,000.",
-        ));
-    }
-    Ok(())
+/// The largest quantity one purchase order or receipt may carry.
+pub const MAX_PURCHASE_QUANTITY: i32 = 1_000_000;
+
+fn check_quantity(v: &mut Validator, quantity: i32) {
+    v.check(
+        (1..=MAX_PURCHASE_QUANTITY).contains(&quantity),
+        "Quantity.OutOfRange",
+        "'Quantity' must be between 1 and 1000000.",
+    );
 }
 
 impl PurchaseReceipt {
     pub fn new(reference: &str, quantity: i32) -> AppResult<Self> {
         let reference = reference.trim();
-        if !(1..=100).contains(&reference.chars().count()) {
-            return Err(AppError::single_validation(
-                "ReceiptReference.Invalid",
-                "Receipt reference must have between 1 and 100 characters.",
-            ));
-        }
-        validate_quantity(quantity)?;
+        let mut v = Validator::new();
+        check_quantity(&mut v, quantity);
+        v.not_empty(reference, "ReceiptReference");
+        v.max_len(reference, 100, "ReceiptReference");
+        v.finish()?;
         Ok(Self {
             reference: reference.to_owned(),
             quantity,
@@ -55,21 +54,14 @@ impl PurchaseOrder {
         now: DateTime<Utc>,
     ) -> AppResult<Self> {
         let supplier = supplier.trim();
-        if product_id.is_nil() {
-            return Err(AppError::single_validation(
-                "ProductId.Invalid",
-                "A product is required.",
-            ));
-        }
-        if !(1..=120).contains(&supplier.chars().count()) {
-            return Err(AppError::single_validation(
-                "Supplier.Invalid",
-                "Supplier must have between 1 and 120 characters.",
-            ));
-        }
-        validate_quantity(quantity)?;
+        let mut v = Validator::new();
+        v.not_nil_uuid(product_id, "ProductId");
+        v.not_empty(supplier, "Supplier");
+        v.max_len(supplier, 120, "Supplier");
+        check_quantity(&mut v, quantity);
+        v.finish()?;
         Ok(Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             product_id,
             supplier: supplier.to_owned(),
             ordered_quantity: quantity,
@@ -87,7 +79,7 @@ impl PurchaseOrder {
         if receipt.quantity > self.ordered_quantity - self.received_quantity {
             return Err(AppError::conflict(
                 "Inventory.OverReceipt",
-                "Quantity exceeds the remaining purchase order balance.",
+                "Quantity exceeds the outstanding balance.",
             ));
         }
         self.received_quantity += receipt.quantity;
@@ -115,15 +107,25 @@ impl PurchaseOrder {
     fn closed() -> AppError {
         AppError::conflict(
             "Inventory.PurchaseOrderClosed",
-            "This purchase order is closed.",
+            "The purchase order is closed.",
         )
     }
 
     pub fn ensure_active_stock(discontinued: bool) -> AppResult<()> {
         if discontinued {
             return Err(AppError::conflict(
-                "Inventory.DiscontinuedProduct",
-                "Cannot order or receive a discontinued product.",
+                "Inventory.ProductDiscontinued",
+                "This product is discontinued.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn ensure_stock_capacity(on_hand: i32, quantity: i32) -> AppResult<()> {
+        if on_hand.checked_add(quantity).is_none() {
+            return Err(AppError::conflict(
+                "Inventory.StockCapacityExceeded",
+                "Receipt would exceed stock capacity.",
             ));
         }
         Ok(())

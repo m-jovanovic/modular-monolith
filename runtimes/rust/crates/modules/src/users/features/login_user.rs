@@ -13,6 +13,7 @@ use modular_monolith_common::auth::AuthConfig;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::ApiJson;
 use serde::Deserialize;
 use serde::Serialize;
@@ -98,9 +99,9 @@ impl LoginUserHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoginUserRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     email: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     password: String,
 }
 

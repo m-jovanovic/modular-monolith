@@ -42,7 +42,8 @@ import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
-import io.modularmonolith.common.telemetry.OtlpHttpTraceExporter;
+import io.modularmonolith.common.telemetry.Metrics;
+import io.modularmonolith.common.telemetry.OtlpHttpExporter;
 import io.modularmonolith.common.telemetry.TraceContext;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.common.web.AuthAndTraceInterceptor;
@@ -168,6 +169,7 @@ class CommonAndSecurityUnitTests {
                 .greaterThanZero("Price", new BigDecimal("12.34"))
                 .nonNegative("Stock", 0)
                 .maxValue("Qty", 5, 10)
+                .between("Range", 5, 1, 10)
                 .build();
         assertTrue(empty.isEmpty());
 
@@ -188,11 +190,17 @@ class CommonAndSecurityUnitTests {
                 .greaterThanZero("Price2", (BigDecimal) null)
                 .nonNegative("Stock", -1)
                 .maxValue("Qty", 20, 10)
+                .between("Range", 0, 1, 10)
                 .addError("Custom.Err", "Custom desc")
                 .build()
                 .orElseThrow();
         assertEquals(ErrorType.VALIDATION, fullErr.type());
-        assertEquals(17, fullErr.errors().size());
+        // One error per field (spec 5.1): the second Name and Qty rules are skipped.
+        assertEquals(16, fullErr.errors().size());
+        assertTrue(fullErr.errors().stream().anyMatch(e -> e.code().equals("Range.OutOfRange")));
+        assertEquals("Name.NotEmpty", fullErr.errors().get(0).code());
+        assertTrue(fullErr.errors().stream().anyMatch(e -> e.code().equals("Qty.GreaterThan")));
+        assertTrue(fullErr.errors().stream().noneMatch(e -> e.code().equals("Qty.LessThanOrEqual")));
 
         ResponseEntity<Object> valResp = ApiResults.problem(fullErr);
         assertEquals(HttpStatus.BAD_REQUEST, valResp.getStatusCode());
@@ -606,7 +614,7 @@ class CommonAndSecurityUnitTests {
         assertNull(TraceContext.current());
         assertNull(TraceContext.currentTraceParent());
 
-        // OtlpHttpTraceExporter against local JDK HttpServer
+        // OtlpHttpExporter against local JDK HttpServer
         AtomicReference<String> receivedBody = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -620,11 +628,11 @@ class CommonAndSecurityUnitTests {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces";
-            try (OtlpHttpTraceExporter noop = new OtlpHttpTraceExporter("ModularMonolith.Noop", null, serializer.objectMapper())) {
+            try (OtlpHttpExporter noop = new OtlpHttpExporter("ModularMonolith.Noop", null, serializer.objectMapper())) {
                 noop.start();
                 noop.export(new TraceContext.RecordedSpan("a", "b", "", "s", TraceContext.SpanKind.INTERNAL, 1, 2, false, null, Map.of()));
             }
-            try (OtlpHttpTraceExporter exporter = new OtlpHttpTraceExporter("ModularMonolith.Unit", url, serializer.objectMapper())) {
+            try (OtlpHttpExporter exporter = new OtlpHttpExporter("ModularMonolith.Unit", url, serializer.objectMapper())) {
                 exporter.start();
                 exporter.start(); // idempotent
                 TraceContext.setGlobalExporter(exporter);
@@ -648,6 +656,85 @@ class CommonAndSecurityUnitTests {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void otlpExporterSendsMetricsAndTraceCorrelatedLogs() throws Exception {
+        OutboxSerializer serializer = new OutboxSerializer();
+        List<String[]> received = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            received.add(new String[] {
+                exchange.getRequestURI().getPath(),
+                new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)});
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        Metrics registry = new Metrics();
+        assertTrue(registry.collect(1).isEmpty());
+        registry.add(Metrics.OUTBOX_DISPATCHED, 2, Map.of("context", "orders"));
+        registry.add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", "orders"));
+        registry.add(Metrics.EVENT_BUS_PUBLISHED, 1, Map.of("topic", "t"));
+        registry.add(Metrics.EVENT_BUS_DELIVERED, 1, Map.of());
+        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of("http.route", "/api/users/me"));
+        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 42, Map.of("http.route", "/api/users/me"));
+
+        org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger("io.modularmonolith.test.telemetry");
+        String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        try (OtlpHttpExporter exporter = new OtlpHttpExporter("ModularMonolith.Test", base, serializer.objectMapper(), registry, 100)) {
+            exporter.start();
+            try (TraceContext.SpanScope span = TraceContext.startSpan("logs", TraceContext.SpanKind.INTERNAL,
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", Map.of())) {
+                assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", span.context().traceId());
+                log.warn("stock is low for {}", "GPU-1");
+            }
+            log.error("failed", new IllegalStateException("boom"));
+            log.info("info");
+            Thread.sleep(300);
+        } finally {
+            server.stop(0);
+        }
+        log.warn("after close, nothing is exported");
+
+        tools.jackson.databind.ObjectMapper json = serializer.objectMapper();
+        tools.jackson.databind.JsonNode metrics = null;
+        List<tools.jackson.databind.JsonNode> records = new java.util.ArrayList<>();
+        for (String[] request : received) {
+            tools.jackson.databind.JsonNode body = json.readTree(request[1]);
+            if (request[0].equals("/v1/metrics")) {
+                metrics = body.at("/resourceMetrics/0/scopeMetrics/0/metrics");
+            } else if (request[0].equals("/v1/logs")) {
+                body.at("/resourceLogs/0/scopeLogs/0/logRecords").forEach(r -> {
+                    if (r.toString().contains("io.modularmonolith.test.telemetry")) {
+                        records.add(r);
+                    }
+                });
+            }
+        }
+        assertNotNull(metrics);
+        Map<String, tools.jackson.databind.JsonNode> byName = new java.util.HashMap<>();
+        metrics.forEach(m -> byName.put(m.get("name").asString(), m));
+        assertEquals("3", byName.get(Metrics.OUTBOX_DISPATCHED).at("/sum/dataPoints/0/asInt").asString());
+        assertTrue(byName.get(Metrics.OUTBOX_DISPATCHED).at("/sum/isMonotonic").asBoolean());
+        assertEquals("{message}", byName.get(Metrics.OUTBOX_DISPATCHED).get("unit").asString());
+        assertEquals("{event}", byName.get(Metrics.EVENT_BUS_PUBLISHED).get("unit").asString());
+        assertEquals("{delivery}", byName.get(Metrics.EVENT_BUS_DELIVERED).get("unit").asString());
+        tools.jackson.databind.JsonNode point = byName.get(Metrics.HTTP_SERVER_REQUEST_DURATION).at("/histogram/dataPoints/0");
+        assertEquals("s", byName.get(Metrics.HTTP_SERVER_REQUEST_DURATION).get("unit").asString());
+        assertEquals("2", point.get("count").asString());
+        assertEquals(Metrics.HTTP_DURATION_BOUNDS.size() + 1, point.get("bucketCounts").size());
+        assertEquals("1", point.at("/bucketCounts/0").asString());
+        assertEquals("1", point.at("/bucketCounts/14").asString());
+
+        assertEquals(List.of("WARN", "ERROR", "INFO"), records.stream().map(r -> r.get("severityText").asString()).toList());
+        assertEquals(13, records.get(0).get("severityNumber").asInt());
+        assertEquals("stock is low for GPU-1", records.get(0).at("/body/stringValue").asString());
+        assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", records.get(0).get("traceId").asString());
+        assertNull(records.get(1).get("traceId"));
+        assertEquals(17, records.get(1).get("severityNumber").asInt());
+        assertTrue(records.get(1).toString().contains("boom"));
     }
 
     @Test
@@ -738,7 +825,7 @@ class CommonAndSecurityUnitTests {
         Method protectedMethod = DummyController.class.getMethod("protectedAction");
         Method publicMethod = DummyController.class.getMethod("publicAction");
 
-        MockHttpServletRequest optReq = new MockHttpServletRequest("OPTIONS", "/api/orders");
+        MockHttpServletRequest optReq = new MockHttpServletRequest("OPTIONS", "/api/users/me");
         MockHttpServletResponse optRes = new MockHttpServletResponse();
         assertTrue(interceptor.preHandle(optReq, optRes, new Object()));
         assertNotNull(optRes.getHeader("traceparent"));
@@ -754,20 +841,20 @@ class CommonAndSecurityUnitTests {
         assertTrue(interceptor.preHandle(pubReq, pubRes, new HandlerMethod(ctrl, publicMethod)));
         interceptor.afterCompletion(pubReq, pubRes, ctrl, null);
 
-        MockHttpServletRequest unauthReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest unauthReq = new MockHttpServletRequest("GET", "/api/users/me");
         MockHttpServletResponse unauthRes = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(unauthReq, unauthRes, new HandlerMethod(ctrl, protectedMethod)));
         assertEquals(401, unauthRes.getStatus());
         interceptor.afterCompletion(unauthReq, unauthRes, ctrl, null);
 
-        MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/users/me");
         forbReq.addHeader("Authorization", "Bearer forbidden");
         MockHttpServletResponse forbRes = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(forbReq, forbRes, new HandlerMethod(ctrl, protectedMethod)));
         assertEquals(403, forbRes.getStatus());
         interceptor.afterCompletion(forbReq, forbRes, ctrl, null);
 
-        MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/api/users/me");
         okReq.addHeader("Authorization", "Bearer valid");
         MockHttpServletResponse okRes = new MockHttpServletResponse();
         assertTrue(interceptor.preHandle(okReq, okRes, new HandlerMethod(ctrl, protectedMethod)));

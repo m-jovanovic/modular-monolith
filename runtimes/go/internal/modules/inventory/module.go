@@ -26,6 +26,8 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 type Module struct {
 	Outbox *outbox.Processor
 
+	openingStock *features.DemoOpeningStock
+
 	getPurchaseOrders    *features.GetPurchaseOrdersHandler
 	openPurchaseOrder    *features.OpenPurchaseOrderHandler
 	receivePurchaseOrder *features.ReceivePurchaseOrderHandler
@@ -43,15 +45,16 @@ func New(
 	clock common.Clock,
 	eventBus eventbus.Bus,
 	subs *eventbus.Subscriptions,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	outboxOpts outbox.Options,
 ) *Module {
 	signal := outbox.NewSignal()
 	db := database.NewDB(pool, signal)
+	openingStock := &features.DemoOpeningStock{}
 
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"inventory.product-published", "ProductPublishedIntegrationEventHandler",
-		features.NewProductPublishedIntegrationEventHandler(features.NewProvisionStockItemHandler(db, clock)).Handle)
+		features.NewProductPublishedIntegrationEventHandler(features.NewProvisionStockItemHandler(db, clock, openingStock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"inventory.product-discontinued", "ProductDiscontinuedIntegrationEventHandler",
 		features.NewProductDiscontinuedIntegrationEventHandler(features.NewMarkStockDiscontinuedHandler(db, clock)).Handle)
@@ -78,6 +81,7 @@ func New(
 	}
 
 	return &Module{
+		openingStock:         openingStock,
 		Outbox:               outbox.NewProcessor("Inventory", database.SchemaName, pool, signal, domainEventHandlers, tracer, outboxOpts),
 		getPurchaseOrders:    features.NewGetPurchaseOrdersHandler(pool),
 		openPurchaseOrder:    features.NewOpenPurchaseOrderHandler(db, clock),
@@ -90,6 +94,9 @@ func New(
 		getStockMovements:    features.NewGetStockMovementsHandler(pool),
 	}
 }
+
+// EnableDemoOpeningStock gives the demo catalog its opening warehouse count when it is published.
+func (m *Module) EnableDemoOpeningStock() { m.openingStock.Enable() }
 
 // MapEndpoints registers the inventory HTTP endpoints.
 func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {

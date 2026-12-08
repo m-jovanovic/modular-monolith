@@ -30,7 +30,7 @@ func NewConfirmShipmentDeliveryHandler(db *database.DB, clock common.Clock) *Con
 func (h *ConfirmShipmentDeliveryHandler) Handle(ctx context.Context, cmd ConfirmShipmentDeliveryCommand) (domain.Result[struct{}], error) {
 	if cmd.ShipmentID == uuid.Nil {
 		return domain.FailureUnit(domain.NewValidation(
-			domain.NewValidationFieldError("ShipmentId.Invalid", "ShipmentId is required."),
+			domain.NewValidationFieldError("ShipmentId.NotEmpty", "ShipmentId is required."),
 		)), nil
 	}
 	sh, err := h.db.GetShipment(ctx, cmd.ShipmentID)

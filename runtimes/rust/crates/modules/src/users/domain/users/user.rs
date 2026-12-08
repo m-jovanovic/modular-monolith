@@ -35,7 +35,7 @@ impl User {
                 "Email is required.",
             ));
         }
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let mut user = Self {
             id,
             email: email.trim().to_ascii_lowercase(),
@@ -76,7 +76,7 @@ impl User {
                 "Email is required.",
             ));
         }
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let mut user = Self {
             id,
             email: email.trim().to_ascii_lowercase(),
@@ -266,7 +266,7 @@ mod tests {
         );
         assert!(!rehydrated.is_active);
 
-        let _ = UserErrors::not_found(Uuid::new_v4());
+        let _ = UserErrors::not_found(Uuid::now_v7());
         let _ = UserErrors::email_already_in_use();
         let _ = UserErrors::invalid_credentials();
         let _ = UserErrors::deactivated();

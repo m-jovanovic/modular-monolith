@@ -47,8 +47,6 @@ export interface Product {
   unitPrice: number;
   currency: string;
   weightGrams: number;
-  initialStockQuantity: number;
-  reorderThreshold: number;
   status: 'Draft' | 'Active' | 'Discontinued';
   createdAtUtc: string;
   updatedAtUtc: string;
@@ -277,11 +275,12 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'orders:manage',
     'shipments:read',
     'shipments:manage',
-    'system:read'
+    'system:read',
+    'system:manage'
   ],
   CatalogManager: ['users:read', 'catalog:read', 'catalog:modify', 'inventory:read', 'orders:read', 'system:read'],
   WarehouseOperator: ['users:read', 'catalog:read', 'inventory:read', 'inventory:modify', 'orders:read', 'shipments:read', 'shipments:manage', 'system:read'],
-  Customer: ['users:read', 'catalog:read', 'inventory:read', 'orders:read', 'orders:create', 'shipments:read']
+  Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'shipments:read']
 };
 
 export function permissionsForRoles(roles: string[]): string[] {
@@ -355,8 +354,6 @@ export const api = {
       unitPrice: number;
       currency: string;
       weightGrams: number;
-      initialStockQuantity: number;
-      reorderThreshold: number;
       publishImmediately: boolean;
     },
     token: string
@@ -380,8 +377,21 @@ export const api = {
   discontinueProduct: (id: string, token: string) =>
     request<void>(`/api/catalog/products/${id}/discontinue`, { method: 'POST' }, token),
 
-  getStock: (lowStockOnly = false) =>
-    request<StockItem[]>(`/api/inventory/stock?lowStockOnly=${lowStockOnly}`),
+  getStock: (page = 1, lowStockOnly = false) =>
+    request<PagedList<StockItem>>(`/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=100`),
+
+  getStockItem: (productId: string) => request<StockItem>(`/api/inventory/stock/${productId}`),
+
+  adjustStock: (
+    productId: string,
+    payload: { quantityDelta: number; reorderThreshold: number | null; reason: string },
+    token: string
+  ) =>
+    request<void>(
+      `/api/inventory/stock/${productId}/adjust`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      token
+    ),
 
   restock: (productId: string, quantity: number, reference: string, token: string) =>
     request<void>(
@@ -393,8 +403,8 @@ export const api = {
   getMovements: (token: string, productId?: string) =>
     request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getPurchaseOrders: (token: string) =>
-    request<PurchaseOrder[]>('/api/inventory/purchase-orders', {}, token),
+  getPurchaseOrders: (token: string, page = 1) =>
+    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100`, {}, token),
 
   createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
     request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {
@@ -430,11 +440,13 @@ export const api = {
       shippingPostalCode: string;
       items: { productId: string; quantity: number }[];
     },
-    token: string
+    token: string,
+    idempotencyKey: string = crypto.randomUUID()
   ) =>
     request<{ orderId: string }>(
       '/api/orders',
-      { method: 'POST', body: JSON.stringify(payload) },
+      // A retried submission (double click, flaky network) with the same key returns the first order.
+      { method: 'POST', body: JSON.stringify(payload), headers: { 'Idempotency-Key': idempotencyKey } },
       token
     ),
 
@@ -445,9 +457,10 @@ export const api = {
       token
     ),
 
-  getShipments: (token: string, status?: string) => {
-    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-    return request<Shipment[]>(`/api/shipments${qs}`, {}, token);
+  getShipments: (token: string, status?: string, page = 1) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: '100' });
+    if (status) qs.set('status', status);
+    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, {}, token);
   },
 
   startPicking: (id: string, token: string) =>

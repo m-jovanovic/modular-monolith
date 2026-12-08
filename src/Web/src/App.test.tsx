@@ -227,8 +227,8 @@ describe('event delivery and recovery', () => {
     let poll = 0;
     let created = 0;
     installFetchMock((url, init) => {
-      if (url.startsWith('/api/inventory/stock?'))
-        return jsonResponse([
+      if (url === '/api/inventory/stock/prod-new-1')
+        return jsonResponse(
           {
             id: 'stock',
             productId: 'prod-new-1',
@@ -239,7 +239,7 @@ describe('event delivery and recovery', () => {
             availableQuantity: 1,
             isLowStock: true
           }
-        ]);
+        );
       if (url === '/api/orders' && init?.method === 'POST')
         return jsonResponse({ orderId: String(++created) }, 201);
       if (/^\/api\/orders\/\d+$/.test(url)) {

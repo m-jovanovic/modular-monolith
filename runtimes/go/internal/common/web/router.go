@@ -33,9 +33,40 @@ func (r *Router) Handle(pattern string, h http.HandlerFunc) {
 	r.routes = append(r.routes, Route{Method: method, Path: path})
 }
 
+// ServeHTTP dispatches to the matching route. Unknown paths and unsupported methods get a ProblemDetails body.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	h, pattern := r.mux.Handler(req)
+	if route, ok := req.Context().Value(routeKey{}).(*string); ok {
+		*route = pattern
+	}
+	if pattern != "" {
+		r.mux.ServeHTTP(w, req)
+		return
+	}
+	// The mux's own fallback knows whether this is a 404 or a 405 (and sets Allow); keep its headers, replace its body.
+	probe := &statusProbe{header: w.Header()}
+	h.ServeHTTP(probe, req)
+	if probe.status == http.StatusMethodNotAllowed {
+		WriteRoutingProblem(w, http.StatusMethodNotAllowed)
+		return
+	}
+	if probe.status == http.StatusNotFound {
+		WriteRoutingProblem(w, http.StatusNotFound)
+		return
+	}
 	r.mux.ServeHTTP(w, req)
 }
+
+type statusProbe struct {
+	header http.Header
+	status int
+}
+
+func (p *statusProbe) Header() http.Header { return p.header }
+
+func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
+
+func (p *statusProbe) WriteHeader(status int) { p.status = status }
 
 // Routes returns every mapped endpoint.
 func (r *Router) Routes() []Route {

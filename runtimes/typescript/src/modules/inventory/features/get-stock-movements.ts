@@ -58,7 +58,7 @@ export class GetStockMovementsQueryHandler {
         m.occurred_at_utc
       FROM inventory.stock_movements m
       WHERE ($1::uuid IS NULL OR m.product_id = $1::uuid)
-      ORDER BY m.occurred_at_utc DESC
+      ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
       LIMIT $2
     `;
     const rows = await this.db.query<MovementSqlRow>(sql, [productId, limit]);

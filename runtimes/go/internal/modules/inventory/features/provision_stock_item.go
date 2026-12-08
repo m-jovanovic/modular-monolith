@@ -12,20 +12,19 @@ import (
 )
 
 type ProvisionStockItemCommand struct {
-	ProductID        uuid.UUID
-	SKU              string
-	ProductName      string
-	InitialQuantity  int
-	ReorderThreshold int
+	ProductID   uuid.UUID
+	SKU         string
+	ProductName string
 }
 
 type ProvisionStockItemHandler struct {
-	db    *database.DB
-	clock common.Clock
+	db           *database.DB
+	clock        common.Clock
+	openingStock *DemoOpeningStock
 }
 
-func NewProvisionStockItemHandler(db *database.DB, clock common.Clock) *ProvisionStockItemHandler {
-	return &ProvisionStockItemHandler{db: db, clock: clock}
+func NewProvisionStockItemHandler(db *database.DB, clock common.Clock, openingStock *DemoOpeningStock) *ProvisionStockItemHandler {
+	return &ProvisionStockItemHandler{db: db, clock: clock, openingStock: openingStock}
 }
 
 func (h *ProvisionStockItemHandler) Handle(ctx context.Context, cmd ProvisionStockItemCommand) error {
@@ -36,7 +35,8 @@ func (h *ProvisionStockItemHandler) Handle(ctx context.Context, cmd ProvisionSto
 	if existing != nil {
 		return nil
 	}
-	item, mv := invdomain.ProvisionStockItem(cmd.ProductID, cmd.SKU, cmd.ProductName, cmd.InitialQuantity, cmd.ReorderThreshold, h.clock.NowUTC())
+	quantity, reorderThreshold := h.openingStock.For(cmd.SKU)
+	item, mv := invdomain.ProvisionStockItem(cmd.ProductID, cmd.SKU, cmd.ProductName, quantity, reorderThreshold, h.clock.NowUTC())
 	return h.db.InsertProvisionedStock(ctx, item, mv)
 }
 
@@ -50,10 +50,8 @@ func NewProductPublishedIntegrationEventHandler(handler *ProvisionStockItemHandl
 
 func (h *ProductPublishedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt catcontracts.ProductPublishedIntegrationEvent) error {
 	return h.handler.Handle(ctx, ProvisionStockItemCommand{
-		ProductID:        evt.ProductID,
-		SKU:              evt.SKU,
-		ProductName:      evt.Name,
-		InitialQuantity:  evt.InitialStockQuantity,
-		ReorderThreshold: evt.ReorderThreshold,
+		ProductID:   evt.ProductID,
+		SKU:         evt.SKU,
+		ProductName: evt.Name,
 	})
 }

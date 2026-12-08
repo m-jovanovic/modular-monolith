@@ -17,6 +17,7 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
@@ -87,9 +88,10 @@ impl LowStockDetectedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AdjustStockRequest {
+    #[serde(default)]
     quantity_delta: i32,
     reorder_threshold: Option<i32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     reason: String,
 }
 

@@ -30,7 +30,7 @@ pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str,
             StatusCode::BAD_REQUEST
         );
     }
-    let unknown = Uuid::new_v4();
+    let unknown = Uuid::now_v7();
     assert_eq!(
         client
             .post(format!("{url}/{unknown}/cancel"))
@@ -115,7 +115,7 @@ pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str,
         StatusCode::CONFLICT
     );
 
-    let orders: Vec<Value> = client
+    let page: Value = client
         .get(url)
         .bearer_auth(token)
         .send()
@@ -124,6 +124,8 @@ pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str,
         .json()
         .await
         .unwrap();
+    assert_eq!(page["page"], 1);
+    let orders = page["items"].as_array().unwrap();
     assert_eq!(orders[0]["id"], complete_id);
     assert_eq!(orders[0]["status"], "Received");
     assert_eq!(orders[1]["id"], id);

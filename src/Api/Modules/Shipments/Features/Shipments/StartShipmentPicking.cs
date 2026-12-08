@@ -5,6 +5,9 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
+using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Shipments.Database;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
@@ -63,5 +66,23 @@ internal static class StartShipmentPickingEndpoint
         })
         .RequirePermission(Permissions.ManageShipments)
         .WithTags(Tags.Shipments);
+    }
+}
+
+internal sealed class ShipmentFulfilmentStartedDomainEventHandler(IEventBus eventBus)
+    : DomainEventHandler<ShipmentFulfilmentStartedDomainEvent>
+{
+    public override async Task Handle(
+        ShipmentFulfilmentStartedDomainEvent domainEvent,
+        CancellationToken cancellationToken = default)
+    {
+        await eventBus.PublishAsync(
+            new ShipmentFulfilmentStartedIntegrationEvent(
+                domainEvent.Id,
+                domainEvent.OccurredOnUtc,
+                domainEvent.ShipmentId,
+                domainEvent.ShipmentNumber,
+                domainEvent.OrderId),
+            cancellationToken);
     }
 }

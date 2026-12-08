@@ -1,7 +1,7 @@
 import { InventoryDb } from "../database/inventory-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { InventoryErrors, PurchaseOrderErrors, receivePurchaseOrder, validOrderQuantity } from "../domain/index.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { InventoryErrors, PurchaseOrderErrors, receivePurchaseOrder } from "../domain/index.js";
+import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
@@ -13,15 +13,11 @@ export interface ReceivePurchaseOrderCommand {
 }
 
 export function validateReceivePurchaseOrder(command: ReceivePurchaseOrderCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!validOrderQuantity(command.quantity)) {
-    errors.push(Errors.validationItem("Quantity.Invalid", "Quantity must be between 1 and 1,000,000."));
-  }
-  const length = typeof command.receiptReference === "string" ? [...command.receiptReference.trim()].length : 0;
-  if (length < 1 || length > 100) {
-    errors.push(Errors.validationItem("receiptReference.Invalid", "Receipt reference must be between 1 and 100 characters."));
-  }
-  return errors;
+  const v = new Validator();
+  const reference = (command.receiptReference ?? "").trim();
+  v.between("Quantity", command.quantity, 1, 1_000_000);
+  v.notEmpty("ReceiptReference", reference).maxLength("ReceiptReference", reference, 100);
+  return v.errors;
 }
 
 export class ReceivePurchaseOrderCommandHandler {
@@ -76,7 +72,7 @@ export function registerReceivePurchaseOrderEndpoint(
   router.post("/api/inventory/purchase-orders/:id/receive", requirePermission(INVENTORY_MODIFY_PERMISSION), async (c) => {
     const id = c.req.param("id");
     if (!isValidUuid(id)) return c.body(null, 404);
-    const body = await parseJsonBody<{ receiptReference: string; quantity: number }>(c);
+    const body = await parseJsonBody<{ receiptReference: string; quantity: number }>(c, { receiptReference: "string", quantity: "integer" });
     if (body.isFailure) return resultProblemResponse(c, body);
     const result = await handler.handle({ ...body.value, id });
     if (result.isFailure) return resultProblemResponse(c, result);

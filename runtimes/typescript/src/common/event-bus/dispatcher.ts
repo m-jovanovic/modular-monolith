@@ -3,6 +3,8 @@ import { newUuid } from "../domain/index.js";
 import { runWithSpan } from "../telemetry.js";
 import type { IIntegrationEvent } from "./events.js";
 import type { EventBusSubscription } from "./subscriptions.js";
+import { logger } from "../logger.js";
+import { MetricNames, metrics } from "../metrics.js";
 
 export interface EventBusOptions {
   readonly channelCapacity: number;
@@ -51,6 +53,16 @@ export class SubscriptionDispatcher {
   }
 
   /** Resolves true once the handler succeeds, or false after the last attempt is dead-lettered. */
+  /** Counts a publish for the architecture endpoint and the eventbus.published metric. */
+  public recordPublished(topicName: string): void {
+    this.published += 1;
+    metrics.add(MetricNames.eventBusPublished, 1, { topic: topicName });
+  }
+
+  private count(name: string, subscription: { readonly topicName: string; readonly name: string }): void {
+    metrics.add(name, 1, { topic: subscription.topicName, subscription: subscription.name });
+  }
+
   public async deliver(
     subscription: EventBusSubscription,
     event: IIntegrationEvent,
@@ -103,18 +115,21 @@ export class SubscriptionDispatcher {
         );
         this.deadLetters.delete(key);
         subscription.delivered += 1;
+        this.count(MetricNames.eventBusDelivered, subscription);
         return true;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (attempt >= maxAttempts) {
-          console.error(`Subscription ${subscription.name} exhausted ${attempt} attempts for event ${event.id}; dead-lettered: ${message}`);
+          logger.error(`Subscription ${subscription.name} exhausted ${attempt} attempts for event ${event.id}; dead-lettered: ${message}`);
           this.recordDeadLetter(key, subscription, event, attempt, message);
           subscription.deadLettered += 1;
+          this.count(MetricNames.eventBusDeadLettered, subscription);
           return false;
         }
         const backoffMs = this.options.initialRetryDelayMs * (1 << (attempt - 1));
-        console.warn(`Subscription ${subscription.name} failed event ${event.id} on attempt ${attempt}/${maxAttempts}; retrying in ${backoffMs}ms: ${message}`);
+        logger.warn(`Subscription ${subscription.name} failed event ${event.id} on attempt ${attempt}/${maxAttempts}; retrying in ${backoffMs}ms: ${message}`);
         subscription.retried += 1;
+        this.count(MetricNames.eventBusRetried, subscription);
         await delay(backoffMs);
       }
     }

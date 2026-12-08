@@ -36,7 +36,7 @@ func ProvisionStockItem(productID uuid.UUID, sku, productName string, initialQty
 	}
 	ts := now.UTC()
 	item := &StockItem{
-		ID:               uuid.New(),
+		ID:               uuid.Must(uuid.NewV7()),
 		ProductID:        productID,
 		SKU:              strings.ToUpper(strings.TrimSpace(sku)),
 		ProductName:      strings.TrimSpace(productName),
@@ -48,7 +48,7 @@ func ProvisionStockItem(productID uuid.UUID, sku, productName string, initialQty
 	}
 	var mv *StockMovement
 	if initialQty > 0 {
-		m := newMovement(item.ID, item.ProductID, item.SKU, MovementInitialStock, initialQty, "Catalog publish provisioning", ts)
+		m := newMovement(item.ID, item.ProductID, item.SKU, MovementInitialStock, initialQty, "Opening stock", ts)
 		mv = &m
 	}
 	return item, mv
@@ -142,6 +142,24 @@ func (s *StockItem) ReleaseReservation(quantity int, orderNumber string, now tim
 	)
 }
 
+// DispatchReleased takes shipped units off the shelf when their reservation was already released,
+// without touching what other orders hold reserved.
+func (s *StockItem) DispatchReleased(quantity int, shipmentNumber string, now time.Time) StockMovement {
+	dispatched := max(0, min(quantity, s.QuantityOnHand))
+	ts := now.UTC()
+	s.QuantityOnHand -= dispatched
+	s.UpdatedAtUTC = ts
+	return newMovement(
+		s.ID,
+		s.ProductID,
+		s.SKU,
+		MovementDispatched,
+		-dispatched,
+		"Dispatched in shipment "+shipmentNumber+" after its order was cancelled",
+		ts,
+	)
+}
+
 func (s *StockItem) CommitDispatch(quantity int, shipmentNumber string, now time.Time) StockMovement {
 	if quantity < 0 {
 		quantity = 0
@@ -179,7 +197,7 @@ func (s *StockItem) checkLowStock(now time.Time) {
 	if s.AvailableQuantity() <= s.ReorderThreshold && !s.IsDiscontinued {
 		s.Raise(LowStockDetectedDomainEvent{
 			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.New(),
+				ID:            uuid.Must(uuid.NewV7()),
 				OccurredAtUTC: now.UTC(),
 				Type:          EventTypeLowStockDetected,
 			},

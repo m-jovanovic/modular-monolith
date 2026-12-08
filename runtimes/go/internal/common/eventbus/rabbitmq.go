@@ -28,7 +28,7 @@ type RabbitMQBus struct {
 	opts       RabbitMQOptions
 	subs       *Subscriptions
 	dispatcher *Dispatcher
-	tracer     *common.OTLPTracer
+	tracer     *common.Telemetry
 
 	mu      sync.Mutex
 	conn    *amqp.Connection
@@ -39,7 +39,7 @@ type RabbitMQBus struct {
 	startOnce sync.Once
 }
 
-func NewRabbitMQBus(opts RabbitMQOptions, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.OTLPTracer) *RabbitMQBus {
+func NewRabbitMQBus(opts RabbitMQOptions, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.Telemetry) *RabbitMQBus {
 	if opts.PrefetchCount < 1 {
 		opts.PrefetchCount = 1
 	}
@@ -61,34 +61,48 @@ func (b *RabbitMQBus) Start(ctx context.Context) {
 }
 
 func (b *RabbitMQBus) supervise(ctx context.Context) {
+	// Every failure waits 2s before the next attempt, so a broker that keeps refusing is not hammered.
+	retryLater := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(2 * time.Second):
+			return true
+		}
+	}
 	for ctx.Err() == nil {
 		conn, err := b.connect()
 		if err != nil {
 			slog.WarnContext(ctx, "RabbitMQ is unreachable; retrying in 2s", "error", err)
-			select {
-			case <-ctx.Done():
+			if !retryLater() {
 				return
-			case <-time.After(2 * time.Second):
 			}
 			continue
 		}
 
 		closed := conn.NotifyClose(make(chan *amqp.Error, 1))
+		consuming := true
 		for _, sub := range b.subs.All() {
 			if err := b.consume(ctx, conn, sub); err != nil {
-				slog.ErrorContext(ctx, "RabbitMQ consumer failed to start", "subscription", sub.Name, "error", err)
+				slog.ErrorContext(ctx, "RabbitMQ consumer failed to start; retrying in 2s", "subscription", sub.Name, "error", err)
 				_ = conn.Close()
+				consuming = false
 				break
 			}
 		}
-		slog.InfoContext(ctx, "RabbitMQ event bus consuming", "subscriptions", len(b.subs.All()), "exchange", b.opts.Exchange)
+		if consuming {
+			slog.InfoContext(ctx, "RabbitMQ event bus consuming", "subscriptions", len(b.subs.All()), "exchange", b.opts.Exchange)
+		}
 
 		select {
 		case <-ctx.Done():
 			_ = conn.Close()
 			return
 		case err := <-closed:
-			slog.WarnContext(ctx, "RabbitMQ connection closed; reconnecting", "error", err)
+			slog.WarnContext(ctx, "RabbitMQ connection closed; reconnecting in 2s", "error", err)
+		}
+		if !retryLater() {
+			return
 		}
 	}
 }
@@ -200,7 +214,7 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 		return errors.New("integration event must not be nil")
 	}
 	topic := BuildTopicName(evt.EventTypeName())
-	b.dispatcher.recordPublished()
+	b.dispatcher.recordPublished(topic)
 
 	body, err := json.Marshal(evt)
 	if err != nil {

@@ -45,21 +45,13 @@ func (h *RegisterUserHandler) Handle(ctx context.Context, cmd RegisterUserComman
 
 // HandleWithRole registers an account with a chosen role. Only the demo seeder calls it.
 func (h *RegisterUserHandler) HandleWithRole(ctx context.Context, cmd RegisterUserCommand, role usersdomain.Role) (domain.Result[uuid.UUID], error) {
-	var verrs []domain.Error
-	if !validateEmailBasic(cmd.Email) || len(strings.TrimSpace(cmd.Email)) > 256 {
-		verrs = append(verrs, domain.NewValidationFieldError("Email.Invalid", "A valid email address up to 256 characters is required."))
-	}
-	if len(cmd.Password) < 8 || len(cmd.Password) > 128 {
-		verrs = append(verrs, domain.NewValidationFieldError("Password.Invalid", "Password must be between 8 and 128 characters."))
-	}
-	if strings.TrimSpace(cmd.FirstName) == "" || len(strings.TrimSpace(cmd.FirstName)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("FirstName.Invalid", "First name is required and must not exceed 100 characters."))
-	}
-	if strings.TrimSpace(cmd.LastName) == "" || len(strings.TrimSpace(cmd.LastName)) > 100 {
-		verrs = append(verrs, domain.NewValidationFieldError("LastName.Invalid", "Last name is required and must not exceed 100 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmpty("Email", cmd.Email).MaxLength("Email", cmd.Email, 256).Format("Email", validateEmailBasic(cmd.Email))
+	v.NotEmpty("Password", cmd.Password).MinLength("Password", cmd.Password, 8).MaxLength("Password", cmd.Password, 128)
+	v.NotEmpty("FirstName", cmd.FirstName).MaxLength("FirstName", cmd.FirstName, 100)
+	v.NotEmpty("LastName", cmd.LastName).MaxLength("LastName", cmd.LastName, 100)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[uuid.UUID](verr), nil
 	}
 
 	normalizedEmail := strings.ToLower(strings.TrimSpace(cmd.Email))

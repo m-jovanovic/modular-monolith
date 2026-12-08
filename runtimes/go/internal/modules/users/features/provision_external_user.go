@@ -30,12 +30,12 @@ func NewProvisionExternalUserHandler(db *database.DB, clock common.Clock) *Provi
 func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd ProvisionExternalUserCommand) (domain.Result[uuid.UUID], error) {
 	if strings.TrimSpace(cmd.IdentityID) == "" || len(strings.TrimSpace(cmd.IdentityID)) > 128 {
 		return domain.Failure[uuid.UUID](domain.NewValidation(
-			domain.NewValidationFieldError("IdentityId.Invalid", "IdentityId is required."),
+			domain.NewValidationFieldError("IdentityId.NotEmpty", "IdentityId is required."),
 		)), nil
 	}
 	if strings.TrimSpace(cmd.Email) == "" || len(strings.TrimSpace(cmd.Email)) > 256 {
 		return domain.Failure[uuid.UUID](domain.NewValidation(
-			domain.NewValidationFieldError("Email.Invalid", "Email is required."),
+			domain.NewValidationFieldError("Email.NotEmpty", "Email is required."),
 		)), nil
 	}
 

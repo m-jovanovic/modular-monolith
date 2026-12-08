@@ -16,6 +16,8 @@ import (
 type GetShipmentsQuery struct {
 	CustomerID *uuid.UUID
 	Status     string
+	Page       int
+	PageSize   int
 }
 
 type ShipmentItemResponse struct {
@@ -53,10 +55,19 @@ func NewGetShipmentsHandler(pool *pgxpool.Pool) *GetShipmentsHandler {
 	return &GetShipmentsHandler{pool: pool}
 }
 
-func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuery) (domain.Result[[]ShipmentResponse], error) {
+func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuery) (domain.Result[domain.PagedList[ShipmentResponse]], error) {
 	var statusPtr *string
 	if st := strings.TrimSpace(query.Status); st != "" {
 		statusPtr = &st
+	}
+
+	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	const countSQL = `
+		SELECT COUNT(*)::int FROM shipments.shipments s
+		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)`
+	var totalCount int
+	if err := h.pool.QueryRow(ctx, countSQL, statusPtr, query.CustomerID).Scan(&totalCount); err != nil {
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
 
 	const headsSQL = `
@@ -65,12 +76,12 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
 		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
-		ORDER BY s.created_at_utc DESC
-		LIMIT 100`
+		ORDER BY s.created_at_utc DESC, s.id DESC
+		LIMIT $3 OFFSET $4`
 
-	rows, err := h.pool.Query(ctx, headsSQL, statusPtr, query.CustomerID)
+	rows, err := h.pool.Query(ctx, headsSQL, statusPtr, query.CustomerID, pageSize, offset)
 	if err != nil {
-		return domain.Result[[]ShipmentResponse]{}, err
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
 	defer rows.Close()
 
@@ -87,7 +98,7 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
 			&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
 		); err != nil {
-			return domain.Result[[]ShipmentResponse]{}, err
+			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 		}
 		r.ID = sid.String()
 		r.OrderID = oid.String()
@@ -100,10 +111,10 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		heads = append(heads, r)
 	}
 	if err := rows.Err(); err != nil {
-		return domain.Result[[]ShipmentResponse]{}, err
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
 	if len(heads) == 0 {
-		return domain.Success(heads), nil
+		return domain.Success(domain.NewPagedList(heads, page, pageSize, totalCount)), nil
 	}
 
 	const itemsSQL = `
@@ -114,14 +125,14 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 
 	iRows, err := h.pool.Query(ctx, itemsSQL, shipmentIDs)
 	if err != nil {
-		return domain.Result[[]ShipmentResponse]{}, err
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
 	defer iRows.Close()
 	for iRows.Next() {
 		var sid, iid, pid uuid.UUID
 		var it ShipmentItemResponse
 		if err := iRows.Scan(&sid, &iid, &pid, &it.SKU, &it.ProductName, &it.Quantity); err != nil {
-			return domain.Result[[]ShipmentResponse]{}, err
+			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 		}
 		it.ID = iid.String()
 		it.ProductID = pid.String()
@@ -130,9 +141,9 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		}
 	}
 	if err := iRows.Err(); err != nil {
-		return domain.Result[[]ShipmentResponse]{}, err
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
-	return domain.Success(heads), nil
+	return domain.Success(domain.NewPagedList(heads, page, pageSize, totalCount)), nil
 }
 
 func formatOptionalUTC(t *time.Time) *string {
@@ -150,7 +161,8 @@ func GetShipmentsEndpoint(h *GetShipmentsHandler) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: r.URL.Query().Get("status"), CustomerID: customerID})
+		page, pageSize := web.PagingFromQuery(r)
+		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: r.URL.Query().Get("status"), CustomerID: customerID, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return

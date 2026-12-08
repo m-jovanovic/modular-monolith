@@ -23,6 +23,8 @@ import io.modularmonolith.modules.orders.features.GetOrdersOverview.GetOrdersOve
 import io.modularmonolith.modules.orders.features.GetOrdersOverview.OrdersOverviewResponse;
 import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommand;
 import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommandHandler;
+import io.modularmonolith.modules.orders.features.MarkOrderFulfilmentStarted.MarkOrderFulfilmentStartedCommand;
+import io.modularmonolith.modules.orders.features.MarkOrderFulfilmentStarted.MarkOrderFulfilmentStartedCommandHandler;
 import io.modularmonolith.modules.orders.features.MarkOrderShipped.MarkOrderShippedCommand;
 import io.modularmonolith.modules.orders.features.MarkOrderShipped.MarkOrderShippedCommandHandler;
 import io.modularmonolith.modules.orders.features.PlaceOrder.OrderPlacedDomainEventHandler;
@@ -46,6 +48,7 @@ public final class OrdersModule {
     private final RejectOrderStockCommandHandler rejectStockHandler;
     private final MarkOrderShippedCommandHandler markShippedHandler;
     private final MarkOrderDeliveredCommandHandler markDeliveredHandler;
+    private final MarkOrderFulfilmentStartedCommandHandler markFulfilmentStartedHandler;
     private final GetOrderByIdQueryHandler getOrderByIdHandler;
     private final GetOrdersQueryHandler getOrdersHandler;
     private final GetOrdersOverviewQueryHandler getOverviewHandler;
@@ -63,6 +66,7 @@ public final class OrdersModule {
         this.rejectStockHandler = new RejectOrderStockCommandHandler(clock, uow);
         this.markShippedHandler = new MarkOrderShippedCommandHandler(clock, uow);
         this.markDeliveredHandler = new MarkOrderDeliveredCommandHandler(clock, uow);
+        this.markFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler(clock, uow);
         this.getOrderByIdHandler = new GetOrderByIdQueryHandler(readQueries);
         this.getOrdersHandler = new GetOrdersQueryHandler(readQueries);
         this.getOverviewHandler = new GetOrdersOverviewQueryHandler(readQueries);
@@ -94,6 +98,10 @@ public final class OrdersModule {
 
     public Result<Void> markShipped(UUID orderId, String carrier, String trackingCode) {
         return markShippedHandler.handle(new MarkOrderShippedCommand(orderId, carrier, trackingCode));
+    }
+
+    public Result<Void> markFulfilmentStarted(UUID orderId) {
+        return markFulfilmentStartedHandler.handle(new MarkOrderFulfilmentStartedCommand(orderId));
     }
 
     public Result<Void> markDelivered(UUID orderId) {

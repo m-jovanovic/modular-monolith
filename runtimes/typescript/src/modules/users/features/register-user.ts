@@ -1,6 +1,6 @@
 import { GetUserQueryHandler } from "./get-user.js";
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, isValidEmail, AppError } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidEmail, AppError, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
@@ -18,26 +18,12 @@ export interface RegisterUserCommand {
 }
 
 export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidEmail(cmd.email) || cmd.email.trim().length > 256) {
-    errors.push(Errors.validationItem("Email.Invalid", "A valid email address (max 256 chars) is required."));
-  }
-  if (typeof cmd.password !== "string" || cmd.password.length < 8 || cmd.password.length > 128) {
-    errors.push(
-      Errors.validationItem("Password.Invalid", "Password must be between 8 and 128 characters."),
-    );
-  }
-  if (typeof cmd.firstName !== "string" || cmd.firstName.trim().length === 0 || cmd.firstName.length > 100) {
-    errors.push(
-      Errors.validationItem("FirstName.Invalid", "First name is required and must be <= 100 characters."),
-    );
-  }
-  if (typeof cmd.lastName !== "string" || cmd.lastName.trim().length === 0 || cmd.lastName.length > 100) {
-    errors.push(
-      Errors.validationItem("LastName.Invalid", "Last name is required and must be <= 100 characters."),
-    );
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmpty("Email", cmd.email).maxLength("Email", cmd.email, 256).format("Email", isValidEmail(cmd.email));
+  v.notEmpty("Password", cmd.password).minLength("Password", cmd.password, 8).maxLength("Password", cmd.password, 128);
+  v.notEmpty("FirstName", cmd.firstName).maxLength("FirstName", cmd.firstName, 100);
+  v.notEmpty("LastName", cmd.lastName).maxLength("LastName", cmd.lastName, 100);
+  return v.errors;
 }
 
 export class RegisterUserCommandHandler {
@@ -131,7 +117,7 @@ export function registerRegisterUserEndpoint(
       password?: string;
       firstName?: string;
       lastName?: string;
-    }>(c);
+    }>(c, { email: "string", password: "string", firstName: "string", lastName: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

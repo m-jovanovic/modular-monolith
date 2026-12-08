@@ -14,5 +14,3 @@ class ProductPublishedDomainEvent(DomainEvent):
     name: str
     unit_price: Decimal
     currency: str
-    initial_stock_quantity: int
-    reorder_threshold: int

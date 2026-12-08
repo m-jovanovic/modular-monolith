@@ -25,6 +25,7 @@ use modular_monolith_common::module::ModuleContext;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::web::openapi_document;
+use modular_monolith_common::web::routing_problem;
 use modular_monolith_common::web::FixedWindowRateLimiter;
 use modular_monolith_modules::catalog::migrate_catalog_schema;
 use modular_monolith_modules::catalog::CatalogModule;
@@ -89,10 +90,13 @@ impl Drop for ModularMonolithApp {
 pub async fn build_app(
     config: AppConfig,
 ) -> Result<ModularMonolithApp, Box<dyn std::error::Error>> {
-    let span_sink = config
-        .otlp_endpoint
-        .as_deref()
-        .and_then(|ep| SpanSink::otlp_http(config.otel_service_name.clone(), ep));
+    let span_sink = config.otlp_endpoint.as_deref().and_then(|ep| {
+        SpanSink::otlp_http(
+            config.otel_service_name.clone(),
+            ep,
+            Duration::from_millis(config.otel_metric_export_interval_ms),
+        )
+    });
     build_app_with_span_sink(config, span_sink).await
 }
 
@@ -127,10 +131,13 @@ pub async fn build_app_with_span_sink(
     };
 
     let cache = Arc::new(InMemoryCache::default());
-    let auth_rate_limit = Arc::new(FixedWindowRateLimiter::new(
-        config.auth_rate_limit_permits,
-        Duration::from_secs(config.auth_rate_limit_window_seconds),
-    ));
+    let auth_rate_limit = Arc::new(
+        FixedWindowRateLimiter::new(
+            config.auth_rate_limit_permits,
+            Duration::from_secs(config.auth_rate_limit_window_seconds),
+        )
+        .with_trusted_proxies(config.trusted_proxies.clone()),
+    );
     let users = UsersModule::new(
         &ctx,
         config.auth_config.clone(),
@@ -159,6 +166,7 @@ pub async fn build_app_with_span_sink(
     let background_handles: Vec<JoinHandle<()>> = outboxes.iter().map(|o| o.spawn()).collect();
 
     if config.seed_demo_data {
+        inventory.enable_demo_opening_stock();
         seed::seed_demo_workspace(&users, &catalog, &runtime.diagnostics, &outboxes).await;
     }
 
@@ -222,6 +230,8 @@ pub async fn build_app_with_span_sink(
                 async move { (StatusCode::OK, Json(doc.as_ref().clone())).into_response() }
             }),
         )
+        .fallback(|| async { routing_problem(StatusCode::NOT_FOUND) })
+        .method_not_allowed_fallback(|| async { routing_problem(StatusCode::METHOD_NOT_ALLOWED) })
         .layer(axum::middleware::from_fn_with_state(
             mw_state,
             middleware::trace_and_auth_middleware,

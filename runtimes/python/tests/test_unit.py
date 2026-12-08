@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import time
 import unittest
 import urllib.request
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 from unittest.mock import patch
@@ -27,9 +29,17 @@ from modular_monolith.common.domain import Error, ErrorType, Result, ValidationE
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
+from modular_monolith.common.metrics import (
+    EVENT_BUS_DELIVERED,
+    EVENT_BUS_PUBLISHED,
+    HTTP_DURATION_BOUNDS,
+    HTTP_SERVER_REQUEST_DURATION,
+    OUTBOX_DISPATCHED,
+    Metrics,
+)
 from modular_monolith.common.serialization import decode, encode
 from modular_monolith.common.telemetry import (
-    OtlpHttpSpanExporter,
+    OtlpHttpExporter,
     SpanRecord,
     current_trace_context,
     current_traceparent,
@@ -69,6 +79,7 @@ from modular_monolith.modules.inventory.domain import (
 from modular_monolith.modules.inventory.features.commit_dispatched_stock import (
     ShipmentDispatchedIntegrationEventHandler as InvShipmentDispatchedHandler,
 )
+from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock
 from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
     ProductDiscontinuedIntegrationEventHandler as InvProductDiscontinuedHandler,
 )
@@ -90,19 +101,32 @@ from modular_monolith.modules.orders.domain import Customer, Order, OrderErrors,
 from modular_monolith.modules.orders.features.confirm_order_stock import OrderStockReservedIntegrationEventHandler
 from modular_monolith.modules.orders.features.get_orders_overview import GetOrdersOverviewQueryHandler
 from modular_monolith.modules.orders.features.mark_order_delivered import ShipmentDeliveredIntegrationEventHandler
+from modular_monolith.modules.orders.features.mark_order_fulfilment_started import (
+    ShipmentFulfilmentStartedIntegrationEventHandler,
+)
 from modular_monolith.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
 from modular_monolith.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
 from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
 from modular_monolith.modules.shipments.contracts import (
     ShipmentDeliveredIntegrationEvent,
     ShipmentDispatchedIntegrationEvent,
+    ShipmentFulfilmentStartedIntegrationEvent,
 )
-from modular_monolith.modules.shipments.domain import Shipment, ShipmentErrors, ShipmentItemInput, ShipmentStatus
+from modular_monolith.modules.shipments.domain import (
+    Shipment,
+    ShipmentErrors,
+    ShipmentFulfilmentStartedDomainEvent,
+    ShipmentItemInput,
+    ShipmentStatus,
+)
 from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
     OrderCancelledIntegrationEventHandler as ShipOrderCancelledHandler,
 )
 from modular_monolith.modules.shipments.features.create_shipment_for_order import (
     OrderStockReservedIntegrationEventHandler as ShipOrderStockReservedHandler,
+)
+from modular_monolith.modules.shipments.features.start_shipment_picking import (
+    ShipmentFulfilmentStartedDomainEventHandler,
 )
 from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
 from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
@@ -222,11 +246,17 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
             .less_than_or_equal("Qty", 101, 100)
             .not_empty_uuid("Id", UUID(int=0))
             .not_empty_collection("Items", [])
+            .between("Range", 0, 1, 10)
             .build_error()
         )
         self.assertIsNotNone(invalid)
         assert invalid is not None
+        # "Name" fails two rules but reports only the first.
         self.assertEqual(11, len(invalid.errors))
+        self.assertEqual("Name.NotEmpty", invalid.errors[0].code)
+        self.assertNotIn("Name.MaxLength", [e.code for e in invalid.errors])
+        self.assertEqual("Email.InvalidFormat", invalid.errors[3].code)
+        self.assertEqual("Range.OutOfRange", invalid.errors[-1].code)
 
     def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
         self.assertIsNone(parse_traceparent(None))
@@ -570,7 +600,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(scope.staged_ops))
 
     async def test_otlp_http_span_exporter_disabled_and_enabled_flush(self) -> None:
-        disabled = OtlpHttpSpanExporter("ModularMonolith.Test", None)
+        disabled = OtlpHttpExporter("ModularMonolith.Test", None)
         span = SpanRecord(
             trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
             span_id="00f067aa0ba902b7",
@@ -601,7 +631,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             posted.append(bytes(req.data))
             return _FakeResponse()
 
-        exporter = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318")
+        exporter = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318")
         with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
             await exporter.start()
             exporter.enqueue(span)
@@ -626,13 +656,86 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
         )
 
-        # QueueFull + HTTP error swallow
-        exporter2 = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
+        # Bounded queue + HTTP error swallow
+        exporter2 = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
         for _ in range(2050):
             exporter2.enqueue(span)
         with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")):
-            await exporter2._flush_batch([span])
-            await exporter2._flush_batch([])
+            await exporter2.flush()
+            await exporter2.flush()
+
+    async def test_otlp_exporter_sends_metrics_and_trace_correlated_logs(self) -> None:
+        posted: list[tuple[str, dict[str, Any]]] = []
+
+        class _FakeResponse:
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+        def _fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            assert req.data is not None
+            posted.append((req.full_url, json.loads(bytes(req.data))))
+            return _FakeResponse()
+
+        registry = Metrics()
+        self.assertEqual([], registry.collect())
+        registry.add(OUTBOX_DISPATCHED, 2, {"context": "orders"})
+        registry.add(OUTBOX_DISPATCHED, 1, {"context": "orders"})
+        registry.add(EVENT_BUS_PUBLISHED, 1, {"topic": "t"})
+        registry.add(EVENT_BUS_DELIVERED)
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 0.005, {"http.route": "/api/users/me"})
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 42, {"http.route": "/api/users/me"})
+
+        exporter = OtlpHttpExporter(
+            "ModularMonolith.Test", "http://collector:4318/", registry, metric_interval_seconds=0.05
+        )
+        app_logger = logging.getLogger("modular_monolith.test.telemetry")
+        app_logger.setLevel(logging.DEBUG)
+        with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            await exporter.start()
+            with trace_span("logs", parent_traceparent="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"):
+                app_logger.warning("stock is low for %s", "GPU-1")
+            try:
+                raise ValueError("boom")
+            except ValueError:
+                app_logger.exception("failed")
+            app_logger.info("info")
+            app_logger.debug("debug")
+            await asyncio.sleep(0.2)
+            await exporter.stop()
+        app_logger.warning("after stop, nothing is exported")
+
+        by_path: dict[str, list[dict[str, Any]]] = {}
+        for url, body in posted:
+            by_path.setdefault(url, []).append(body)
+        metric_body = by_path["http://collector:4318/v1/metrics"][-1]
+        exported = {m["name"]: m for m in metric_body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]}
+        self.assertEqual("3", exported[OUTBOX_DISPATCHED]["sum"]["dataPoints"][0]["asInt"])
+        self.assertTrue(exported[OUTBOX_DISPATCHED]["sum"]["isMonotonic"])
+        self.assertEqual("{message}", exported[OUTBOX_DISPATCHED]["unit"])
+        self.assertEqual("{event}", exported[EVENT_BUS_PUBLISHED]["unit"])
+        self.assertEqual("{delivery}", exported[EVENT_BUS_DELIVERED]["unit"])
+        point = exported[HTTP_SERVER_REQUEST_DURATION]["histogram"]["dataPoints"][0]
+        self.assertEqual("s", exported[HTTP_SERVER_REQUEST_DURATION]["unit"])
+        self.assertEqual("2", point["count"])
+        self.assertEqual(len(HTTP_DURATION_BOUNDS) + 1, len(point["bucketCounts"]))
+        self.assertEqual(("1", "1"), (point["bucketCounts"][0], point["bucketCounts"][-1]))
+
+        records = [
+            r
+            for body in by_path["http://collector:4318/v1/logs"]
+            for r in body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            if any(a["value"].get("stringValue") == app_logger.name for a in r["attributes"])
+        ]
+        self.assertEqual(["WARN", "ERROR", "INFO", "DEBUG"], [r["severityText"] for r in records])
+        self.assertEqual([13, 17, 9, 5], [r["severityNumber"] for r in records])
+        self.assertEqual("stock is low for GPU-1", records[0]["body"]["stringValue"])
+        self.assertEqual("4bf92f3577b34da6a3ce929d0e0e4736", records[0]["traceId"])
+        self.assertNotIn("traceId", records[1])
+        self.assertIn("boom", json.dumps(records[1]["attributes"]))
+        self.assertTrue(by_path["http://collector:4318/v1/traces"])
 
 
 class DomainInvariantsTests(unittest.TestCase):
@@ -685,11 +788,11 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertTrue(good_cat.is_success)
         self.assertEqual("edge-ai", good_cat.value.slug)
 
-        bad = Product.create_draft(uuid4(), "SKU-1", "Node", "", Decimal("0"), "USD", 500, 10, 2, now)
+        bad = Product.create_draft(uuid4(), "SKU-1", "Node", "", Decimal("0"), "USD", 500, now)
         self.assertTrue(bad.is_failure)
         self.assertEqual("Catalog.NonPositivePrice", bad.error.code)
 
-        draft_res = Product.create_draft(uuid4(), " sku-1 ", "Node", "", Decimal("1250.5"), "", 500, 10, 2, now)
+        draft_res = Product.create_draft(uuid4(), " sku-1 ", "Node", "", Decimal("1250.5"), "", 500, now)
         self.assertTrue(draft_res.is_success)
         product = draft_res.value
         self.assertEqual(ProductStatus.DRAFT, product.status)
@@ -725,7 +828,7 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual("Catalog.ProductDiscontinued", product.update_price(Decimal("50"), now).error.code)
 
         # Discontinuing a draft does not emit ProductDiscontinuedDomainEvent
-        draft2 = Product.create_draft(uuid4(), "SKU-2", "Draft", "", Decimal("10"), "USD", 100, 0, 0, now).value
+        draft2 = Product.create_draft(uuid4(), "SKU-2", "Draft", "", Decimal("10"), "USD", 100, now).value
         self.assertTrue(draft2.discontinue(now).is_success)
         self.assertEqual(0, len(draft2.domain_events))
 
@@ -740,13 +843,13 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(4, item.available_quantity)
 
         # Reserve invalid qty and over-reservation
-        self.assertEqual("Inventory.InvalidQuantity", item.reserve(0, "ORB-1", now).error.code)
-        over = item.reserve(5, "ORB-1", now)
+        self.assertEqual("Inventory.InvalidQuantity", item.reserve(0, "ORD-1", now).error.code)
+        over = item.reserve(5, "ORD-1", now)
         self.assertTrue(over.is_failure)
         self.assertEqual("Inventory.InsufficientStock", over.error.code)
 
         # Reserving 3 leaves 1 <= reorder_threshold (2) -> raises LowStockDetectedDomainEvent
-        res = item.reserve(3, "ORB-1", now)
+        res = item.reserve(3, "ORD-1", now)
         self.assertTrue(res.is_success)
         self.assertEqual(1, item.available_quantity)
         self.assertEqual(1, len(item.domain_events))
@@ -773,7 +876,7 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(5, item.quantity_on_hand)
         self.assertEqual(1, item.quantity_reserved)
 
-        item.release_reservation(1, "ORB-1", now)
+        item.release_reservation(1, "ORD-1", now)
         self.assertEqual(5, item.available_quantity)
 
         # Discontinued cannot be restocked
@@ -783,7 +886,7 @@ class DomainInvariantsTests(unittest.TestCase):
         # StockReservation state transitions
         resv = StockReservation.create_reserved(
             uuid4(),
-            "ORB-2",
+            "ORD-2",
             "Alice",
             "1 Main St",
             "Austin",
@@ -796,13 +899,15 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(1, len(resv.lines))
         self.assertTrue(resv.mark_released(now))
         self.assertFalse(resv.mark_released(now))
+        # A released hold still commits on dispatch: the warehouse started before the cancellation landed.
+        self.assertTrue(resv.mark_committed(now))
         self.assertFalse(resv.mark_committed(now))
 
-        resv2 = StockReservation.create_reserved(uuid4(), "ORB-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now)
+        resv2 = StockReservation.create_reserved(uuid4(), "ORD-3", "Bob", "1 Main", "Austin", "USA", "78701", [], now)
         self.assertTrue(resv2.mark_committed(now))
         self.assertFalse(resv2.mark_committed(now))
 
-        rej = StockReservation.create_rejected(uuid4(), "ORB-4", "Bob", "Out of stock", now)
+        rej = StockReservation.create_rejected(uuid4(), "ORD-4", "Bob", "Out of stock", now)
         self.assertEqual(ReservationStatus.REJECTED, rej.status)
         self.assertEqual("Inventory.ReservationNotFound", InventoryErrors.reservation_not_found(uuid4()).code)
 
@@ -833,7 +938,8 @@ class DomainInvariantsTests(unittest.TestCase):
         )
         self.assertTrue(order_res.is_success)
         order = order_res.value
-        self.assertTrue(order.order_number.startswith("ORB-"))
+        self.assertRegex(order.order_number, r"^ORD-\d{8}-[0-9A-F]{12}$")
+        self.assertIsNone(order.idempotency_key)
         self.assertEqual(Decimal("2500.00"), order.total_amount)
         self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
 
@@ -893,7 +999,7 @@ class DomainInvariantsTests(unittest.TestCase):
             items=[ShipmentItemInput(pid, "SW-400G", "Switch", 2)],
             utc_now=now,
         )
-        self.assertTrue(shipment.shipment_number.startswith("SHP-"))
+        self.assertRegex(shipment.shipment_number, r"^SHP-\d{8}-[0-9A-F]{12}$")
         # Cannot deliver before dispatch
         self.assertEqual("Shipments.InvalidTransition", shipment.confirm_delivery(now).error.code)
         self.assertTrue(shipment.start_picking(now).is_success)
@@ -902,7 +1008,12 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertTrue(shipment.dispatch("DHL Express", None, now).is_success)
         self.assertEqual(ShipmentStatus.DISPATCHED, shipment.status)
         assert shipment.tracking_code is not None
-        self.assertTrue(shipment.tracking_code.startswith("TRK-"))
+        self.assertRegex(shipment.tracking_code, r"^TRK-[0-9A-F]{12}$")
+        # Fulfilment started is raised once, when the shipment first leaves Pending.
+        self.assertEqual(
+            ["ShipmentFulfilmentStartedDomainEvent", "ShipmentDispatchedDomainEvent"],
+            [type(e).__name__ for e in shipment.domain_events],
+        )
         self.assertEqual("Shipments.InvalidTransition", shipment.mark_packed(now).error.code)
         self.assertEqual("Shipments.InvalidTransition", shipment.dispatch("UPS", "T1", now).error.code)
 
@@ -943,8 +1054,6 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                 name="N1",
                 unit_price=Decimal("10"),
                 currency="USD",
-                initial_stock_quantity=5,
-                reorder_threshold=1,
             )
         )
         await ProductPriceUpdatedDomainEventHandler(bus).handle(
@@ -969,8 +1078,8 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
 
         # Inventory IE handlers raise AppException when inner command fails
         with self.assertRaises(AppException):
-            await InvProductPublishedHandler(stub).handle(  # type: ignore[arg-type]
-                ProductPublishedIntegrationEvent(uuid4(), now, uuid4(), "S", "N", Decimal("1"), "USD", 1, 1)
+            await InvProductPublishedHandler(stub, DemoOpeningStock()).handle(  # type: ignore[arg-type]
+                ProductPublishedIntegrationEvent(uuid4(), now, uuid4(), "S", "N", Decimal("1"), "USD")
             )
         with self.assertRaises(AppException):
             await InvProductDiscontinuedHandler(stub).handle(  # type: ignore[arg-type]
@@ -1023,6 +1132,15 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
             await ShipmentDeliveredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 ShipmentDeliveredIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), now)
             )
+        with self.assertRaises(AppException):
+            await ShipmentFulfilmentStartedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                ShipmentFulfilmentStartedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4())
+            )
+        fulfilment_bus = _RecordingEventBus()
+        await ShipmentFulfilmentStartedDomainEventHandler(fulfilment_bus).handle(  # type: ignore[arg-type]
+            ShipmentFulfilmentStartedDomainEvent(shipment_id=uuid4(), shipment_number="SHP-1", order_id=uuid4())
+        )
+        self.assertIsInstance(fulfilment_bus.events[0], ShipmentFulfilmentStartedIntegrationEvent)
 
         # Shipments IE handlers raise AppException when inner command fails
         with self.assertRaises(AppException):
@@ -1039,6 +1157,128 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
 
 
+class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
+    def test_new_uuid_is_a_time_ordered_uuid_v7(self) -> None:
+        from modular_monolith.common.domain import new_uuid
+
+        first = new_uuid(1_700_000_000_000)
+        second = new_uuid(1_700_000_000_001)
+        self.assertEqual(7, first.version)
+        self.assertRegex(str(first), r"^018bcfe5-6800-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        self.assertLess(str(first), str(second))
+        self.assertEqual(7, new_uuid().version)
+
+    def test_trusted_proxies_resolve_the_rightmost_untrusted_hop(self) -> None:
+        from modular_monolith.common.trusted_proxies import TrustedProxies
+
+        proxies = TrustedProxies.parse(" 172.16.0.0/12, 10.1.2.3 ,, fd00::/8, ::ffff:192.0.2.1 ")
+        cases = [
+            ("172.18.0.5", "198.51.100.7, 203.0.113.9, 172.18.0.3", "203.0.113.9"),
+            ("127.0.0.1", "203.0.113.9", "203.0.113.9"),
+            ("::ffff:172.18.0.5", "203.0.113.9", "203.0.113.9"),
+            ("10.1.2.3", "10.1.2.3", "10.1.2.3"),
+            ("198.51.100.1", "203.0.113.9", "198.51.100.1"),
+            ("172.18.0.5", None, "172.18.0.5"),
+            ("172.18.0.5", "not-an-ip, 203.0.113.9", "203.0.113.9"),
+            ("172.18.0.5", "203.0.113.9, not-an-ip", "172.18.0.5"),
+            ("fd00::1", "2001:db8::5", "2001:db8::5"),
+            ("192.0.2.1", "203.0.113.9", "203.0.113.9"),
+            ("testclient", "203.0.113.9", "testclient"),
+        ]
+        for peer, forwarded, expected in cases:
+            self.assertEqual(expected, proxies.client_ip(peer, forwarded), f"{peer} / {forwarded}")
+        self.assertEqual("10.0.0.1", TrustedProxies.parse(None).client_ip("10.0.0.1", "203.0.113.9"))
+        for bad in ("10.0.0.0/99", "not-an-ip", "10.0.0.0/x"):
+            with self.assertRaisesRegex(ValueError, "ForwardedHeaders__TrustedProxies"):
+                TrustedProxies.parse(bad)
+        dev = {"ASPNETCORE_ENVIRONMENT": "Development"}
+        bad_proxies = {**dev, "ForwardedHeaders__TrustedProxies": "nope"}
+        with patch.dict(os.environ, bad_proxies, clear=True), self.assertRaises(ValueError):
+            AppSettings.from_env()
+        retention = {**dev, "Outbox__RetentionDays": "0", "ForwardedHeaders__TrustedProxies": "10.0.0.0/8"}
+        with patch.dict(os.environ, retention, clear=True):
+            settings = AppSettings.from_env()
+        self.assertEqual(0, settings.outbox_retention_days)
+        self.assertEqual("203.0.113.9", settings.trusted_proxies.client_ip("10.9.9.9", "203.0.113.9"))
+
+    def test_paging_is_clamped_and_serialized(self) -> None:
+        from modular_monolith.common.kernel import normalize_paging
+
+        self.assertEqual((1, 25, 0), normalize_paging(None, None))
+        self.assertEqual((1, 100, 0), normalize_paging(0, 500))
+        self.assertEqual((3, 1, 2), normalize_paging(3, 0))
+        paged = PagedList(items=[1, 2], page=2, page_size=2, total_count=5)
+        self.assertEqual(
+            {"items": [2, 4], "page": 2, "pageSize": 2, "totalCount": 5, "hasNextPage": True, "hasPreviousPage": True},
+            paged.to_json(lambda i: i * 2),
+        )
+
+    def test_demo_opening_stock_is_empty_until_enabled(self) -> None:
+        from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock, OpeningLevel
+
+        stock = DemoOpeningStock()
+        self.assertEqual(OpeningLevel(0, 0), stock.level_for("SRV-BLADE-X2"))
+        stock.enable()
+        self.assertEqual(OpeningLevel(18, 5), stock.level_for(" srv-blade-x2 "))
+        self.assertEqual(OpeningLevel(0, 0), stock.level_for("UNKNOWN"))
+
+    def test_cancel_is_refused_once_fulfilment_started_and_released_holds_still_dispatch(self) -> None:
+        now = utc_now()
+        later = now + timedelta(minutes=1)
+        order = Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
+            utc_now=now,
+            idempotency_key=" retry-1 ",
+        ).value
+        self.assertEqual("retry-1", order.idempotency_key)
+        order.confirm_stock(now)
+        order.mark_fulfilment_started(now)
+        order.mark_fulfilment_started(later)
+        self.assertEqual(now, order.fulfilment_started_at_utc)
+        refused = order.cancel("too late", now)
+        self.assertEqual("Orders.FulfilmentStarted", refused.error.code)
+        self.assertEqual(OrderStatus.CONFIRMED, order.status)
+
+        item, _ = StockItem.provision(uuid4(), "SKU-R", "Released", 5, 1, now)
+        self.assertTrue(item.reserve(2, "ORD-OTHER", now).is_success)
+        movement = item.dispatch_released(3, "SHP-1", now)
+        self.assertEqual((2, 2), (item.quantity_on_hand, item.quantity_reserved))
+        self.assertEqual(-3, movement.quantity_delta)
+        self.assertEqual("Dispatched in shipment SHP-1 after its order was cancelled", movement.reference)
+        self.assertEqual(-2, item.dispatch_released(10, "SHP-2", now).quantity_delta)
+
+    async def test_outbox_purge_is_disabled_when_retention_is_zero(self) -> None:
+        from modular_monolith.common.database import ModuleDatabase
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        processor = OutboxProcessor(ModuleDatabase(None, "Orders", "orders", "OrdersDbContext"), OutboxOptions(1, 0, 0))
+        self.assertEqual(0, await processor.purge_expired())
+        # Not due yet: nothing runs and the schedule is unchanged.
+        far = time.monotonic() + 1000
+        self.assertEqual(far, await processor._purge_if_due(far))
+        # Due: a failing purge is logged and rescheduled an hour out instead of stopping the outbox loop.
+
+        class _BrokenPool:
+            def connection(self) -> Any:
+                raise RuntimeError("pool offline")
+
+        broken = OutboxProcessor(
+            ModuleDatabase(_BrokenPool(), "Orders", "orders", "OrdersDbContext"), OutboxOptions(1, 0, 7)
+        )
+        with self.assertLogs("modular_monolith.outbox", level="WARNING"):
+            next_run = await broken._purge_if_due(0.0)
+        self.assertGreater(next_run, time.monotonic() + 3000)
+        self.assertEqual(next_run + 0, await processor._purge_if_due(next_run))
+
+
 class AuthRateLimitTests(unittest.TestCase):
     def test_fixed_window_limits_each_client_and_resets(self) -> None:
         limiter = FixedWindowRateLimiter(permit_limit=2, window_seconds=60)
@@ -1053,7 +1293,7 @@ class AuthRateLimitTests(unittest.TestCase):
 
 class SerializationTests(unittest.TestCase):
     def test_events_round_trip_through_the_camel_case_wire_format(self) -> None:
-        event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-1")
+        event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-1")
         data = encode(event)
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
@@ -1115,7 +1355,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
                 subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "late.sub", "LateHandler", _healthy_sub)
 
             await bus.publish(unsubscribed)
-            event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-100")
+            event = SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-100")
             # Publish waits for every subscriber and fails when one dead-letters, so the outbox retries the row.
             with self.assertLogs("modular_monolith.event_bus", level="WARNING") as bus_logs:
                 with self.assertRaisesRegex(RuntimeError, "dead-lettered event"):
@@ -1124,7 +1364,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("dead-lettered" in line for line in bus_logs.output))
 
             snap = await diagnostics.snapshot()
-            self.assertEqual(["ORB-100"], healthy_received)
+            self.assertEqual(["ORD-100"], healthy_received)
             self.assertEqual(2, flaky_attempts)
             self.assertEqual(2, snap.total_published)
             self.assertEqual(2, snap.total_delivered)
@@ -1160,7 +1400,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         try:
             publish = asyncio.create_task(
                 runtime.bus.publish(
-                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORB-SLOW")
+                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-SLOW")
                 )
             )
             await asyncio.sleep(0.02)

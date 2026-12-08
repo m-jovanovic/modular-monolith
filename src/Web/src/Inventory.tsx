@@ -149,6 +149,40 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
     };
   }, [props.token, stock.productId, canRead]);
   if (action === 'purchase') return <PurchaseForm {...props} initial={stock.productId} />;
+  if (action === 'count')
+    return (
+      <ActionForm
+        submit="Save count"
+        done={props.done}
+        save={async (f) => {
+          await api.adjustStock(
+            stock.productId,
+            {
+              quantityDelta: Number(f.get('delta')),
+              reorderThreshold: Number(f.get('reorder')),
+              reason: field(f, 'reason')
+            },
+            props.token
+          );
+          return 'Count updated for ' + stock.sku + '.';
+        }}
+      >
+        <div className="form-pair">
+          <label>
+            Change on hand by
+            <input name="delta" type="number" defaultValue="0" required />
+          </label>
+          <label>
+            Reorder point
+            <input name="reorder" type="number" min="0" defaultValue={stock.reorderThreshold} required />
+          </label>
+        </div>
+        <label>
+          Reason
+          <input name="reason" required maxLength={250} placeholder="Opening stock" />
+        </label>
+      </ActionForm>
+    );
   if (action === 'adjust')
     return (
       <ActionForm
@@ -196,6 +230,9 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
           </button>
           <button className="secondary" onClick={() => setAction('adjust')}>
             Add stock directly
+          </button>
+          <button className="secondary" onClick={() => setAction('count')}>
+            Correct count
           </button>
         </div>
       )}

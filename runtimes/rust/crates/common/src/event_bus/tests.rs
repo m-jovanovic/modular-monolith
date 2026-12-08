@@ -46,7 +46,7 @@ impl IntegrationEvent for UnrelatedBetaIntegrationEvent {
 
 fn alpha(value: &str) -> SampleAlphaIntegrationEvent {
     SampleAlphaIntegrationEvent {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         occurred_on_utc: Utc::now(),
         value: value.into(),
     }
@@ -79,7 +79,7 @@ fn config(transport: EventBusTransport, attempts: u32) -> EventBusConfig {
         },
         rabbitmq: RabbitMqOptions {
             connection_string: std::env::var("APP_TEST_RABBITMQ_URL").unwrap_or_default(),
-            exchange: format!("test-{}", Uuid::new_v4()),
+            exchange: format!("test-{}", Uuid::now_v7()),
             prefetch_count: 1,
         },
     }
@@ -188,7 +188,7 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     assert_eq!(letters.len(), 1);
     assert_eq!(letters[0].subscription_name, "mod-b.sample-alpha");
     assert_eq!(letters[0].attempts, 3);
-    assert!(!runtime.diagnostics.replay_dead_letter(Uuid::new_v4()).await);
+    assert!(!runtime.diagnostics.replay_dead_letter(Uuid::now_v7()).await);
     assert!(runtime.diagnostics.replay_dead_letter(letters[0].id).await);
     assert!(runtime.diagnostics.dead_letters().is_empty());
     assert_eq!(flaky.load(Ordering::SeqCst), 4);
@@ -197,7 +197,7 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     runtime
         .bus
         .publish_raw(RawIntegrationEvent {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             event_type_name: "NobodyIntegrationEvent".into(),
             topic_name: "nobody".into(),
             occurred_on_utc: Utc::now(),
@@ -209,7 +209,7 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     let malformed = runtime
         .bus
         .publish_raw(RawIntegrationEvent {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             event_type_name: "SampleAlphaIntegrationEvent".into(),
             topic_name: "sample-alpha".into(),
             occurred_on_utc: Utc::now(),
@@ -274,7 +274,7 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
         return;
     }
     let runtime = create_event_bus(config(EventBusTransport::RabbitMq, 2), None);
-    let suffix = Uuid::new_v4().simple().to_string();
+    let suffix = Uuid::now_v7().simple().to_string();
     let healthy_name: &'static str = Box::leak(format!("test-{suffix}.healthy").into_boxed_str());
     let poison_name: &'static str = Box::leak(format!("test-{suffix}.poison").into_boxed_str());
     let healthy = counter(&runtime.subscriptions, healthy_name, 0);

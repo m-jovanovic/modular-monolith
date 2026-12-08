@@ -48,7 +48,7 @@ services:
         required: false
     environment:
       APP_RUNTIME: ${APP_RUNTIME:-dotnet}
-      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
       DATABASE_URL: "postgres://${POSTGRES_USER:-modular_monolith}:${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/${POSTGRES_DB:-modular_monolith}"
@@ -64,7 +64,9 @@ services:
       Jwt__Issuer: ${JWT_ISSUER:-modular-monolith-api}
       Jwt__Audience: ${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: ${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
-      Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-480}
+      Jwt__ExpirationInMinutes: ${JWT_EXPIRATION_MINUTES:-60}
+      # Proxies whose X-Forwarded-For is believed when keying the login rate limit (nginx and Traefik on the compose network).
+      ForwardedHeaders__TrustedProxies: ${FORWARDED_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       # InMemory (default) or RabbitMq. RabbitMq needs the broker: docker compose --profile rabbitmq up
       EventBus__Transport: ${EVENTBUS_TRANSPORT:-InMemory}
       EventBus__RabbitMq__ConnectionString: ${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}

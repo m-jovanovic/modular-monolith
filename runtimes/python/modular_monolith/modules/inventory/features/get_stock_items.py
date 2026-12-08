@@ -11,12 +11,15 @@ from fastapi.responses import JSONResponse
 
 from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
+from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import format_utc, problem_response
 
 
 @dataclass(frozen=True)
 class GetStockItemsQuery:
     low_stock_only: bool = False
+    page: int | None = None
+    page_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,25 +73,36 @@ class GetStockItemsQueryHandler:
         FROM inventory.stock_items s
         WHERE (NOT %s OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
         ORDER BY s.sku ASC
+        LIMIT %s OFFSET %s
+    """
+    _COUNT_SQL = """
+        SELECT COUNT(*)::int AS total
+        FROM inventory.stock_items s
+        WHERE (NOT %s OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
     """
 
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self, low_stock_only: bool = False) -> Result[list[StockItemResponse]]:
-        rows = await self._db.fetch_all(self._SQL, (low_stock_only,))
-        return Result.success([map_stock_row(r) for r in rows])
+    async def handle(self, query: GetStockItemsQuery) -> Result[PagedList[StockItemResponse]]:
+        page, page_size, offset = normalize_paging(query.page, query.page_size)
+        total = int(await self._db.fetch_val(self._COUNT_SQL, (query.low_stock_only,)) or 0)
+        rows = await self._db.fetch_all(self._SQL, (query.low_stock_only, page_size, offset))
+        items = [map_stock_row(r) for r in rows]
+        return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))
 
 
 def register_get_stock_items_endpoint(
-    router: APIRouter, handler: Callable[[bool], Awaitable[Result[list[StockItemResponse]]]]
+    router: APIRouter, handler: Callable[[GetStockItemsQuery], Awaitable[Result[PagedList[StockItemResponse]]]]
 ) -> None:
     @router.get("/api/inventory/stock")
-    async def get_stock_items(lowStockOnly: bool = False) -> Response:
-        res = await handler(lowStockOnly)
+    async def get_stock_items(
+        lowStockOnly: bool = False, page: int | None = None, pageSize: int | None = None
+    ) -> Response:
+        res = await handler(GetStockItemsQuery(low_stock_only=lowStockOnly, page=page, page_size=pageSize))
         if res.is_failure:
             return problem_response(res.error)
-        return JSONResponse(status_code=200, content=[serialize_stock(s) for s in res.value])
+        return JSONResponse(status_code=200, content=res.value.to_json(serialize_stock))
 
 
 def serialize_stock(s: StockItemResponse) -> dict[str, Any]:

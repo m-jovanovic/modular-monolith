@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.inventory.domain.stock;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -20,6 +21,6 @@ public record LowStockDetectedDomainEvent(
             int availableQuantity,
             int reorderThreshold,
             Instant occurredOnUtc) {
-        this(UUID.randomUUID(), occurredOnUtc, productId, sku, productName, availableQuantity, reorderThreshold);
+        this(Uuids.newUuid(), occurredOnUtc, productId, sku, productName, availableQuantity, reorderThreshold);
     }
 }

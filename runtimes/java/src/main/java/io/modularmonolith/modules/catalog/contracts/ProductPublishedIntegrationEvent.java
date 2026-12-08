@@ -12,7 +12,5 @@ public record ProductPublishedIntegrationEvent(
         String sku,
         String name,
         BigDecimal unitPrice,
-        String currency,
-        int initialStockQuantity,
-        int reorderThreshold) implements IIntegrationEvent {
+        String currency) implements IIntegrationEvent {
 }

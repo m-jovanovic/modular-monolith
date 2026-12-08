@@ -16,7 +16,7 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083833_OutboxRetries";
+    public override string LastMigrationId => "20261208151235_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -68,6 +68,9 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_inbox_messages");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_inbox_messages_processed_on_utc");
 
                 b.ToTable("inbox_messages", "shipments");
             });
@@ -138,8 +141,13 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_outbox_messages");
 
-                b.HasIndex("ProcessedOnUtc", "OccurredOnUtc")
-                    .HasDatabaseName("ix_outbox_messages_processed_on_utc_occurred_on_utc");
+                b.HasIndex("OccurredOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_pending")
+                    .HasFilter("processed_on_utc IS NULL");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+                    .HasFilter("processed_on_utc IS NOT NULL");
 
                 b.ToTable("outbox_messages", "shipments");
             });
@@ -259,6 +267,9 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_shipments");
 
+                b.HasIndex("CreatedAtUtc")
+                    .HasDatabaseName("ix_shipments_created_at_utc");
+
                 b.HasIndex("OrderId")
                     .IsUnique()
                     .HasDatabaseName("ix_shipments_order_id");
@@ -273,7 +284,10 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CustomerId", "CreatedAtUtc")
                     .HasDatabaseName("ix_shipments_customer_id_created_at_utc");
 
-                b.ToTable("shipments", "shipments");
+                b.ToTable("shipments", "shipments", t =>
+                    {
+                        t.HasCheckConstraint("ck_shipments_status", "status IN ('Pending', 'Picking', 'Packed', 'Dispatched', 'Delivered', 'Cancelled')");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Shipments.Domain.Shipments.ShipmentItem", b =>
@@ -313,7 +327,10 @@ partial class ShipmentsDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("ShipmentId")
                     .HasDatabaseName("ix_shipment_items_shipment_id");
 
-                b.ToTable("shipment_items", "shipments");
+                b.ToTable("shipment_items", "shipments", t =>
+                    {
+                        t.HasCheckConstraint("ck_shipment_items_quantity", "quantity > 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Shipments.Domain.Shipments.ShipmentItem", b =>

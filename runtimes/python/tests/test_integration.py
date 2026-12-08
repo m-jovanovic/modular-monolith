@@ -91,6 +91,16 @@ def _poll_until(predicate: Callable[[], Any], timeout: float = 10.0, interval: f
     return last_val
 
 
+def _order_fulfilment_started(order_id: str) -> bool:
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        row = conn.execute(
+            "SELECT fulfilment_started_at_utc IS NOT NULL FROM orders.orders WHERE id = %s", (order_id,)
+        ).fetchone()
+    return bool(row and row[0])
+
+
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
@@ -205,7 +215,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         sku_prefix: str,
         initial_stock: int,
         reorder_threshold: int = 2,
-        unit_price: str = "100.00",
+        unit_price: float = 100.00,
         currency: str = "USD",
     ) -> tuple[str, str]:
         cats = self.client.get("/api/catalog/categories").json()
@@ -222,8 +232,6 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "unitPrice": unit_price,
                 "currency": currency,
                 "weightGrams": 500,
-                "initialStockQuantity": initial_stock,
-                "reorderThreshold": reorder_threshold,
                 "publishImmediately": True,
             },
         )
@@ -236,7 +244,18 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(stock, f"Stock item for {product_id} was not provisioned in time.")
+        # Catalog no longer owns stock: a published product starts empty and the warehouse stocks it.
+        self.assertEqual((0, 0), (stock["quantityOnHand"], stock["reorderThreshold"]))
+        self._stock_product(product_id, initial_stock, reorder_threshold)
         return product_id, sku
+
+    def _stock_product(self, product_id: str, quantity: int, reorder_threshold: int) -> None:
+        resp = self.client.put(
+            f"/api/inventory/stock/{product_id}/adjust",
+            headers=self.warehouse_headers,
+            json={"quantityDelta": quantity, "reorderThreshold": reorder_threshold, "reason": "Opening stock"},
+        )
+        self.assertEqual(204, resp.status_code, resp.text)
 
     def test_purchase_order_deliveries_increment_stock_once(self) -> None:
         product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="INBOUND", initial_stock=2)
@@ -262,7 +281,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         order_id = created.json()["purchaseOrderId"]
 
         def row():
-            return next(p for p in self.client.get(route, headers=headers).json() if p["id"] == order_id)
+            page = self.client.get(route, headers=headers, params={"pageSize": 100}).json()
+            return next(p for p in page["items"] if p["id"] == order_id)
 
         def receive(reference, qty):
             return self.client.post(
@@ -428,7 +448,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(403, self.client.get("/api/users", headers=user_headers).status_code)
         r_users = self.client.get("/api/users", headers=self.admin_headers)
         self.assertEqual(200, r_users.status_code)
-        self.assertTrue(any(u["id"] == user_id for u in r_users.json()))
+        users_page = r_users.json()
+        self.assertEqual((1, 25, False), (users_page["page"], users_page["pageSize"], users_page["hasPreviousPage"]))
+        self.assertGreaterEqual(users_page["totalCount"], 5)
+        self.assertTrue(any(u["id"] == user_id for u in users_page["items"]))
+        second = self.client.get("/api/users", headers=self.admin_headers, params={"page": 2, "pageSize": 1}).json()
+        self.assertEqual((2, 1, True), (second["page"], second["pageSize"], second["hasPreviousPage"]))
+        self.assertEqual(1, len(second["items"]))
 
         # Update own profile (validation error + success -> propagates to Orders customer projection)
         r_prof_bad = self.client.put(
@@ -485,8 +511,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
             json={"roleName": "Customer"},
         )
-        self.assertEqual(400, r_bad_uuid.status_code)
+        self.assertEqual(404, r_bad_uuid.status_code)
         self.assertEqual("application/problem+json", r_bad_uuid.headers["content-type"])
+        self.assertEqual("General.NotFound", r_bad_uuid.json()["title"])
 
     def test_03_catalog_lifecycle_search_and_inventory_sync(self) -> None:
         r_cats = self.client.get("/api/catalog/categories")
@@ -537,7 +564,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": cat_id,
                     "sku": "bad sku!",
                     "name": "",
-                    "unitPrice": "0",
+                    "unitPrice": 0,
                     "currency": "US",
                     "weightGrams": 0,
                 },
@@ -552,11 +579,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": str(uuid4()),
                     "sku": f"MISS-{uuid4().hex[:5].upper()}",
                     "name": "Missing Cat",
-                    "unitPrice": "10.00",
+                    "unitPrice": 10.00,
                     "currency": "USD",
                     "weightGrams": 100,
-                    "initialStockQuantity": 5,
-                    "reorderThreshold": 1,
                     "publishImmediately": False,
                 },
             ).status_code,
@@ -572,11 +597,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "sku": sku,
                 "name": "Optical Transceiver Draft",
                 "description": "Draft unit",
-                "unitPrice": "250.00",
+                "unitPrice": 250.00,
                 "currency": "USD",
                 "weightGrams": 150,
-                "initialStockQuantity": 8,
-                "reorderThreshold": 2,
                 "publishImmediately": False,
             },
         )
@@ -592,11 +615,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": cat_id,
                     "sku": sku,
                     "name": "Dup SKU",
-                    "unitPrice": "250.00",
+                    "unitPrice": 250.00,
                     "currency": "USD",
                     "weightGrams": 150,
-                    "initialStockQuantity": 1,
-                    "reorderThreshold": 1,
                     "publishImmediately": False,
                 },
             ).status_code,
@@ -659,7 +680,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             lambda: r.json() if (r := self.client.get(f"/api/inventory/stock/{prod_id}")).status_code == 200 else None
         )
         self.assertIsNotNone(stock)
-        self.assertEqual(8, stock["quantityOnHand"])
+        self.assertEqual((0, 0), (stock["quantityOnHand"], stock["reorderThreshold"]))
+        self._stock_product(prod_id, 8, 2)
+        self.assertEqual(8, self.client.get(f"/api/inventory/stock/{prod_id}").json()["quantityOnHand"])
 
         # Update price on active product (validation, 404, success -> emits ProductPriceUpdated)
         self.assertEqual(
@@ -667,7 +690,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "0"},
+                json={"unitPrice": 0},
             ).status_code,
         )
         self.assertEqual(
@@ -675,7 +698,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{uuid4()}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "300.00"},
+                json={"unitPrice": 300.00},
             ).status_code,
         )
         self.assertEqual(
@@ -683,7 +706,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "299.95"},
+                json={"unitPrice": 299.95},
             ).status_code,
         )
         self.assertEqual(299.95, self.client.get(f"/api/catalog/products/{prod_id}").json()["unitPrice"])
@@ -714,7 +737,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "100.00"},
+                json={"unitPrice": 100.00},
             ).status_code,
         )
 
@@ -737,8 +760,11 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             sku_prefix="INV", initial_stock=10, reorder_threshold=4
         )
 
-        self.assertEqual(200, self.client.get("/api/inventory/stock").status_code)
-        self.assertEqual(200, self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).status_code)
+        all_stock = self.client.get("/api/inventory/stock", params={"pageSize": 2}).json()
+        self.assertEqual((1, 2, 2), (all_stock["page"], all_stock["pageSize"], len(all_stock["items"])))
+        self.assertTrue(all_stock["hasNextPage"])
+        low = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
+        self.assertTrue(all(item["isLowStock"] for item in low["items"]))
         self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
 
         # Restock RBAC + validation + 404 + success
@@ -821,11 +847,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(200, r_mov.status_code)
         mov_types = {m["movementType"] for m in r_mov.json()}
-        self.assertTrue({"InitialStock", "Restock", "Adjustment"}.issubset(mov_types))
+        self.assertTrue({"Restock", "Adjustment"}.issubset(mov_types))
+        self.assertNotIn("InitialStock", mov_types)
 
     def test_05_orders_happy_path_to_shipment_delivery_saga(self) -> None:
         product_id, _sku = self._create_active_product_and_wait_stock(
-            sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price="125.00"
+            sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price=125.00
         )
 
         # Duplicate product lines in request are consolidated (1 + 2 = 3)
@@ -884,7 +911,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     s
                     for s in self.client.get(
                         "/api/shipments", headers=self.warehouse_headers, params={"status": "Pending"}
-                    ).json()
+                    ).json()["items"]
                     if s["orderId"] == order_id
                 ),
                 None,
@@ -906,7 +933,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         overview = self.client.get("/api/orders/overview", headers=other_headers).json()
         self.assertEqual(0, overview["totalOrders"])
         self.assertEqual(0, overview["confirmedRevenue"])
-        self.assertEqual([], self.client.get("/api/shipments", headers=other_headers).json())
+        self.assertEqual([], self.client.get("/api/shipments", headers=other_headers).json()["items"])
         self.assertEqual(404, self.client.get(f"/api/shipments/{shipment_id}", headers=other_headers).status_code)
         self.assertEqual(200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.buyer_headers).status_code)
 
@@ -916,7 +943,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(404, self.client.get(f"/api/shipments/{uuid4()}", headers=self.warehouse_headers).status_code)
         self.assertEqual(
             [],
-            self.client.get("/api/shipments", headers=self.warehouse_headers, params={"status": "NoSuchStatus"}).json(),
+            self.client.get("/api/shipments", headers=self.warehouse_headers, params={"status": "NoSuchStatus"}).json()[
+                "items"
+            ],
         )
 
         # RBAC check: customer cannot manage shipment
@@ -1141,7 +1170,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             lambda: next(
                 (
                     s
-                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()
+                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()["items"]
                     if s["orderId"] == order_id and s["status"] == "Pending"
                 ),
                 None,
@@ -1221,6 +1250,62 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         stock = self.client.get(f"/api/inventory/stock/{product_id}").json()
         self.assertEqual(3, stock["quantityReserved"])
         self.assertEqual(2, stock["availableQuantity"])
+
+    def test_10_review_hardening_idempotency_fulfilment_lock_and_customer_permissions(self) -> None:
+        product_id, _ = self._create_active_product_and_wait_stock(
+            sku_prefix="HARD", initial_stock=10, reorder_threshold=1
+        )
+        body = {
+            "shippingStreet": "1 Retry Rd",
+            "shippingCity": "Austin",
+            "shippingCountry": "USA",
+            "shippingPostalCode": "78701",
+            "items": [{"productId": product_id, "quantity": 2}],
+        }
+        key_headers = {**self.buyer_headers, "Idempotency-Key": f"retry-{uuid4().hex}"}
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            responses = list(
+                workers.map(lambda _: self.client.post("/api/orders", headers=key_headers, json=body), range(3))
+            )
+        self.assertEqual([201, 201, 201], [r.status_code for r in responses])
+        order_ids = {r.json()["orderId"] for r in responses}
+        self.assertEqual(1, len(order_ids), "A retried request with the same key must return the same order.")
+        order_id = order_ids.pop()
+        self.assertEqual(order_id, self.client.post("/api/orders", headers=key_headers, json=body).json()["orderId"])
+        too_long = self.client.post(
+            "/api/orders", headers={**self.buyer_headers, "Idempotency-Key": "k" * 101}, json=body
+        )
+        self.assertEqual(400, too_long.status_code)
+        self.assertIn("IdempotencyKey", json.dumps(too_long.json()))
+
+        shipment = _poll_until(
+            lambda: next(
+                (
+                    s
+                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()["items"]
+                    if s["orderId"] == order_id and s["status"] == "Pending"
+                ),
+                None,
+            )
+        )
+        self.assertIsNotNone(shipment)
+        self.assertEqual(
+            204,
+            self.client.post(
+                f"/api/shipments/{shipment['id']}/start-picking", headers=self.warehouse_headers
+            ).status_code,
+        )
+        # Wait for Orders to record the fulfilment start before cancelling, so the cancel cannot win the race.
+        self.assertTrue(_poll_until(lambda: _order_fulfilment_started(order_id)))
+        refused = self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers)
+        self.assertEqual(409, refused.status_code)
+        self.assertEqual("Orders.FulfilmentStarted", refused.json()["title"])
+        self.assertEqual(
+            "Confirmed", self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json()["status"]
+        )
+
+        # Customers see their own orders and shipments, not warehouse stock movements.
+        self.assertEqual(403, self.client.get("/api/inventory/movements", headers=self.buyer_headers).status_code)
 
     def test_09_oidc_mode_jit_provisioning_and_local_auth_disabled(self) -> None:
         import http.server
@@ -1746,6 +1831,73 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP"))
                 await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
                 await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
+
+            # A dispatch that lands after the cancellation released the hold still takes the goods off the shelf,
+            # and leaves what another order holds reserved untouched.
+            rel_pid = uuid4()
+            async with inv_db.transaction_scope():
+                await prov_h.handle(ProvisionStockItemCommand(rel_pid, f"REL-{rel_pid.hex[:6]}", "Released", 10, 1))
+
+            def _reserve(order: UUID, qty: int) -> ReserveOrderStockCommand:
+                return ReserveOrderStockCommand(
+                    order,
+                    f"ORD-{order.hex[:6]}",
+                    "T",
+                    "1 St",
+                    "City",
+                    "US",
+                    "10001",
+                    (ReserveOrderStockLine(rel_pid, "REL", "Released", qty),),
+                )
+
+            late_order, other_order = uuid4(), uuid4()
+            for order, qty in ((late_order, 3), (other_order, 4)):
+                async with inv_db.transaction_scope():
+                    await resv_h.handle(_reserve(order, qty))
+            async with inv_db.transaction_scope():
+                await rel_h.handle(ReleaseOrderStockCommand(late_order, "ORD-LATE"))
+            for _ in range(2):
+                async with inv_db.transaction_scope():
+                    await com_h.handle(CommitDispatchedStockCommand(late_order, "SHP-LATE"))
+            async with inv_db.transaction_scope():
+                released = await inv_db.get_by_product_id(rel_pid)
+            assert released is not None
+            self.assertEqual((7, 4), (released.quantity_on_hand, released.quantity_reserved))
+
+            # Retention deletes processed outbox and inbox rows (and their consumer rows) past the window.
+            old_out, old_in, fresh_out = uuid4(), uuid4(), uuid4()
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc) "
+                    "VALUES (%s, 'Old', '{}', now() - interval '30 days', now() - interval '30 days'), "
+                    "(%s, 'Fresh', '{}', now(), now())",
+                    (old_out, fresh_out),
+                )
+                await cur.execute(
+                    "INSERT INTO orders.outbox_message_consumers (outbox_message_id, name) VALUES (%s, 'h')",
+                    (old_out,),
+                )
+                await cur.execute(
+                    "INSERT INTO orders.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc) "
+                    "VALUES (%s, 'Old', '{}', now() - interval '30 days', now() - interval '30 days')",
+                    (old_in,),
+                )
+                await cur.execute(
+                    "INSERT INTO orders.inbox_message_consumers (inbox_message_id, name) VALUES (%s, 'h')",
+                    (old_in,),
+                )
+            purger = OutboxProcessor(orders_db, OutboxOptions(max_attempts=2, retry_delay_seconds=0, retention_days=7))
+            self.assertGreaterEqual(await purger.purge_expired(), 2)
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT (SELECT COUNT(*) FROM orders.outbox_messages WHERE id IN (%s, %s)) AS outbox, "
+                    "(SELECT COUNT(*) FROM orders.outbox_message_consumers WHERE outbox_message_id = %s) AS oc, "
+                    "(SELECT COUNT(*) FROM orders.inbox_messages WHERE id = %s) AS inbox, "
+                    "(SELECT COUNT(*) FROM orders.inbox_message_consumers WHERE inbox_message_id = %s) AS ic",
+                    (old_out, fresh_out, old_out, old_in, old_in),
+                )
+                counts = await cur.fetchone()
+            self.assertEqual({"outbox": 1, "oc": 0, "inbox": 0, "ic": 0}, dict(counts))
 
             # Orders handler edge cases
             upsert_cust = UpsertCustomerCommandHandler(clock, orders_db)

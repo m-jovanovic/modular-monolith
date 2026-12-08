@@ -8,7 +8,8 @@ internal sealed class StockReservationConfiguration : IEntityTypeConfiguration<S
 {
     public void Configure(EntityTypeBuilder<StockReservation> builder)
     {
-        builder.ToTable("stock_reservations");
+        builder.ToTable("stock_reservations", table =>
+            table.HasCheckConstraint("ck_stock_reservations_status", "status IN ('Reserved', 'Committed', 'Released', 'Rejected')"));
         builder.HasKey(r => r.Id);
 
         builder.Property(r => r.OrderNumber).HasMaxLength(40).IsRequired();

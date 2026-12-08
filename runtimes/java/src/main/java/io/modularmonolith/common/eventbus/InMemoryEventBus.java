@@ -74,7 +74,7 @@ public final class InMemoryEventBus implements IEventBus {
         }
         String topic = EventBusSubscriptions.buildTopicName(event.getClass());
         List<Subscription> targets = subscriptions.forTopic(topic);
-        dispatcher.recordPublished();
+        dispatcher.recordPublished(topic);
         Map<String, String> attrs = Map.of(
                 "messaging.system", transportName(),
                 "messaging.destination.name", topic,

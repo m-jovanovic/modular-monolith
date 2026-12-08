@@ -42,15 +42,18 @@ impl CancelOrderHandler {
         v.max_len(reason, 500, "Reason");
         v.finish()?;
 
-        let Some(mut order) = db.get_order_by_id(order_id).await? else {
-            return Err(OrderErrors::not_found(order_id));
-        };
-        if owner.is_some_and(|id| id != order.customer_id) {
-            return Err(OrderErrors::not_found(order_id));
-        }
-        order.cancel(reason, clock.utc_now())?;
-        let events = order.take_domain_events();
-        db.update_order(&order, &events).await
+        db.in_tx(async {
+            let Some(mut order) = db.get_order_by_id_for_update(order_id).await? else {
+                return Err(OrderErrors::not_found(order_id));
+            };
+            if owner.is_some_and(|id| id != order.customer_id) {
+                return Err(OrderErrors::not_found(order_id));
+            }
+            order.cancel(reason, clock.utc_now())?;
+            let events = order.take_domain_events();
+            db.update_order(&order, &events).await
+        })
+        .await
     }
 }
 

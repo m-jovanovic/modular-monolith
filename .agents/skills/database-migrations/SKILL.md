@@ -2,7 +2,7 @@
 name: database-migrations
 description: >-
   Manages PostgreSQL schema-per-module persistence, EF Core entity configurations, snake_case
-  naming, xmin concurrency tokens, FOR UPDATE row locks, and per-module EF Core migrations.
+  naming, xmin concurrency tokens, FOR UPDATE row locks, and the single cumulative EF Core migration per module.
   Use this skill whenever adding or modifying database entities, columns, indexes, migrations,
   or Dapper SQL queries.
 ---
@@ -30,20 +30,32 @@ description: >-
    - Every `FROM`, `JOIN`, `INTO`, or `UPDATE` clause inside a module MUST explicitly prefix the owning schema (`FROM orders.orders o`).
    - Never query or join another module's schema.
 
-## Generating a Module Migration
+## One Cumulative Migration per Module
 
-1. Build the solution first (`dotnet build ModularMonolith.slnx`).
-2. Run `dotnet ef migrations add` against the `ModularMonolith.Api` project (which holds the modules), selecting the module's `DbContext` and migrations folder:
+This is a template, so every module ships exactly **one** EF Core migration, `InitialCreate`, that creates its whole schema. Develop the product by changing that migration, never by stacking new ones. `scripts/SyncRuntimeSchemas.cs` refuses a module with more than one migration, and the conformance suite requires each `<schema>."__EFMigrationsHistory"` to hold exactly that one row.
+
+### Changing a module's schema
+
+1. Change the entities and `IEntityTypeConfiguration`s, then build: `dotnet build ModularMonolith.slnx`.
+2. Delete the module's migration files (`src/Api/Modules/<Module>/Database/Migrations/*`: the migration, its `.Designer.cs` and the model snapshot) and generate `InitialCreate` again:
    ```sh
-   dotnet ef migrations add <MigrationName> \
+   dotnet ef migrations add InitialCreate \
      --project src/Api/ModularMonolith.Api.csproj \
      --startup-project src/Api/ModularMonolith.Api.csproj \
      --context <Module>DbContext \
-     --output-dir <Module>/Database/Migrations \
+     --output-dir Modules/<Module>/Database/Migrations \
      --namespace ModularMonolith.Modules.<Module>.Database.Migrations \
      --no-build
    ```
-3. Inspect the generated migration in `src/Api/Modules/<Module>/Database/Migrations/` to confirm `schema: "<module_schema>"` is present on every `CreateTable` / `AddColumn` operation.
+3. Inspect the migration to confirm `schema: "<module_schema>"` is on every `CreateTable`, and that it only creates tables, indexes, extensions and seed rows (the sync script rejects anything else).
+4. Regenerate the SQL every other runtime applies: `dotnet run scripts/SyncRuntimeSchemas.cs`. It writes
+   `runtimes/go/internal/modules/<schema>/database/schema.sql`, `runtimes/rust/crates/modules/src/<schema>/database/schema.sql`,
+   `runtimes/python/modular_monolith/modules/<schema>/database/schema.sql`, `runtimes/java/src/main/resources/db/<schema>.sql` and
+   `runtimes/typescript/src/modules/<schema>/database/schema-sql.ts`. Never edit those files by hand; CI runs `dotnet run scripts/SyncRuntimeSchemas.cs -- --check`.
+5. Recreate local databases (`docker compose down -v`). Each runtime applies its schema file in one transaction under the shared
+   `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))` and refuses to start on a schema created by a different migration.
+
+Once a product built from this template is in production, switch to ordinary additive migrations from then on.
 
 ## Validation
 

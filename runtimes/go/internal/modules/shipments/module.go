@@ -40,7 +40,7 @@ func New(
 	clock common.Clock,
 	eventBus eventbus.Bus,
 	subs *eventbus.Subscriptions,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	outboxOpts outbox.Options,
 ) *Module {
 	signal := outbox.NewSignal()
@@ -57,6 +57,9 @@ func New(
 		orderCancelled.Handle)
 
 	domainEventHandlers := map[string][]outbox.Handler{
+		shpdomain.EventTypeShipmentFulfilmentStarted: {
+			outbox.On("ShipmentFulfilmentStartedDomainEventHandler", features.NewShipmentFulfilmentStartedDomainEventHandler(eventBus).Handle),
+		},
 		shpdomain.EventTypeShipmentDispatched: {
 			outbox.On("ShipmentDispatchedDomainEventHandler", features.NewShipmentDispatchedDomainEventHandler(eventBus).Handle),
 		},

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using ModularMonolith.Common.Domain;
 
@@ -103,4 +104,27 @@ public static class ResultExtensions
             TIn value => onSuccess(value),
             Error error => onFailure(error)
         };
+}
+
+public static class StatusCodeProblems
+{
+    /// <summary>Unknown routes, non-UUID path ids (404) and unsupported methods (405) answer with ProblemDetails.</summary>
+    public static IApplicationBuilder UseRoutingProblemDetails(this IApplicationBuilder app) =>
+        app.UseStatusCodePages(async context =>
+        {
+            HttpContext http = context.HttpContext;
+            (string Title, string Type)? problem = http.Response.StatusCode switch
+            {
+                StatusCodes.Status404NotFound when http.GetEndpoint() is null =>
+                    ("General.NotFound", "https://tools.ietf.org/html/rfc7231#section-6.5.4"),
+                StatusCodes.Status405MethodNotAllowed =>
+                    ("General.MethodNotAllowed", "https://tools.ietf.org/html/rfc7231#section-6.5.5"),
+                _ => null
+            };
+            if (problem is { } p)
+            {
+                await Microsoft.AspNetCore.Http.Results.Problem(title: p.Title, type: p.Type, statusCode: http.Response.StatusCode)
+                    .ExecuteAsync(http);
+            }
+        });
 }

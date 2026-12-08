@@ -1,3 +1,5 @@
+mod fault_injection;
+mod hardening;
 mod supplier_receiving;
 
 use std::env;
@@ -31,6 +33,7 @@ use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::outbox::OutboxRoutes;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::telemetry::W3cTraceContext;
+use modular_monolith_common::web::TrustedProxies;
 use modular_monolith_modules::catalog::features::create_category::CreateCategoryCommand;
 use modular_monolith_modules::catalog::features::create_category::CreateCategoryHandler;
 use modular_monolith_modules::catalog::features::create_product::CreateProductCommand;
@@ -124,11 +127,14 @@ fn default_test_config(database_url: String) -> AppConfig {
         outbox: OutboxOptions {
             max_attempts: 10,
             retry_delay_seconds: 0,
+            retention_days: 7,
         },
         auth_rate_limit_permits: 10_000,
         auth_rate_limit_window_seconds: 60,
+        trusted_proxies: TrustedProxies::default(),
         otel_service_name: "ModularMonolith.IntegrationTest".into(),
         otlp_endpoint: None,
+        otel_metric_export_interval_ms: 60_000,
         expose_demo_personas: true,
         allowed_origins: vec!["http://localhost:3000".into()],
         is_development: true,
@@ -362,7 +368,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/{}/replay",
-                Uuid::new_v4()
+                Uuid::now_v7()
             ))
             .send()
             .await
@@ -374,7 +380,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/{}/replay",
-                Uuid::new_v4()
+                Uuid::now_v7()
             ))
             .bearer_auth(&buyer_token)
             .send()
@@ -399,7 +405,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/{}/replay",
-                Uuid::new_v4()
+                Uuid::now_v7()
             ))
             .bearer_auth(&admin_token)
             .send()
@@ -554,16 +560,21 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(users_list.status(), StatusCode::OK);
-    assert!(
-        users_list
-            .json::<Value>()
-            .await
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len()
-            >= 5
-    );
+    let users_page = users_list.json::<Value>().await.unwrap();
+    assert!(users_page["items"].as_array().unwrap().len() >= 5);
+    assert_eq!(users_page["page"], 1);
+    assert_eq!(users_page["pageSize"], 25);
+    let first_user_page: Value = client
+        .get(format!("{base}/api/users?page=1&pageSize=2"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first_user_page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first_user_page["hasNextPage"], true);
 
     // Update profile -> triggers UserProfileUpdatedIntegrationEvent -> Orders customer projection
     assert_eq!(
@@ -614,7 +625,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .put(format!("{base}/api/users/{}/role", Uuid::new_v4()))
+            .put(format!("{base}/api/users/{}/role", Uuid::now_v7()))
             .bearer_auth(&admin_token)
             .json(&json!({ "roleName": "Admin" }))
             .send()
@@ -785,7 +796,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/api/catalog/products/{}", Uuid::new_v4()))
+            .get(format!("{base}/api/catalog/products/{}", Uuid::now_v7()))
             .send()
             .await
             .unwrap()
@@ -825,7 +836,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
             .post(format!("{base}/api/catalog/products"))
             .bearer_auth(&catalog_token)
             .json(&json!({
-                "categoryId": Uuid::new_v4(),
+                "categoryId": Uuid::now_v7(),
                 "sku": "NVME-MISS",
                 "name": "NVMe",
                 "unitPrice": 100.0,
@@ -867,8 +878,6 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
             "unitPrice": 2500.0,
             "currency": "USD",
             "weightGrams": 4200,
-            "initialStockQuantity": 10,
-            "reorderThreshold": 4,
             "publishImmediately": false
         }))
         .send()
@@ -1006,8 +1015,6 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "unitPrice": 500.0,
                 "currency": "EUR",
                 "weightGrams": 1200,
-                "initialStockQuantity": 5,
-                "reorderThreshold": 2,
                 "publishImmediately": true
             }))
             .send()
@@ -1035,7 +1042,8 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    assert!(all_stock.as_array().unwrap().len() >= 7);
+    assert!(all_stock["items"].as_array().unwrap().len() >= 7);
+    assert!(all_stock["totalCount"].as_i64().unwrap() >= 7);
 
     let low_stock: Value = client
         .get(format!("{base}/api/inventory/stock?lowStockOnly=true"))
@@ -1045,7 +1053,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    assert!(!low_stock.as_array().unwrap().is_empty());
+    assert!(!low_stock["items"].as_array().unwrap().is_empty());
 
     assert_eq!(
         client
@@ -1058,7 +1066,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/api/inventory/stock/{}", Uuid::new_v4()))
+            .get(format!("{base}/api/inventory/stock/{}", Uuid::now_v7()))
             .send()
             .await
             .unwrap()
@@ -1073,7 +1081,20 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    assert_eq!(nvme_stock["quantityOnHand"], 10);
+    // Inventory owns stock levels: a newly published product starts empty.
+    assert_eq!(nvme_stock["quantityOnHand"], 0);
+    assert_eq!(nvme_stock["reorderThreshold"], 0);
+    assert_eq!(
+        client
+            .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantityDelta": 10, "reorderThreshold": 4, "reason": "Opening stock" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
 
     // Restock + error paths
     assert_eq!(
@@ -1387,7 +1408,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/api/orders/{}", Uuid::new_v4()))
+            .get(format!("{base}/api/orders/{}", Uuid::now_v7()))
             .bearer_auth(&buyer_token)
             .send()
             .await
@@ -1417,7 +1438,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    let shipment_a = shipments
+    let shipment_a = shipments["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1447,7 +1468,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
     assert_eq!(
         client
-            .get(format!("{base}/api/shipments/{}", Uuid::new_v4()))
+            .get(format!("{base}/api/shipments/{}", Uuid::now_v7()))
             .bearer_auth(&warehouse_token)
             .send()
             .await
@@ -1682,7 +1703,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .json()
         .await
         .unwrap();
-    assert!(cancelled_shipments
+    assert!(cancelled_shipments["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1721,8 +1742,6 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "unitPrice": 1000.0,
                 "currency": "USD",
                 "weightGrams": 1000,
-                "initialStockQuantity": 3,
-                "reorderThreshold": 1,
                 "publishImmediately": true
             }))
             .send()
@@ -1736,6 +1755,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     )
     .unwrap();
     wait_for_async_drain(&app).await;
+    // Inventory owns stock levels: a published product starts empty until the warehouse counts it in.
+    assert_eq!(
+        client
+            .put(format!("{base}/api/inventory/stock/{scarce_id}/adjust"))
+            .bearer_auth(&warehouse_token)
+            .json(&json!({ "quantityDelta": 3, "reorderThreshold": 1, "reason": "Opening stock" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
 
     let mut futs = Vec::new();
     for _ in 0..5 {
@@ -1948,7 +1979,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     );
     let forged_hs512 = issue_hs512_jwt(
         &app.auth_config,
-        Uuid::new_v4(),
+        Uuid::now_v7(),
         "forged-sub",
         "forged@example.com",
         &["Admin".to_string()],
@@ -1972,8 +2003,8 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     };
 
     // JIT auto-provisioning for brand new external identity
-    let ext_sub = format!("oidc|{}", Uuid::new_v4());
-    let ext_email = format!("jit-{}@example.com", Uuid::new_v4().simple());
+    let ext_sub = format!("oidc|{}", Uuid::now_v7());
+    let ext_email = format!("jit-{}@example.com", Uuid::now_v7().simple());
     let oidc_claims = modular_monolith_common::auth::JwtClaims {
         sub: ext_sub.clone(),
         uid: None,
@@ -1982,7 +2013,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         given_name: Some("External".into()),
         family_name: Some("Buyer".into()),
         name: None,
-        jti: Uuid::new_v4().to_string(),
+        jti: Uuid::now_v7().to_string(),
         iss: idp_issuer.clone(),
         aud: Value::String("modular-monolith-api".into()),
         iat: Utc::now().timestamp() as usize,
@@ -2016,7 +2047,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     );
 
     // A new external subject must never inherit an existing account by email.
-    let admin_sub = format!("oidc|admin-{}", Uuid::new_v4().simple());
+    let admin_sub = format!("oidc|admin-{}", Uuid::now_v7().simple());
     let admin_claims = modular_monolith_common::auth::JwtClaims {
         sub: admin_sub.clone(),
         uid: None,
@@ -2025,7 +2056,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         given_name: None,
         family_name: None,
         name: None,
-        jti: Uuid::new_v4().to_string(),
+        jti: Uuid::now_v7().to_string(),
         iss: idp_issuer.clone(),
         aud: Value::String("modular-monolith-api".into()),
         iat: Utc::now().timestamp() as usize,
@@ -2046,7 +2077,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let _ = app
         .event_bus
         .publish_raw(RawIntegrationEvent {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             event_type_name: "OrderPlacedIntegrationEvent".into(),
             topic_name: "order-placed".into(),
             occurred_on_utc: Utc::now(),
@@ -2086,14 +2117,14 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let (no_jit_base, no_jit_handle) = spawn_http_server(no_jit_app.router.clone()).await;
 
     let unknown_claims = modular_monolith_common::auth::JwtClaims {
-        sub: format!("oidc|unknown-{}", Uuid::new_v4()),
+        sub: format!("oidc|unknown-{}", Uuid::now_v7()),
         uid: None,
         nameid: None,
         email: None,
         given_name: None,
         family_name: None,
         name: None,
-        jti: Uuid::new_v4().to_string(),
+        jti: Uuid::now_v7().to_string(),
         iss: idp_issuer.clone(),
         aud: Value::String("modular-monolith-api".into()),
         iat: Utc::now().timestamp() as usize,
@@ -2161,7 +2192,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             &app.users.db,
             &app.users.clock,
             RegisterUserCommand {
-                email: format!("tx-{}@example.com", Uuid::new_v4().simple()),
+                email: format!("tx-{}@example.com", Uuid::now_v7().simple()),
                 password: "Password!123".into(),
                 first_name: "Tx".into(),
                 last_name: "User".into(),
@@ -2205,7 +2236,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.catalog.db,
         &app.catalog.clock,
         CreateCategoryCommand {
-            slug: format!("tx-cat-{}", Uuid::new_v4().simple()),
+            slug: format!("tx-cat-{}", Uuid::now_v7().simple()),
             name: "Tx Cat".into(),
             description: "Desc".into(),
         },
@@ -2218,14 +2249,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             &app.catalog.clock,
             CreateProductCommand {
                 category_id: tx_cat_id,
-                sku: format!("TX-SKU-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                sku: format!("TX-SKU-{}", &Uuid::now_v7().simple().to_string()[24..]),
                 name: "Tx Prod".into(),
                 description: "Desc".into(),
                 unit_price: Decimal::new(9900, 2),
                 currency: "USD".into(),
                 weight_grams: 500,
-                initial_stock_quantity: 5,
-                reorder_threshold: 2,
                 publish_immediately: true,
             },
         )
@@ -2252,7 +2281,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
 
     // Inventory direct (non-tx) & edge cases: provision, duplicate provision, reserve unprovisioned,
     // reserve valid, duplicate reserve, release, commit, discontinue missing
-    let direct_prod_id = Uuid::new_v4();
+    let direct_prod_id = Uuid::now_v7();
     ProvisionStockItemHandler::handle(
         &app.inventory.db,
         &app.inventory.clock,
@@ -2275,25 +2304,25 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     )
     .await
     .expect("idempotent provision");
-    MarkStockDiscontinuedHandler::handle(&app.inventory.db, &app.inventory.clock, Uuid::new_v4())
+    MarkStockDiscontinuedHandler::handle(&app.inventory.db, &app.inventory.clock, Uuid::now_v7())
         .await
         .expect("missing discontinue noop");
 
-    let unprov_order_id = Uuid::new_v4();
+    let unprov_order_id = Uuid::now_v7();
     ReserveOrderStockHandler::handle(
         &app.inventory.db,
         &app.inventory.clock,
         ReserveOrderStockCommand {
             customer_id: None,
             order_id: unprov_order_id,
-            order_number: "ORB-UNPROV".into(),
+            order_number: "ORD-UNPROV".into(),
             recipient_name: "Test".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),
             shipping_country: "US".into(),
             shipping_postal_code: "10001".into(),
             lines: vec![ReserveOrderStockLine {
-                product_id: Uuid::new_v4(),
+                product_id: Uuid::now_v7(),
                 sku: "MISSING-SKU".into(),
                 product_name: "Missing".into(),
                 quantity: 1,
@@ -2303,11 +2332,11 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("reject unprovisioned");
 
-    let direct_order_id = Uuid::new_v4();
+    let direct_order_id = Uuid::now_v7();
     let reserve_cmd = ReserveOrderStockCommand {
         customer_id: None,
         order_id: direct_order_id,
-        order_number: "ORB-DIRECT".into(),
+        order_number: "ORD-DIRECT".into(),
         recipient_name: "Test".into(),
         shipping_street: "1".into(),
         shipping_city: "C".into(),
@@ -2330,8 +2359,8 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     ReleaseOrderStockHandler::handle(
         &app.inventory.db,
         &app.inventory.clock,
-        Uuid::new_v4(),
-        "ORB-NONE",
+        Uuid::now_v7(),
+        "ORD-NONE",
     )
     .await
     .expect("release missing noop");
@@ -2339,7 +2368,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.inventory.db,
         &app.inventory.clock,
         direct_order_id,
-        "ORB-DIRECT",
+        "ORD-DIRECT",
     )
     .await
     .expect("release outside tx");
@@ -2347,14 +2376,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         &app.inventory.db,
         &app.inventory.clock,
         direct_order_id,
-        "ORB-DIRECT",
+        "ORD-DIRECT",
     )
     .await
     .expect("release already released noop");
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
         &app.inventory.clock,
-        Uuid::new_v4(),
+        Uuid::now_v7(),
         "SHP-NONE",
     )
     .await
@@ -2369,7 +2398,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .expect("commit non-reserved noop");
 
     // Orders direct & inside tx edge cases
-    let direct_cust_id = Uuid::new_v4();
+    let direct_cust_id = Uuid::now_v7();
     UpsertCustomerHandler::handle(
         &app.orders.db,
         &app.orders.clock,
@@ -2395,7 +2424,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         app.orders.catalog_public_api.as_ref(),
         &app.orders.clock,
         PlaceOrderCommand {
-            customer_id: Uuid::new_v4(),
+            customer_id: Uuid::now_v7(),
             fallback_email: None,
             recipient_name: None,
             shipping_street: "1".into(),
@@ -2406,6 +2435,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                 product_id: tx_prod_id,
                 quantity: 1,
             }],
+            idempotency_key: None,
         }
     )
     .await
@@ -2428,6 +2458,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
                     product_id: tx_prod_id,
                     quantity: 1,
                 }],
+                idempotency_key: None,
             },
         )
         .await?;
@@ -2436,22 +2467,22 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("orders inside tx");
-    ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4())
+    ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::now_v7())
         .await
         .expect("noop");
-    RejectOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4(), "x")
+    RejectOrderStockHandler::handle(&app.orders.db, &app.orders.clock, Uuid::now_v7(), "x")
         .await
         .expect("noop");
     MarkOrderShippedHandler::handle(
         &app.orders.db,
         &app.orders.clock,
-        Uuid::new_v4(),
+        Uuid::now_v7(),
         "UPS",
         "T",
     )
     .await
     .expect("noop");
-    MarkOrderDeliveredHandler::handle(&app.orders.db, &app.orders.clock, Uuid::new_v4())
+    MarkOrderDeliveredHandler::handle(&app.orders.db, &app.orders.clock, Uuid::now_v7())
         .await
         .expect("noop");
 
@@ -2463,7 +2494,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
-            order_number: "ORB-TX".into(),
+            order_number: "ORD-TX".into(),
             recipient_name: "Direct".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),
@@ -2481,7 +2512,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         CreateShipmentForOrderCommand {
             customer_id: None,
             order_id: tx_order_id,
-            order_number: "ORB-TX".into(),
+            order_number: "ORD-TX".into(),
             recipient_name: "Direct".into(),
             shipping_street: "1".into(),
             shipping_city: "C".into(),
@@ -2493,7 +2524,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("idempotent create shipment");
     assert_eq!(direct_shp_id, dup_shp_id);
-    CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::new_v4())
+    CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7())
         .await
         .expect("cancel missing shipment noop");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
@@ -2531,9 +2562,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         }
     };
     let sample_ev = UserRegisteredIntegrationEvent {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         occurred_on_utc: Utc::now(),
-        user_id: Uuid::new_v4(),
+        user_id: Uuid::now_v7(),
         email: "inbox@example.com".into(),
         first_name: "In".into(),
         last_name: "Box".into(),
@@ -2563,7 +2594,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
     let failing_ev = UserRegisteredIntegrationEvent {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         ..sample_ev
     };
     let fail_res = inbox
@@ -2599,7 +2630,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         .unwrap());
     tx.commit().await.unwrap();
     // A row without the `.v1` suffix is never dispatched by a versioned route.
-    let unversioned_id = Uuid::new_v4();
+    let unversioned_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) \
          VALUES ($1, 'SyntheticLongErrorEvent', '{}'::jsonb, now())",
@@ -2632,6 +2663,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         OutboxOptions {
             max_attempts: 2,
             retry_delay_seconds: 0,
+            retention_days: 7,
         },
         Some(sink.clone()),
     );

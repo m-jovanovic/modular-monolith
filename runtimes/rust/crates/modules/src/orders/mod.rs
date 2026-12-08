@@ -13,6 +13,7 @@ use crate::orders::domain::OrderCancelledDomainEvent;
 use crate::orders::domain::OrderPlacedDomainEvent;
 use crate::shipments::contracts::ShipmentDeliveredIntegrationEvent;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
+use crate::shipments::contracts::ShipmentFulfilmentStartedIntegrationEvent;
 use crate::users::contracts::UserProfileUpdatedIntegrationEvent;
 use crate::users::contracts::UserRegisteredIntegrationEvent;
 use database::OrdersDb;
@@ -24,6 +25,7 @@ use features::get_order_by_id::get_order_by_id;
 use features::get_orders::get_orders;
 use features::get_orders_overview::get_orders_overview;
 use features::mark_order_delivered::ShipmentDeliveredIntegrationEventHandler;
+use features::mark_order_fulfilment_started::ShipmentFulfilmentStartedIntegrationEventHandler;
 use features::mark_order_shipped::ShipmentDispatchedIntegrationEventHandler;
 use features::place_order::place_order;
 use features::place_order::OrderPlacedDomainEventHandler;
@@ -166,6 +168,19 @@ impl OrdersModule {
                 let m = Arc::clone(&m);
                 async move {
                     ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                }
+            },
+        );
+        let m = Arc::clone(self);
+        inbox.subscribe(
+            subs,
+            "orders.shipment-fulfilment-started",
+            "ShipmentFulfilmentStartedIntegrationEventHandler",
+            move |event: ShipmentFulfilmentStartedIntegrationEvent| {
+                let m = Arc::clone(&m);
+                async move {
+                    ShipmentFulfilmentStartedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                        .await
                 }
             },
         );

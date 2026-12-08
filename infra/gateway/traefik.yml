@@ -10,6 +10,13 @@ global:
 entryPoints:
   web:
     address: ":8080"
+    # Keep X-Forwarded-For only when it comes from the web container's nginx (compose private network),
+    # so the API can rate-limit logins per real client instead of per proxy.
+    forwardedHeaders:
+      trustedIPs:
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
 
 ping:
   entryPoint: web

@@ -29,22 +29,15 @@ func NewCreateCategoryHandler(db *database.DB, clock common.Clock) *CreateCatego
 }
 
 func (h *CreateCategoryHandler) Handle(ctx context.Context, cmd CreateCategoryCommand) (domain.Result[uuid.UUID], error) {
-	var verrs []domain.Error
-	slugTrim := strings.TrimSpace(cmd.Slug)
-	if slugTrim == "" || len(slugTrim) > 80 || !slugAndSKURegex.MatchString(slugTrim) {
-		verrs = append(verrs, domain.NewValidationFieldError("Slug.Invalid", "Slug is required, up to 80 characters, matching ^[a-zA-Z0-9-]+$."))
-	}
-	if strings.TrimSpace(cmd.Name) == "" || len(strings.TrimSpace(cmd.Name)) > 120 {
-		verrs = append(verrs, domain.NewValidationFieldError("Name.Invalid", "Category name is required and must not exceed 120 characters."))
-	}
-	if len(cmd.Description) > 500 {
-		verrs = append(verrs, domain.NewValidationFieldError("Description.Invalid", "Description must not exceed 500 characters."))
-	}
-	if len(verrs) > 0 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmpty("Slug", cmd.Slug).MaxLength("Slug", cmd.Slug, 80).Format("Slug", slugAndSKURegex.MatchString(cmd.Slug))
+	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 120)
+	v.MaxLength("Description", cmd.Description, 500)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[uuid.UUID](verr), nil
 	}
 
-	normSlug := strings.ToLower(slugTrim)
+	normSlug := strings.ToLower(strings.TrimSpace(cmd.Slug))
 	exists, err := h.db.CategoryExistsBySlug(ctx, normSlug)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err

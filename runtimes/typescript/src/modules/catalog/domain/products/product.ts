@@ -14,8 +14,6 @@ export interface ProductProps {
   unitPrice: number;
   readonly currency: string;
   weightGrams: number;
-  readonly initialStockQuantity: number;
-  readonly reorderThreshold: number;
   status: ProductStatus;
   readonly createdAtUtc: Date;
   updatedAtUtc: Date;
@@ -53,12 +51,6 @@ export class Product extends Entity {
   public get weightGrams(): number {
     return this.props.weightGrams;
   }
-  public get initialStockQuantity(): number {
-    return this.props.initialStockQuantity;
-  }
-  public get reorderThreshold(): number {
-    return this.props.reorderThreshold;
-  }
   public get status(): ProductStatus {
     return this.props.status;
   }
@@ -77,8 +69,6 @@ export class Product extends Entity {
     unitPrice: number;
     currency: string;
     weightGrams: number;
-    initialStockQuantity: number;
-    reorderThreshold: number;
     createdAtUtc: Date;
   }): Result<Product> {
     if (!Number.isFinite(params.unitPrice) || params.unitPrice <= 0) {
@@ -98,8 +88,6 @@ export class Product extends Entity {
             ? params.currency.trim().toUpperCase()
             : "USD",
         weightGrams: Math.max(1, Math.trunc(params.weightGrams)),
-        initialStockQuantity: Math.max(0, Math.trunc(params.initialStockQuantity)),
-        reorderThreshold: Math.max(0, Math.trunc(params.reorderThreshold)),
         status: "Draft",
         createdAtUtc: params.createdAtUtc,
         updatedAtUtc: params.createdAtUtc,
@@ -134,8 +122,6 @@ export class Product extends Entity {
       name: this.props.name,
       unitPrice: this.props.unitPrice,
       currency: this.props.currency,
-      initialStockQuantity: this.props.initialStockQuantity,
-      reorderThreshold: this.props.reorderThreshold,
     } satisfies ProductPublishedDomainEvent);
 
     return Result.ok();

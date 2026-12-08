@@ -1,5 +1,5 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDispatchedDomainEvent, ShipmentErrors } from "../domain/index.js";
@@ -15,25 +15,11 @@ export interface DispatchShipmentCommand {
 }
 
 export function validateDispatchShipment(cmd: DispatchShipmentCommand): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.shipmentId)) {
-    errs.push(Errors.validationItem("ShipmentId.Invalid", "Valid shipmentId is required."));
-  }
-  if (typeof cmd.carrier !== "string" || cmd.carrier.trim().length === 0 || cmd.carrier.length > 80) {
-    errs.push(
-      Errors.validationItem("Carrier.Invalid", "Carrier is required and must be <= 80 chars."),
-    );
-  }
-  if (
-    cmd.trackingCode !== undefined &&
-    cmd.trackingCode !== null &&
-    cmd.trackingCode.length > 80
-  ) {
-    errs.push(
-      Errors.validationItem("TrackingCode.Invalid", "Tracking code must be <= 80 chars."),
-    );
-  }
-  return errs;
+  const v = new Validator();
+  v.notEmptyUuid("ShipmentId", cmd.shipmentId);
+  v.notEmpty("Carrier", cmd.carrier).maxLength("Carrier", cmd.carrier, 80);
+  v.maxLength("TrackingCode", cmd.trackingCode, 80);
+  return v.errors;
 }
 
 export class DispatchShipmentCommandHandler {
@@ -105,7 +91,7 @@ export function registerDispatchShipmentEndpoint(
       const bodyResult = await parseJsonBody<{
         carrier?: string;
         trackingCode?: string | null;
-      }>(c);
+      }>(c, { carrier: "string", trackingCode: "string" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }

@@ -141,11 +141,11 @@ class DomainAndEventBusTests {
                 EventBusSubscriptions.buildTopicName(OrderStockReservedIntegrationEvent.class));
 
         Result<Product> zeroPrice = Product.createDraft(
-                UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, 10, 2, NOW);
+                UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, NOW);
         assertTrue(zeroPrice.isFailure());
 
         Product product = Product.createDraft(
-                UUID.randomUUID(), "srv-01", "Blade", "Desc", new BigDecimal("1500.00"), "usd", 5000, 10, 2, NOW)
+                UUID.randomUUID(), "srv-01", "Blade", "Desc", new BigDecimal("1500.00"), "usd", 5000, NOW)
                 .value();
         assertEquals("SRV-01", product.sku());
         assertEquals(ProductStatus.Draft, product.status());
@@ -165,12 +165,12 @@ class DomainAndEventBusTests {
         assertTrue(product.updatePrice(new BigDecimal("1800.00"), NOW).isFailure());
 
         StockItem stock = StockItem.provision(UUID.randomUUID(), "GPU-01", "Tensor Card", 5, 2, NOW).item();
-        Result<StockMovement> reserved = stock.reserve(3, "ORB-1001", NOW);
+        Result<StockMovement> reserved = stock.reserve(3, "ORD-1001", NOW);
         assertTrue(reserved.isSuccess());
         assertEquals(2, stock.availableQuantity());
         assertTrue(stock.domainEvents().stream().anyMatch(LowStockDetectedDomainEvent.class::isInstance));
 
-        Result<StockMovement> overReserve = stock.reserve(3, "ORB-1002", NOW);
+        Result<StockMovement> overReserve = stock.reserve(3, "ORD-1002", NOW);
         assertTrue(overReserve.isFailure());
         assertEquals(ErrorType.CONFLICT, overReserve.error().type());
 
@@ -178,7 +178,7 @@ class DomainAndEventBusTests {
         assertEquals(3, stock.quantityOnHand());
         assertEquals(1, stock.quantityReserved());
 
-        stock.releaseReservation(1, "ORB-1001", NOW);
+        stock.releaseReservation(1, "ORD-1001", NOW);
         assertEquals(0, stock.quantityReserved());
         assertEquals(3, stock.availableQuantity());
 

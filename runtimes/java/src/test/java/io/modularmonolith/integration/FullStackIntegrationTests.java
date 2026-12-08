@@ -21,8 +21,11 @@ import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationE
 import io.modularmonolith.modules.catalog.contracts.ProductSnapshot;
 import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
+import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.CommitDispatchedStockCommand;
+import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommand;
 import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.ReleaseOrderStockCommand;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockCommand;
+import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockLine;
 import io.modularmonolith.modules.orders.OrdersModule;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
@@ -274,7 +277,12 @@ class FullStackIntegrationTests {
                 exchange("/api/users", HttpMethod.GET, authEntity(buyerToken, null), String.class).getStatusCode());
         ResponseEntity<JsonNode> allUsers = exchange("/api/users", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, allUsers.getStatusCode());
-        assertTrue(allUsers.getBody().size() >= 5);
+        assertTrue(allUsers.getBody().get("totalCount").asInt() >= 5);
+        assertEquals(1, allUsers.getBody().get("page").asInt());
+        JsonNode usersPage = exchange("/api/users?page=2&pageSize=1", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class)
+                .getBody();
+        assertEquals(1, usersPage.get("items").size());
+        assertTrue(usersPage.get("hasPreviousPage").asBoolean());
 
         // /api/users/{id}/role -> 403 buyer, 400 invalid role, 404 unknown user, 204 valid change
         assertEquals(HttpStatus.FORBIDDEN,
@@ -366,8 +374,6 @@ class FullStackIntegrationTests {
                         "unitPrice", 450.00,
                         "currency", "USD",
                         "weightGrams", 2500,
-                        "initialStockQuantity", 10,
-                        "reorderThreshold", 3,
                         "publishImmediately", false)), JsonNode.class).getStatusCode());
 
         ResponseEntity<JsonNode> draftResp = exchange("/api/catalog/products", HttpMethod.POST,
@@ -379,8 +385,6 @@ class FullStackIntegrationTests {
                         "unitPrice", 450.00,
                         "currency", "USD",
                         "weightGrams", 2500,
-                        "initialStockQuantity", 10,
-                        "reorderThreshold", 3,
                         "publishImmediately", false)), JsonNode.class);
         assertEquals(HttpStatus.CREATED, draftResp.getStatusCode());
         UUID productId = UUID.fromString(draftResp.getBody().get("productId").asString());
@@ -447,13 +451,22 @@ class FullStackIntegrationTests {
         // Inventory provisioned via ProductPublishedIntegrationEvent!
         ResponseEntity<JsonNode> stockItem = getForEntity("/api/inventory/stock/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, stockItem.getStatusCode());
-        assertEquals(10, stockItem.getBody().get("quantityOnHand").asInt());
+        // Catalog no longer owns stock: a published product starts empty and the warehouse stocks it.
+        assertEquals(0, stockItem.getBody().get("quantityOnHand").asInt());
+        assertEquals(0, stockItem.getBody().get("reorderThreshold").asInt());
+        stockProduct(warehouseToken, productId, 10, 3);
+        assertEquals(10, getForEntity("/api/inventory/stock/" + productId, JsonNode.class)
+                .getBody().get("quantityOnHand").asInt());
         assertEquals(HttpStatus.NOT_FOUND,
                 getForEntity("/api/inventory/stock/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
 
         ResponseEntity<JsonNode> allStock = getForEntity("/api/inventory/stock", JsonNode.class);
         assertEquals(HttpStatus.OK, allStock.getStatusCode());
-        assertTrue(allStock.getBody().size() >= 6);
+        assertTrue(allStock.getBody().get("totalCount").asInt() >= 6);
+        assertEquals(25, allStock.getBody().get("pageSize").asInt());
+        JsonNode stockPage = getForEntity("/api/inventory/stock?page=2&pageSize=2", JsonNode.class).getBody();
+        assertEquals(2, stockPage.get("items").size());
+        assertTrue(stockPage.get("hasPreviousPage").asBoolean());
 
         ResponseEntity<JsonNode> lowStock = getForEntity("/api/inventory/stock?lowStockOnly=true", JsonNode.class);
         assertEquals(HttpStatus.OK, lowStock.getStatusCode());
@@ -855,11 +868,11 @@ class FullStackIntegrationTests {
     void cancellationBeforeCreationPreventsLateReservationAndShipment() {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
-        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORB-TEST")).isSuccess());
+        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
         assertTrue(shipmentsFacade.cancelByOrder(orderId).isSuccess());
-        assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORB-TEST", "Recipient",
+        assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
-        assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORB-TEST",
+        assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",
                 "Recipient", "Street", "City", "US", "10000", List.of())).isSuccess());
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inventory.stock_reservations WHERE order_id = ?", Integer.class, orderId));
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM shipments.shipments WHERE order_id = ?", Integer.class, orderId));
@@ -988,7 +1001,8 @@ class FullStackIntegrationTests {
             }
         }
 
-        JsonNode partial = exchange(route, HttpMethod.GET, authEntity(warehouse, null), JsonNode.class).getBody().get(0);
+        JsonNode partial = exchange(route, HttpMethod.GET, authEntity(warehouse, null), JsonNode.class)
+                .getBody().get("items").get(0);
         assertEquals("North Supply", partial.get("supplier").asString());
         assertEquals(product.toString(), partial.get("productId").asString());
         assertEquals(3, partial.get("receivedQuantity").asInt());
@@ -1010,7 +1024,131 @@ class FullStackIntegrationTests {
                 authEntity(warehouse, Map.of("receiptReference", "Dock slip A", "quantity", 7)), Void.class).getStatusCode());
         assertEquals(HttpStatus.CONFLICT, postForEntity(second + "/cancel", authEntity(warehouse, null), String.class).getStatusCode());
         assertEquals("Received", exchange(route, HttpMethod.GET, authEntity(warehouse, null), JsonNode.class)
-                .getBody().get(0).get("status").asString());
+                .getBody().get("items").get(0).get("status").asString());
+    }
+
+    @Test
+    @Order(10)
+    void reviewHardeningIdempotencyFulfilmentLockPermissionsLateDispatchAndRetention() throws Exception {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "HARD-" + UUID.randomUUID().toString().substring(0, 8),
+                "Hardening part", BigDecimal.TEN, "USD", 10, 1);
+
+        Map<String, Object> body = Map.of(
+                "shippingStreet", "1 Retry Rd",
+                "shippingCity", "Austin",
+                "shippingCountry", "USA",
+                "shippingPostalCode", "78701",
+                "items", List.of(Map.of("productId", product, "quantity", 2)));
+        String key = "retry-" + UUID.randomUUID();
+        Set<String> orderIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        try (ExecutorService executor = Executors.newFixedThreadPool(3)) {
+            java.util.concurrent.Callable<ResponseEntity<JsonNode>> place = () -> placeWithKey(buyer, key, body);
+            var results = executor.invokeAll(java.util.Collections.nCopies(3, place));
+            for (var result : results) {
+                ResponseEntity<JsonNode> resp = result.get();
+                assertEquals(HttpStatus.CREATED, resp.getStatusCode());
+                orderIds.add(resp.getBody().get("orderId").asString());
+            }
+        }
+        assertEquals(1, orderIds.size(), "A retried request with the same key must return the same order.");
+        String orderId = orderIds.iterator().next();
+        assertEquals(orderId, placeWithKey(buyer, key, body).getBody().get("orderId").asString());
+        ResponseEntity<String> tooLong = placeWithKeyRaw(buyer, "k".repeat(101), body);
+        assertEquals(HttpStatus.BAD_REQUEST, tooLong.getStatusCode());
+        assertTrue(tooLong.getBody().contains("IdempotencyKey"));
+        awaitAllMessagingIdle();
+
+        UUID shipmentId = findShipmentIdForOrder(warehouse, UUID.fromString(orderId));
+        assertNotNull(shipmentId);
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/start-picking",
+                HttpMethod.POST, authEntity(warehouse, null), Void.class).getStatusCode());
+        awaitAllMessagingIdle();
+        ResponseEntity<JsonNode> refused = exchange("/api/orders/" + orderId + "/cancel", HttpMethod.POST,
+                authEntity(buyer, null), JsonNode.class);
+        assertEquals(HttpStatus.CONFLICT, refused.getStatusCode());
+        assertEquals("Orders.FulfilmentStarted", refused.getBody().get("title").asString());
+        assertEquals("Confirmed", exchange("/api/orders/" + orderId, HttpMethod.GET, authEntity(buyer, null),
+                JsonNode.class).getBody().get("status").asString());
+
+        // Customers see their own orders and shipments, not warehouse stock movements.
+        assertEquals(HttpStatus.FORBIDDEN, exchange("/api/inventory/movements", HttpMethod.GET,
+                authEntity(buyer, null), String.class).getStatusCode());
+
+        // A dispatch that lands after the cancellation released the hold still takes the goods off the shelf,
+        // and leaves what another order holds reserved untouched.
+        UUID released = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(
+                new ProvisionStockItemCommand(released, "REL-" + released.toString().substring(0, 6), "Released", 10, 1))
+                .isSuccess());
+        UUID lateOrder = UUID.randomUUID();
+        UUID otherOrder = UUID.randomUUID();
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(lateOrder, released, 3)).isSuccess());
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(otherOrder, released, 4)).isSuccess());
+        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(lateOrder, "ORD-LATE")).isSuccess());
+        for (int i = 0; i < 2; i++) {
+            assertTrue(inventoryFacade.commitDispatchedStock(
+                    new CommitDispatchedStockCommand(lateOrder, "SHP-LATE")).isSuccess());
+        }
+        var stock = inventoryFacade.getStockByProduct(released).value();
+        assertEquals(7, stock.quantityOnHand());
+        assertEquals(4, stock.quantityReserved());
+
+        // Retention deletes processed outbox and inbox rows (and their consumer rows) past the window.
+        UUID oldOut = UUID.randomUUID();
+        UUID oldIn = UUID.randomUUID();
+        UUID freshOut = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc)"
+                + " VALUES (?, 'Old', '{}', now() - interval '30 days', now() - interval '30 days'),"
+                + " (?, 'Fresh', '{}', now(), now())", oldOut, freshOut);
+        jdbcTemplate.update("INSERT INTO orders.outbox_message_consumers (outbox_message_id, name) VALUES (?, 'h')", oldOut);
+        jdbcTemplate.update("INSERT INTO orders.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)"
+                + " VALUES (?, 'Old', '{}', now() - interval '30 days', now() - interval '30 days')", oldIn);
+        jdbcTemplate.update("INSERT INTO orders.inbox_message_consumers (inbox_message_id, name) VALUES (?, 'h')", oldIn);
+        OutboxProcessor purger = new OutboxProcessor(OrdersSchemaMigration.SCHEMA, "orders-retention", jdbcTemplate,
+                transactionTemplate, new OutboxWakeupSignal(), outboxSerializer, outboxTracker,
+                new OutboxOptions(2, 0, 7), List.of());
+        assertTrue(purger.purgeExpired() >= 2);
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.outbox_messages WHERE id = ?", Integer.class, oldOut));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.outbox_message_consumers WHERE outbox_message_id = ?", Integer.class, oldOut));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.inbox_messages WHERE id = ?", Integer.class, oldIn));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.inbox_message_consumers WHERE inbox_message_id = ?", Integer.class, oldIn));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.outbox_messages WHERE id = ?", Integer.class, freshOut));
+        assertEquals(0, new OutboxProcessor(OrdersSchemaMigration.SCHEMA, "orders-retention-off", jdbcTemplate,
+                transactionTemplate, new OutboxWakeupSignal(), outboxSerializer, outboxTracker,
+                new OutboxOptions(2, 0, 0), List.of()).purgeExpired());
+        jdbcTemplate.update("DELETE FROM orders.outbox_messages WHERE id = ?", freshOut);
+    }
+
+    private static ReserveOrderStockCommand reserve(UUID orderId, UUID productId, int quantity) {
+        return new ReserveOrderStockCommand(orderId, UUID.randomUUID(), "ORD-" + orderId.toString().substring(0, 6),
+                "T", "1 St", "City", "US", "10001",
+                List.of(new ReserveOrderStockLine(productId, "REL", "Released", quantity)));
+    }
+
+    private ResponseEntity<JsonNode> placeWithKey(String token, String key, Map<String, Object> body) {
+        return exchange("/api/orders", HttpMethod.POST, keyedEntity(token, key, body), JsonNode.class);
+    }
+
+    private ResponseEntity<String> placeWithKeyRaw(String token, String key, Map<String, Object> body) {
+        return exchange("/api/orders", HttpMethod.POST, keyedEntity(token, key, body), String.class);
+    }
+
+    private static HttpEntity<Object> keyedEntity(String token, String key, Object body) {
+        HttpEntity<Object> base = authEntity(token, body);
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(base.getHeaders());
+        headers.set("Idempotency-Key", key);
+        return new HttpEntity<>(body, headers);
     }
 
     private JsonNode login(String email, String password) {
@@ -1038,19 +1176,29 @@ class FullStackIntegrationTests {
                         "unitPrice", price,
                         "currency", currency,
                         "weightGrams", 1200,
-                        "initialStockQuantity", initialStock,
-                        "reorderThreshold", reorderThreshold,
                         "publishImmediately", true)),
                 JsonNode.class);
         assertEquals(HttpStatus.CREATED, resp.getStatusCode());
-        return UUID.fromString(resp.getBody().get("productId").asString());
+        UUID productId = UUID.fromString(resp.getBody().get("productId").asString());
+        awaitAllMessagingIdle();
+        stockProduct(login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString(),
+                productId, initialStock, reorderThreshold);
+        return productId;
+    }
+
+    /** Stocks a freshly provisioned product the way a warehouse operator would: one opening adjustment. */
+    private void stockProduct(String warehouseToken, UUID productId, int quantity, int reorderThreshold) {
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/inventory/stock/" + productId + "/adjust", HttpMethod.PUT,
+                authEntity(warehouseToken, Map.of(
+                        "quantityDelta", quantity, "reorderThreshold", reorderThreshold, "reason", "Opening stock")),
+                Void.class).getStatusCode());
     }
 
     private UUID findShipmentIdForOrder(String warehouseToken, UUID orderId) {
         ResponseEntity<JsonNode> resp = exchange("/api/shipments", HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, resp.getStatusCode());
-        for (JsonNode s : resp.getBody()) {
+        for (JsonNode s : resp.getBody().get("items")) {
             if (orderId.toString().equals(s.get("orderId").asString())) {
                 return UUID.fromString(s.get("id").asString());
             }

@@ -16,7 +16,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083824_OutboxRetries";
+    public override string LastMigrationId => "20261208151221_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -68,6 +68,9 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_inbox_messages");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_inbox_messages_processed_on_utc");
 
                 b.ToTable("inbox_messages", "inventory");
             });
@@ -138,8 +141,13 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_outbox_messages");
 
-                b.HasIndex("ProcessedOnUtc", "OccurredOnUtc")
-                    .HasDatabaseName("ix_outbox_messages_processed_on_utc_occurred_on_utc");
+                b.HasIndex("OccurredOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_pending")
+                    .HasFilter("processed_on_utc IS NULL");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+                    .HasFilter("processed_on_utc IS NOT NULL");
 
                 b.ToTable("outbox_messages", "inventory");
             });
@@ -217,11 +225,11 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("purchase_orders", "inventory", t =>
                     {
-                        t.HasCheckConstraint("purchase_orders_ordered_quantity_check", "ordered_quantity BETWEEN 1 AND 1000000");
+                        t.HasCheckConstraint("ck_purchase_orders_ordered_quantity", "ordered_quantity BETWEEN 1 AND 1000000");
 
-                        t.HasCheckConstraint("purchase_orders_received_quantity_check", "received_quantity BETWEEN 0 AND ordered_quantity");
+                        t.HasCheckConstraint("ck_purchase_orders_received_quantity", "received_quantity BETWEEN 0 AND ordered_quantity");
 
-                        t.HasCheckConstraint("purchase_orders_status_check", "status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')");
+                        t.HasCheckConstraint("ck_purchase_orders_status", "status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')");
                     });
             });
 
@@ -245,7 +253,7 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("purchase_order_receipts", "inventory", t =>
                     {
-                        t.HasCheckConstraint("purchase_order_receipts_quantity_check", "quantity BETWEEN 1 AND 1000000");
+                        t.HasCheckConstraint("ck_purchase_order_receipts_quantity", "quantity BETWEEN 1 AND 1000000");
                     });
             });
 
@@ -322,7 +330,10 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                     .IsUnique()
                     .HasDatabaseName("ix_stock_reservations_order_id");
 
-                b.ToTable("stock_reservations", "inventory");
+                b.ToTable("stock_reservations", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("ck_stock_reservations_status", "status IN ('Reserved', 'Committed', 'Released', 'Rejected')");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Inventory.Domain.Reservations.StockReservationLine", b =>
@@ -362,7 +373,10 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("StockReservationId")
                     .HasDatabaseName("ix_stock_reservation_lines_stock_reservation_id");
 
-                b.ToTable("stock_reservation_lines", "inventory");
+                b.ToTable("stock_reservation_lines", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("ck_stock_reservation_lines_quantity", "quantity > 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Inventory.Domain.Stock.StockItem", b =>
@@ -420,15 +434,18 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.HasAlternateKey("ProductId")
                     .HasName("ak_stock_items_product_id");
 
-                b.HasIndex("ProductId")
-                    .IsUnique()
-                    .HasDatabaseName("ix_stock_items_product_id");
-
                 b.HasIndex("Sku")
                     .IsUnique()
                     .HasDatabaseName("ix_stock_items_sku");
 
-                b.ToTable("stock_items", "inventory");
+                b.ToTable("stock_items", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("ck_stock_items_quantity_on_hand", "quantity_on_hand >= 0");
+
+                        t.HasCheckConstraint("ck_stock_items_quantity_reserved", "quantity_reserved >= 0");
+
+                        t.HasCheckConstraint("ck_stock_items_reorder_threshold", "reorder_threshold >= 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Inventory.Domain.Stock.StockMovement", b =>
@@ -475,10 +492,16 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_stock_movements");
 
+                b.HasIndex("OccurredAtUtc")
+                    .HasDatabaseName("ix_stock_movements_occurred_at_utc");
+
                 b.HasIndex("ProductId", "OccurredAtUtc")
                     .HasDatabaseName("ix_stock_movements_product_id_occurred_at_utc");
 
-                b.ToTable("stock_movements", "inventory");
+                b.ToTable("stock_movements", "inventory", t =>
+                    {
+                        t.HasCheckConstraint("ck_stock_movements_movement_type", "movement_type IN ('InitialStock', 'Restock', 'Adjustment', 'Reserved', 'Released', 'Dispatched')");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Inventory.Domain.PurchaseOrders.PurchaseOrder", b =>

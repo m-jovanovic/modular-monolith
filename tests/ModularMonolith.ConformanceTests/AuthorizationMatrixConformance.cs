@@ -16,7 +16,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private static readonly Dictionary<string, string[]> RolePermissions = new(StringComparer.Ordinal)
     {
         [Anonymous] = [],
-        ["Customer"] = ["users:read", "catalog:read", "inventory:read", "orders:read", "orders:create", "shipments:read"],
+        ["Customer"] = ["users:read", "catalog:read", "orders:read", "orders:create", "shipments:read"],
         ["WarehouseOperator"] =
         [
             "users:read", "catalog:read", "inventory:read", "inventory:modify", "orders:read",
@@ -55,7 +55,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Post, "/api/catalog/products", "catalog:modify", new
             {
                 categoryId = id, sku = "", name = "", description = "", unitPrice = -1m, currency = "USD",
-                weightGrams = -1, initialStockQuantity = 0, reorderThreshold = 0, publishImmediately = false
+                weightGrams = -1, publishImmediately = false
             }),
             (HttpMethod.Put, $"/api/catalog/products/{id}", "catalog:modify", new { name = "", description = (string?)null, weightGrams = -1 }),
             (HttpMethod.Put, $"/api/catalog/products/{id}/price", "catalog:modify", new { unitPrice = -1m }),

@@ -30,7 +30,7 @@ func NewDiscontinueProductHandler(db *database.DB, clock common.Clock) *Disconti
 func (h *DiscontinueProductHandler) Handle(ctx context.Context, cmd DiscontinueProductCommand) (domain.Result[struct{}], error) {
 	if cmd.ProductID == uuid.Nil {
 		return domain.FailureUnit(domain.NewValidation(
-			domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."),
+			domain.NewValidationFieldError("ProductId.NotEmpty", "ProductId is required."),
 		)), nil
 	}
 	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)

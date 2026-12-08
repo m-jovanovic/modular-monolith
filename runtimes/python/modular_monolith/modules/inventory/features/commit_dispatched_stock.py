@@ -22,9 +22,12 @@ class CommitDispatchedStockCommandHandler:
         self._db = db
 
     async def handle(self, command: CommitDispatchedStockCommand) -> Result[None]:
+        # Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+        await self._db.lock_order(command.order_id)
         reservation = await self._db.get_reservation_by_order_id(command.order_id)
-        if reservation is None or reservation.status != ReservationStatus.RESERVED:
+        if reservation is None or reservation.status not in (ReservationStatus.RESERVED, ReservationStatus.RELEASED):
             return Result.success()
+        was_released = reservation.status == ReservationStatus.RELEASED
 
         now = self._clock()
         product_ids = sorted({line.product_id for line in reservation.lines})
@@ -37,7 +40,11 @@ class CommitDispatchedStockCommandHandler:
         for line in reservation.lines:
             stock_item = locked_items.get(line.product_id)
             if stock_item is not None:
-                movement = stock_item.commit_dispatch(line.quantity, command.shipment_number, now)
+                movement = (
+                    stock_item.dispatch_released(line.quantity, command.shipment_number, now)
+                    if was_released
+                    else stock_item.commit_dispatch(line.quantity, command.shipment_number, now)
+                )
                 self._db.update_stock_item(stock_item)
                 self._db.insert_movement(movement)
 

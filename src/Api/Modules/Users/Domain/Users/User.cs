@@ -46,7 +46,7 @@ public sealed class User : Entity
             return Result.Failure<User>(Error.Problem("Users.InvalidEmail", "Email is required."));
         }
 
-        Guid id = Guid.NewGuid();
+        Guid id = Guid.CreateVersion7();
         User user = new()
         {
             Id = id,
@@ -85,7 +85,7 @@ public sealed class User : Entity
 
         User user = new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             Email = email.Trim().ToLowerInvariant(),
             FirstName = firstName.Trim(),
             LastName = lastName.Trim(),

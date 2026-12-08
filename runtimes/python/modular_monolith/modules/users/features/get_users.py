@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
+from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import problem_response, require_permission
 from modular_monolith.modules.users.features.get_user import UserResponse, serialize_user
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
@@ -17,7 +18,8 @@ from modular_monolith.modules.users.features.permissions import USERS_MODIFY
 
 @dataclass(frozen=True)
 class GetUsersQuery:
-    pass
+    page: int | None = None
+    page_size: int | None = None
 
 
 class GetUsersQueryHandler:
@@ -30,16 +32,24 @@ class GetUsersQueryHandler:
             u.is_active,
             u.created_at_utc,
             ur.role_name
-        FROM users.users u
+        FROM (
+            SELECT id, email, first_name, last_name, is_active, created_at_utc
+            FROM users.users
+            ORDER BY created_at_utc DESC, id DESC
+            LIMIT %s OFFSET %s
+        ) u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        ORDER BY u.created_at_utc DESC
+        ORDER BY u.created_at_utc DESC, u.id DESC
     """
+    _COUNT_SQL = "SELECT COUNT(*)::int AS total FROM users.users"
 
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self) -> Result[list[UserResponse]]:
-        rows = await self._db.fetch_all(self._SQL)
+    async def handle(self, query: GetUsersQuery) -> Result[PagedList[UserResponse]]:
+        page, page_size, offset = normalize_paging(query.page, query.page_size)
+        total = int(await self._db.fetch_val(self._COUNT_SQL) or 0)
+        rows = await self._db.fetch_all(self._SQL, (page_size, offset))
         ordered_ids: list[UUID] = []
         grouped: dict[UUID, list[dict[str, object]]] = {}
         for row in rows:
@@ -65,15 +75,19 @@ class GetUsersQueryHandler:
                     roles=roles,
                 )
             )
-        return Result.success(result)
+        return Result.success(PagedList(items=result, page=page, page_size=page_size, total_count=total))
 
 
 def register_get_users_endpoint(
-    router: APIRouter, handler: Callable[[], Awaitable[Result[list[UserResponse]]]]
+    router: APIRouter, handler: Callable[[GetUsersQuery], Awaitable[Result[PagedList[UserResponse]]]]
 ) -> None:
     @router.get("/api/users")
-    async def get_users(_auth: AuthContext = Depends(require_permission(USERS_MODIFY))) -> Response:
-        res = await handler()
+    async def get_users(
+        page: int | None = None,
+        pageSize: int | None = None,
+        _auth: AuthContext = Depends(require_permission(USERS_MODIFY)),
+    ) -> Response:
+        res = await handler(GetUsersQuery(page=page, page_size=pageSize))
         if res.is_failure:
             return problem_response(res.error)
-        return JSONResponse(status_code=200, content=[serialize_user(u) for u in res.value])
+        return JSONResponse(status_code=200, content=res.value.to_json(serialize_user))

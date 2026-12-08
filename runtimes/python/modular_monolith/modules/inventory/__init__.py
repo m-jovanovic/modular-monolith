@@ -39,6 +39,7 @@ from modular_monolith.modules.inventory.features.create_purchase_order import (
     CreatePurchaseOrderHandler,
     register_create_purchase_order,
 )
+from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock
 from modular_monolith.modules.inventory.features.get_purchase_orders import (
     ListPurchaseOrdersHandler,
     register_list_purchase_orders,
@@ -90,6 +91,11 @@ class InventoryModule:
     router: APIRouter
     db: InventoryDb
     outbox: OutboxProcessor
+    opening_stock: DemoOpeningStock
+
+    def enable_demo_opening_stock(self) -> None:
+        """Gives the demo catalog its opening stock when it is provisioned; called only when seeding."""
+        self.opening_stock.enable()
 
 
 def build_inventory_module(
@@ -117,7 +123,8 @@ def build_inventory_module(
     db.on(OrderStockReservedDomainEvent, "OrderStockReservedDomainEventHandler", reserved_ev_h.handle)
     db.on(OrderStockRejectedDomainEvent, "OrderStockRejectedDomainEventHandler", rejected_ev_h.handle)
     db.on(LowStockDetectedDomainEvent, "LowStockDetectedDomainEventHandler", low_stock_ev_h.handle)
-    pub_ie_h = ProductPublishedIntegrationEventHandler(provision_h)
+    opening_stock = DemoOpeningStock()
+    pub_ie_h = ProductPublishedIntegrationEventHandler(provision_h, opening_stock)
     disc_ie_h = ProductDiscontinuedIntegrationEventHandler(discontinue_h)
     placed_ie_h = OrderPlacedIntegrationEventHandler(reserve_h)
     cancelled_ie_h = OrderCancelledIntegrationEventHandler(release_h)
@@ -178,6 +185,7 @@ def build_inventory_module(
         router=router,
         db=db,
         outbox=OutboxProcessor(db, outbox_options),
+        opening_stock=opening_stock,
     )
 
 

@@ -1,5 +1,5 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { CatalogErrors, Product } from "../domain/index.js";
@@ -15,65 +15,19 @@ export interface CreateProductCommand {
   readonly unitPrice: number;
   readonly currency: string;
   readonly weightGrams: number;
-  readonly initialStockQuantity: number;
-  readonly reorderThreshold: number;
   readonly publishImmediately: boolean;
 }
 
 export function validateCreateProduct(cmd: CreateProductCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidUuid(cmd.categoryId)) {
-    errors.push(Errors.validationItem("CategoryId.Invalid", "A valid categoryId UUID is required."));
-  }
-  if (
-    typeof cmd.sku !== "string" ||
-    cmd.sku.trim().length === 0 ||
-    cmd.sku.length > 40 ||
-    !SLUG_OR_SKU_REGEX.test(cmd.sku)
-  ) {
-    errors.push(
-      Errors.validationItem(
-        "Sku.Invalid",
-        "SKU is required, max 40 chars, and may only contain alphanumeric characters and hyphens.",
-      ),
-    );
-  }
-  if (typeof cmd.name !== "string" || cmd.name.trim().length === 0 || cmd.name.length > 200) {
-    errors.push(
-      Errors.validationItem("Name.Invalid", "Product name is required and must be <= 200 characters."),
-    );
-  }
-  if (typeof cmd.description !== "string" || cmd.description.length > 2000) {
-    errors.push(
-      Errors.validationItem("Description.Invalid", "Product description must be <= 2000 characters."),
-    );
-  }
-  if (typeof cmd.unitPrice !== "number" || !Number.isFinite(cmd.unitPrice) || cmd.unitPrice <= 0) {
-    errors.push(Errors.validationItem("UnitPrice.Invalid", "Unit price must be greater than 0."));
-  }
-  if (typeof cmd.currency !== "string" || cmd.currency.trim().length !== 3) {
-    errors.push(Errors.validationItem("Currency.Invalid", "Currency must be a 3-letter ISO code."));
-  }
-  if (typeof cmd.weightGrams !== "number" || !Number.isInteger(cmd.weightGrams) || cmd.weightGrams <= 0) {
-    errors.push(Errors.validationItem("WeightGrams.Invalid", "WeightGrams must be a positive integer."));
-  }
-  if (
-    typeof cmd.initialStockQuantity !== "number" ||
-    !Number.isInteger(cmd.initialStockQuantity) ||
-    cmd.initialStockQuantity < 0
-  ) {
-    errors.push(
-      Errors.validationItem("InitialStockQuantity.Invalid", "InitialStockQuantity must be >= 0."),
-    );
-  }
-  if (
-    typeof cmd.reorderThreshold !== "number" ||
-    !Number.isInteger(cmd.reorderThreshold) ||
-    cmd.reorderThreshold < 0
-  ) {
-    errors.push(Errors.validationItem("ReorderThreshold.Invalid", "ReorderThreshold must be >= 0."));
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmptyUuid("CategoryId", cmd.categoryId);
+  v.notEmpty("Sku", cmd.sku).maxLength("Sku", cmd.sku, 40).format("Sku", SLUG_OR_SKU_REGEX.test(cmd.sku ?? ""));
+  v.notEmpty("Name", cmd.name).maxLength("Name", cmd.name, 200);
+  v.maxLength("Description", cmd.description, 2000);
+  v.greaterThan("UnitPrice", cmd.unitPrice, 0);
+  v.notEmpty("Currency", cmd.currency).length("Currency", cmd.currency, 3);
+  v.greaterThan("WeightGrams", cmd.weightGrams, 0);
+  return v.errors;
 }
 
 export class CreateProductCommandHandler {
@@ -110,8 +64,6 @@ export class CreateProductCommandHandler {
         unitPrice: command.unitPrice,
         currency: command.currency,
         weightGrams: command.weightGrams,
-        initialStockQuantity: command.initialStockQuantity,
-        reorderThreshold: command.reorderThreshold,
         createdAtUtc: now,
       });
 
@@ -148,10 +100,8 @@ export function registerCreateProductEndpoint(
       unitPrice?: number;
       currency?: string | null;
       weightGrams?: number;
-      initialStockQuantity?: number;
-      reorderThreshold?: number;
       publishImmediately?: boolean;
-    }>(c);
+    }>(c, { categoryId: "uuid", sku: "string", name: "string", description: "string", unitPrice: "number", currency: "string", weightGrams: "integer", publishImmediately: "boolean" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
@@ -162,12 +112,9 @@ export function registerCreateProductEndpoint(
       sku: b.sku ?? "",
       name: b.name ?? "",
       description: b.description ?? "",
-      unitPrice: typeof b.unitPrice === "number" ? b.unitPrice : Number(b.unitPrice),
-      currency: b.currency ?? "USD",
-      weightGrams: typeof b.weightGrams === "number" ? b.weightGrams : Number(b.weightGrams),
-      initialStockQuantity:
-        b.initialStockQuantity === undefined ? 0 : Number(b.initialStockQuantity),
-      reorderThreshold: b.reorderThreshold === undefined ? 5 : Number(b.reorderThreshold),
+      unitPrice: b.unitPrice ?? 0,
+      currency: b.currency ?? "",
+      weightGrams: b.weightGrams ?? 0,
       publishImmediately: b.publishImmediately ?? true,
     });
 

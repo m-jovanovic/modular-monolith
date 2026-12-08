@@ -18,9 +18,11 @@ impl CommitDispatchedStockHandler {
         let Some(mut reservation) = db.get_reservation_by_order_id(order_id).await? else {
             return Ok(());
         };
-        if reservation.status != ReservationStatus::Reserved {
-            return Ok(());
-        }
+        let was_released = match reservation.status {
+            ReservationStatus::Reserved => false,
+            ReservationStatus::Released => true,
+            _ => return Ok(()),
+        };
 
         let utc_now = clock.utc_now();
         let mut product_ids: Vec<Uuid> = reservation.lines.iter().map(|l| l.product_id).collect();
@@ -36,7 +38,11 @@ impl CommitDispatchedStockHandler {
         let mut events = Vec::new();
         for line in &reservation.lines {
             if let Some(stock_item) = locked_items.get_mut(&line.product_id) {
-                let mov = stock_item.commit_dispatch(line.quantity, shipment_number, utc_now);
+                let mov = if was_released {
+                    stock_item.dispatch_released(line.quantity, shipment_number, utc_now)
+                } else {
+                    stock_item.commit_dispatch(line.quantity, shipment_number, utc_now)
+                };
                 movements.push(mov);
                 events.extend(stock_item.take_domain_events());
             }

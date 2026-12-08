@@ -32,34 +32,37 @@ func NewCancelOrderHandler(db *database.DB, clock common.Clock) *CancelOrderHand
 }
 
 func (h *CancelOrderHandler) Handle(ctx context.Context, cmd CancelOrderCommand) (domain.Result[struct{}], error) {
-	if verrs := validateCancelOrder(cmd); len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	if verr, failed := validateCancelOrder(cmd); failed {
+		return domain.FailureUnit(verr), nil
 	}
-	order, err := h.db.GetOrder(ctx, cmd.OrderID)
+	result := domain.SuccessUnit()
+	// Lock the order row so a concurrent "fulfilment started" update cannot be overwritten.
+	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
+		order, err := h.db.GetOrder(txCtx, cmd.OrderID)
+		if err != nil {
+			return err
+		}
+		if order == nil || (cmd.CustomerID != nil && order.CustomerID != *cmd.CustomerID) {
+			result = domain.FailureUnit(orddomain.ErrOrderNotFound(cmd.OrderID))
+			return nil
+		}
+		if res := order.Cancel(cmd.Reason, h.clock.NowUTC()); res.IsFailure() {
+			result = res
+			return nil
+		}
+		return h.db.SaveOrder(txCtx, order)
+	})
 	if err != nil {
 		return domain.Result[struct{}]{}, err
 	}
-	if order == nil || (cmd.CustomerID != nil && order.CustomerID != *cmd.CustomerID) {
-		return domain.FailureUnit(orddomain.ErrOrderNotFound(cmd.OrderID)), nil
-	}
-	if res := order.Cancel(cmd.Reason, h.clock.NowUTC()); res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveOrder(ctx, order); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return result, nil
 }
 
-func validateCancelOrder(cmd CancelOrderCommand) []domain.Error {
-	var verrs []domain.Error
-	if cmd.OrderID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("OrderId.Invalid", "OrderId is required."))
-	}
-	if len(cmd.Reason) > 500 {
-		verrs = append(verrs, domain.NewValidationFieldError("Reason.Invalid", "Reason must not exceed 500 characters."))
-	}
-	return verrs
+func validateCancelOrder(cmd CancelOrderCommand) (domain.Error, bool) {
+	v := domain.NewValidator()
+	v.NotEmptyUUID("OrderId", cmd.OrderID)
+	v.MaxLength("Reason", cmd.Reason, 500)
+	return v.Err()
 }
 
 type cancelOrderRequest struct {

@@ -1,6 +1,6 @@
 import { UsersDb } from "../database/users-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { type Clock } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { Role, User, UserErrors } from "../domain/index.js";
 
 export interface ProvisionExternalUserCommand {
@@ -10,23 +10,13 @@ export interface ProvisionExternalUserCommand {
   readonly lastName: string;
 }
 
-export function validateProvisionExternalUser(
-  cmd: ProvisionExternalUserCommand,
-): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!cmd.identityId || cmd.identityId.trim().length === 0 || cmd.identityId.length > 128) {
-    errors.push(Errors.validationItem("IdentityId.Invalid", "IdentityId is required (max 128 chars)."));
-  }
-  if (!cmd.email || cmd.email.trim().length === 0 || cmd.email.length > 256) {
-    errors.push(Errors.validationItem("Email.Invalid", "Email is required (max 256 chars)."));
-  }
-  if (!cmd.firstName || cmd.firstName.trim().length === 0 || cmd.firstName.length > 100) {
-    errors.push(Errors.validationItem("FirstName.Invalid", "First name is required (max 100 chars)."));
-  }
-  if (!cmd.lastName || cmd.lastName.trim().length === 0 || cmd.lastName.length > 100) {
-    errors.push(Errors.validationItem("LastName.Invalid", "Last name is required (max 100 chars)."));
-  }
-  return errors;
+export function validateProvisionExternalUser(cmd: ProvisionExternalUserCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmpty("IdentityId", cmd.identityId).maxLength("IdentityId", cmd.identityId, 128);
+  v.notEmpty("Email", cmd.email).maxLength("Email", cmd.email, 256);
+  v.notEmpty("FirstName", cmd.firstName).maxLength("FirstName", cmd.firstName, 100);
+  v.notEmpty("LastName", cmd.lastName).maxLength("LastName", cmd.lastName, 100);
+  return v.errors;
 }
 
 export class ProvisionExternalUserCommandHandler {

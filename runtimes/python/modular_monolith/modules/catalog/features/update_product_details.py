@@ -5,12 +5,12 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
@@ -55,11 +55,11 @@ class UpdateProductDetailsCommandHandler:
         return Result.success()
 
 
-class UpdateProductDetailsRequest(BaseModel):
+class UpdateProductDetailsRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     name: str = ""
-    description: str | None = ""
-    weightGrams: int = 0
+    description: StrictStr | None = ""
+    weightGrams: StrictInt = 0
 
 
 def register_update_product_details_endpoint(

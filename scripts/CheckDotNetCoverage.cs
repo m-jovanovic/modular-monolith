@@ -12,7 +12,7 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
 }
 
 string resultsDir = args[0];
-double minPercent = 90.0;
+double minPercent = 95.0;
 
 int minIndex = Array.IndexOf(args, "--min");
 if (minIndex >= 0 && minIndex + 1 < args.Length &&

@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -30,21 +29,13 @@ func NewUpdateProductDetailsHandler(db *database.DB, clock common.Clock) *Update
 }
 
 func (h *UpdateProductDetailsHandler) Handle(ctx context.Context, cmd UpdateProductDetailsCommand) (domain.Result[struct{}], error) {
-	var verrs []domain.Error
-	if cmd.ProductID == uuid.Nil {
-		verrs = append(verrs, domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."))
-	}
-	if strings.TrimSpace(cmd.Name) == "" || len(strings.TrimSpace(cmd.Name)) > 200 {
-		verrs = append(verrs, domain.NewValidationFieldError("Name.Invalid", "Name is required and up to 200 characters."))
-	}
-	if len(cmd.Description) > 2000 {
-		verrs = append(verrs, domain.NewValidationFieldError("Description.Invalid", "Description must not exceed 2000 characters."))
-	}
-	if cmd.WeightGrams <= 0 {
-		verrs = append(verrs, domain.NewValidationFieldError("WeightGrams.Invalid", "WeightGrams must be greater than zero."))
-	}
-	if len(verrs) > 0 {
-		return domain.FailureUnit(domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmptyUUID("ProductId", cmd.ProductID)
+	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 200)
+	v.MaxLength("Description", cmd.Description, 2000)
+	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
+	if verr, failed := v.Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 
 	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)

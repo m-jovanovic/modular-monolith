@@ -1,6 +1,7 @@
 import type { StockItemResponse } from "./stock-row.js";
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
+import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 export type { StockItemResponse } from "./stock-row.js";
 import type { Hono } from "hono";
@@ -8,6 +9,8 @@ import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-
 
 export interface GetStockItemsQuery {
   readonly lowStockOnly: boolean;
+  readonly page?: number;
+  readonly pageSize?: number;
 }
 
 
@@ -16,7 +19,15 @@ export class GetStockItemsQueryHandler {
     private readonly db: DbQueryExecutor,
   ) {}
 
-  public async handle(query: GetStockItemsQuery): Promise<Result<readonly StockItemResponse[]>> {
+  public async handle(query: GetStockItemsQuery): Promise<Result<PagedList<StockItemResponse>>> {
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const countRows = await this.db.query<{ total: number | string }>(
+      `SELECT COUNT(*)::int AS total
+       FROM inventory.stock_items s
+       WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))`,
+      [query.lowStockOnly],
+    );
+    const totalCount = Number(countRows[0]?.total ?? 0);
     const sql = `
       SELECT
         s.id,
@@ -33,9 +44,10 @@ export class GetStockItemsQueryHandler {
       FROM inventory.stock_items s
       WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
       ORDER BY s.sku ASC
+      LIMIT $2 OFFSET $3
     `;
-    const rows = await this.db.query<StockSqlRow>(sql, [query.lowStockOnly]);
-    return Result.ok(rows.map(mapStockRow));
+    const rows = await this.db.query<StockSqlRow>(sql, [query.lowStockOnly, pageSize, offset]);
+    return Result.ok(createPagedList(rows.map(mapStockRow), page, pageSize, totalCount));
   }
 }
 
@@ -49,7 +61,10 @@ export function registerGetStockItemsEndpoint(
     const lowStockRaw = (c.req.query("lowStockOnly") ?? "false").trim().toLowerCase();
     const lowStockOnly = lowStockRaw === "true" || lowStockRaw === "1";
 
-    const result = await deps.getStockItemsHandler.handle({ lowStockOnly });
+    const result = await deps.getStockItemsHandler.handle({
+      lowStockOnly,
+      ...pagingFromQuery((name) => c.req.query(name)),
+    });
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

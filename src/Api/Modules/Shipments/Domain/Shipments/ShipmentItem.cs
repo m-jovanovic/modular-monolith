@@ -30,7 +30,7 @@ public sealed class ShipmentItem : Entity
         int quantity) =>
         new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             ShipmentId = shipmentId,
             ProductId = productId,
             Sku = sku,

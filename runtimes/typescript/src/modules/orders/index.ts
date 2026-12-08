@@ -17,6 +17,7 @@ import { GetOrdersOverviewQueryHandler, registerGetOrdersOverviewEndpoint } from
 import { GetOrdersQueryHandler, registerGetOrdersEndpoint } from "./features/get-orders.js";
 import { MarkOrderDeliveredCommandHandler, createOrdersShipmentDeliveredIntegrationEventHandler } from "./features/mark-order-delivered.js";
 import { MarkOrderShippedCommandHandler, createOrdersShipmentDispatchedIntegrationEventHandler } from "./features/mark-order-shipped.js";
+import { MarkOrderFulfilmentStartedCommandHandler, createShipmentFulfilmentStartedIntegrationEventHandler } from "./features/mark-order-fulfilment-started.js";
 import { createOrderPlacedDomainEventHandler, PlaceOrderCommandHandler, registerPlaceOrderEndpoint } from "./features/place-order.js";
 import { createOrdersOrderStockRejectedIntegrationEventHandler, RejectOrderStockCommandHandler } from "./features/reject-order-stock.js";
 import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "./features/upsert-customer.js";
@@ -26,7 +27,7 @@ import { migrateOrdersModule } from "./database/migrations.js";
 import { ORDERS_SCHEMA } from "./database/schema.js";
 
 import type { OrderStockRejectedIntegrationEvent, OrderStockReservedIntegrationEvent } from "../inventory/contracts/index.js";
-import type { ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent } from "../shipments/contracts/index.js";
+import type { ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent, ShipmentFulfilmentStartedIntegrationEvent } from "../shipments/contracts/index.js";
 import type { UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent } from "../users/contracts/index.js";
 import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "./features/update-customer-profile.js";
 
@@ -86,6 +87,10 @@ export function registerOrdersModule(deps: {
     db,
     clock: deps.clock,
   });
+  const markOrderFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler({
+    db,
+    clock: deps.clock,
+  });
 
   const getOrderByIdHandler = new GetOrderByIdQueryHandler(deps.dbQuery);
   const getOrdersHandler = new GetOrdersQueryHandler(deps.dbQuery);
@@ -123,6 +128,7 @@ export function registerOrdersModule(deps: {
     rejectOrderStockHandler,
     markOrderShippedHandler,
     markOrderDeliveredHandler,
+    markOrderFulfilmentStartedHandler,
   });
 
   const router = createOrdersRouter({
@@ -183,6 +189,7 @@ export function registerOrdersInboxSubscriptions(deps: {
   rejectOrderStockHandler: RejectOrderStockCommandHandler;
   markOrderShippedHandler: MarkOrderShippedCommandHandler;
   markOrderDeliveredHandler: MarkOrderDeliveredCommandHandler;
+  markOrderFulfilmentStartedHandler: MarkOrderFulfilmentStartedCommandHandler;
 }): void {
   subscribeIdempotent<UserRegisteredIntegrationEvent>(deps.subscriptions, {
     pool: deps.pool,
@@ -228,6 +235,14 @@ export function registerOrdersInboxSubscriptions(deps: {
     handler: createOrdersShipmentDispatchedIntegrationEventHandler(
         deps.markOrderShippedHandler,
       ),
+  });
+
+  subscribeIdempotent<ShipmentFulfilmentStartedIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "ShipmentFulfilmentStartedIntegrationEvent",
+    name: "orders.shipment-fulfilment-started",
+    handler: createShipmentFulfilmentStartedIntegrationEventHandler(deps.markOrderFulfilmentStartedHandler),
   });
 
   subscribeIdempotent<ShipmentDeliveredIntegrationEvent>(deps.subscriptions, {

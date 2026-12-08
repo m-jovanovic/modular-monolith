@@ -12,6 +12,8 @@ import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { createPgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
+import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
+import { createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 // Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
@@ -78,6 +80,21 @@ async function reqJson<T = Record<string, unknown>>(
   const text = await response.text();
   const data = (text.length > 0 ? JSON.parse(text) : null) as T;
   return { status: response.status, data, headers: response.headers };
+}
+
+/** Inventory owns stock levels: a published product starts empty until the warehouse counts it in. */
+async function stockProduct(
+  runtime: AppRuntimeInstance,
+  warehouseToken: string,
+  productId: string,
+  quantity: number,
+  reorderThreshold: number,
+): Promise<void> {
+  const res = await reqJson(runtime, "PUT", `/api/inventory/stock/${productId}/adjust`, {
+    token: warehouseToken,
+    body: { quantityDelta: quantity, reorderThreshold, reason: "Opening stock" },
+  });
+  assert.equal(res.status, 204, `Stocking ${productId} failed: ${JSON.stringify(res.data)}`);
 }
 
 async function login(
@@ -150,13 +167,154 @@ describe(
       }
     });
 
+    it("review hardening: idempotent orders, cancel/dispatch race, retention and customer permissions", async () => {
+      const categoryRes = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken,
+        body: { slug: `hardening-${newUuid().slice(-8)}`, name: "Hardening" },
+      });
+      const createProduct = async (stock: number): Promise<string> => {
+        const created = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+          token: catalogToken,
+          body: {
+            categoryId: categoryRes.data.categoryId, sku: `HRD-${newUuid().slice(-12).toUpperCase()}`,
+            name: "Hardening", unitPrice: 10, currency: "USD", weightGrams: 100, publishImmediately: true,
+          },
+        });
+        assert.equal(created.status, 201);
+        await drainAsyncPipeline(runtime);
+        await stockProduct(runtime, warehouseToken, created.data.productId, stock, 1);
+        return created.data.productId;
+      };
+      const placeOrder = (productId: string, key: string | null, quantity: number) =>
+        reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+          token: buyerToken,
+          ...(key === null ? {} : { headers: { "Idempotency-Key": key } }),
+          body: {
+            recipientName: "Dock", shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA",
+            shippingPostalCode: "78701", items: [{ productId, quantity }],
+          },
+        });
+      const stockOf = async (productId: string): Promise<[number, number]> => {
+        const item = await reqJson<{ quantityOnHand: number; quantityReserved: number }>(
+          runtime, "GET", `/api/inventory/stock/${productId}`,
+        );
+        return [item.data.quantityOnHand, item.data.quantityReserved];
+      };
+
+      // A retried checkout with the same Idempotency-Key gets the first order, even when retries race.
+      const productId = await createProduct(10);
+      const key = `checkout-${newUuid()}`;
+      const attempts = await Promise.all([1, 2, 3, 4].map(() => placeOrder(productId, key, 1)));
+      assert.deepEqual(attempts.map((a) => a.status), [201, 201, 201, 201]);
+      assert.equal(new Set(attempts.map((a) => a.data.orderId)).size, 1);
+      const stored = await runtime.pool.query<{ count: number }>(
+        "SELECT COUNT(*)::int AS count FROM orders.orders WHERE idempotency_key = $1", [key],
+      );
+      assert.equal(stored.rows[0]?.count, 1);
+      const other = await placeOrder(productId, `${key}-2`, 1);
+      assert.equal(other.status, 201);
+      assert.notEqual(other.data.orderId, attempts[0]?.data.orderId);
+      assert.equal((await placeOrder(productId, "k".repeat(101), 1)).status, 400);
+      const placed = await reqJson<{ orderNumber: string }>(runtime, "GET", `/api/orders/${attempts[0]?.data.orderId}`, {
+        token: buyerToken,
+      });
+      assert.match(placed.data.orderNumber, /^ORD-\d{8}-[0-9A-F]{12}$/);
+
+      // Once picking starts the order can no longer be cancelled, and dispatch takes the reserved stock.
+      const pickedProduct = await createProduct(4);
+      const picked = await placeOrder(pickedProduct, null, 2);
+      assert.equal(picked.status, 201);
+      await drainAsyncPipeline(runtime);
+      const shipments = await reqJson<{ items: Array<{ id: string; orderId: string; shipmentNumber: string }> }>(
+        runtime, "GET", "/api/shipments?pageSize=100", { token: warehouseToken },
+      );
+      const shipment = shipments.data.items.find((s) => s.orderId === picked.data.orderId);
+      assert.ok(shipment, "Expected a shipment for the order");
+      assert.match(shipment.shipmentNumber, /^SHP-\d{8}-[0-9A-F]{12}$/);
+      assert.equal((await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/start-picking`, { token: warehouseToken })).status, 204);
+      await drainAsyncPipeline(runtime);
+      const refused = await reqJson<{ title: string }>(runtime, "POST", `/api/orders/${picked.data.orderId}/cancel`, {
+        token: buyerToken,
+        body: { reason: "Changed my mind" },
+      });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.data.title, "Orders.FulfilmentStarted");
+      assert.equal((await reqJson(runtime, "POST", `/api/shipments/${shipment.id}/dispatch`, {
+        token: warehouseToken,
+        body: { carrier: "DHL" },
+      })).status, 204);
+      await drainAsyncPipeline(runtime);
+      assert.deepEqual(await stockOf(pickedProduct), [2, 0]);
+
+      // A dispatch that lands after the cancellation released the hold takes only on-hand stock, once.
+      const raceProduct = await createProduct(10);
+      const placedEvent = (orderId: string, quantity: number) =>
+        createOrderPlacedIntegrationEvent({
+          id: newUuid(), occurredOnUtc: new Date(), orderId, orderNumber: "ORD-RACE", customerId: newUuid(),
+          customerName: "Race", customerEmail: "race@example.com", shippingStreet: "1 Main", shippingCity: "Austin",
+          shippingCountry: "USA", shippingPostalCode: "78701",
+          items: [{ productId: raceProduct, sku: "RACE", productName: "Race", quantity, unitPrice: 1 }],
+        });
+      const publish = async (event: IIntegrationEvent): Promise<void> => {
+        await runtime.eventBus.publish(event);
+        await drainAsyncPipeline(runtime);
+      };
+      const cancelled = newUuid();
+      await publish(placedEvent(cancelled, 3));
+      await publish(placedEvent(newUuid(), 4));
+      await publish(createOrderCancelledIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), orderId: cancelled, orderNumber: "ORD-RACE", reason: "late",
+      }));
+      const dispatched = (): IIntegrationEvent => createShipmentDispatchedIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), shipmentId: newUuid(), shipmentNumber: "SHP-RACE",
+        orderId: cancelled, carrier: "DHL", trackingCode: "TRK-RACE",
+      });
+      await publish(dispatched());
+      await publish(dispatched());
+      assert.deepEqual(await stockOf(raceProduct), [7, 4]);
+
+      // Retention deletes only processed messages past Outbox__RetentionDays.
+      const ids = [newUuid(), newUuid(), newUuid(), newUuid(), newUuid()];
+      const [expiredOutbox, freshOutbox, pending, expiredInbox, freshInbox] = ids;
+      const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      await runtime.pool.query(
+        `INSERT INTO catalog.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc, attempt_count)
+         VALUES ($1, 't', '{}', $4, $4, 0), ($2, 't', '{}', now(), now(), 0), ($3, 't', '{}', $4, NULL, 10)`,
+        [expiredOutbox, freshOutbox, pending, old],
+      );
+      await runtime.pool.query("INSERT INTO catalog.outbox_message_consumers (outbox_message_id, name) VALUES ($1, 'c')", [expiredOutbox]);
+      await runtime.pool.query(
+        `INSERT INTO catalog.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
+         VALUES ($1, 't', '{}', $3, $3), ($2, 't', '{}', now(), now())`,
+        [expiredInbox, freshInbox, old],
+      );
+      await runtime.pool.query("INSERT INTO catalog.inbox_message_consumers (inbox_message_id, name) VALUES ($1, 'c')", [expiredInbox]);
+      let purged = 0;
+      for (const processor of runtime.outboxProcessors) {
+        purged += await processor.purgeExpired();
+      }
+      assert.ok(purged >= 2, `expected the two expired messages purged, got ${purged}`);
+      const remaining = await runtime.pool.query<{ count: number }>(
+        `SELECT ((SELECT COUNT(*) FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])) +
+                 (SELECT COUNT(*) FROM catalog.inbox_messages WHERE id = ANY($1::uuid[])) +
+                 (SELECT COUNT(*) FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1::uuid[])) +
+                 (SELECT COUNT(*) FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1::uuid[])))::int AS count`,
+        [ids],
+      );
+      assert.equal(remaining.rows[0]?.count, 3);
+      await runtime.pool.query("DELETE FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])", [[freshOutbox, pending]]);
+
+      // Customers see their own orders and shipments, not the warehouse ledger.
+      assert.equal((await reqJson(runtime, "GET", "/api/inventory/movements", { token: buyerToken })).status, 403);
+    });
+
     it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {
       const path = "/api/inventory/purchase-orders";
       const token = warehouseToken;
-      const stock = await reqJson<{ productId: string; isDiscontinued: boolean; quantityOnHand: number }[]>(
+      const stock = await reqJson<{ items: { productId: string; isDiscontinued: boolean; quantityOnHand: number }[] }>(
         runtime, "GET", "/api/inventory/stock",
       );
-      const item = stock.data.find((s) => !s.isDiscontinued)!;
+      const item = stock.data.items.find((s) => !s.isDiscontinued)!;
       const create = (quantity: number) => reqJson<{ purchaseOrderId: string }>(runtime, "POST", path, {
         token, body: { productId: item.productId, supplier: " Northline ", quantity },
       });
@@ -192,12 +350,13 @@ describe(
       const competing = await Promise.all([receive(lastId, 2, "A"), receive(lastId, 2, "B")]);
       assert.deepEqual(competing.map(r => r.status).sort(), [204, 409]);
       assert.equal((await cancel(lastId)).status, 409);
-      const list = await reqJson<Array<{
+      const list = await reqJson<{ items: Array<{
         id: string; status: string; receivedQuantity: number; supplier: string;
-      }>>(runtime, "GET", path, { token });
-      assert.equal(list.data[0]?.id, lastId);
-      assert.equal(list.data[0]?.status, "Received");
-      const partial = list.data.find(p => p.id === id);
+      }>; page: number }>(runtime, "GET", path, { token });
+      assert.equal(list.data.page, 1);
+      assert.equal(list.data.items[0]?.id, lastId);
+      assert.equal(list.data.items[0]?.status, "Received");
+      const partial = list.data.items.find(p => p.id === id);
       assert.equal(partial?.status, "Cancelled");
       assert.equal(partial?.supplier, "Northline");
       assert.equal(partial?.receivedQuantity, 3);
@@ -334,7 +493,7 @@ describe(
       );
 
       // Register fresh user
-      const uniqueEmail = `int-${newUuid().slice(0, 8)}@example.com`;
+      const uniqueEmail = `int-${newUuid().slice(-8)}@example.com`;
       const regOk = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
         body: {
           email: uniqueEmail,
@@ -407,11 +566,17 @@ describe(
 
       // GET /api/users: forbidden for Customer, allowed for Admin
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 403);
-      const allUsers = await reqJson<Array<{ id: string }>>(runtime, "GET", "/api/users", {
+      const allUsers = await reqJson<{ items: Array<{ id: string }>; pageSize: number }>(runtime, "GET", "/api/users", {
         token: adminToken,
       });
       assert.equal(allUsers.status, 200);
-      assert.ok(allUsers.data.some((u) => u.id === newUserId));
+      assert.equal(allUsers.data.pageSize, 25);
+      assert.ok(allUsers.data.items.some((u) => u.id === newUserId));
+      const userPage = await reqJson<{ items: unknown[]; hasNextPage: boolean }>(
+        runtime, "GET", "/api/users?page=1&pageSize=2", { token: adminToken },
+      );
+      assert.equal(userPage.data.items.length, 2);
+      assert.equal(userPage.data.hasNextPage, true);
 
       // PUT /api/users/:id/role error paths & promotion with cache eviction
       assert.equal(
@@ -511,7 +676,7 @@ describe(
         400,
       );
 
-      const catSlug = `quantum-${newUuid().slice(0, 6)}`;
+      const catSlug = `quantum-${newUuid().slice(-6)}`;
       const catCreate = await reqJson<{ categoryId: string }>(
         runtime,
         "POST",
@@ -556,8 +721,6 @@ describe(
               unitPrice: -5,
               currency: "US",
               weightGrams: 0,
-              initialStockQuantity: -1,
-              reorderThreshold: -1,
             },
           })
         ).status,
@@ -575,8 +738,6 @@ describe(
               unitPrice: 100,
               currency: "USD",
               weightGrams: 500,
-              initialStockQuantity: 5,
-              reorderThreshold: 1,
               publishImmediately: false,
             },
           })
@@ -585,7 +746,7 @@ describe(
       );
 
       // Create Draft product
-      const sku = `QTM-${newUuid().slice(0, 6).toUpperCase()}`;
+      const sku = `QTM-${newUuid().slice(-6).toUpperCase()}`;
       const prodCreate = await reqJson<{ productId: string }>(
         runtime,
         "POST",
@@ -600,8 +761,6 @@ describe(
             unitPrice: 1200,
             currency: "USD",
             weightGrams: 2500,
-            initialStockQuantity: 10,
-            reorderThreshold: 3,
             publishImmediately: false,
           },
         },
@@ -622,8 +781,6 @@ describe(
               unitPrice: 100,
               currency: "USD",
               weightGrams: 500,
-              initialStockQuantity: 1,
-              reorderThreshold: 1,
               publishImmediately: false,
             },
           })
@@ -786,22 +943,31 @@ describe(
 
       await drainAsyncPipeline(runtime);
 
-      // Inventory stock checks
-      const allStock = await reqJson<Array<{ productId: string }>>(
+      // Inventory stock checks: a published product starts empty until the warehouse counts it in.
+      const provisioned = await reqJson<{ quantityOnHand: number; reorderThreshold: number }>(
         runtime,
         "GET",
-        "/api/inventory/stock",
+        `/api/inventory/stock/${productId}`,
+      );
+      assert.equal(provisioned.data.quantityOnHand, 0);
+      assert.equal(provisioned.data.reorderThreshold, 0);
+      await stockProduct(runtime, warehouseToken, productId, 10, 3);
+
+      const allStock = await reqJson<{ items: Array<{ productId: string }>; totalCount: number }>(
+        runtime,
+        "GET",
+        "/api/inventory/stock?pageSize=100",
       );
       assert.equal(allStock.status, 200);
-      assert.ok(allStock.data.some((s) => s.productId === productId));
+      assert.ok(allStock.data.items.some((s) => s.productId === productId));
 
-      const lowStock = await reqJson<Array<{ isLowStock: boolean }>>(
+      const lowStock = await reqJson<{ items: Array<{ isLowStock: boolean }> }>(
         runtime,
         "GET",
         "/api/inventory/stock?lowStockOnly=true",
       );
       assert.equal(lowStock.status, 200);
-      assert.ok(lowStock.data.every((s) => s.isLowStock));
+      assert.ok(lowStock.data.items.every((s) => s.isLowStock));
 
       assert.equal((await reqJson(runtime, "GET", "/api/inventory/stock/bad-uuid")).status, 404);
       assert.equal((await reqJson(runtime, "GET", `/api/inventory/stock/${newUuid()}`)).status, 404);
@@ -934,7 +1100,8 @@ describe(
         { token: warehouseToken },
       );
       assert.equal(movements.status, 200);
-      assert.ok(movements.data.some((m) => m.movementType === "InitialStock"));
+      // Only the demo catalog gets an opening-stock movement; this product was counted in by an adjustment.
+      assert.ok(!movements.data.some((m) => m.movementType === "InitialStock"));
       assert.ok(movements.data.some((m) => m.movementType === "Restock"));
       assert.ok(movements.data.some((m) => m.movementType === "Adjustment"));
 
@@ -993,7 +1160,7 @@ describe(
         {
           token: catalogToken,
           body: {
-            slug: `fulfillment-${newUuid().slice(0, 6)}`,
+            slug: `fulfillment-${newUuid().slice(-6)}`,
             name: "Fulfillment Test",
             description: "Saga test products",
           },
@@ -1010,14 +1177,12 @@ describe(
           token: catalogToken,
           body: {
             categoryId,
-            sku: `SAGA-USD-${newUuid().slice(0, 5).toUpperCase()}`,
+            sku: `SAGA-USD-${newUuid().slice(-5).toUpperCase()}`,
             name: "Saga Blade USD",
             description: "Active USD product",
             unitPrice: 500,
             currency: "USD",
             weightGrams: 1200,
-            initialStockQuantity: 20,
-            reorderThreshold: 2,
             publishImmediately: true,
           },
         },
@@ -1033,14 +1198,12 @@ describe(
           token: catalogToken,
           body: {
             categoryId,
-            sku: `SAGA-EUR-${newUuid().slice(0, 5).toUpperCase()}`,
+            sku: `SAGA-EUR-${newUuid().slice(-5).toUpperCase()}`,
             name: "Saga Blade EUR",
             description: "Active EUR product",
             unitPrice: 400,
             currency: "EUR",
             weightGrams: 1200,
-            initialStockQuantity: 10,
-            reorderThreshold: 2,
             publishImmediately: true,
           },
         },
@@ -1049,6 +1212,8 @@ describe(
       const eurProductId = eurProdRes.data.productId;
 
       await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, usdProductId, 20, 2);
+      await stockProduct(runtime, warehouseToken, eurProductId, 10, 2);
 
       // Validation & domain errors on POST /api/orders
       assert.equal(
@@ -1184,14 +1349,14 @@ describe(
       assert.ok(overview.data.confirmedRevenue >= 1500);
 
       // Find shipment created by OrderStockReservedIntegrationEvent
-      const shipmentsList = await reqJson<Array<{ id: string; orderId: string; status: string }>>(
+      const shipmentsList = await reqJson<{ items: Array<{ id: string; orderId: string; status: string }> }>(
         runtime,
         "GET",
-        "/api/shipments?status=Pending",
+        "/api/shipments?status=Pending&pageSize=100",
         { token: warehouseToken },
       );
       assert.equal(shipmentsList.status, 200);
-      const shipment = shipmentsList.data.find((s) => s.orderId === happyOrderId);
+      const shipment = shipmentsList.data.items.find((s) => s.orderId === happyOrderId);
       assert.ok(shipment, "Expected Pending shipment to be created automatically for Confirmed order");
 
       const otherEmail = "other-" + newUuid() + "@example.test";
@@ -1208,7 +1373,7 @@ describe(
       );
       assert.equal(privateOverview.data.totalOrders, 0);
       assert.equal(privateOverview.data.confirmedRevenue, 0);
-      assert.deepEqual((await reqJson(runtime, "GET", "/api/shipments", other)).data, []);
+      assert.deepEqual((await reqJson<{ items: unknown[] }>(runtime, "GET", "/api/shipments", other)).data.items, []);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, other)).status, 404);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, { token: buyerToken })).status, 200);
 
@@ -1527,13 +1692,13 @@ describe(
       );
       assert.equal(stockAfterCancel.data.quantityReserved, 0);
 
-      const cancelledShipments = await reqJson<Array<{ orderId: string; status: string }>>(
+      const cancelledShipments = await reqJson<{ items: Array<{ orderId: string; status: string }> }>(
         runtime,
         "GET",
-        "/api/shipments?status=Cancelled",
+        "/api/shipments?status=Cancelled&pageSize=100",
         { token: warehouseToken },
       );
-      assert.ok(cancelledShipments.data.some((s) => s.orderId === cancelOrderId));
+      assert.ok(cancelledShipments.data.items.some((s) => s.orderId === cancelOrderId));
 
       // 4) CONCURRENT ORDER RESERVATION (FOR UPDATE row lock prevents overselling)
       const scarceProdRes = await reqJson<{ productId: string }>(
@@ -1544,14 +1709,12 @@ describe(
           token: catalogToken,
           body: {
             categoryId,
-            sku: `SCARCE-${newUuid().slice(0, 5).toUpperCase()}`,
+            sku: `SCARCE-${newUuid().slice(-5).toUpperCase()}`,
             name: "Scarce Accelerator",
             description: "Only 5 in stock",
             unitPrice: 999,
             currency: "USD",
             weightGrams: 800,
-            initialStockQuantity: 5,
-            reorderThreshold: 1,
             publishImmediately: true,
           },
         },
@@ -1559,6 +1722,7 @@ describe(
       assert.equal(scarceProdRes.status, 201);
       const scarceProductId = scarceProdRes.data.productId;
       await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, scarceProductId, 5, 1);
 
       const concurrentCreates = await Promise.all(
         [1, 2, 3].map(() =>
@@ -1739,7 +1903,7 @@ describe(
 
         const nowSec = Math.floor(Date.now() / 1000);
         // Brand-new external user -> JIT provisioned automatically
-        const extSub = `oidc-${newUuid().slice(0, 8)}`;
+        const extSub = `oidc-${newUuid().slice(-8)}`;
         const extEmail = `${extSub}@sso.example.com`;
         const extToken = signOidc({
           sub: extSub,
@@ -1788,7 +1952,7 @@ describe(
 
         // External user matching existing local email must not link the new subject
         const linkToken = signOidc({
-          sub: `linked-${newUuid().slice(0, 8)}`,
+          sub: `linked-${newUuid().slice(-8)}`,
           email: "buyer@example.com",
           given_name: "Liam",
           family_name: "O'Connor",

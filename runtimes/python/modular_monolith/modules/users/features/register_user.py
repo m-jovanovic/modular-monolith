@@ -7,13 +7,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from modular_monolith.common.auth import Argon2idPasswordHasher
 from modular_monolith.common.domain import Error, Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import AppException, Clock, Validator
-from modular_monolith.common.web import problem_response
+from modular_monolith.common.web import RequestModel, problem_response
 from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
@@ -100,7 +100,7 @@ class UserRegisteredDomainEventHandler:
         )
 
 
-class RegisterUserRequest(BaseModel):
+class RegisterUserRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     email: str = ""
     password: str = ""

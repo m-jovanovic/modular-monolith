@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 export interface IDomainEvent {
   readonly id: string;
@@ -6,12 +6,21 @@ export interface IDomainEvent {
   readonly occurredOnUtc: Date;
 }
 
-export function newUuid(): string {
-  return randomUUID();
-}
-
-export function roundMoney(amount: number): number {
-  return Math.round((amount + Number.EPSILON) * 100) / 100;
+/**
+ * A time-ordered UUIDv7 (RFC 9562): 48 bits of Unix milliseconds, then random bits. New rows land at the
+ * end of their primary-key index instead of at random pages, which keeps inserts cheap.
+ */
+export function newUuid(now: number = Date.now()): string {
+  const bytes = randomBytes(16);
+  let ms = now;
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = ms % 256;
+    ms = Math.floor(ms / 256);
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function formatDateStampUtc(date: Date): string {
@@ -21,8 +30,9 @@ export function formatDateStampUtc(date: Date): string {
   return `${year}${month}${day}`;
 }
 
-export function compactUuidPrefixUpper(uuid: string, length: number): string {
-  return uuid.replace(/-/g, "").slice(0, length).toUpperCase();
+/** The last `length` hex digits of a UUID, upper-cased: the random part of a UUIDv7. */
+export function compactUuidSuffixUpper(uuid: string, length: number): string {
+  return uuid.replace(/-/g, "").slice(-length).toUpperCase();
 }
 
 export abstract class Entity {

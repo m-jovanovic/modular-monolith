@@ -1,6 +1,9 @@
 package domain
 
-import "github.com/google/uuid"
+import (
+	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+)
 
 type OrderItem struct {
 	ID          uuid.UUID
@@ -9,6 +12,6 @@ type OrderItem struct {
 	SKU         string
 	ProductName string
 	Quantity    int
-	UnitPrice   float64
-	LineTotal   float64
+	UnitPrice   domain.Money
+	LineTotal   domain.Money
 }

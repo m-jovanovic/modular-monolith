@@ -14,6 +14,7 @@ use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::iso_utc_opt;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
@@ -65,8 +66,22 @@ impl GetShipmentsHandler {
         pool: &PgPool,
         status: Option<&str>,
         owner: Option<uuid::Uuid>,
-    ) -> AppResult<Vec<ShipmentResponse>> {
+        page: Option<i32>,
+        page_size: Option<i32>,
+    ) -> AppResult<PagedList<ShipmentResponse>> {
         let clean_status = status.map(str::trim).filter(|s| !s.is_empty());
+        let (page, page_size, offset) = normalize_paging(page, page_size);
+        let total_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)
+            FROM shipments.shipments s
+            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)"#,
+        )
+        .bind(clean_status)
+        .bind(owner)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+        let total_count = i32::try_from(total_count).unwrap_or(i32::MAX);
         let heads = sqlx::query(
             r#"SELECT
                 s.id,
@@ -86,17 +101,19 @@ impl GetShipmentsHandler {
                 s.delivered_at_utc
             FROM shipments.shipments s
             WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
-            ORDER BY s.created_at_utc DESC
-            LIMIT 100"#,
+            ORDER BY s.created_at_utc DESC, s.id DESC
+            LIMIT $3 OFFSET $4"#,
         )
         .bind(clean_status)
         .bind(owner)
+        .bind(i64::from(page_size))
+        .bind(offset)
         .fetch_all(pool)
         .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
 
         if heads.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
         }
 
         let shipment_ids: Vec<Uuid> = heads.iter().map(|h| h.get("id")).collect();
@@ -132,14 +149,15 @@ impl GetShipmentsHandler {
                 });
         }
 
-        Ok(heads
+        let shipments = heads
             .iter()
             .map(|h| {
                 let id: Uuid = h.get("id");
                 let items = items_by_shipment.remove(&id).unwrap_or_default();
                 map_shipment_response(h, items)
             })
-            .collect())
+            .collect();
+        Ok(PagedList::new(shipments, page, page_size, total_count))
     }
 }
 
@@ -147,6 +165,8 @@ impl GetShipmentsHandler {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ShipmentsQueryParams {
     status: Option<String>,
+    page: Option<i32>,
+    page_size: Option<i32>,
 }
 
 pub(crate) async fn get_shipments(
@@ -159,7 +179,15 @@ pub(crate) async fn get_shipments(
         Err(resp) => return resp,
     };
     let owner = (!principal.has_permission(PERM_MANAGE_SHIPMENTS)).then_some(principal.user_id);
-    match GetShipmentsHandler::handle(&module.pool, params.status.as_deref(), owner).await {
+    match GetShipmentsHandler::handle(
+        &module.pool,
+        params.status.as_deref(),
+        owner,
+        params.page,
+        params.page_size,
+    )
+    .await
+    {
         Ok(list) => (StatusCode::OK, Json(list)).into_response(),
         Err(err) => api_problem(err),
     }

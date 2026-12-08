@@ -30,7 +30,7 @@ func NewPublishProductHandler(db *database.DB, clock common.Clock) *PublishProdu
 func (h *PublishProductHandler) Handle(ctx context.Context, cmd PublishProductCommand) (domain.Result[struct{}], error) {
 	if cmd.ProductID == uuid.Nil {
 		return domain.FailureUnit(domain.NewValidation(
-			domain.NewValidationFieldError("ProductId.Invalid", "ProductId is required."),
+			domain.NewValidationFieldError("ProductId.NotEmpty", "ProductId is required."),
 		)), nil
 	}
 	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)
@@ -60,15 +60,13 @@ func NewProductPublishedDomainEventHandler(eventBus eventbus.Bus) *ProductPublis
 
 func (h *ProductPublishedDomainEventHandler) Handle(ctx context.Context, evt catdomain.ProductPublishedDomainEvent) error {
 	return h.eventBus.Publish(ctx, contracts.ProductPublishedIntegrationEvent{
-		ID:                   evt.ID,
-		OccurredAtUTC:        evt.OccurredAtUTC,
-		ProductID:            evt.ProductID,
-		SKU:                  evt.SKU,
-		Name:                 evt.Name,
-		UnitPrice:            evt.UnitPrice,
-		Currency:             evt.Currency,
-		InitialStockQuantity: evt.InitialStockQuantity,
-		ReorderThreshold:     evt.ReorderThreshold,
+		ID:            evt.ID,
+		OccurredAtUTC: evt.OccurredAtUTC,
+		ProductID:     evt.ProductID,
+		SKU:           evt.SKU,
+		Name:          evt.Name,
+		UnitPrice:     evt.UnitPrice,
+		Currency:      evt.Currency,
 	})
 }
 

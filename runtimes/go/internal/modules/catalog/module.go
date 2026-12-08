@@ -42,7 +42,7 @@ func New(
 	pool *pgxpool.Pool,
 	clock common.Clock,
 	eventBus eventbus.Bus,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	outboxOpts outbox.Options,
 ) *Module {
 	signal := outbox.NewSignal()

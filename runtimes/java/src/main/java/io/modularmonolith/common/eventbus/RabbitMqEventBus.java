@@ -191,7 +191,7 @@ public final class RabbitMqEventBus implements IEventBus {
         }
         awaitConnection();
         String topic = EventBusSubscriptions.buildTopicName(event.getClass());
-        dispatcher.recordPublished();
+        dispatcher.recordPublished(topic);
         Map<String, String> attrs = Map.of(
                 "messaging.system", transportName(),
                 "messaging.destination.name", topic,

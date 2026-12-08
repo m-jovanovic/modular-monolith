@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
 // ProductSnapshot represents an active catalog SKU validated synchronously during order placement.
@@ -11,7 +12,7 @@ type ProductSnapshot struct {
 	ProductID   uuid.UUID
 	SKU         string
 	Name        string
-	UnitPrice   float64
+	UnitPrice   domain.Money
 	Currency    string
 	WeightGrams int
 }

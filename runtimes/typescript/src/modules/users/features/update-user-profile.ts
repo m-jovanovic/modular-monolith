@@ -1,5 +1,5 @@
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { UserErrors, type UserProfileUpdatedDomainEvent } from "../domain/index.js";
@@ -15,21 +15,11 @@ export interface UpdateUserProfileCommand {
 }
 
 export function validateUpdateProfile(cmd: UpdateUserProfileCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidUuid(cmd.userId)) {
-    errors.push(Errors.validationItem("UserId.Invalid", "Valid userId is required."));
-  }
-  if (typeof cmd.firstName !== "string" || cmd.firstName.trim().length === 0 || cmd.firstName.length > 100) {
-    errors.push(
-      Errors.validationItem("FirstName.Invalid", "First name is required and must be <= 100 characters."),
-    );
-  }
-  if (typeof cmd.lastName !== "string" || cmd.lastName.trim().length === 0 || cmd.lastName.length > 100) {
-    errors.push(
-      Errors.validationItem("LastName.Invalid", "Last name is required and must be <= 100 characters."),
-    );
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmptyUuid("UserId", cmd.userId);
+  v.notEmpty("FirstName", cmd.firstName).maxLength("FirstName", cmd.firstName, 100);
+  v.notEmpty("LastName", cmd.lastName).maxLength("LastName", cmd.lastName, 100);
+  return v.errors;
 }
 
 export class UpdateUserProfileCommandHandler {
@@ -98,7 +88,7 @@ export function registerUpdateUserProfileEndpoint(
     const bodyResult = await parseJsonBody<{
       firstName?: string;
       lastName?: string;
-    }>(c);
+    }>(c, { firstName: "string", lastName: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

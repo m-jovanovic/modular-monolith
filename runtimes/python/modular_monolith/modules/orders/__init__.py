@@ -41,6 +41,10 @@ from modular_monolith.modules.orders.features.mark_order_delivered import (
     MarkOrderDeliveredCommandHandler,
     ShipmentDeliveredIntegrationEventHandler,
 )
+from modular_monolith.modules.orders.features.mark_order_fulfilment_started import (
+    MarkOrderFulfilmentStartedCommandHandler,
+    ShipmentFulfilmentStartedIntegrationEventHandler,
+)
 from modular_monolith.modules.orders.features.mark_order_shipped import (
     MarkOrderShippedCommandHandler,
     ShipmentDispatchedIntegrationEventHandler,
@@ -62,6 +66,7 @@ from modular_monolith.modules.orders.features.upsert_customer import (
 from modular_monolith.modules.shipments.contracts import (
     ShipmentDeliveredIntegrationEvent,
     ShipmentDispatchedIntegrationEvent,
+    ShipmentFulfilmentStartedIntegrationEvent,
 )
 from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent
 
@@ -90,6 +95,7 @@ def build_orders_module(
     reject_stock_h = RejectOrderStockCommandHandler(clock, db)
     mark_shipped_h = MarkOrderShippedCommandHandler(clock, db)
     mark_delivered_h = MarkOrderDeliveredCommandHandler(clock, db)
+    mark_fulfilment_h = MarkOrderFulfilmentStartedCommandHandler(clock, db)
     get_by_id_q = GetOrderByIdQueryHandler(query_executor)
     get_orders_q = GetOrdersQueryHandler(query_executor)
     get_overview_q = GetOrdersOverviewQueryHandler(query_executor)
@@ -103,6 +109,7 @@ def build_orders_module(
     stock_rej_ie_h = OrderStockRejectedIntegrationEventHandler(reject_stock_h)
     ship_disp_ie_h = ShipmentDispatchedIntegrationEventHandler(mark_shipped_h)
     ship_deliv_ie_h = ShipmentDeliveredIntegrationEventHandler(mark_delivered_h)
+    ship_fulfil_ie_h = ShipmentFulfilmentStartedIntegrationEventHandler(mark_fulfilment_h)
     subscribe_idempotent(
         subscriptions,
         db,
@@ -151,9 +158,17 @@ def build_orders_module(
         "ShipmentDeliveredIntegrationEventHandler",
         ship_deliv_ie_h.handle,
     )
+    subscribe_idempotent(
+        subscriptions,
+        db,
+        ShipmentFulfilmentStartedIntegrationEvent,
+        "orders.shipment-fulfilment-started",
+        "ShipmentFulfilmentStartedIntegrationEventHandler",
+        ship_fulfil_ie_h.handle,
+    )
 
     router = APIRouter(tags=["Orders"])
-    register_place_order_endpoint(router, db.transactional(place_order_h.handle))
+    register_place_order_endpoint(router, place_order_h.handle)
     register_get_orders_endpoint(router, get_orders_q.handle)
     register_get_orders_overview_endpoint(router, get_overview_q.handle)
     register_get_order_by_id_endpoint(router, get_by_id_q.handle)

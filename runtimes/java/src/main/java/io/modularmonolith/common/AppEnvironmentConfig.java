@@ -40,10 +40,12 @@ public final class AppEnvironmentConfig {
     private final OutboxOptions outboxOptions;
     private final int authRateLimitPermits;
     private final int authRateLimitWindowSeconds;
+    private final TrustedProxies trustedProxies;
     private final List<String> corsAllowedOrigins;
     private final String otelServiceName;
     private final String otlpHttpTracesUrl;
     private final String otlpReportedEndpoint;
+    private final long otelMetricExportIntervalMillis;
 
     public AppEnvironmentConfig(Map<String, String> env) {
         String dbUrl = firstNonBlank(env, "DATABASE_URL", "APP_TEST_DATABASE_URL", "SPRING_DATASOURCE_URL");
@@ -87,7 +89,7 @@ public final class AppEnvironmentConfig {
         }
         this.jwtExpirationMinutes = parseInt(
                 firstNonBlank(env, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-                480);
+                60);
 
         if (!isOidcMode()) {
             if (jwtSecretKey.isBlank()) {
@@ -140,9 +142,11 @@ public final class AppEnvironmentConfig {
             throw new IllegalStateException(
                     "Outbox:MaxAttempts must be positive and Outbox:RetryDelaySeconds non-negative.");
         }
-        this.outboxOptions = new OutboxOptions(outboxAttempts, outboxDelay);
+        this.outboxOptions = new OutboxOptions(
+                outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7));
         this.authRateLimitPermits = parseInt(firstNonBlank(env, "RateLimiting__AuthPermitLimit"), 20);
         this.authRateLimitWindowSeconds = parseInt(firstNonBlank(env, "RateLimiting__AuthWindowSeconds"), 60);
+        this.trustedProxies = TrustedProxies.parse(firstNonBlank(env, "ForwardedHeaders__TrustedProxies"));
         if (authRateLimitPermits < 1 || authRateLimitWindowSeconds < 1) {
             throw new IllegalStateException(
                     "RateLimiting:AuthPermitLimit and RateLimiting:AuthWindowSeconds must be positive.");
@@ -176,6 +180,16 @@ public final class AppEnvironmentConfig {
         }
         this.otlpHttpTracesUrl = chosenHttpBase != null ? normalizeTracesUrl(chosenHttpBase) : null;
         this.otlpReportedEndpoint = httpEndpoint != null ? httpEndpoint : genericEndpoint;
+        long metricInterval = 60_000;
+        String rawMetricInterval = firstNonBlank(env, "OTEL_METRIC_EXPORT_INTERVAL");
+        if (rawMetricInterval != null) {
+            try {
+                metricInterval = Long.parseLong(rawMetricInterval.strip());
+            } catch (NumberFormatException ignored) {
+                metricInterval = 60_000;
+            }
+        }
+        this.otelMetricExportIntervalMillis = Math.max(100, metricInterval);
     }
 
     public static AppEnvironmentConfig fromSystemEnv() {
@@ -380,12 +394,21 @@ public final class AppEnvironmentConfig {
         return authRateLimitWindowSeconds;
     }
 
+    public TrustedProxies trustedProxies() {
+        return trustedProxies;
+    }
+
     public List<String> corsAllowedOrigins() {
         return corsAllowedOrigins;
     }
 
     public String otelServiceName() {
         return otelServiceName;
+    }
+
+    /** OTEL_METRIC_EXPORT_INTERVAL in milliseconds (default 60000). */
+    public long otelMetricExportIntervalMillis() {
+        return otelMetricExportIntervalMillis;
     }
 
     public String otlpHttpTracesUrl() {

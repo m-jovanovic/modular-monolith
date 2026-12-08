@@ -16,8 +16,8 @@ import { DispatchShipmentCommandHandler, createShipmentDispatchedDomainEventHand
 import { GetShipmentByIdQueryHandler, registerGetShipmentByIdEndpoint } from "./features/get-shipment-by-id.js";
 import { GetShipmentsQueryHandler, registerGetShipmentsEndpoint } from "./features/get-shipments.js";
 import { MarkShipmentPackedCommandHandler, registerMarkShipmentPackedEndpoint } from "./features/mark-shipment-packed.js";
-import { StartShipmentPickingCommandHandler, registerStartShipmentPickingEndpoint } from "./features/start-shipment-picking.js";
-import type { ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent } from "./domain/index.js";
+import { createShipmentFulfilmentStartedDomainEventHandler, StartShipmentPickingCommandHandler, registerStartShipmentPickingEndpoint } from "./features/start-shipment-picking.js";
+import type { ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent } from "./domain/index.js";
 import { migrateShipmentsModule } from "./database/migrations.js";
 import { SHIPMENTS_SCHEMA } from "./database/schema.js";
 
@@ -87,6 +87,9 @@ export function registerShipmentsModule(deps: {
     createShipmentDeliveredDomainEventHandler({
       eventBus: deps.eventBus,
     }) as DomainEventHandler<ShipmentDeliveredDomainEvent> as DomainEventHandler,
+    createShipmentFulfilmentStartedDomainEventHandler({
+      eventBus: deps.eventBus,
+    }) as DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> as DomainEventHandler,
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
@@ -143,6 +146,14 @@ export function createShipmentsOutboxSerializer(): OutboxSerializerRegistry {
     shipmentNumber: String(raw["shipmentNumber"]),
     orderId: String(raw["orderId"]),
     deliveredAtUtc: new Date(String(raw["deliveredAtUtc"])),
+  }));
+  serializer.register("Shipments.ShipmentFulfilmentStartedDomainEvent", (raw) => ({
+    id: String(raw["id"]),
+    eventType: "Shipments.ShipmentFulfilmentStartedDomainEvent",
+    occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+    shipmentId: String(raw["shipmentId"]),
+    shipmentNumber: String(raw["shipmentNumber"]),
+    orderId: String(raw["orderId"]),
   }));
   return serializer;
 }

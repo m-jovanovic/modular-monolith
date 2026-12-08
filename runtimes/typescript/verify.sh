@@ -81,7 +81,7 @@ else
     echo "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:${HOST_PORT}"
   fi
 
-  echo "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 90% line coverage gate..."
+  echo "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 95% line coverage gate..."
   npm run test:coverage
 fi
 

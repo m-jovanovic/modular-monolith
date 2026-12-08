@@ -35,7 +35,7 @@ impl RestockItemHandler {
         v.not_nil_uuid(cmd.product_id, "ProductId");
         v.check(
             cmd.quantity > 0,
-            "Quantity.GreaterThanZero",
+            "Quantity.GreaterThan",
             "'Quantity' must be greater than zero.",
         );
         v.max_len(&cmd.reference, 250, "Reference");
@@ -54,6 +54,7 @@ impl RestockItemHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RestockRequest {
+    #[serde(default)]
     quantity: i32,
     reference: Option<String>,
 }

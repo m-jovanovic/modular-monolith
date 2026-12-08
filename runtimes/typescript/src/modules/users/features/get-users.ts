@@ -1,19 +1,26 @@
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
+import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import type { UserFlatSqlRow } from "./user-row.js";
 import type { UserResponse } from "./get-user.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
-export type GetUsersQuery = Record<string, never>;
+export interface GetUsersQuery {
+  readonly page?: number;
+  readonly pageSize?: number;
+}
 
 export class GetUsersQueryHandler {
   public constructor(
     private readonly db: DbQueryExecutor,
   ) {}
 
-  public async handle(_query: GetUsersQuery): Promise<Result<readonly UserResponse[]>> {
+  public async handle(query: GetUsersQuery): Promise<Result<PagedList<UserResponse>>> {
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const countRows = await this.db.query<{ total: number | string }>("SELECT COUNT(*)::int AS total FROM users.users");
+    const totalCount = Number(countRows[0]?.total ?? 0);
     const sql = `
       SELECT
         u.id,
@@ -23,11 +30,16 @@ export class GetUsersQueryHandler {
         u.is_active,
         u.created_at_utc,
         ur.role_name
-      FROM users.users u
+      FROM (
+        SELECT id, email, first_name, last_name, is_active, created_at_utc
+        FROM users.users
+        ORDER BY created_at_utc DESC, id DESC
+        LIMIT $1 OFFSET $2
+      ) u
       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-      ORDER BY u.created_at_utc DESC
+      ORDER BY u.created_at_utc DESC, u.id DESC
     `;
-    const rows = await this.db.query<UserFlatSqlRow>(sql);
+    const rows = await this.db.query<UserFlatSqlRow>(sql, [pageSize, offset]);
     const grouped = new Map<string, { head: UserFlatSqlRow; roles: Set<string> }>();
 
     for (const row of rows) {
@@ -51,7 +63,7 @@ export class GetUsersQueryHandler {
       roles: Array.from(roles).sort(),
     }));
 
-    return Result.ok(users);
+    return Result.ok(createPagedList(users, page, pageSize, totalCount));
   }
 }
 
@@ -62,7 +74,7 @@ export function registerGetUsersEndpoint(
   },
 ): void {
   router.get("/api/users", requirePermission(USERS_MODIFY_PERMISSION), async (c) => {
-    const result = await deps.getUsersHandler.handle({});
+    const result = await deps.getUsersHandler.handle(pagingFromQuery((name) => c.req.query(name)));
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

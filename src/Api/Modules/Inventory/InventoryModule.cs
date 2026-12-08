@@ -33,6 +33,7 @@ public static class InventoryModule
         services.AddScoped<GetStockMovementsQueryHandler>();
         services.AddScoped<MarkStockDiscontinuedCommandHandler>();
         services.AddScoped<ProvisionStockItemCommandHandler>();
+        services.AddSingleton<DemoOpeningStock>();
         services.AddScoped<ReceivePurchaseOrderCommandHandler>();
         services.AddScoped<ReleaseOrderStockCommandHandler>();
         services.AddScoped<ReserveOrderStockCommandHandler>();
@@ -78,6 +79,10 @@ public static class InventoryModule
 
         return services;
     }
+
+    /// <summary>Gives the demo products their opening stock when Inventory provisions them.</summary>
+    public static void EnableDemoOpeningStock(this IServiceProvider services) =>
+        services.GetRequiredService<DemoOpeningStock>().Enable();
 
     public static IEndpointRouteBuilder MapInventoryEndpoints(this IEndpointRouteBuilder app)
     {

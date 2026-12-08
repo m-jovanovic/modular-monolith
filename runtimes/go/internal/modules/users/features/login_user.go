@@ -46,15 +46,11 @@ func NewLoginUserHandler(db *database.DB, pool *pgxpool.Pool, passwordHasher *au
 }
 
 func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (domain.Result[AuthTokenResponse], error) {
-	var verrs []domain.Error
-	if !validateEmailBasic(cmd.Email) {
-		verrs = append(verrs, domain.NewValidationFieldError("Email.Invalid", "A valid email address is required."))
-	}
-	if cmd.Password == "" {
-		verrs = append(verrs, domain.NewValidationFieldError("Password.Required", "Password is required."))
-	}
-	if len(verrs) > 0 {
-		return domain.Failure[AuthTokenResponse](domain.NewValidation(verrs...)), nil
+	v := domain.NewValidator()
+	v.NotEmpty("Email", cmd.Email).Format("Email", validateEmailBasic(cmd.Email))
+	v.NotEmpty("Password", cmd.Password)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[AuthTokenResponse](verr), nil
 	}
 
 	normalizedEmail := strings.ToLower(strings.TrimSpace(cmd.Email))
@@ -72,14 +68,6 @@ func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (do
 	}
 	if !user.IsActive {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrUserDeactivated), nil
-	}
-	if !strings.HasPrefix(*user.PasswordHash, "$argon2id$") {
-		if upgraded, hashErr := h.passwordHasher.Hash(cmd.Password); hashErr == nil {
-			user.PasswordHash = &upgraded
-			if saveErr := h.db.SaveUser(ctx, user); saveErr != nil {
-				return domain.Result[AuthTokenResponse]{}, saveErr
-			}
-		}
 	}
 
 	roles := make([]string, 0, len(user.Roles))

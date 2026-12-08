@@ -24,7 +24,7 @@ public final class RequestAuthenticator {
         }
     }
 
-    private static final Duration PERMISSION_CACHE_TTL = Duration.ofMinutes(5);
+    private static final Duration PERMISSION_CACHE_TTL = Duration.ofMinutes(1);
 
     private final AppEnvironmentConfig config;
     private final AppJwtCodec jwtCodec;

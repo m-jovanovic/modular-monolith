@@ -21,8 +21,6 @@ pub struct Product {
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,
-    pub initial_stock_quantity: i32,
-    pub reorder_threshold: i32,
     pub status: ProductStatus,
     pub created_at_utc: DateTime<Utc>,
     pub updated_at_utc: DateTime<Utc>,
@@ -39,8 +37,6 @@ impl Product {
         unit_price: Decimal,
         currency: &str,
         weight_grams: i32,
-        initial_stock_quantity: i32,
-        reorder_threshold: i32,
         created_at_utc: DateTime<Utc>,
     ) -> AppResult<Self> {
         if unit_price <= Decimal::ZERO {
@@ -52,7 +48,7 @@ impl Product {
             currency.trim().to_ascii_uppercase()
         };
         Ok(Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             category_id,
             sku: sku.trim().to_ascii_uppercase(),
             name: name.trim().to_string(),
@@ -60,8 +56,6 @@ impl Product {
             unit_price: unit_price.round_dp(2),
             currency: resolved_currency,
             weight_grams: weight_grams.max(1),
-            initial_stock_quantity: initial_stock_quantity.max(0),
-            reorder_threshold: reorder_threshold.max(0),
             status: ProductStatus::Draft,
             created_at_utc,
             updated_at_utc: created_at_utc,
@@ -79,8 +73,6 @@ impl Product {
         unit_price: Decimal,
         currency: String,
         weight_grams: i32,
-        initial_stock_quantity: i32,
-        reorder_threshold: i32,
         status: ProductStatus,
         created_at_utc: DateTime<Utc>,
         updated_at_utc: DateTime<Utc>,
@@ -94,8 +86,6 @@ impl Product {
             unit_price,
             currency,
             weight_grams,
-            initial_stock_quantity,
-            reorder_threshold,
             status,
             created_at_utc,
             updated_at_utc,
@@ -125,8 +115,6 @@ impl Product {
                 name: self.name.clone(),
                 unit_price: self.unit_price,
                 currency: self.currency.clone(),
-                initial_stock_quantity: self.initial_stock_quantity,
-                reorder_threshold: self.reorder_threshold,
             },
         ));
         Ok(())
@@ -219,15 +207,13 @@ mod tests {
     fn product_lifecycle_enforces_publish_price_and_discontinue_invariants() {
         let now = Utc::now();
         let mut p = Product::create_draft(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             "srv-blade-x2",
             "Blade Server",
             "Desc",
             Decimal::new(425000, 2),
             "usd",
             14800,
-            18,
-            5,
             now,
         )
         .expect("draft created");
@@ -268,19 +254,10 @@ mod tests {
         let cat = Category::create(" Edge ", " Edge ", " Desc ", now).expect("category");
         assert_eq!(cat.slug, "edge");
 
-        assert!(Product::create_draft(
-            cat.id,
-            "SKU-0",
-            "Bad",
-            "",
-            Decimal::ZERO,
-            "USD",
-            10,
-            0,
-            0,
-            now
-        )
-        .is_err());
+        assert!(
+            Product::create_draft(cat.id, "SKU-0", "Bad", "", Decimal::ZERO, "USD", 10, now)
+                .is_err()
+        );
 
         let mut draft = Product::create_draft(
             cat.id,
@@ -290,15 +267,11 @@ mod tests {
             Decimal::new(1000, 2),
             "  ",
             0,
-            -5,
-            -2,
             now,
         )
         .expect("draft");
         assert_eq!(draft.currency, "USD");
         assert_eq!(draft.weight_grams, 1);
-        assert_eq!(draft.initial_stock_quantity, 0);
-        assert_eq!(draft.reorder_threshold, 0);
 
         draft
             .update_details("Renamed", "Updated", 250, now)
@@ -319,7 +292,7 @@ mod tests {
         assert!(draft.take_domain_events().is_empty());
 
         let mut rehydrated_zero = Product::rehydrate(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             cat.id,
             "ZERO".into(),
             "Zero".into(),
@@ -327,8 +300,6 @@ mod tests {
             Decimal::ZERO,
             "USD".into(),
             10,
-            0,
-            0,
             ProductStatus::Draft,
             now,
             now,

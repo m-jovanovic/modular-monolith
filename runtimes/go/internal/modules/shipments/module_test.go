@@ -93,6 +93,8 @@ func TestShipmentsEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 	expectStatus(t, mux, http.StatusBadRequest, []route{
 		{http.MethodPost, "/api/shipments/" + id + "/dispatch", `{"carrier":""}`},
 		{http.MethodPost, "/api/shipments/" + id + "/dispatch", `{bad`},
+	})
+	expectStatus(t, mux, http.StatusNotFound, []route{
 		{http.MethodPost, "/api/shipments/not-a-uuid/pack", ""},
 	})
 }

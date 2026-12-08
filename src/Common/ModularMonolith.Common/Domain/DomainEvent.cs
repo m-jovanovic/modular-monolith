@@ -3,7 +3,7 @@ namespace ModularMonolith.Common.Domain;
 public abstract record DomainEvent : IDomainEvent
 {
     protected DomainEvent()
-        : this(Guid.NewGuid(), DateTime.UtcNow)
+        : this(Guid.CreateVersion7(), DateTime.UtcNow)
     {
     }
 

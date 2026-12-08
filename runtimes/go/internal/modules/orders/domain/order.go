@@ -21,15 +21,18 @@ type Order struct {
 	ShippingCountry    string
 	ShippingPostalCode string
 	Currency           string
-	TotalAmount        float64
+	TotalAmount        domain.Money
 	Status             OrderStatus
 	Carrier            *string
 	TrackingCode       *string
 	RejectionReason    *string
 	CancellationReason *string
-	CreatedAtUTC       time.Time
-	UpdatedAtUTC       time.Time
-	Items              []OrderItem
+	IdempotencyKey     *string
+	// FulfilmentStartedAtUTC is set when the warehouse starts picking; the order can no longer be cancelled.
+	FulfilmentStartedAtUTC *time.Time
+	CreatedAtUTC           time.Time
+	UpdatedAtUTC           time.Time
+	Items                  []OrderItem
 }
 
 func CreateOrder(
@@ -37,6 +40,7 @@ func CreateOrder(
 	customerName, recipientName, customerEmail string,
 	street, city, country, postal, currency string,
 	lineSnapshots []OrderLineSnapshot,
+	idempotencyKey *string,
 	now time.Time,
 ) domain.Result[*Order] {
 	if len(lineSnapshots) == 0 {
@@ -44,17 +48,17 @@ func CreateOrder(
 	}
 
 	ts := now.UTC()
-	orderID := uuid.New()
-	shortToken := strings.ToUpper(strings.ReplaceAll(orderID.String(), "-", "")[:8])
-	orderNumber := fmt.Sprintf("ORB-%s-%s", ts.Format("20060102"), shortToken)
+	orderID := uuid.Must(uuid.NewV7())
+	shortToken := strings.ToUpper(strings.ReplaceAll(orderID.String(), "-", "")[20:])
+	orderNumber := fmt.Sprintf("ORD-%s-%s", ts.Format("20060102"), shortToken)
 
 	items := make([]OrderItem, 0, len(lineSnapshots))
-	var total float64
+	var total domain.Money
 	for _, sn := range lineSnapshots {
 		unitRounded := domain.RoundMoney(sn.UnitPrice)
-		lineTotal := domain.RoundMoney(unitRounded * float64(sn.Quantity))
+		lineTotal := domain.RoundMoney(unitRounded.Mul(sn.Quantity))
 		items = append(items, OrderItem{
-			ID:          uuid.New(),
+			ID:          uuid.Must(uuid.NewV7()),
 			OrderID:     orderID,
 			ProductID:   sn.ProductID,
 			SKU:         sn.SKU,
@@ -63,7 +67,7 @@ func CreateOrder(
 			UnitPrice:   unitRounded,
 			LineTotal:   lineTotal,
 		})
-		total += lineTotal
+		total = total.Add(lineTotal)
 	}
 
 	cleanCustomerName := strings.TrimSpace(customerName)
@@ -85,6 +89,7 @@ func CreateOrder(
 		Currency:           strings.ToUpper(strings.TrimSpace(currency)),
 		TotalAmount:        domain.RoundMoney(total),
 		Status:             OrderStatusPendingStock,
+		IdempotencyKey:     idempotencyKey,
 		CreatedAtUTC:       ts,
 		UpdatedAtUTC:       ts,
 		Items:              items,
@@ -92,7 +97,7 @@ func CreateOrder(
 
 	order.Raise(OrderPlacedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeOrderPlaced,
 		},
@@ -133,6 +138,9 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 	if o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed {
 		return domain.FailureUnit(ErrCannotCancelInStatus(o.Status))
 	}
+	if o.FulfilmentStartedAtUTC != nil {
+		return domain.FailureUnit(ErrFulfilmentStarted)
+	}
 	cleanReason := strings.TrimSpace(reason)
 	if cleanReason == "" {
 		cleanReason = "Customer requested cancellation"
@@ -144,7 +152,7 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 
 	o.Raise(OrderCancelledDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeOrderCancelled,
 		},
@@ -153,6 +161,16 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 		Reason:      cleanReason,
 	})
 	return domain.SuccessUnit()
+}
+
+// MarkFulfilmentStarted records that the warehouse started picking a confirmed order.
+func (o *Order) MarkFulfilmentStarted(now time.Time) {
+	if o.Status != OrderStatusConfirmed || o.FulfilmentStartedAtUTC != nil {
+		return
+	}
+	ts := now.UTC()
+	o.FulfilmentStartedAtUTC = &ts
+	o.UpdatedAtUTC = ts
 }
 
 func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {

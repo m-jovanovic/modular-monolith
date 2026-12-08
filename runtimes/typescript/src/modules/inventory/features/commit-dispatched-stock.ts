@@ -19,10 +19,13 @@ export class CommitDispatchedStockCommandHandler {
 
   public async handle(command: CommitDispatchedStockCommand): Promise<Result<void>> {
     return this.deps.db.runInTransaction(async (tx) => {
+      // Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+      await tx.lockOrder(command.orderId);
       const reservation = await tx.getReservationByOrderId(command.orderId);
-      if (!reservation || reservation.status !== "Reserved") {
+      if (!reservation || (reservation.status !== "Reserved" && reservation.status !== "Released")) {
         return Result.ok();
       }
+      const wasReleased = reservation.status === "Released";
 
       const utcNow = this.deps.clock();
       const productIds = Array.from(
@@ -37,11 +40,9 @@ export class CommitDispatchedStockCommandHandler {
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
         if (stockItem) {
-          const movement = stockItem.commitDispatch(
-            line.quantity,
-            command.shipmentNumber,
-            utcNow,
-          );
+          const movement = wasReleased
+            ? stockItem.dispatchReleased(line.quantity, command.shipmentNumber, utcNow)
+            : stockItem.commitDispatch(line.quantity, command.shipmentNumber, utcNow);
           await tx.updateStockItem(stockItem);
           await tx.insertMovement(movement);
         }

@@ -34,8 +34,6 @@ pub struct ProductResponse {
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,
-    pub initial_stock_quantity: i32,
-    pub reorder_threshold: i32,
     pub status: String,
     #[serde(with = "iso_utc")]
     pub created_at_utc: DateTime<Utc>,
@@ -82,8 +80,6 @@ pub(crate) async fn query_get_product_by_id(
             p.unit_price,
             p.currency,
             p.weight_grams,
-            p.initial_stock_quantity,
-            p.reorder_threshold,
             p.status,
             p.created_at_utc,
             p.updated_at_utc
@@ -110,8 +106,6 @@ pub(crate) fn map_product_row(r: &sqlx::postgres::PgRow) -> ProductResponse {
         unit_price: r.get("unit_price"),
         currency: r.get("currency"),
         weight_grams: r.get("weight_grams"),
-        initial_stock_quantity: r.get("initial_stock_quantity"),
-        reorder_threshold: r.get("reorder_threshold"),
         status: r.get("status"),
         created_at_utc: r.get("created_at_utc"),
         updated_at_utc: r.get("updated_at_utc"),

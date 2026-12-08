@@ -12,6 +12,10 @@ class OrderErrors:
         "Orders.MixedCurrencies",
         "All items in an order must share the same currency.",
     )
+    FULFILMENT_STARTED = Error.conflict(
+        "Orders.FulfilmentStarted",
+        "The warehouse has started picking this order, so it can no longer be cancelled.",
+    )
 
     @staticmethod
     def not_found(order_id: UUID) -> Error:

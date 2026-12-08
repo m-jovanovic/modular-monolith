@@ -292,6 +292,11 @@ export function createEditor(root) {
   const abs = (rel) => path.join(root, ...rel.split("/"));
   return {
     exists: (rel) => fs.existsSync(abs(rel)),
+    /** File names directly inside a folder, sorted; the folder must exist. */
+    list(rel) {
+      if (!fs.existsSync(abs(rel))) fail(rel, "the folder");
+      return fs.readdirSync(abs(rel)).sort();
+    },
     remove(rel) {
       if (!fs.existsSync(abs(rel))) fail(rel, "the path");
       fs.rmSync(abs(rel), { recursive: true, force: true });
