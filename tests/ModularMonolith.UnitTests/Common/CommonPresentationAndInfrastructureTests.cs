@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularMonolith.Common;
@@ -216,5 +217,27 @@ public sealed class CommonPresentationAndInfrastructureTests
         context.Response.Body.Position = 0;
         using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);
         Assert.Equal("Server failure", doc.RootElement.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task GlobalExceptionHandler_MapsConcurrencyConflictsTo409()
+    {
+        GlobalExceptionHandler handler = new(NullLogger<GlobalExceptionHandler>.Instance);
+        DefaultHttpContext context = new()
+        {
+            Response = { Body = new MemoryStream() }
+        };
+        context.Request.Method = "POST";
+        context.Request.Path = "/api/shipments/0196f6c2-0000-7000-8000-000000000001/dispatch";
+
+        bool handled = await handler.TryHandleAsync(context, new DbUpdateConcurrencyException("Expected 1 row, affected 0."), CancellationToken.None);
+
+        Assert.True(handled);
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+
+        context.Response.Body.Position = 0;
+        using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("General.ConcurrencyConflict", doc.RootElement.GetProperty("title").GetString());
+        Assert.Equal(409, doc.RootElement.GetProperty("status").GetInt32());
     }
 }
