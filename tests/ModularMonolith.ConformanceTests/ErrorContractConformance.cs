@@ -37,7 +37,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             Json(new
             {
                 categoryId = categoryId ?? id, sku, name, description, unitPrice = 10m, currency,
-                weightGrams = 1, initialStockQuantity = 0, reorderThreshold = 0, publishImmediately = false
+                weightGrams = 1, publishImmediately = false
             });
         var address = new
         {
@@ -81,12 +81,12 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 Json(new
                 {
                     categoryId = EmptyId, sku = "", name = "", description = "", unitPrice = 0m, currency = "",
-                    weightGrams = 0, initialStockQuantity = -1, reorderThreshold = -1, publishImmediately = false
+                    weightGrams = 0, publishImmediately = false
                 }),
                 HttpStatusCode.BadRequest, Validation,
                 [
-                    "CategoryId.NotEmpty", "Currency.NotEmpty", "InitialStockQuantity.GreaterThanOrEqual", "Name.NotEmpty",
-                    "ReorderThreshold.GreaterThanOrEqual", "Sku.NotEmpty", "UnitPrice.GreaterThan", "WeightGrams.GreaterThan"
+                    "CategoryId.NotEmpty", "Currency.NotEmpty", "Name.NotEmpty", "Sku.NotEmpty", "UnitPrice.GreaterThan",
+                    "WeightGrams.GreaterThan"
                 ]),
             new("product format and lengths", post, "/api/catalog/products", "Admin",
                 Product(sku: "BAD SKU!", name: Chars('x', 201), description: Chars('d', 2001), currency: "US"),

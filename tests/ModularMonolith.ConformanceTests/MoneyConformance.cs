@@ -27,12 +27,12 @@ public sealed partial class PolyglotRuntimeConformanceTests
             unitPrice = 12.345m,
             currency = "USD",
             weightGrams = 100,
-            initialStockQuantity = 10,
-            reorderThreshold = 1,
             publishImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Guid productId = (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        await WaitForOutboxAndBusIdleAsync(anonClient, db);
+        await StockProductAsync(admin, productId, 10, 1);
 
         async Task ExpectPriceAsync(decimal expected, string step)
         {

@@ -17,8 +17,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
     {
         using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
         using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        StockItemDto[] inventory = (await anonClient.GetFromJsonAsync<StockItemDto[]>("/api/inventory/stock"))!;
-        StockItemDto item = Assert.Single(inventory, s => s.Sku == "EDG-NPU-MINI");
+        PagedDto<StockItemDto> inventory =
+            (await anonClient.GetFromJsonAsync<PagedDto<StockItemDto>>("/api/inventory/stock?pageSize=100"))!;
+        StockItemDto item = Assert.Single(inventory.Items, s => s.Sku == "EDG-NPU-MINI");
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync(PurchaseOrdersPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync(PurchaseOrdersPath)).StatusCode);
         var payload = new { item.ProductId, supplier = "Northline", quantity = 7 };
@@ -126,7 +127,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
     }
 
     private static async Task<PurchaseOrderDto> ReadSupplierOrderAsync(HttpClient warehouse, Guid id) =>
-        Assert.Single((await warehouse.GetFromJsonAsync<PurchaseOrderDto[]>(PurchaseOrdersPath))!, po => po.Id == id);
+        Assert.Single((await warehouse.GetFromJsonAsync<PagedDto<PurchaseOrderDto>>($"{PurchaseOrdersPath}?pageSize=100"))!.Items,
+            po => po.Id == id);
 
     private sealed record CreatedPurchaseOrderDto(Guid PurchaseOrderId);
 
