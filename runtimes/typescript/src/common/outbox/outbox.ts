@@ -139,6 +139,27 @@ interface OutboxRow {
 export interface OutboxOptions {
   readonly maxAttempts: number;
   readonly retryDelaySeconds: number;
+  /** Processed outbox rows and inbox records older than this are deleted; zero or less keeps them. */
+  readonly retentionDays?: number;
+}
+
+const RETENTION_BATCH_SIZE = 1000;
+const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+/** Deletes one batch of expired processed messages and their consumer rows, returning the count. */
+function purgeSql(messages: string, consumers: string, foreignKey: string): string {
+  return `WITH expired AS (
+      DELETE FROM ${messages}
+      WHERE id IN (
+        SELECT id FROM ${messages}
+        WHERE processed_on_utc < now() - make_interval(days => $1)
+        ORDER BY processed_on_utc
+        LIMIT ${RETENTION_BATCH_SIZE})
+      RETURNING id
+    ), consumers AS (
+      DELETE FROM ${consumers} WHERE ${foreignKey} IN (SELECT id FROM expired)
+    )
+    SELECT COUNT(*)::int AS deleted FROM expired`;
 }
 
 /**
@@ -207,17 +228,52 @@ export class ModuleOutboxProcessor {
 
   private async runLoop(): Promise<void> {
     await delay(50);
+    let nextPurge = Date.now();
     while (!this.stopping) {
       try {
         await this.processPending();
       } catch (err) {
         logger.error(`Outbox processing failed for ${this.contextName}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      if (Date.now() >= nextPurge) {
+        nextPurge = Date.now() + RETENTION_INTERVAL_MS;
+        try {
+          const purged = await this.purgeExpired();
+          if (purged > 0) {
+            logger.info(`Purged ${purged} expired outbox and inbox messages for ${this.contextName}`);
+          }
+        } catch (err) {
+          logger.error(`Purging expired messages failed for ${this.contextName}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       if (this.stopping) {
         break;
       }
       await this.signal.waitForSignalOrTimeout(ModuleOutboxProcessor.FALLBACK_POLL_MS);
     }
+  }
+
+  /** Deletes processed outbox messages and inbox records older than `retentionDays`, in batches. */
+  public async purgeExpired(): Promise<number> {
+    const retentionDays = this.options.retentionDays ?? 0;
+    if (retentionDays <= 0) {
+      return 0;
+    }
+    let purged = 0;
+    for (const sql of [
+      purgeSql(`${this.schemaName}.outbox_messages`, `${this.schemaName}.outbox_message_consumers`, "outbox_message_id"),
+      purgeSql(`${this.schemaName}.inbox_messages`, `${this.schemaName}.inbox_message_consumers`, "inbox_message_id"),
+    ]) {
+      for (;;) {
+        const res = await this.pool.query<{ deleted: number }>(sql, [retentionDays]);
+        const deleted = Number(res.rows[0]?.deleted ?? 0);
+        purged += deleted;
+        if (deleted < RETENTION_BATCH_SIZE) {
+          break;
+        }
+      }
+    }
+    return purged;
   }
 
   /** Dispatches batches until no message is due. */

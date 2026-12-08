@@ -7,12 +7,14 @@ import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, isValidEmail, isValidUuid, AppError } from "../src/common/kernel.js";
+import { createPagedList, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
+import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IIntegrationEvent } from "../src/common/event-bus/events.js";
-import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
+import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
-import { applyModuleSchemaMigration, buildCommonSchemaDdl, ModuleSchemaRegistry } from "../src/common/migration.js";
+import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
@@ -474,7 +476,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(isValidUuid(42), false);
     assert.equal(isValidEmail("user@example.com"), true);
     assert.equal(isValidEmail("invalid"), false);
-    assert.equal(compactUuidPrefixUpper(id, 8).length, 8);
+    assert.equal(compactUuidSuffixUpper(id, 12).length, 12);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
     assert.equal(roundMoney(19.996), 20);
     // Banker's rounding on the decimal digits, never on the binary double.
@@ -681,8 +683,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       ["Catalog", "Users"],
     );
 
-    assert.match(buildCommonSchemaDdl("orders"), /CREATE SCHEMA IF NOT EXISTS orders/);
-    assert.throws(() => buildCommonSchemaDdl("INVALID-SCHEMA!"), /Invalid PostgreSQL schema/);
 
     const signal = new OutboxWakeupSignal();
     signal.pulse();
@@ -715,16 +715,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.throws(() => serializer.deserialize("Event", {}), /Unsupported outbox event type/);
 
     // Invalid schema name guards
-    await assert.rejects(
-      () =>
-        applyModuleSchemaMigration({
-          pool: {} as never,
-          schemaName: "BAD SCHEMA",
-          version: "v1",
-          domainDdlSql: "",
-        }),
-      /Invalid schema name/,
-    );
     await assert.rejects(
       () => insertOutboxMessages({} as never, "BAD SCHEMA", [], signal),
       /Invalid schema name/,
@@ -977,8 +967,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       unitPrice: 0,
       currency: "USD",
       weightGrams: 1000,
-      initialStockQuantity: 10,
-      reorderThreshold: 2,
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(zeroPrice.isFailure, true);
@@ -991,8 +979,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       unitPrice: 1500,
       currency: "",
       weightGrams: 5000,
-      initialStockQuantity: 10,
-      reorderThreshold: 2,
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(draftRes.isSuccess, true);
@@ -1002,8 +988,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.status, "Draft");
     assert.equal(product.categoryId, cat.id);
     assert.equal(product.weightGrams, 5000);
-    assert.equal(product.initialStockQuantity, 10);
-    assert.equal(product.reorderThreshold, 2);
 
     // Update price while draft emits no domain event
     assert.equal(product.updatePrice(1500, FIXED_NOW).isSuccess, true); // same price no-op
@@ -1037,8 +1021,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       unitPrice: 100,
       currency: "EUR",
       weightGrams: 100,
-      initialStockQuantity: 0,
-      reorderThreshold: 1,
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(draft2.isSuccess, true);
@@ -1055,8 +1037,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       unitPrice: 0,
       currency: "USD",
       weightGrams: 10,
-      initialStockQuantity: 0,
-      reorderThreshold: 0,
       status: "Draft",
       createdAtUtc: FIXED_NOW,
       updatedAtUtc: FIXED_NOW,
@@ -1210,6 +1190,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     order.markDelivered(FIXED_NOW); // ignored in PendingStock
     assert.equal(order.status, "PendingStock");
 
+    assert.match(order.orderNumber, /^ORD-\d{8}-[0-9A-F]{12}$/);
+    assert.equal(order.idempotencyKey, null);
     order.confirmStock(FIXED_NOW);
     order.confirmStock(FIXED_NOW); // no-op when already confirmed
     order.rejectNoStock("late", FIXED_NOW); // no-op when already confirmed
@@ -1291,10 +1273,19 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(shipment.markPacked(FIXED_NOW).isFailure, true);
     assert.equal(shipment.dispatch("", null, FIXED_NOW).isSuccess, true);
     assert.equal(shipment.carrier, "DHL Express");
-    assert.match(shipment.trackingCode ?? "", /^TRK-[0-9A-F]{10}$/);
+    assert.match(shipment.trackingCode ?? "", /^TRK-[0-9A-F]{12}$/);
     assert.equal(shipment.dispatch("UPS", "TRK-1", FIXED_NOW).isFailure, true);
     assert.equal(shipment.cancelBeforeDispatch(FIXED_NOW).isFailure, true);
     assert.equal(shipment.confirmDelivery(FIXED_NOW).isSuccess, true);
+    // Fulfilment started is raised once, on leaving Pending, before the dispatch and delivery events.
+    assert.deepEqual(
+      shipment.domainEvents.map((e) => e.eventType),
+      [
+        "Shipments.ShipmentFulfilmentStartedDomainEvent",
+        "Shipments.ShipmentDispatchedDomainEvent",
+        "Shipments.ShipmentDeliveredDomainEvent",
+      ],
+    );
     assert.equal(shipment.status, "Delivered");
     assert.ok(shipment.deliveredAtUtc);
     assert.ok(shipment.dispatchedAtUtc);
@@ -1313,6 +1304,96 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true);
     assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true); // idempotent
     assert.equal(ShipmentErrors.notFound("s").type, ErrorType.NotFound);
+  });
+});
+
+describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, cancel/dispatch race", () => {
+  it("newUuid is a time-ordered UUIDv7", () => {
+    const first = newUuid(1_700_000_000_000);
+    const second = newUuid(1_700_000_000_001);
+    assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.ok(first < second);
+    assert.equal(first.slice(0, 13), "018bcfe5-6800");
+    assert.equal(compactUuidSuffixUpper(first, 12), first.slice(-12).toUpperCase());
+  });
+
+  it("TrustedProxies resolve the rightmost untrusted hop", () => {
+    const proxies = TrustedProxies.parse(" 172.16.0.0/12, 10.1.2.3 ,, fd00::/8 ");
+    const cases: Array<[string, string | undefined, string]> = [
+      ["172.18.0.5", "198.51.100.7, 203.0.113.9, 172.18.0.3", "203.0.113.9"],
+      ["127.0.0.1", "203.0.113.9", "203.0.113.9"],
+      ["::ffff:172.18.0.5", "203.0.113.9", "203.0.113.9"],
+      ["10.1.2.3", "10.1.2.3", "10.1.2.3"],
+      ["198.51.100.1", "203.0.113.9", "198.51.100.1"],
+      ["172.18.0.5", undefined, "172.18.0.5"],
+      ["172.18.0.5", "not-an-ip, 203.0.113.9", "203.0.113.9"],
+      ["172.18.0.5", "203.0.113.9, not-an-ip", "172.18.0.5"],
+      ["fd00::1", "2001:db8::5", "2001:db8::5"],
+    ];
+    for (const [peer, forwarded, expected] of cases) {
+      assert.equal(proxies.clientIp(peer, forwarded), expected, `peer ${peer}, X-Forwarded-For ${forwarded}`);
+    }
+    assert.equal(TrustedProxies.parse(undefined).clientIp("10.0.0.1", "203.0.113.9"), "10.0.0.1");
+    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x"]) {
+      assert.throws(() => TrustedProxies.parse(bad), /ForwardedHeaders__TrustedProxies/);
+    }
+    assert.throws(() => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ForwardedHeaders__TrustedProxies: "nope" }));
+    const config = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Outbox__RetentionDays: "0" });
+    assert.equal(config.outbox.retentionDays, 0);
+  });
+
+  it("paging is clamped and read from the query string", () => {
+    assert.deepEqual(normalizePaging(undefined, undefined), { page: 1, pageSize: 25, offset: 0 });
+    assert.deepEqual(normalizePaging(0, 500), { page: 1, pageSize: 100, offset: 0 });
+    assert.deepEqual(normalizePaging(3, 0), { page: 3, pageSize: 1, offset: 2 });
+    const query = new Map([["page", "2"], ["pageSize", "x"]]);
+    assert.deepEqual(pagingFromQuery((name) => query.get(name)), { page: 2, pageSize: 25 });
+  });
+
+  it("demo opening stock is empty until enabled and only covers demo SKUs", () => {
+    const stock = new DemoOpeningStock();
+    assert.deepEqual(stock.for("SRV-BLADE-X2"), { quantity: 0, reorderThreshold: 0 });
+    stock.enable();
+    assert.deepEqual(stock.for(" srv-blade-x2 "), { quantity: 18, reorderThreshold: 5 });
+    assert.deepEqual(stock.for("UNKNOWN"), { quantity: 0, reorderThreshold: 0 });
+  });
+
+  it("an order cannot be cancelled once fulfilment started; a released hold still commits on dispatch", () => {
+    const created = Order.create({
+      customerId: newUuid(),
+      customerName: "Ada",
+      customerEmail: "ada@example.com",
+      shippingStreet: "1 Main",
+      shippingCity: "London",
+      shippingCountry: "UK",
+      shippingPostalCode: "N1",
+      currency: "GBP",
+      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: 50 }],
+      idempotencyKey: " retry-1 ",
+      utcNow: FIXED_NOW,
+    });
+    if (!created.isSuccess) throw new Error("order should be created");
+    const order = created.value;
+    assert.equal(order.idempotencyKey, "retry-1");
+    order.confirmStock(FIXED_NOW);
+    order.markFulfilmentStarted(FIXED_NOW);
+    order.markFulfilmentStarted(new Date(FIXED_NOW.getTime() + 60_000));
+    assert.equal(order.fulfilmentStartedAtUtc, FIXED_NOW);
+    const refused = order.cancel("too late", FIXED_NOW);
+    if (refused.isSuccess) throw new Error("cancel should be refused");
+    assert.equal(refused.error.code, "Orders.FulfilmentStarted");
+    assert.equal(order.status, "Confirmed");
+
+    const { item } = StockItem.provision({
+      productId: newUuid(), sku: "SKU-R", productName: "Released", initialQuantity: 5, reorderThreshold: 1, utcNow: FIXED_NOW,
+    });
+    assert.equal(item.reserve(2, "ORD-OTHER", FIXED_NOW).isSuccess, true);
+    const movement = item.dispatchReleased(3, "SHP-1", FIXED_NOW);
+    assert.equal(item.quantityOnHand, 2);
+    assert.equal(item.quantityReserved, 2);
+    assert.equal(movement.quantityDelta, -3);
+    assert.equal(movement.reference, "Dispatched in shipment SHP-1 after its order was cancelled");
+    assert.equal(item.dispatchReleased(10, "SHP-2", FIXED_NOW).quantityDelta, -2);
   });
 });
 

@@ -14,6 +14,26 @@ export interface PagedList<T> {
   readonly hasPreviousPage: boolean;
 }
 
+export const DEFAULT_PAGE_SIZE = 25;
+export const MAX_PAGE_SIZE = 100;
+
+/** Clamps a requested page to at least 1 and the page size to 1..MAX_PAGE_SIZE. */
+export function normalizePaging(
+  page: number | undefined,
+  pageSize: number | undefined,
+): { readonly page: number; readonly pageSize: number; readonly offset: number } {
+  const p = Math.max(1, Math.trunc(Number.isFinite(page) ? (page as number) : 1));
+  const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(Number.isFinite(pageSize) ? (pageSize as number) : DEFAULT_PAGE_SIZE)));
+  return { page: p, pageSize: size, offset: (p - 1) * size };
+}
+
+/** Reads ?page= and ?pageSize= from a query string, defaulting to page 1 of DEFAULT_PAGE_SIZE. */
+export function pagingFromQuery(query: (name: string) => string | undefined): { page: number; pageSize: number } {
+  const page = Number.parseInt(query("page") ?? "", 10);
+  const pageSize = Number.parseInt(query("pageSize") ?? "", 10);
+  return { page: Number.isFinite(page) ? page : 1, pageSize: Number.isFinite(pageSize) ? pageSize : DEFAULT_PAGE_SIZE };
+}
+
 export function createPagedList<T>(
   items: readonly T[],
   page: number,

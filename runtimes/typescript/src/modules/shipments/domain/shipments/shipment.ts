@@ -1,7 +1,8 @@
-import { compactUuidPrefixUpper, Entity, formatDateStampUtc, newUuid, Result } from "../../../../common/domain/index.js";
+import { compactUuidSuffixUpper, Entity, formatDateStampUtc, newUuid, Result } from "../../../../common/domain/index.js";
 import type { ShipmentDeliveredDomainEvent } from "./shipment-delivered-domain-event.js";
 import type { ShipmentDispatchedDomainEvent } from "./shipment-dispatched-domain-event.js";
 import { ShipmentErrors } from "./shipment-errors.js";
+import type { ShipmentFulfilmentStartedDomainEvent } from "./shipment-fulfilment-started-domain-event.js";
 import type { ShipmentItemInput } from "./shipment-item-input.js";
 import type { ShipmentStatus } from "./shipment-status.js";
 
@@ -106,7 +107,7 @@ export class Shipment extends Entity {
     utcNow: Date;
   }): Shipment {
     const id = newUuid();
-    const token = compactUuidPrefixUpper(id, 8);
+    const token = compactUuidSuffixUpper(id, 12);
     const shipmentNumber = `SHP-${formatDateStampUtc(params.utcNow)}-${token}`;
 
     const items: ShipmentItem[] = params.items.map((i) => ({
@@ -146,10 +147,29 @@ export class Shipment extends Entity {
     });
   }
 
+  /**
+   * The first move out of `Pending` tells Orders the warehouse has started, so the order can no longer
+   * be cancelled while its stock is being picked.
+   */
+  private raiseFulfilmentStarted(utcNow: Date): void {
+    if (this.props.status !== "Pending") {
+      return;
+    }
+    this.raise({
+      id: newUuid(),
+      eventType: "Shipments.ShipmentFulfilmentStartedDomainEvent",
+      occurredOnUtc: utcNow,
+      shipmentId: this.props.id,
+      shipmentNumber: this.props.shipmentNumber,
+      orderId: this.props.orderId,
+    } satisfies ShipmentFulfilmentStartedDomainEvent);
+  }
+
   public startPicking(utcNow: Date): Result<void> {
     if (this.props.status !== "Pending") {
       return Result.fail(ShipmentErrors.invalidTransition(this.props.status, "start-picking"));
     }
+    this.raiseFulfilmentStarted(utcNow);
     this.props.status = "Picking";
     this.props.updatedAtUtc = utcNow;
     return Result.ok();
@@ -159,6 +179,7 @@ export class Shipment extends Entity {
     if (this.props.status !== "Pending" && this.props.status !== "Picking") {
       return Result.fail(ShipmentErrors.invalidTransition(this.props.status, "mark-packed"));
     }
+    this.raiseFulfilmentStarted(utcNow);
     this.props.status = "Packed";
     this.props.updatedAtUtc = utcNow;
     return Result.ok();
@@ -178,8 +199,9 @@ export class Shipment extends Entity {
     const resolvedTracking =
       trackingCode && trackingCode.trim().length > 0
         ? trackingCode.trim().toUpperCase()
-        : `TRK-${compactUuidPrefixUpper(this.props.id, 10)}`;
+        : `TRK-${compactUuidSuffixUpper(this.props.id, 12)}`;
 
+    this.raiseFulfilmentStarted(utcNow);
     this.props.status = "Dispatched";
     this.props.carrier = cleanCarrier;
     this.props.trackingCode = resolvedTracking;

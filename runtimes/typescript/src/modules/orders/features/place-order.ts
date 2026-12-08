@@ -1,4 +1,4 @@
-import { OrdersDb } from "../database/orders-db.js";
+import { isIdempotencyKeyConflict, OrdersDb } from "../database/orders-db.js";
 import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
@@ -23,6 +23,7 @@ export interface PlaceOrderCommand {
   readonly shippingCountry: string;
   readonly shippingPostalCode: string;
   readonly items: readonly PlaceOrderLineRequest[];
+  readonly idempotencyKey?: string | null;
 }
 
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
@@ -33,6 +34,7 @@ export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError
   v.notEmpty("ShippingCity", cmd.shippingCity).maxLength("ShippingCity", cmd.shippingCity, 100);
   v.notEmpty("ShippingCountry", cmd.shippingCountry).maxLength("ShippingCountry", cmd.shippingCountry, 100);
   v.notEmpty("ShippingPostalCode", cmd.shippingPostalCode).maxLength("ShippingPostalCode", cmd.shippingPostalCode, 30);
+  v.maxLength("IdempotencyKey", (cmd.idempotencyKey ?? "").trim(), 100);
   const items = cmd.items ?? [];
   v.rule("Items", "NotEmpty", items.length > 0, "At least one order line item is required.");
   items.forEach((line, i) => {
@@ -55,6 +57,15 @@ export class PlaceOrderCommandHandler {
     const failures = validatePlaceOrder(command);
     if (failures.length > 0) {
       return Result.fail<string>(Errors.validation(failures));
+    }
+
+    // A retried request with the same key gets the order the first attempt placed.
+    const idempotencyKey = command.idempotencyKey?.trim() || null;
+    if (idempotencyKey !== null) {
+      const existing = await this.findByIdempotencyKey(command.customerId, idempotencyKey);
+      if (existing !== null) {
+        return Result.ok(existing);
+      }
     }
 
     const consolidatedMap = new Map<string, { productId: string; quantity: number }>();
@@ -100,6 +111,32 @@ export class PlaceOrderCommandHandler {
     }
 
     const utcNow = this.deps.clock();
+    try {
+      return await this.placeInTransaction(command, snapshots, orderCurrency, idempotencyKey, utcNow);
+    } catch (error) {
+      if (idempotencyKey === null || !isIdempotencyKeyConflict(error)) {
+        throw error;
+      }
+      // A concurrent retry with the same key placed the order first.
+      const existing = await this.findByIdempotencyKey(command.customerId, idempotencyKey);
+      if (existing === null) {
+        throw error;
+      }
+      return Result.ok(existing);
+    }
+  }
+
+  private findByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
+    return this.deps.db.runInTransaction((tx) => tx.findOrderIdByIdempotencyKey(customerId, key));
+  }
+
+  private placeInTransaction(
+    command: PlaceOrderCommand,
+    snapshots: readonly OrderLineSnapshot[],
+    orderCurrency: string | null,
+    idempotencyKey: string | null,
+    utcNow: Date,
+  ): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
       let customer = await tx.getCustomer(command.customerId);
       if (!customer) {
@@ -132,6 +169,7 @@ export class PlaceOrderCommandHandler {
         shippingPostalCode: command.shippingPostalCode,
         currency: orderCurrency ?? "USD",
         lineSnapshots: snapshots,
+        idempotencyKey,
         utcNow,
       });
 
@@ -219,6 +257,7 @@ export function registerPlaceOrderEndpoint(
       shippingCountry: b.shippingCountry ?? "",
       shippingPostalCode: b.shippingPostalCode ?? "",
       items: lines,
+      idempotencyKey: c.req.header("Idempotency-Key") ?? null,
     });
 
     if (result.isFailure) {

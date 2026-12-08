@@ -12,8 +12,6 @@ interface ProductDbRow {
   unit_price: string | number;
   currency: string;
   weight_grams: number | string;
-  initial_stock_quantity: number | string;
-  reorder_threshold: number | string;
   status: ProductStatus;
   created_at_utc: Date | string;
   updated_at_utc: Date | string;
@@ -85,7 +83,7 @@ export class CatalogTransaction {
   public async getProduct(id: string): Promise<Product | null> {
     const res = await this.tx.client.query<ProductDbRow>(
       `SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
-              initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
+              status, created_at_utc, updated_at_utc
        FROM catalog.products
        WHERE id = $1::uuid`,
       [id],
@@ -103,8 +101,6 @@ export class CatalogTransaction {
       unitPrice: Number(row.unit_price),
       currency: row.currency,
       weightGrams: Number(row.weight_grams),
-      initialStockQuantity: Number(row.initial_stock_quantity),
-      reorderThreshold: Number(row.reorder_threshold),
       status: row.status,
       createdAtUtc: new Date(row.created_at_utc),
       updatedAtUtc: new Date(row.updated_at_utc),
@@ -123,9 +119,8 @@ export class CatalogTransaction {
     await this.tx.client.query(
       `INSERT INTO catalog.products (
          id, category_id, sku, name, description, unit_price, currency,
-         weight_grams, initial_stock_quantity, reorder_threshold, status,
-         created_at_utc, updated_at_utc
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+         weight_grams, status, created_at_utc, updated_at_utc
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         product.id,
         product.categoryId,
@@ -135,8 +130,6 @@ export class CatalogTransaction {
         product.unitPrice,
         product.currency,
         product.weightGrams,
-        product.initialStockQuantity,
-        product.reorderThreshold,
         product.status,
         product.createdAtUtc,
         product.updatedAtUtc,

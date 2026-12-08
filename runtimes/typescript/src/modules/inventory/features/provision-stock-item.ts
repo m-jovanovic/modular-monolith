@@ -4,6 +4,7 @@ import { type IIntegrationEventHandler } from "../../../common/event-bus/events.
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { StockItem } from "../domain/index.js";
 import type { ProductPublishedIntegrationEvent } from "../../catalog/contracts/index.js";
+import type { DemoOpeningStock } from "./demo-opening-stock.js";
 
 export interface ProvisionStockItemCommand {
   readonly productId: string;
@@ -63,16 +64,18 @@ export class ProvisionStockItemCommandHandler {
 
 export function createProductPublishedIntegrationEventHandler(
   handler: ProvisionStockItemCommandHandler,
+  openingStock: DemoOpeningStock,
 ): IIntegrationEventHandler<ProductPublishedIntegrationEvent> {
   return {
     handlerTypeName: "ProductPublishedIntegrationEventHandler",
     async handle(integrationEvent: ProductPublishedIntegrationEvent): Promise<void> {
+      const opening = openingStock.for(integrationEvent.sku);
       const res = await handler.handle({
         productId: integrationEvent.productId,
         sku: integrationEvent.sku,
         productName: integrationEvent.name,
-        initialQuantity: integrationEvent.initialStockQuantity,
-        reorderThreshold: integrationEvent.reorderThreshold,
+        initialQuantity: opening.quantity,
+        reorderThreshold: opening.reorderThreshold,
       });
       if (res.isFailure) {
         throw new AppError("ProvisionStockItemCommand", res.error);

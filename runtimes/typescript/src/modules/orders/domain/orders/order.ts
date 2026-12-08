@@ -1,4 +1,4 @@
-import { compactUuidPrefixUpper, Entity, formatDateStampUtc, multiplyMoney, newUuid, Result, roundMoney, sumMoney } from "../../../../common/domain/index.js";
+import { compactUuidSuffixUpper, Entity, formatDateStampUtc, multiplyMoney, newUuid, Result, roundMoney, sumMoney } from "../../../../common/domain/index.js";
 import type { OrderCancelledDomainEvent } from "./order-cancelled-domain-event.js";
 import { OrderErrors } from "./order-errors.js";
 import type { OrderLineSnapshot } from "./order-line-snapshot.js";
@@ -33,6 +33,8 @@ export interface OrderProps {
   trackingCode: string | null;
   rejectionReason: string | null;
   cancellationReason: string | null;
+  readonly idempotencyKey: string | null;
+  fulfilmentStartedAtUtc: Date | null;
   readonly createdAtUtc: Date;
   updatedAtUtc: Date;
   readonly items: OrderItem[];
@@ -94,6 +96,14 @@ export class Order extends Entity {
   public get cancellationReason(): string | null {
     return this.props.cancellationReason;
   }
+  public get idempotencyKey(): string | null {
+    return this.props.idempotencyKey;
+  }
+
+  public get fulfilmentStartedAtUtc(): Date | null {
+    return this.props.fulfilmentStartedAtUtc;
+  }
+
   public get createdAtUtc(): Date {
     return this.props.createdAtUtc;
   }
@@ -115,6 +125,7 @@ export class Order extends Entity {
     shippingPostalCode: string;
     currency: string;
     lineSnapshots: readonly OrderLineSnapshot[];
+    idempotencyKey?: string | null;
     utcNow: Date;
   }): Result<Order> {
     if (params.lineSnapshots.length === 0) {
@@ -122,7 +133,7 @@ export class Order extends Entity {
     }
 
     const orderId = newUuid();
-    const shortToken = compactUuidPrefixUpper(orderId, 8);
+    const shortToken = compactUuidSuffixUpper(orderId, 12);
     const orderNumber = `ORD-${formatDateStampUtc(params.utcNow)}-${shortToken}`;
 
     const items: OrderItem[] = [];
@@ -163,6 +174,8 @@ export class Order extends Entity {
       trackingCode: null,
       rejectionReason: null,
       cancellationReason: null,
+      idempotencyKey: params.idempotencyKey?.trim() || null,
+      fulfilmentStartedAtUtc: null,
       createdAtUtc: params.utcNow,
       updatedAtUtc: params.utcNow,
       items,
@@ -215,6 +228,9 @@ export class Order extends Entity {
     if (this.props.status !== "PendingStock" && this.props.status !== "Confirmed") {
       return Result.fail(OrderErrors.cannotCancelInStatus(this.props.status));
     }
+    if (this.props.fulfilmentStartedAtUtc !== null) {
+      return Result.fail(OrderErrors.fulfilmentStarted);
+    }
 
     const cleanReason =
       reason && reason.trim().length > 0 ? reason.trim() : "Customer requested cancellation";
@@ -232,6 +248,15 @@ export class Order extends Entity {
     } satisfies OrderCancelledDomainEvent);
 
     return Result.ok();
+  }
+
+  /** Records that the warehouse started picking, after which the order can no longer be cancelled. */
+  public markFulfilmentStarted(utcNow: Date): void {
+    if (this.props.fulfilmentStartedAtUtc !== null) {
+      return;
+    }
+    this.props.fulfilmentStartedAtUtc = utcNow;
+    this.props.updatedAtUtc = utcNow;
   }
 
   public markShipped(carrier: string, trackingCode: string, utcNow: Date): void {

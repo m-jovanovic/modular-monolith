@@ -1,11 +1,15 @@
 import type { PurchaseOrder } from "../domain/index.js";
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
+import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
-export type GetPurchaseOrdersQuery = Record<string, never>;
+export interface GetPurchaseOrdersQuery {
+  readonly page?: number;
+  readonly pageSize?: number;
+}
 
 export type PurchaseOrderResponse = PurchaseOrder & {
   readonly sku: string;
@@ -17,15 +21,22 @@ export class GetPurchaseOrdersQueryHandler {
     private readonly db: DbQueryExecutor,
   ) {}
 
-  public async handle(_query: GetPurchaseOrdersQuery): Promise<Result<readonly PurchaseOrderResponse[]>> {
+  public async handle(query: GetPurchaseOrdersQuery): Promise<Result<PagedList<PurchaseOrderResponse>>> {
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const countRows = await this.db.query<{ total: number | string }>(
+      "SELECT COUNT(*)::int AS total FROM inventory.purchase_orders",
+    );
+    const totalCount = Number(countRows[0]?.total ?? 0);
     const rows = await this.db.query<PurchaseOrderResponse & Record<string, unknown>>(
       `SELECT p.id, p.product_id AS "productId", s.sku, s.product_name AS "productName", p.supplier,
               p.ordered_quantity AS "orderedQuantity", p.received_quantity AS "receivedQuantity",
               p.status, p.created_at_utc AS "createdAtUtc", p.updated_at_utc AS "updatedAtUtc"
        FROM inventory.purchase_orders p JOIN inventory.stock_items s ON s.product_id = p.product_id
-       ORDER BY p.created_at_utc DESC, p.id DESC`,
+       ORDER BY p.created_at_utc DESC, p.id DESC
+       LIMIT $1 OFFSET $2`,
+      [pageSize, offset],
     );
-    return Result.ok(rows);
+    return Result.ok(createPagedList(rows, page, pageSize, totalCount));
   }
 }
 
@@ -34,7 +45,7 @@ export function registerGetPurchaseOrdersEndpoint(
   handler: GetPurchaseOrdersQueryHandler,
 ): void {
   router.get("/api/inventory/purchase-orders", requirePermission(INVENTORY_MODIFY_PERMISSION), async (c) => {
-    const result = await handler.handle({});
+    const result = await handler.handle(pagingFromQuery((name) => c.req.query(name)));
     if (result.isFailure) return resultProblemResponse(c, result);
     return c.json(result.value);
   });

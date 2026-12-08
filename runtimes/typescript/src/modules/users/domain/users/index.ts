@@ -1,4 +1,3 @@
-export { ALL_PERMISSIONS, ROLE_PERMISSION_GRANTS } from "./permission.js";
 export { Role, type RoleName } from "./role.js";
 export { User, type UserProps } from "./user.js";
 export { UserErrors } from "./user-errors.js";

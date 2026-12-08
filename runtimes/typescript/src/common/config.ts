@@ -1,3 +1,4 @@
+import { TrustedProxies } from "./web/trusted-proxies.js";
 export interface PgConnectionOptions {
   readonly connectionString?: string;
   readonly host?: string;
@@ -43,11 +44,14 @@ export interface AppConfig {
   readonly outbox: {
     readonly maxAttempts: number;
     readonly retryDelaySeconds: number;
+    readonly retentionDays: number;
   };
   readonly rateLimiting: {
     readonly authPermitLimit: number;
     readonly authWindowSeconds: number;
   };
+  /** Gateways whose X-Forwarded-For is believed (ForwardedHeaders__TrustedProxies). */
+  readonly trustedProxies: TrustedProxies;
   readonly corsAllowedOrigins: readonly string[];
   readonly otel: {
     readonly serviceName: string;
@@ -286,11 +290,13 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     outbox: {
       maxAttempts: Math.max(1, parseIntOrDefault(env["Outbox__MaxAttempts"], 10)),
       retryDelaySeconds: Math.max(0, parseIntOrDefault(env["Outbox__RetryDelaySeconds"], 30)),
+      retentionDays: parseIntOrDefault(env["Outbox__RetentionDays"], 7),
     },
     rateLimiting: {
       authPermitLimit: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthPermitLimit"], 20)),
       authWindowSeconds: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthWindowSeconds"], 60)),
     },
+    trustedProxies: TrustedProxies.parse(env["ForwardedHeaders__TrustedProxies"]),
     corsAllowedOrigins,
     otel: {
       serviceName: (env["OTEL_SERVICE_NAME"] ?? "ModularMonolith.Api").trim(),

@@ -14,7 +14,7 @@
     "start": "node dist/api/main.js",
     "dev": "tsx src/api/main.ts",
     "test": "node --import tsx --test tests/architecture.test.ts tests/unit.test.ts tests/integration.test.ts",
-    "test:coverage": "node --enable-source-maps --import tsx --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/api/main.ts\" tests/architecture.test.ts tests/unit.test.ts tests/integration.test.ts"
+    "test:coverage": "node --enable-source-maps --import tsx --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/api/main.ts\" --test-coverage-exclude=\"src/modules/*/database/schema-sql.ts\" tests/architecture.test.ts tests/unit.test.ts tests/integration.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

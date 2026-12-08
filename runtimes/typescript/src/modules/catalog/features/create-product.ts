@@ -15,8 +15,6 @@ export interface CreateProductCommand {
   readonly unitPrice: number;
   readonly currency: string;
   readonly weightGrams: number;
-  readonly initialStockQuantity: number;
-  readonly reorderThreshold: number;
   readonly publishImmediately: boolean;
 }
 
@@ -29,8 +27,6 @@ export function validateCreateProduct(cmd: CreateProductCommand): readonly Domai
   v.greaterThan("UnitPrice", cmd.unitPrice, 0);
   v.notEmpty("Currency", cmd.currency).length("Currency", cmd.currency, 3);
   v.greaterThan("WeightGrams", cmd.weightGrams, 0);
-  v.greaterThanOrEqual("InitialStockQuantity", cmd.initialStockQuantity, 0);
-  v.greaterThanOrEqual("ReorderThreshold", cmd.reorderThreshold, 0);
   return v.errors;
 }
 
@@ -68,8 +64,6 @@ export class CreateProductCommandHandler {
         unitPrice: command.unitPrice,
         currency: command.currency,
         weightGrams: command.weightGrams,
-        initialStockQuantity: command.initialStockQuantity,
-        reorderThreshold: command.reorderThreshold,
         createdAtUtc: now,
       });
 
@@ -106,10 +100,8 @@ export function registerCreateProductEndpoint(
       unitPrice?: number;
       currency?: string | null;
       weightGrams?: number;
-      initialStockQuantity?: number;
-      reorderThreshold?: number;
       publishImmediately?: boolean;
-    }>(c, { categoryId: "uuid", sku: "string", name: "string", description: "string", unitPrice: "number", currency: "string", weightGrams: "integer", initialStockQuantity: "integer", reorderThreshold: "integer", publishImmediately: "boolean" });
+    }>(c, { categoryId: "uuid", sku: "string", name: "string", description: "string", unitPrice: "number", currency: "string", weightGrams: "integer", publishImmediately: "boolean" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
@@ -123,8 +115,6 @@ export function registerCreateProductEndpoint(
       unitPrice: b.unitPrice ?? 0,
       currency: b.currency ?? "",
       weightGrams: b.weightGrams ?? 0,
-      initialStockQuantity: b.initialStockQuantity ?? 0,
-      reorderThreshold: b.reorderThreshold ?? 5,
       publishImmediately: b.publishImmediately ?? true,
     });
 

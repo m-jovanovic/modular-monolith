@@ -65,8 +65,6 @@ export function createProductPublishedDomainEventHandler(deps: {
           name: domainEvent.name,
           unitPrice: domainEvent.unitPrice,
           currency: domainEvent.currency,
-          initialStockQuantity: domainEvent.initialStockQuantity,
-          reorderThreshold: domainEvent.reorderThreshold,
         }),
       );
     },

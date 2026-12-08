@@ -75,7 +75,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     windowSeconds: config.rateLimiting.authWindowSeconds,
     clientKey: (c) => {
       try {
-        return getConnInfo(c).remote.address ?? "unknown";
+        const peer = getConnInfo(c).remote.address;
+        return peer ? config.trustedProxies.clientIp(peer, c.req.header("X-Forwarded-For")) : "unknown";
       } catch {
         return "unknown";
       }
@@ -164,6 +165,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   }
 
   if (config.seedDemoData) {
+    inventoryModule.enableDemoOpeningStock();
     await seedDemoWorkspace({
       usersModule,
       catalogModule,
@@ -403,8 +405,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 4250.0,
         currency: "USD",
         weightGrams: 14800,
-        initialStockQuantity: 18,
-        reorderThreshold: 5,
         publishImmediately: true,
       });
 
@@ -417,8 +417,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 8900.0,
         currency: "USD",
         weightGrams: 3200,
-        initialStockQuantity: 2,
-        reorderThreshold: 3,
         publishImmediately: true,
       });
     }
@@ -432,8 +430,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 6100.0,
         currency: "USD",
         weightGrams: 9400,
-        initialStockQuantity: 12,
-        reorderThreshold: 4,
         publishImmediately: true,
       });
 
@@ -445,8 +441,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 390.0,
         currency: "USD",
         weightGrams: 180,
-        initialStockQuantity: 60,
-        reorderThreshold: 15,
         publishImmediately: true,
       });
     }
@@ -460,8 +454,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 1150.0,
         currency: "USD",
         weightGrams: 2100,
-        initialStockQuantity: 24,
-        reorderThreshold: 6,
         publishImmediately: true,
       });
 
@@ -474,8 +466,6 @@ async function seedDemoWorkspace(params: {
         unitPrice: 780.0,
         currency: "USD",
         weightGrams: 950,
-        initialStockQuantity: 15,
-        reorderThreshold: 5,
         publishImmediately: false,
       });
     }
