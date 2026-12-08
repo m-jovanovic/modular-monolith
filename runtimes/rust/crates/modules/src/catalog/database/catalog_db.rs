@@ -74,7 +74,7 @@ impl CatalogDb {
     pub async fn get_product_by_id(&self, id: Uuid) -> AppResult<Option<Product>> {
         let row_opt = sqlx::query(
             r#"SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
-                      initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
+                      status, created_at_utc, updated_at_utc
                FROM catalog.products
                WHERE id = $1"#,
         )
@@ -94,8 +94,6 @@ impl CatalogDb {
                 r.get("unit_price"),
                 r.get("currency"),
                 r.get("weight_grams"),
-                r.get("initial_stock_quantity"),
-                r.get("reorder_threshold"),
                 ProductStatus::parse(&status_raw),
                 r.get("created_at_utc"),
                 r.get("updated_at_utc"),
@@ -185,9 +183,8 @@ async fn write_product_insert(
     let res = sqlx::query(
         r#"INSERT INTO catalog.products (
             id, category_id, sku, name, description, unit_price, currency,
-            weight_grams, initial_stock_quantity, reorder_threshold, status,
-            created_at_utc, updated_at_utc
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+            weight_grams, status, created_at_utc, updated_at_utc
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
     )
     .bind(product.id)
     .bind(product.category_id)
@@ -197,8 +194,6 @@ async fn write_product_insert(
     .bind(product.unit_price)
     .bind(&product.currency)
     .bind(product.weight_grams)
-    .bind(product.initial_stock_quantity)
-    .bind(product.reorder_threshold)
     .bind(product.status.as_str())
     .bind(product.created_at_utc)
     .bind(product.updated_at_utc)

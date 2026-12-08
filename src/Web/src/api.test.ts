@@ -217,8 +217,6 @@ describe('api client', () => {
         unitPrice: 1200,
         currency: 'USD',
         weightGrams: 4000,
-        initialStockQuantity: 10,
-        reorderThreshold: 2,
         publishImmediately: true
       };
       await api.createProduct(prodPayload, 'tok');
@@ -259,13 +257,30 @@ describe('api client', () => {
     it('calls getStock, restock, and getMovements', async () => {
       fetchMock.mockResolvedValue(mockResponse([]));
       await api.getStock();
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=false', {
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=false&page=1&pageSize=100', {
         headers: { Accept: 'application/json' }
       });
 
-      await api.getStock(true);
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=true', {
+      await api.getStock(2, true);
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=true&page=2&pageSize=100', {
         headers: { Accept: 'application/json' }
+      });
+
+      await api.getStockItem('p-1');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1', {
+        headers: { Accept: 'application/json' }
+      });
+
+      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
+      await api.adjustStock('p-1', { quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }, 'tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1/adjust', {
+        method: 'PUT',
+        body: JSON.stringify({ quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok'
+        }
       });
 
       fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
@@ -325,16 +340,20 @@ describe('api client', () => {
         shippingPostalCode: '78701',
         items: [{ productId: 'p-1', quantity: 2 }]
       };
-      await api.placeOrder(orderPayload, 'tok');
+      await api.placeOrder(orderPayload, 'tok', 'checkout-1');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders', {
         method: 'POST',
         body: JSON.stringify(orderPayload),
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
+          'Idempotency-Key': 'checkout-1',
           Authorization: 'Bearer tok'
         }
       });
+      await api.placeOrder(orderPayload, 'tok');
+      const generated = (fetchMock.mock.lastCall?.[1]?.headers as Record<string, string>)['Idempotency-Key'];
+      expect(generated).toMatch(/^[0-9a-f-]{36}$/);
 
       fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
       await api.cancelOrder('ord-2', 'Changed mind', 'tok');
@@ -354,12 +373,12 @@ describe('api client', () => {
     it('calls getShipments (with/without status), startPicking, packShipment, dispatchShipment, deliverShipment', async () => {
       fetchMock.mockResolvedValue(mockResponse([]));
       await api.getShipments('tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments', {
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments?page=1&pageSize=100', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
-      await api.getShipments('tok', 'In Transit');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments?status=In%20Transit', {
+      await api.getShipments('tok', 'In Transit', 3);
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments?page=3&pageSize=100&status=In+Transit', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
@@ -411,6 +430,8 @@ describe('api client', () => {
       expect(permissionsForRoles(['Admin'])).toContain('catalog:modify');
       expect(permissionsForRoles(['WarehouseOperator', 'UnknownRole'])).toContain('shipments:manage');
       expect(permissionsForRoles(['Customer'])).toContain('orders:create');
+      expect(permissionsForRoles(['Customer'])).not.toContain('inventory:read');
+      expect(permissionsForRoles(['Admin'])).toContain('system:manage');
     });
 
     it('hydrates the session from an API-validated access token', async () => {

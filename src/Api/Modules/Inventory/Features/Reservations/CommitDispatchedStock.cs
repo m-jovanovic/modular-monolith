@@ -19,29 +19,32 @@ internal sealed class CommitDispatchedStockCommandHandler(
         CommitDispatchedStockCommand command,
         CancellationToken cancellationToken = default)
     {
+        // Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+        await dbContext.LockOrderAsync(command.OrderId, cancellationToken);
+
         StockReservation? reservation =
             await dbContext.StockReservations.Include(r => r.Lines).SingleOrDefaultAsync(r => r.OrderId == command.OrderId, cancellationToken);
 
-        if (reservation is null || reservation.Status != ReservationStatus.Reserved)
+        if (reservation is null || reservation.Status is not (ReservationStatus.Reserved or ReservationStatus.Released))
         {
             return Result.Success();
         }
 
+        bool wasReleased = reservation.Status == ReservationStatus.Released;
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
         Guid[] productIds = reservation.Lines.Select(l => l.ProductId).Distinct().OrderBy(id => id).ToArray();
         IReadOnlyDictionary<Guid, StockItem> lockedItems =
             await dbContext.GetStockItemsForUpdateAsync(productIds, cancellationToken);
 
-        if (!reservation.MarkCommitted(utcNow))
-        {
-            return Result.Success();
-        }
+        reservation.MarkCommitted(utcNow);
 
         foreach (StockReservationLine line in reservation.Lines)
         {
             if (lockedItems.TryGetValue(line.ProductId, out StockItem? stockItem))
             {
-                StockMovement movement = stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow);
+                StockMovement movement = wasReleased
+                    ? stockItem.DispatchReleased(line.Quantity, command.ShipmentNumber, utcNow)
+                    : stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow);
                 dbContext.StockMovements.Add(movement);
             }
         }

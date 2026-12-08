@@ -2,6 +2,7 @@ import type { ShipmentItemResponse } from "./shipment-row.js";
 import type { ShipmentResponse } from "./shipment-row.js";
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
+import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { mapShipmentHead, type ShipmentHeadSqlRow, type ShipmentItemSqlRow } from "./shipment-row.js";
 export type { ShipmentItemResponse, ShipmentResponse } from "./shipment-row.js";
 import type { Hono } from "hono";
@@ -11,6 +12,8 @@ import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permis
 export interface GetShipmentsQuery {
   readonly customerId?: string | null;
   readonly status?: string | null;
+  readonly page?: number;
+  readonly pageSize?: number;
 }
 
 
@@ -20,8 +23,16 @@ export class GetShipmentsQueryHandler {
     private readonly db: DbQueryExecutor,
   ) {}
 
-  public async handle(query: GetShipmentsQuery): Promise<Result<readonly ShipmentResponse[]>> {
+  public async handle(query: GetShipmentsQuery): Promise<Result<PagedList<ShipmentResponse>>> {
     const status = query.status && query.status.trim().length > 0 ? query.status.trim() : null;
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const countRows = await this.db.query<{ total: number | string }>(
+      `SELECT COUNT(*)::int AS total
+       FROM shipments.shipments s
+       WHERE ($1::varchar IS NULL OR s.status = $1::varchar) AND ($2::uuid IS NULL OR s.customer_id = $2)`,
+      [status, query.customerId ?? null],
+    );
+    const totalCount = Number(countRows[0]?.total ?? 0);
     const headSql = `
       SELECT
         s.id,
@@ -41,12 +52,12 @@ export class GetShipmentsQueryHandler {
         s.delivered_at_utc
       FROM shipments.shipments s
       WHERE ($1::varchar IS NULL OR s.status = $1::varchar) AND ($2::uuid IS NULL OR s.customer_id = $2)
-      ORDER BY s.created_at_utc DESC
-      LIMIT 100
+      ORDER BY s.created_at_utc DESC, s.id DESC
+      LIMIT $3 OFFSET $4
     `;
-    const heads = await this.db.query<ShipmentHeadSqlRow>(headSql, [status, query.customerId ?? null]);
+    const heads = await this.db.query<ShipmentHeadSqlRow>(headSql, [status, query.customerId ?? null, pageSize, offset]);
     if (heads.length === 0) {
-      return Result.ok([]);
+      return Result.ok(createPagedList<ShipmentResponse>([], page, pageSize, totalCount));
     }
 
     const shipmentIds = heads.map((h) => h.id);
@@ -79,7 +90,12 @@ export class GetShipmentsQueryHandler {
     }
 
     return Result.ok(
-      heads.map((h) => mapShipmentHead(h, byShipment.get(h.id.toLowerCase()) ?? [])),
+      createPagedList(
+        heads.map((h) => mapShipmentHead(h, byShipment.get(h.id.toLowerCase()) ?? [])),
+        page,
+        pageSize,
+        totalCount,
+      ),
     );
   }
 }
@@ -95,7 +111,11 @@ export function registerGetShipmentsEndpoint(
     const principal = c.get("principal");
     if (!principal) return c.body(null, 401);
     const customerId = principal.permissions.has(SHIPMENTS_MANAGE_PERMISSION) ? null : principal.userId;
-    const result = await deps.getShipmentsHandler.handle({ customerId, status });
+    const result = await deps.getShipmentsHandler.handle({
+      customerId,
+      status,
+      ...pagingFromQuery((name) => c.req.query(name)),
+    });
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

@@ -114,7 +114,7 @@ class RabbitMqEventBus:
         if self._exchange is None:
             raise RuntimeError("RabbitMQ is not connected.")
         topic_name = build_topic_name(type(integration_event))
-        self._dispatcher.published += 1
+        self._dispatcher.record_published(topic_name)
         with trace_span(
             f"publish {topic_name}",
             kind=4,

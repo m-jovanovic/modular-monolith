@@ -215,6 +215,30 @@ describe('Inventory and supplier receiving', () => {
     expect(screen.queryByRole('button', { name: 'Add stock directly' })).not.toBeInTheDocument();
   });
 
+  it('corrects the on-hand count and reorder point with a reason', async () => {
+    const user = userEvent.setup();
+    const fetch = installFetchMock(movementResponse);
+    const screenProps = props();
+    render(<Inventory {...screenProps} />);
+    await user.click(screen.getByRole('button', { name: 'View NET-10' }));
+    await user.click(screen.getByRole('button', { name: 'Correct count' }));
+    expect(screen.getByLabelText('Reorder point')).toHaveValue(4);
+    await user.clear(screen.getByLabelText('Change on hand by'));
+    await user.type(screen.getByLabelText('Change on hand by'), '-2');
+    await user.clear(screen.getByLabelText('Reorder point'));
+    await user.type(screen.getByLabelText('Reorder point'), '6');
+    await user.type(screen.getByLabelText('Reason'), 'Cycle count');
+    await user.click(screen.getByRole('button', { name: 'Save count' }));
+    await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('Count updated for NET-10.'));
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/inventory/stock/1/adjust',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ quantityDelta: -2, reorderThreshold: 6, reason: 'Cycle count' })
+      })
+    );
+  });
+
   it('filters purchase orders by outstanding balance, supplier and lifecycle status', async () => {
     const user = userEvent.setup();
     render(<Purchasing {...props({ filter: 'outstanding' })} />);

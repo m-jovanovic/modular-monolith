@@ -82,7 +82,7 @@ type App struct {
 	Cache       *auth.Cache
 	Hasher      *auth.Argon2idPasswordHasher
 	JWTMgr      *auth.JWTManager
-	Tracer      *common.OTLPTracer
+	Tracer      *common.Telemetry
 	Bus         eventbus.Bus
 	Diagnostics *eventbus.Diagnostics
 	Guard       *auth.Guard
@@ -98,8 +98,10 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	cache := auth.NewCache()
 	hasher := auth.NewArgon2idPasswordHasher()
 	jwtMgr := auth.NewJWTManager(cfg)
-	tracer := common.NewOTLPTracer(cfg)
+	tracer := common.NewTelemetry(cfg)
 	tracer.Start(ctx)
+	// Every log record also goes to OTLP /v1/logs with the request's trace id when an endpoint is configured.
+	slog.SetDefault(slog.New(tracer.LogHandler(slog.NewTextHandler(os.Stderr, nil))))
 
 	subs := eventbus.NewSubscriptions()
 	dispatcher := eventbus.NewDispatcher(eventbus.Options{
@@ -138,13 +140,19 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	shpMod.Outbox.Start(ctx)
 
 	if cfg.SeedDemoData {
+		invMod.EnableDemoOpeningStock()
 		if err := seedDemoWorkspace(ctx, usersMod, catMod, diagnostics); err != nil {
 			return nil, err
 		}
 	}
 
 	router := web.NewRouter()
-	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second)
+	trustedProxies, err := web.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second).
+		WithTrustedProxies(trustedProxies)
 	usersMod.MapEndpoints(router, guard, authLimiter)
 	catMod.MapEndpoints(router, guard)
 	invMod.MapEndpoints(router, guard)
@@ -314,7 +322,7 @@ func mapSystemEndpoints(
 	router *web.Router,
 	pool *pgxpool.Pool,
 	cfg common.Config,
-	tracer *common.OTLPTracer,
+	tracer *common.Telemetry,
 	bus eventbus.Bus,
 	diagnostics *eventbus.Diagnostics,
 	guard *auth.Guard,

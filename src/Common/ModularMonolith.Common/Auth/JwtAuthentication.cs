@@ -58,7 +58,7 @@ public sealed class JwtOptions
 
     public string SecretKey { get; set; } = string.Empty;
 
-    public int ExpirationInMinutes { get; set; } = 480;
+    public int ExpirationInMinutes { get; set; } = 60;
 }
 
 public static class JwtSecretValidator

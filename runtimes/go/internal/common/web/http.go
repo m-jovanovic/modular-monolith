@@ -1,14 +1,17 @@
 package web
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,51 +106,116 @@ func WriteUnexpectedError(w http.ResponseWriter, err error) {
 	WriteProblem(w, domain.NewFailure("Server.Failure", "An unexpected error occurred."))
 }
 
-// DecodeJSON decodes a JSON request body into dst, returning a 400 validation Problem on malformed JSON.
-func DecodeJSON(r *http.Request, dst any) (domain.Error, bool) {
-	if r.Body == nil {
-		return domain.NewValidation(domain.NewValidationFieldError("Request.BodyRequired", "Request body is required.")), false
-	}
-	defer func() { _ = r.Body.Close() }()
-
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return domain.NewValidation(domain.NewValidationFieldError("Request.BodyRequired", "Request body is required.")), false
-		}
-		return domain.NewValidation(domain.NewValidationFieldError("Request.InvalidJson", "Malformed JSON request payload.")), false
-	}
-	return domain.Error{}, true
+func invalidJSON() domain.Error {
+	return domain.NewValidation(domain.NewValidationFieldError("Request.InvalidJson", "The request body is not valid JSON for this endpoint."))
 }
 
-// DecodeOptionalJSON decodes an optional JSON request body; empty EOF bodies leave dst at its zero/default value.
+// DecodeJSON decodes a required JSON request body into dst. A missing body, malformed JSON, a value of the
+// wrong type, or null for a number, boolean or UUID field is a 400 Request.InvalidJson (spec §5.1).
+func DecodeJSON(r *http.Request, dst any) (domain.Error, bool) {
+	return decode(r, dst, false)
+}
+
+// DecodeOptionalJSON is DecodeJSON for endpoints whose body may be empty: an empty body leaves dst at its defaults.
 func DecodeOptionalJSON(r *http.Request, dst any) (domain.Error, bool) {
+	return decode(r, dst, true)
+}
+
+func decode(r *http.Request, dst any, optional bool) (domain.Error, bool) {
 	if r.Body == nil {
-		return domain.Error{}, true
+		return invalidJSON(), optional
 	}
 	defer func() { _ = r.Body.Close() }()
-
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return invalidJSON(), false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		if optional {
 			return domain.Error{}, true
 		}
-		return domain.NewValidation(domain.NewValidationFieldError("Request.InvalidJson", "Malformed JSON request payload.")), false
+		return invalidJSON(), false
+	}
+	var raw any
+	if json.Unmarshal(body, &raw) != nil || json.Unmarshal(body, dst) != nil || hasDisallowedNull(raw, reflect.TypeOf(dst)) {
+		return invalidJSON(), false
 	}
 	return domain.Error{}, true
 }
 
-// ParsePathUUID parses a route parameter UUID or writes a 400 validation error.
+// hasDisallowedNull reports a JSON null where the target field is a number, boolean, UUID or struct. Strings,
+// pointers, slices and maps accept null (it means "default").
+func hasDisallowedNull(raw any, t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch value := raw.(type) {
+	case map[string]any:
+		if t.Kind() != reflect.Struct {
+			return false
+		}
+		for i := range t.NumField() {
+			field := t.Field(i)
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			for key, v := range value {
+				if !strings.EqualFold(key, name) {
+					continue
+				}
+				if v == nil {
+					switch field.Type.Kind() {
+					case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.String:
+					default:
+						return true
+					}
+				} else if hasDisallowedNull(v, field.Type) {
+					return true
+				}
+			}
+		}
+	case []any:
+		if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+			for _, item := range value {
+				if item == nil && t.Elem().Kind() == reflect.Struct || item != nil && hasDisallowedNull(item, t.Elem()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ParsePathUUID parses a route parameter UUID. A value that is not a UUID matches no resource: 404 General.NotFound.
 func ParsePathUUID(w http.ResponseWriter, r *http.Request, paramName string) (uuid.UUID, bool) {
-	raw := strings.TrimSpace(r.PathValue(paramName))
-	id, err := uuid.Parse(raw)
-	if err != nil || id == uuid.Nil {
-		WriteProblem(w, domain.NewValidation(
-			domain.NewValidationFieldError(paramName+".Invalid", fmt.Sprintf("Route parameter '%s' must be a valid UUID.", paramName)),
-		))
+	id, err := uuid.Parse(r.PathValue(paramName))
+	if err != nil {
+		WriteRoutingProblem(w, http.StatusNotFound)
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+// WriteRoutingProblem writes the 404 General.NotFound or 405 General.MethodNotAllowed ProblemDetails body.
+func WriteRoutingProblem(w http.ResponseWriter, status int) {
+	problem := ProblemDetails{
+		Type:   "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+		Title:  "General.NotFound",
+		Status: http.StatusNotFound,
+		Detail: "The requested resource was not found.",
+	}
+	if status == http.StatusMethodNotAllowed {
+		problem = ProblemDetails{
+			Type:   "https://tools.ietf.org/html/rfc9110#section-15.5.6",
+			Title:  "General.MethodNotAllowed",
+			Status: http.StatusMethodNotAllowed,
+			Detail: "The HTTP method is not allowed for this resource.",
+		}
+	}
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(problem.Status)
+	_ = json.NewEncoder(w).Encode(problem)
 }
 
 // CORSMiddleware applies allowed-origin CORS headers and handles OPTIONS preflight requests.
@@ -191,16 +259,34 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
+// routeKey carries a *string the Router fills with the matched "METHOD /pattern", so the
+// request-duration metric is labelled by route template, never by raw path.
+type routeKey struct{}
+
+// recordRequestDuration records http.server.request.duration with the semantic-convention attributes.
+func recordRequestDuration(telemetry *common.Telemetry, method, route string, status int, start time.Time) {
+	attrs := map[string]string{
+		"http.request.method":       method,
+		"http.response.status_code": strconv.Itoa(status),
+	}
+	if _, template, ok := strings.Cut(route, " "); ok {
+		attrs["http.route"] = template
+	}
+	telemetry.Metrics().Record(common.MetricHTTPServerRequestDuration, time.Since(start).Seconds(), attrs)
+}
+
 // TraceAndRecoveryMiddleware extracts or generates W3C traceparent, recovers panics as 500 ProblemDetails, and records HTTP server spans.
-func TraceAndRecoveryMiddleware(tracer *common.OTLPTracer, next http.Handler) http.Handler {
+func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		incomingTP := strings.TrimSpace(r.Header.Get("traceparent"))
 		activeTP := ensureValidTraceParent(incomingTP)
 		w.Header().Set("traceparent", activeTP)
 
-		ctx := common.WithTraceParent(r.Context(), activeTP)
+		route := new(string)
+		ctx := context.WithValue(common.WithTraceParent(r.Context(), activeTP), routeKey{}, route)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		startUTC := time.Now().UTC()
+		defer func() { recordRequestDuration(tracer, r.Method, *route, rec.status, startUTC) }()
 
 		defer func() {
 			if recovered := recover(); recovered != nil {

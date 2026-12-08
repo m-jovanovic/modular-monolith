@@ -3,6 +3,7 @@ package io.modularmonolith.modules.users.domain.users;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,7 +36,7 @@ public final class User extends Entity {
         if (email == null || email.isBlank()) {
             return Result.failure(DomainError.problem("Users.InvalidEmail", "Email is required."));
         }
-        UUID id = UUID.randomUUID();
+        UUID id = Uuids.newUuid();
         User user = new User();
         user.id = id;
         user.email = email.trim().toLowerCase(Locale.ROOT);
@@ -63,7 +64,7 @@ public final class User extends Entity {
         if (email == null || email.isBlank()) {
             return Result.failure(DomainError.problem("Users.InvalidEmail", "Email is required."));
         }
-        UUID id = UUID.randomUUID();
+        UUID id = Uuids.newUuid();
         User user = new User();
         user.id = id;
         user.email = email.trim().toLowerCase(Locale.ROOT);

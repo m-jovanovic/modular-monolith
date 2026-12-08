@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from uuid import UUID, uuid4
+from uuid import UUID
+
+from modular_monolith.common.domain import new_uuid
 
 
 @dataclass(frozen=True)
@@ -22,7 +24,7 @@ class ShipmentItem:
         quantity: int,
     ) -> ShipmentItem:
         return ShipmentItem(
-            id=uuid4(),
+            id=new_uuid(),
             shipment_id=shipment_id,
             product_id=product_id,
             sku=sku,

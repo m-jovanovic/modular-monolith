@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from modular_monolith.common.trusted_proxies import TrustedProxies
 
 
 def _env(*names: str) -> str | None:
@@ -111,8 +113,11 @@ class AppSettings:
     rabbitmq_prefetch_count: int = 1
     outbox_max_attempts: int = 10
     outbox_retry_delay_seconds: int = 30
+    outbox_retention_days: int = 7
     auth_rate_limit_permits: int = 20
     auth_rate_limit_window_seconds: int = 60
+    otel_metric_export_interval_ms: int = 60_000
+    trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -180,12 +185,13 @@ class AppSettings:
 
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-            480,
+            60,
         )
 
         bus_cap = max(16, _parse_int(_env("EventBus__ChannelCapacity"), 1024))
         bus_attempts = max(1, _parse_int(_env("EventBus__MaxDeliveryAttempts"), 3))
         bus_delay = max(0, _parse_int(_env("EventBus__InitialRetryDelayMs"), 75))
+        metric_interval_ms = max(100, _parse_int(_env("OTEL_METRIC_EXPORT_INTERVAL"), 60_000))
         transport = (_env("EventBus__Transport") or "InMemory").strip()
         if transport.lower() not in {"inmemory", "rabbitmq"}:
             raise ValueError("EventBus__Transport must be InMemory or RabbitMq.")
@@ -231,6 +237,7 @@ class AppSettings:
             otel_service_name=otel_service,
             otlp_endpoint=raw_otlp_http or raw_otlp,
             otlp_http_endpoint=resolved_http,
+            otel_metric_export_interval_ms=metric_interval_ms,
             oidc_require_https_metadata=oidc_require_https,
             oidc_metadata_address=oidc_metadata_address,
             event_bus_transport="RabbitMq" if transport.lower() == "rabbitmq" else "InMemory",
@@ -241,6 +248,8 @@ class AppSettings:
             rabbitmq_prefetch_count=max(1, _parse_int(_env("EventBus__RabbitMq__PrefetchCount"), 1)),
             outbox_max_attempts=max(1, _parse_int(_env("Outbox__MaxAttempts"), 10)),
             outbox_retry_delay_seconds=max(0, _parse_int(_env("Outbox__RetryDelaySeconds"), 30)),
+            outbox_retention_days=_parse_int(_env("Outbox__RetentionDays"), 7),
             auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
             auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
+            trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),
         )

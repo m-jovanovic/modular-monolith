@@ -9,6 +9,7 @@ use modular_monolith_common::event_bus::EventBusOptions;
 use modular_monolith_common::event_bus::EventBusTransport;
 use modular_monolith_common::event_bus::RabbitMqOptions;
 use modular_monolith_common::outbox::OutboxOptions;
+use modular_monolith_common::web::TrustedProxies;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -21,8 +22,11 @@ pub struct AppConfig {
     pub outbox: OutboxOptions,
     pub auth_rate_limit_permits: u32,
     pub auth_rate_limit_window_seconds: u64,
+    pub trusted_proxies: TrustedProxies,
     pub otel_service_name: String,
     pub otlp_endpoint: Option<String>,
+    /// `OTEL_METRIC_EXPORT_INTERVAL` in milliseconds (default 60000).
+    pub otel_metric_export_interval_ms: u64,
     pub expose_demo_personas: bool,
     pub allowed_origins: Vec<String>,
     pub is_development: bool,
@@ -120,7 +124,7 @@ impl AppConfig {
         let jwt_expiration_minutes = read_parsed(
             &lookup,
             &["Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"],
-            480,
+            60,
         );
 
         let auth_config = AuthConfig {
@@ -178,13 +182,23 @@ impl AppConfig {
                 &["Outbox__RetryDelaySeconds"],
                 outbox_defaults.retry_delay_seconds,
             ),
+            retention_days: read_parsed(
+                &lookup,
+                &["Outbox__RetentionDays"],
+                outbox_defaults.retention_days,
+            ),
         };
         let auth_rate_limit_permits = read_parsed(&lookup, &["RateLimiting__AuthPermitLimit"], 20);
         let auth_rate_limit_window_seconds =
             read_parsed(&lookup, &["RateLimiting__AuthWindowSeconds"], 60);
+        let trusted_proxies = TrustedProxies::parse(
+            &read_non_empty(&lookup, &["ForwardedHeaders__TrustedProxies"]).unwrap_or_default(),
+        )?;
 
         let otel_service_name = read_non_empty(&lookup, &["OTEL_SERVICE_NAME"])
             .unwrap_or_else(|| "ModularMonolith.Api".into());
+        let otel_metric_export_interval_ms =
+            read_parsed(&lookup, &["OTEL_METRIC_EXPORT_INTERVAL"], 60_000u64);
         let otlp_endpoint = read_non_empty(
             &lookup,
             &[
@@ -212,8 +226,10 @@ impl AppConfig {
             outbox,
             auth_rate_limit_permits,
             auth_rate_limit_window_seconds,
+            trusted_proxies,
             otel_service_name,
             otlp_endpoint,
+            otel_metric_export_interval_ms,
             expose_demo_personas,
             allowed_origins,
             is_development: is_dev,
@@ -463,6 +479,18 @@ mod tests {
                 .is_err()
         );
         assert!(AppConfig::from_lookup(map_lookup(&[dev, ("Outbox__MaxAttempts", "0")])).is_err());
+        assert!(AppConfig::from_lookup(map_lookup(&[
+            dev,
+            ("ForwardedHeaders__TrustedProxies", "10.0.0.0/99")
+        ]))
+        .is_err());
+        let cfg = AppConfig::from_lookup(map_lookup(&[
+            dev,
+            ("ForwardedHeaders__TrustedProxies", "10.0.0.0/8"),
+            ("Outbox__RetentionDays", "0"),
+        ]))
+        .expect("valid config");
+        assert_eq!(cfg.outbox.retention_days, 0);
     }
 
     #[test]

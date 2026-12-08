@@ -21,6 +21,7 @@ import { GetStockMovementsQueryHandler, registerGetStockMovementsEndpoint } from
 import { MarkStockDiscontinuedCommandHandler, createProductDiscontinuedIntegrationEventHandler } from "./features/mark-stock-discontinued.js";
 import { createOrderPlacedIntegrationEventHandler, createOrderStockRejectedDomainEventHandler, createOrderStockReservedDomainEventHandler, ReserveOrderStockCommandHandler } from "./features/reserve-order-stock.js";
 import { createProductPublishedIntegrationEventHandler, ProvisionStockItemCommandHandler } from "./features/provision-stock-item.js";
+import { DemoOpeningStock } from "./features/demo-opening-stock.js";
 import { createInventoryOrderCancelledIntegrationEventHandler, ReleaseOrderStockCommandHandler } from "./features/release-order-stock.js";
 import { RestockItemCommandHandler, registerRestockItemEndpoint } from "./features/restock-item.js";
 import type { LowStockDetectedDomainEvent, OrderStockRejectedDomainEvent, OrderStockReservedDomainEvent, ReservedLineSnapshot } from "./domain/index.js";
@@ -37,6 +38,8 @@ export { INVENTORY_SCHEMA, migrateInventoryModule };
 export interface InventoryModuleRegistration {
   readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
+  /** Gives the demo catalog its opening warehouse count when it is published. */
+  readonly enableDemoOpeningStock: () => void;
 }
 
 export function registerInventoryModule(deps: {
@@ -58,6 +61,7 @@ export function registerInventoryModule(deps: {
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new InventoryDb(deps.pool, wakeupSignal);
 
+  const openingStock = new DemoOpeningStock();
   const provisionStockItemHandler = new ProvisionStockItemCommandHandler({
     db,
     clock: deps.clock,
@@ -121,6 +125,7 @@ export function registerInventoryModule(deps: {
     schemaName: INVENTORY_SCHEMA,
     subscriptions: deps.subscriptions,
     provisionStockItemHandler,
+    openingStock,
     markStockDiscontinuedHandler,
     reserveOrderStockHandler,
     releaseOrderStockHandler,
@@ -142,6 +147,7 @@ export function registerInventoryModule(deps: {
   return {
     router,
     outboxProcessor,
+    enableDemoOpeningStock: () => openingStock.enable(),
   };
 }
 
@@ -194,6 +200,7 @@ export function registerInventoryInboxSubscriptions(deps: {
   schemaName: string;
   subscriptions: EventBusSubscriptions;
   provisionStockItemHandler: ProvisionStockItemCommandHandler;
+  openingStock: DemoOpeningStock;
   markStockDiscontinuedHandler: MarkStockDiscontinuedCommandHandler;
   reserveOrderStockHandler: ReserveOrderStockCommandHandler;
   releaseOrderStockHandler: ReleaseOrderStockCommandHandler;
@@ -204,7 +211,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "ProductPublishedIntegrationEvent",
     name: "inventory.product-published",
-    handler: createProductPublishedIntegrationEventHandler(deps.provisionStockItemHandler),
+    handler: createProductPublishedIntegrationEventHandler(deps.provisionStockItemHandler, deps.openingStock),
   });
 
   subscribeIdempotent<ProductDiscontinuedIntegrationEvent>(deps.subscriptions, {

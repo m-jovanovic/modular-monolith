@@ -57,7 +57,7 @@ impl EventBus for InMemoryEventBus {
         let routes = self.routes.get().ok_or_else(|| {
             AppError::failure("EventBus.NotStarted", "The event bus has not started.")
         })?;
-        self.dispatcher.record_published();
+        self.dispatcher.record_published(&event.topic_name);
         let Some(channels) = routes.get(&event.topic_name).filter(|c| !c.is_empty()) else {
             return Ok(());
         };

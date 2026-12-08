@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+import os
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import IntEnum
 from typing import ClassVar, Generic, TypeVar
-from uuid import UUID, uuid4
+from uuid import UUID
 
 T = TypeVar("T")
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def new_uuid(now_ms: int | None = None) -> UUID:
+    """A time-ordered UUIDv7 (RFC 9562): 48-bit Unix milliseconds, then random bits. New rows land at the end
+    of the primary-key index instead of scattering across it like random UUIDv4 keys."""
+    millis = int(time.time() * 1000) if now_ms is None else now_ms
+    value = ((millis & 0xFFFF_FFFF_FFFF) << 80) | int.from_bytes(os.urandom(10), "big")
+    value = (value & ~(0xF << 76)) | (0x7 << 76)
+    value = (value & ~(0x3 << 62)) | (0x2 << 62)
+    return UUID(int=value)
 
 
 class ErrorType(IntEnum):
@@ -69,7 +81,7 @@ class ValidationError(Error):
 
 @dataclass(frozen=True, kw_only=True)
 class DomainEvent:
-    id: UUID = field(default_factory=uuid4)
+    id: UUID = field(default_factory=new_uuid)
     occurred_on_utc: datetime = field(default_factory=utc_now)
 
 

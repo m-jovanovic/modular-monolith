@@ -27,12 +27,15 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["modular_monolith*"]
 
+[tool.setuptools.package-data]
+"*" = ["*.sql"]
+
 [tool.coverage.run]
 source = ["modular_monolith"]
 omit = ["*/__pycache__/*"]
 
 [tool.coverage.report]
-fail_under = 90
+fail_under = 95
 show_missing = true
 exclude_also = [
     "if TYPE_CHECKING:",

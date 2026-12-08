@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Result
+from modular_monolith.common.domain import Entity, Result, new_uuid
 from modular_monolith.modules.shipments.domain.shipments.shipment_delivered_domain_event import (
     ShipmentDeliveredDomainEvent,
 )
@@ -12,6 +12,9 @@ from modular_monolith.modules.shipments.domain.shipments.shipment_dispatched_dom
     ShipmentDispatchedDomainEvent,
 )
 from modular_monolith.modules.shipments.domain.shipments.shipment_errors import ShipmentErrors
+from modular_monolith.modules.shipments.domain.shipments.shipment_fulfilment_started_domain_event import (
+    ShipmentFulfilmentStartedDomainEvent,
+)
 from modular_monolith.modules.shipments.domain.shipments.shipment_item import ShipmentItem
 from modular_monolith.modules.shipments.domain.shipments.shipment_item_input import ShipmentItemInput
 from modular_monolith.modules.shipments.domain.shipments.shipment_status import ShipmentStatus
@@ -73,8 +76,8 @@ class Shipment(Entity):
         items: Sequence[ShipmentItemInput],
         utc_now: datetime,
     ) -> Shipment:
-        sid = uuid4()
-        token = sid.hex[:8].upper()
+        sid = new_uuid()
+        token = sid.hex[-12:].upper()
         shipment_number = f"SHP-{utc_now:%Y%m%d}-{token}"
         shipment_items = [ShipmentItem.create(sid, i.product_id, i.sku, i.product_name, i.quantity) for i in items]
         return Shipment(
@@ -100,6 +103,7 @@ class Shipment(Entity):
     def start_picking(self, utc_now: datetime) -> Result[None]:
         if self.status != ShipmentStatus.PENDING:
             return Result.failure(ShipmentErrors.invalid_transition(self.status, "start-picking"))
+        self._raise_fulfilment_started()
         self.status = ShipmentStatus.PICKING
         self.updated_at_utc = utc_now
         return Result.success()
@@ -107,6 +111,7 @@ class Shipment(Entity):
     def mark_packed(self, utc_now: datetime) -> Result[None]:
         if self.status not in (ShipmentStatus.PENDING, ShipmentStatus.PICKING):
             return Result.failure(ShipmentErrors.invalid_transition(self.status, "mark-packed"))
+        self._raise_fulfilment_started()
         self.status = ShipmentStatus.PACKED
         self.updated_at_utc = utc_now
         return Result.success()
@@ -119,8 +124,9 @@ class Shipment(Entity):
         resolved_tracking = (
             tracking_code.strip().upper()
             if tracking_code and tracking_code.strip()
-            else f"TRK-{self.id.hex[:10].upper()}"
+            else f"TRK-{self.id.hex[-12:].upper()}"
         )
+        self._raise_fulfilment_started()
         self.status = ShipmentStatus.DISPATCHED
         self.carrier = clean_carrier
         self.tracking_code = resolved_tracking
@@ -152,6 +158,17 @@ class Shipment(Entity):
             )
         )
         return Result.success()
+
+    def _raise_fulfilment_started(self) -> None:
+        """Leaving Pending is the point of no return for the order: Orders stops accepting cancellations."""
+        if self.status == ShipmentStatus.PENDING:
+            self._raise(
+                ShipmentFulfilmentStartedDomainEvent(
+                    shipment_id=self.id,
+                    shipment_number=self.shipment_number,
+                    order_id=self.order_id,
+                )
+            )
 
     def cancel_before_dispatch(self, utc_now: datetime) -> Result[None]:
         if self.status == ShipmentStatus.CANCELLED:

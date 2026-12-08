@@ -19,6 +19,7 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 
         builder.HasIndex(u => u.Email).IsUnique();
         builder.HasIndex(u => u.IdentityId).IsUnique();
+        builder.HasIndex(u => u.CreatedAtUtc);
 
         builder.Navigation(u => u.Roles)
             .UsePropertyAccessMode(PropertyAccessMode.Field);

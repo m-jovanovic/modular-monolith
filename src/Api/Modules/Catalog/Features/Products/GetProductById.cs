@@ -22,8 +22,6 @@ public sealed record ProductResponse(
     decimal UnitPrice,
     string Currency,
     int WeightGrams,
-    int InitialStockQuantity,
-    int ReorderThreshold,
     string Status,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc);
@@ -48,8 +46,6 @@ internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
                 p.unit_price AS UnitPrice,
                 p.currency AS Currency,
                 p.weight_grams AS WeightGrams,
-                p.initial_stock_quantity AS InitialStockQuantity,
-                p.reorder_threshold AS ReorderThreshold,
                 p.status AS Status,
                 p.created_at_utc AS CreatedAtUtc,
                 p.updated_at_utc AS UpdatedAtUtc

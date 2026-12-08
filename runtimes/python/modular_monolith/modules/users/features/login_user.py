@@ -7,12 +7,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
 from modular_monolith.common.domain import Error, Result
 from modular_monolith.common.kernel import Validator
-from modular_monolith.common.web import problem_response
+from modular_monolith.common.web import RequestModel, problem_response
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import UserErrors
 from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
@@ -94,7 +94,7 @@ class LoginUserCommandHandler:
         )
 
 
-class LoginUserRequest(BaseModel):
+class LoginUserRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     email: str = ""
     password: str = ""

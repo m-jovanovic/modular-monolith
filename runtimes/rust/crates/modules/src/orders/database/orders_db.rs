@@ -1,7 +1,8 @@
 use std::sync::atomic::Ordering;
 
-use crate::orders::domain::{Customer, Order, OrderItem, OrderStatus};
+use crate::orders::domain::{Customer, Order, OrderErrors, OrderItem, OrderStatus};
 use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
@@ -112,12 +113,58 @@ impl OrdersDb {
     }
 
     pub async fn get_order_by_id(&self, id: Uuid) -> AppResult<Option<Order>> {
-        let head_sql = r#"SELECT id, order_number, customer_id, customer_name, customer_email,
-                                 shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                                 currency, total_amount, status, carrier, tracking_code,
-                                 rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
-                          FROM orders.orders
-                          WHERE id = $1"#;
+        self.load_order(id, false).await
+    }
+
+    /// Loads the order with a row lock, so a cancellation and a warehouse start cannot both win.
+    /// Only meaningful inside a module transaction (see [`OrdersDb::in_tx`]).
+    pub async fn get_order_by_id_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
+        self.load_order(id, true).await
+    }
+
+    /// Runs `fut` inside one orders transaction, joining the ambient one when there is one.
+    pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
+    where
+        F: std::future::Future<Output = AppResult<T>>,
+    {
+        run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
+    }
+
+    /// The order this customer already placed with `key`, if any.
+    pub async fn find_order_id_by_idempotency_key(
+        &self,
+        customer_id: Uuid,
+        key: &str,
+    ) -> AppResult<Option<Uuid>> {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2",
+        )
+        .bind(customer_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))
+    }
+
+    async fn load_order(&self, id: Uuid, for_update: bool) -> AppResult<Option<Order>> {
+        let head_sql = if for_update {
+            r#"SELECT id, order_number, customer_id, customer_name, customer_email,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      currency, total_amount, status, carrier, tracking_code,
+                      rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                      created_at_utc, updated_at_utc
+               FROM orders.orders
+               WHERE id = $1
+               FOR UPDATE"#
+        } else {
+            r#"SELECT id, order_number, customer_id, customer_name, customer_email,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      currency, total_amount, status, carrier, tracking_code,
+                      rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                      created_at_utc, updated_at_utc
+               FROM orders.orders
+               WHERE id = $1"#
+        };
         let items_sql = r#"SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
                            FROM orders.order_items
                            WHERE order_id = $1
@@ -260,6 +307,8 @@ fn map_order(head: &sqlx::postgres::PgRow, item_rows: Vec<sqlx::postgres::PgRow>
         head.get("tracking_code"),
         head.get("rejection_reason"),
         head.get("cancellation_reason"),
+        head.get("idempotency_key"),
+        head.get("fulfilment_started_at_utc"),
         head.get("created_at_utc"),
         head.get("updated_at_utc"),
         items,
@@ -292,8 +341,10 @@ async fn write_order_insert(
             id, order_number, customer_id, customer_name, customer_email,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
             currency, total_amount, status, carrier, tracking_code,
-            rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)"#,
+            rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+            created_at_utc, updated_at_utc
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                  $19, $20)"#,
     )
     .bind(order.id)
     .bind(&order.order_number)
@@ -311,11 +362,19 @@ async fn write_order_insert(
     .bind(&order.tracking_code)
     .bind(&order.rejection_reason)
     .bind(&order.cancellation_reason)
+    .bind(&order.idempotency_key)
+    .bind(order.fulfilment_started_at_utc)
     .bind(order.created_at_utc)
     .bind(order.updated_at_utc)
     .execute(&mut **tx)
     .await
-    .map_err(|e| AppError::failure("Orders.InsertFailed", e.to_string()))?;
+    .map_err(|e| {
+        if is_idempotency_key_conflict(&e) {
+            OrderErrors::idempotency_key_conflict()
+        } else {
+            AppError::failure("Orders.InsertFailed", e.to_string())
+        }
+    })?;
 
     for item in &order.items {
         sqlx::query(
@@ -346,7 +405,8 @@ async fn write_order_update(tx: &mut Transaction<'_, Postgres>, order: &Order) -
                tracking_code = $4,
                rejection_reason = $5,
                cancellation_reason = $6,
-               updated_at_utc = $7
+               fulfilment_started_at_utc = $7,
+               updated_at_utc = $8
            WHERE id = $1"#,
     )
     .bind(order.id)
@@ -355,9 +415,18 @@ async fn write_order_update(tx: &mut Transaction<'_, Postgres>, order: &Order) -
     .bind(&order.tracking_code)
     .bind(&order.rejection_reason)
     .bind(&order.cancellation_reason)
+    .bind(order.fulfilment_started_at_utc)
     .bind(order.updated_at_utc)
     .execute(&mut **tx)
     .await
     .map_err(|e| AppError::failure("Orders.UpdateFailed", e.to_string()))?;
     Ok(())
+}
+
+const IDEMPOTENCY_KEY_INDEX: &str = "ix_orders_customer_id_idempotency_key";
+
+fn is_idempotency_key_conflict(error: &sqlx::Error) -> bool {
+    error.as_database_error().is_some_and(|db| {
+        db.code().as_deref() == Some("23505") && db.constraint() == Some(IDEMPOTENCY_KEY_INDEX)
+    })
 }

@@ -16,7 +16,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206083820_OutboxRetries";
+    public override string LastMigrationId => "20261208151407_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -26,6 +26,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("ProductVersion", "11.0.0")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
+        NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
         modelBuilder.Entity("ModularMonolith.Common.Inbox.InboxMessage", b =>
@@ -56,6 +57,9 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id")
                     .HasName("pk_inbox_messages");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_inbox_messages_processed_on_utc");
 
                 b.ToTable("inbox_messages", "catalog");
             });
@@ -126,8 +130,13 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id")
                     .HasName("pk_outbox_messages");
 
-                b.HasIndex("ProcessedOnUtc", "OccurredOnUtc")
-                    .HasDatabaseName("ix_outbox_messages_processed_on_utc_occurred_on_utc");
+                b.HasIndex("OccurredOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_pending")
+                    .HasFilter("processed_on_utc IS NULL");
+
+                b.HasIndex("ProcessedOnUtc")
+                    .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+                    .HasFilter("processed_on_utc IS NOT NULL");
 
                 b.ToTable("outbox_messages", "catalog");
             });
@@ -215,19 +224,11 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(2000)")
                     .HasColumnName("description");
 
-                b.Property<int>("InitialStockQuantity")
-                    .HasColumnType("integer")
-                    .HasColumnName("initial_stock_quantity");
-
                 b.Property<string>("Name")
                     .IsRequired()
                     .HasMaxLength(200)
                     .HasColumnType("character varying(200)")
                     .HasColumnName("name");
-
-                b.Property<int>("ReorderThreshold")
-                    .HasColumnType("integer")
-                    .HasColumnName("reorder_threshold");
 
                 b.Property<string>("Sku")
                     .IsRequired()
@@ -260,6 +261,9 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CategoryId")
                     .HasDatabaseName("ix_products_category_id");
 
+                b.HasIndex("CreatedAtUtc")
+                    .HasDatabaseName("ix_products_created_at_utc");
+
                 b.HasIndex("Sku")
                     .IsUnique()
                     .HasDatabaseName("ix_products_sku");
@@ -267,7 +271,26 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("Status", "CategoryId")
                     .HasDatabaseName("ix_products_status_category_id");
 
-                b.ToTable("products", "catalog");
+                var index = b.HasIndex(new[] { "Name" }, "ix_products_name_trgm")
+                    .HasDatabaseName("ix_products_name_trgm");
+
+                NpgsqlIndexBuilderExtensions.HasMethod(index, "gin");
+                NpgsqlIndexBuilderExtensions.HasOperators(index, new[] { "gin_trgm_ops" });
+
+                var index0 = b.HasIndex(new[] { "Sku" }, "ix_products_sku_trgm")
+                    .HasDatabaseName("ix_products_sku_trgm");
+
+                NpgsqlIndexBuilderExtensions.HasMethod(index0, "gin");
+                NpgsqlIndexBuilderExtensions.HasOperators(index0, new[] { "gin_trgm_ops" });
+
+                b.ToTable("products", "catalog", t =>
+                    {
+                        t.HasCheckConstraint("ck_products_status", "status IN ('Draft', 'Active', 'Discontinued')");
+
+                        t.HasCheckConstraint("ck_products_unit_price", "unit_price > 0");
+
+                        t.HasCheckConstraint("ck_products_weight_grams", "weight_grams > 0");
+                    });
             });
 
         modelBuilder.Entity("ModularMonolith.Modules.Catalog.Domain.Products.Product", b =>

@@ -7,6 +7,4 @@ export interface ProductPublishedDomainEvent extends IDomainEvent {
   readonly name: string;
   readonly unitPrice: number;
   readonly currency: string;
-  readonly initialStockQuantity: number;
-  readonly reorderThreshold: number;
 }

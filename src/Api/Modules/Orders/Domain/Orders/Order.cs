@@ -50,6 +50,12 @@ public sealed class Order : Entity
 
     public string? CancellationReason { get; private set; }
 
+    /// <summary>Set by a client's Idempotency-Key, so a retried request returns the order it already placed.</summary>
+    public string? IdempotencyKey { get; private set; }
+
+    /// <summary>When the warehouse started picking; from then on the order can no longer be cancelled.</summary>
+    public DateTime? FulfilmentStartedAtUtc { get; private set; }
+
     public DateTime CreatedAtUtc { get; private set; }
 
     public DateTime UpdatedAtUtc { get; private set; }
@@ -67,16 +73,18 @@ public sealed class Order : Entity
         string currency,
         IReadOnlyCollection<OrderLineSnapshot> lineSnapshots,
         DateTime utcNow,
-        string? recipientName = null)
+        string? recipientName = null,
+        string? idempotencyKey = null)
     {
         if (lineSnapshots.Count == 0)
         {
             return Result.Failure<Order>(OrderErrors.EmptyOrder);
         }
 
-        Guid orderId = Guid.NewGuid();
-        string shortToken = orderId.ToString("N")[..8].ToUpperInvariant();
-        string orderNumber = $"ORB-{utcNow:yyyyMMdd}-{shortToken}";
+        Guid orderId = Guid.CreateVersion7();
+        // The last 12 hex digits are random in a UUIDv7 (the leading ones encode the timestamp).
+        string shortToken = orderId.ToString("N")[^12..].ToUpperInvariant();
+        string orderNumber = $"ORD-{utcNow:yyyyMMdd}-{shortToken}";
 
         Order order = new()
         {
@@ -91,6 +99,7 @@ public sealed class Order : Entity
             ShippingPostalCode = shippingPostalCode.Trim(),
             Currency = currency.Trim().ToUpperInvariant(),
             Status = OrderStatus.PendingStock,
+            IdempotencyKey = idempotencyKey,
             CreatedAtUtc = utcNow,
             UpdatedAtUtc = utcNow
         };
@@ -158,6 +167,11 @@ public sealed class Order : Entity
             return Result.Failure(OrderErrors.CannotCancelInStatus(Status));
         }
 
+        if (FulfilmentStartedAtUtc is not null)
+        {
+            return Result.Failure(OrderErrors.FulfilmentStarted);
+        }
+
         string cleanReason = string.IsNullOrWhiteSpace(reason) ? "Customer requested cancellation" : reason.Trim();
         Status = OrderStatus.Cancelled;
         CancellationReason = cleanReason;
@@ -165,6 +179,17 @@ public sealed class Order : Entity
 
         Raise(new OrderCancelledDomainEvent(Id, OrderNumber, cleanReason));
         return Result.Success();
+    }
+
+    public void MarkFulfilmentStarted(DateTime utcNow)
+    {
+        if (Status != OrderStatus.Confirmed || FulfilmentStartedAtUtc is not null)
+        {
+            return;
+        }
+
+        FulfilmentStartedAtUtc = utcNow;
+        UpdatedAtUtc = utcNow;
     }
 
     public void MarkShipped(string carrier, string trackingCode, DateTime utcNow)

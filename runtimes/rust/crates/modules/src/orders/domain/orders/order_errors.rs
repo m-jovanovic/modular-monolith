@@ -47,4 +47,18 @@ impl OrderErrors {
             format!("Order in status '{}' cannot be cancelled.", status.as_str()),
         )
     }
+
+    pub fn fulfilment_started() -> AppError {
+        AppError::conflict(
+            "Orders.FulfilmentStarted",
+            "The warehouse has started picking this order, so it can no longer be cancelled.",
+        )
+    }
+
+    pub fn idempotency_key_conflict() -> AppError {
+        AppError::conflict(
+            "Orders.IdempotencyKeyConflict",
+            "An order with this idempotency key was placed concurrently.",
+        )
+    }
 }

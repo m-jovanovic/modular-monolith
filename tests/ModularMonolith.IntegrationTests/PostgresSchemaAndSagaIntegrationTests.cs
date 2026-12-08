@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using ModularMonolith.Common;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Features.Categories;
@@ -205,14 +206,13 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             unitPrice = 1200.00m,
             currency = "USD",
             weightGrams = 4500,
-            initialStockQuantity = 4,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, createProdResp.StatusCode);
         CreatedProductDto createdProduct = (await createProdResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(createdProduct.ProductId, 4, 2);
 
         // Verify Inventory module asynchronously provisioned StockItem in inventory schema
         StockItemResponse stockAfterPublish =
@@ -248,7 +248,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         Assert.Equal(1, stockAfterReserve.AvailableQuantity);
 
         ShipmentResponse[] shipments =
-            (await warehouseClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!;
+            (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!.Items.ToArray();
         ShipmentResponse createdShipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", createdShipment.Status);
         Assert.Equal("Taylor at the receiving dock", createdShipment.RecipientName);
@@ -267,8 +267,8 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.PostAsJsonAsync($"/api/orders/{placedOrder.OrderId}/cancel", new { reason = "Other buyer" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/shipments/{createdShipment.Id}")).StatusCode);
-        Assert.Empty((await otherBuyer.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!);
-        Assert.Contains((await buyerClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!, shipment => shipment.Id == createdShipment.Id);
+        Assert.Empty((await otherBuyer.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments"))!.Items);
+        Assert.Contains((await buyerClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!.Items, shipment => shipment.Id == createdShipment.Id);
         Assert.Equal(HttpStatusCode.OK, (await adminClient.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
 
         // 3. Buyer places a second order for 2 units when only 1 is available -> Saga compensates to StockRejected!
@@ -328,6 +328,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
 
         using HttpClient adminClient = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
         using HttpClient buyerClient = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        using HttpClient warehouseClient = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
 
         CategoryResponse[] categories =
             (await adminClient.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;
@@ -342,14 +343,13 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             unitPrice = 9500.00m,
             currency = "USD",
             weightGrams = 3100,
-            initialStockQuantity = 1,
-            reorderThreshold = 1,
             publishImmediately = true
         });
         createResp.EnsureSuccessStatusCode();
         CreatedProductDto scarceProduct = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(scarceProduct.ProductId, 1, 1);
 
         // Fire 5 concurrent HTTP order requests racing for the single available unit!
         const int contenders = 5;
@@ -414,14 +414,13 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             unitPrice = 620.00m,
             currency = "USD",
             weightGrams = 3800,
-            initialStockQuantity = 5,
-            reorderThreshold = 2,
             publishImmediately = true
         });
         createResp.EnsureSuccessStatusCode();
         CreatedProductDto product = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
 
         await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(product.ProductId, 5, 2);
 
         HttpResponseMessage orderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
@@ -444,7 +443,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         Assert.Equal(3, reservedStock.AvailableQuantity);
 
         ShipmentResponse[] shipmentsBefore =
-            (await warehouseClient.GetFromJsonAsync<ShipmentResponse[]>("/api/shipments"))!;
+            (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!.Items.ToArray();
         ShipmentResponse pendingShipment = Assert.Single(shipmentsBefore, s => s.OrderId == placed.OrderId);
         Assert.Equal("Pending", pendingShipment.Status);
 
@@ -607,4 +606,16 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
     private sealed record CreatedProductDto(Guid ProductId);
 
     private sealed record CreatedOrderDto(Guid OrderId);
+}
+
+internal static class StockTestExtensions
+{
+    /// <summary>New products start with no stock; put some on the shelf through the warehouse adjust endpoint.</summary>
+    public static async Task StockAsync(this HttpClient warehouseClient, Guid productId, int quantity, int reorderThreshold)
+    {
+        using HttpResponseMessage response = await warehouseClient.PutAsJsonAsync(
+            $"/api/inventory/stock/{productId}/adjust",
+            new { quantityDelta = quantity, reorderThreshold, reason = "Opening stock count" });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
 }

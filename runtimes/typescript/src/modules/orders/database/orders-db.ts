@@ -5,6 +5,14 @@ import { ORDERS_SCHEMA } from "./schema.js";
 
 
 
+const IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key";
+
+/** True when `error` is the unique violation of (customer_id, idempotency_key). */
+export function isIdempotencyKeyConflict(error: unknown): boolean {
+  const pgError = error as { code?: string; constraint?: string } | null;
+  return pgError?.code === "23505" && pgError.constraint === IDEMPOTENCY_KEY_INDEX;
+}
+
 /** The orders module database: runs a unit of work inside one `orders` schema transaction. */
 export class OrdersDb {
   public constructor(
@@ -72,6 +80,15 @@ export class OrdersTransaction {
     );
   }
 
+  /** The order this customer already placed with `key`, if any. */
+  public async findOrderIdByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
+    const res = await this.tx.client.query<{ id: string }>(
+      "SELECT id FROM orders.orders WHERE customer_id = $1::uuid AND idempotency_key = $2",
+      [customerId, key],
+    );
+    return res.rows[0]?.id ?? null;
+  }
+
   public async getOrder(id: string): Promise<Order | null> {
     const headRes = await this.tx.client.query<{
       id: string;
@@ -90,13 +107,16 @@ export class OrdersTransaction {
       tracking_code: string | null;
       rejection_reason: string | null;
       cancellation_reason: string | null;
+      idempotency_key: string | null;
+      fulfilment_started_at_utc: Date | string | null;
       created_at_utc: Date | string;
       updated_at_utc: Date | string;
     }>(
       `SELECT id, order_number, customer_id, customer_name, customer_email,
               shipping_street, shipping_city, shipping_country, shipping_postal_code,
               currency, total_amount, status, carrier, tracking_code,
-              rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
+              rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+              created_at_utc, updated_at_utc
        FROM orders.orders
        WHERE id = $1::uuid
        FOR UPDATE`,
@@ -152,6 +172,8 @@ export class OrdersTransaction {
       trackingCode: head.tracking_code,
       rejectionReason: head.rejection_reason,
       cancellationReason: head.cancellation_reason,
+      idempotencyKey: head.idempotency_key,
+      fulfilmentStartedAtUtc: head.fulfilment_started_at_utc === null ? null : new Date(head.fulfilment_started_at_utc),
       createdAtUtc: new Date(head.created_at_utc),
       updatedAtUtc: new Date(head.updated_at_utc),
       items,
@@ -164,8 +186,9 @@ export class OrdersTransaction {
          id, order_number, customer_id, customer_name, customer_email,
          shipping_street, shipping_city, shipping_country, shipping_postal_code,
          currency, total_amount, status, carrier, tracking_code,
-         rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+         rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+         created_at_utc, updated_at_utc
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [
         order.id,
         order.orderNumber,
@@ -183,6 +206,8 @@ export class OrdersTransaction {
         order.trackingCode,
         order.rejectionReason,
         order.cancellationReason,
+        order.idempotencyKey,
+        order.fulfilmentStartedAtUtc,
         order.createdAtUtc,
         order.updatedAtUtc,
       ],
@@ -217,7 +242,8 @@ export class OrdersTransaction {
            tracking_code = $4,
            rejection_reason = $5,
            cancellation_reason = $6,
-           updated_at_utc = $7
+           fulfilment_started_at_utc = $7,
+           updated_at_utc = $8
        WHERE id = $1::uuid`,
       [
         order.id,
@@ -226,6 +252,7 @@ export class OrdersTransaction {
         order.trackingCode,
         order.rejectionReason,
         order.cancellationReason,
+        order.fulfilmentStartedAtUtc,
         order.updatedAtUtc,
       ],
     );

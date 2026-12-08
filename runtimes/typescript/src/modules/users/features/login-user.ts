@@ -1,6 +1,6 @@
 import { GetUserPermissionsQueryHandler } from "./get-user-permissions.js";
 import { UsersDb } from "../database/users-db.js";
-import { isValidEmail } from "../../../common/kernel.js";
+import { isValidEmail, Validator } from "../../../common/kernel.js";
 import { type HmacJwtProvider } from "../../../common/auth/jwt.js";
 import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
@@ -25,14 +25,10 @@ export interface AuthTokenResponse {
 }
 
 export function validateLoginUser(cmd: LoginUserCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidEmail(cmd.email)) {
-    errors.push(Errors.validationItem("Email.Invalid", "A valid email address is required."));
-  }
-  if (typeof cmd.password !== "string" || cmd.password.length === 0) {
-    errors.push(Errors.validationItem("Password.Required", "Password is required."));
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmpty("Email", cmd.email).format("Email", isValidEmail(cmd.email));
+  v.notEmpty("Password", cmd.password);
+  return v.errors;
 }
 
 const DUMMY_ARGON2ID_HASH =
@@ -109,7 +105,7 @@ export function registerLoginUserEndpoint(
     const bodyResult = await parseJsonBody<{
       email?: string;
       password?: string;
-    }>(c);
+    }>(c, { email: "string", password: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

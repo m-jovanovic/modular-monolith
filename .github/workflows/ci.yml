@@ -430,7 +430,34 @@ jobs:
           npm pack --dry-run
 
   # ---------------------------------------------------------------------------
-  # 5a. Polyglot Runtime Unit, Integration, Guardrails & >= 90% Coverage
+  # 4b. Runtime schemas: every runtime embeds the SQL of the module's single
+  #     cumulative EF Core migration; fail when a copy drifts from the source.
+  # ---------------------------------------------------------------------------
+  verify-runtime-schemas:
+    name: Verify Runtime Schemas Match the EF Core Migrations
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.has_polyglot == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Check Generated Runtime Schema Files
+        run: dotnet run scripts/SyncRuntimeSchemas.cs -- --check
+
+  # ---------------------------------------------------------------------------
+  # 5a. Polyglot Runtime Unit, Integration, Guardrails & >= 95% Coverage
   #     Runs in PARALLEL with 5b (zero .NET overhead!)
   # ---------------------------------------------------------------------------
   verify-polyglot-runtime:
@@ -498,7 +525,7 @@ jobs:
           cache: "maven"
           cache-dependency-path: runtimes/java/pom.xml
 
-      - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 90% Coverage)
+      - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 95% Coverage)
         run: bash "./runtimes/${{ matrix.runtime }}/verify.sh"
 
   # ---------------------------------------------------------------------------

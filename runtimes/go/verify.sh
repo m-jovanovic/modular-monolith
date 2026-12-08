@@ -15,7 +15,7 @@ for arg in "$@"; do
 done
 
 GO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MIN_COVERAGE="90.0"
+MIN_COVERAGE="95.0"
 
 if [[ "${FAST}" == "true" ]]; then
     if command -v go >/dev/null 2>&1; then
@@ -184,8 +184,8 @@ go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
 echo "==> Go total statement coverage: ${TOTAL}%"
-awk -v t="$TOTAL" -v min="90.0" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
-  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 90.0% threshold!" >&2
+awk -v t="$TOTAL" -v min="95.0" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
+  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 95.0% threshold!" >&2
   exit 1
 }
 '

@@ -36,7 +36,7 @@ public sealed class StockMovement : Entity
         DateTime occurredAtUtc) =>
         new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             StockItemId = stockItemId,
             ProductId = productId,
             Sku = sku,

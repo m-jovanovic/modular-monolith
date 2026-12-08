@@ -2,6 +2,7 @@ package io.modularmonolith.modules.catalog.domain.products;
 
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -17,8 +18,6 @@ public final class Product extends Entity {
     private BigDecimal unitPrice;
     private String currency;
     private int weightGrams;
-    private int initialStockQuantity;
-    private int reorderThreshold;
     private ProductStatus status;
     private Instant createdAtUtc;
     private Instant updatedAtUtc;
@@ -34,14 +33,12 @@ public final class Product extends Entity {
             BigDecimal unitPrice,
             String currency,
             int weightGrams,
-            int initialStockQuantity,
-            int reorderThreshold,
             Instant createdAtUtc) {
         if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
         }
         Product p = new Product();
-        p.id = UUID.randomUUID();
+        p.id = Uuids.newUuid();
         p.categoryId = categoryId;
         p.sku = sku.trim().toUpperCase(Locale.ROOT);
         p.name = name.trim();
@@ -49,8 +46,6 @@ public final class Product extends Entity {
         p.unitPrice = unitPrice.setScale(2, RoundingMode.HALF_EVEN);
         p.currency = (currency == null || currency.isBlank()) ? "USD" : currency.trim().toUpperCase(Locale.ROOT);
         p.weightGrams = Math.max(1, weightGrams);
-        p.initialStockQuantity = Math.max(0, initialStockQuantity);
-        p.reorderThreshold = Math.max(0, reorderThreshold);
         p.status = ProductStatus.Draft;
         p.createdAtUtc = createdAtUtc;
         p.updatedAtUtc = createdAtUtc;
@@ -66,8 +61,6 @@ public final class Product extends Entity {
             BigDecimal unitPrice,
             String currency,
             int weightGrams,
-            int initialStockQuantity,
-            int reorderThreshold,
             ProductStatus status,
             Instant createdAtUtc,
             Instant updatedAtUtc) {
@@ -80,8 +73,6 @@ public final class Product extends Entity {
         p.unitPrice = unitPrice;
         p.currency = currency;
         p.weightGrams = weightGrams;
-        p.initialStockQuantity = initialStockQuantity;
-        p.reorderThreshold = reorderThreshold;
         p.status = status;
         p.createdAtUtc = createdAtUtc;
         p.updatedAtUtc = updatedAtUtc;
@@ -101,7 +92,7 @@ public final class Product extends Entity {
         status = ProductStatus.Active;
         updatedAtUtc = utcNow;
         raise(new ProductPublishedDomainEvent(
-                id, sku, name, unitPrice, currency, initialStockQuantity, reorderThreshold, utcNow));
+                id, sku, name, unitPrice, currency, utcNow));
         return Result.success();
     }
 
@@ -179,14 +170,6 @@ public final class Product extends Entity {
 
     public int weightGrams() {
         return weightGrams;
-    }
-
-    public int initialStockQuantity() {
-        return initialStockQuantity;
-    }
-
-    public int reorderThreshold() {
-        return reorderThreshold;
     }
 
     public ProductStatus status() {

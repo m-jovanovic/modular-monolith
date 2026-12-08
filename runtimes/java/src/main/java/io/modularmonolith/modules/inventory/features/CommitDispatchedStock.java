@@ -35,11 +35,15 @@ public final class CommitDispatchedStock {
         }
         public Result<Void> handle(CommitDispatchedStockCommand cmd) {
             return uow.inTransaction(() -> {
+                // Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+                uow.lockOrder(cmd.orderId());
                 Optional<StockReservation> opt = uow.getReservationByOrderId(cmd.orderId());
-                if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
+                if (opt.isEmpty() || (opt.get().status() != ReservationStatus.Reserved
+                        && opt.get().status() != ReservationStatus.Released)) {
                     return Result.success();
                 }
                 StockReservation resv = opt.get();
+                boolean wasReleased = resv.status() == ReservationStatus.Released;
                 Instant now = clock.utcNow();
                 List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
                 Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
@@ -49,7 +53,9 @@ public final class CommitDispatchedStock {
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());
                     if (item != null) {
-                        StockMovement mov = item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now);
+                        StockMovement mov = wasReleased
+                                ? item.dispatchReleased(line.quantity(), cmd.shipmentNumber(), now)
+                                : item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now);
                         uow.updateStockItem(item);
                         uow.insertMovement(mov);
                     }

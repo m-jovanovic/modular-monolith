@@ -9,7 +9,12 @@ internal sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 {
     public void Configure(EntityTypeBuilder<Product> builder)
     {
-        builder.ToTable("products");
+        builder.ToTable("products", table =>
+        {
+            table.HasCheckConstraint("ck_products_status", "status IN ('Draft', 'Active', 'Discontinued')");
+            table.HasCheckConstraint("ck_products_unit_price", "unit_price > 0");
+            table.HasCheckConstraint("ck_products_weight_grams", "weight_grams > 0");
+        });
         builder.HasKey(p => p.Id);
 
         builder.Property(p => p.Sku).HasMaxLength(40).IsRequired();
@@ -29,5 +34,10 @@ internal sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 
         builder.HasIndex(p => p.Sku).IsUnique();
         builder.HasIndex(p => new { p.Status, p.CategoryId });
+        builder.HasIndex(p => p.CreatedAtUtc);
+
+        // Product search is a substring match on name or SKU.
+        builder.HasIndex(p => p.Name, "ix_products_name_trgm").HasDatabaseName("ix_products_name_trgm").HasMethod("gin").HasOperators("gin_trgm_ops");
+        builder.HasIndex(p => p.Sku, "ix_products_sku_trgm").HasDatabaseName("ix_products_sku_trgm").HasMethod("gin").HasOperators("gin_trgm_ops");
     }
 }

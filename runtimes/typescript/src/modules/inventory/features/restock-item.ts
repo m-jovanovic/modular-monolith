@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors } from "../domain/index.js";
 import type { Hono } from "hono";
@@ -13,17 +13,11 @@ export interface RestockItemCommand {
 }
 
 export function validateRestockItem(cmd: RestockItemCommand): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.productId)) {
-    errs.push(Errors.validationItem("ProductId.Invalid", "Valid productId is required."));
-  }
-  if (typeof cmd.quantity !== "number" || !Number.isInteger(cmd.quantity) || cmd.quantity <= 0) {
-    errs.push(Errors.validationItem("Quantity.Invalid", "Restock quantity must be > 0."));
-  }
-  if (typeof cmd.reference !== "string" || cmd.reference.length > 250) {
-    errs.push(Errors.validationItem("Reference.Invalid", "Reference must be <= 250 chars."));
-  }
-  return errs;
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  v.greaterThan("Quantity", cmd.quantity, 0);
+  v.maxLength("Reference", cmd.reference, 250);
+  return v.errors;
 }
 
 export class RestockItemCommandHandler {
@@ -77,17 +71,14 @@ export function registerRestockItemEndpoint(
       const bodyResult = await parseJsonBody<{
         quantity?: number;
         reference?: string | null;
-      }>(c);
+      }>(c, { quantity: "integer", reference: "string" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }
 
       const result = await deps.restockItemHandler.handle({
         productId,
-        quantity:
-          typeof bodyResult.value.quantity === "number"
-            ? bodyResult.value.quantity
-            : Number(bodyResult.value.quantity),
+        quantity: bodyResult.value.quantity ?? 0,
         reference: bodyResult.value.reference ?? "",
       });
 

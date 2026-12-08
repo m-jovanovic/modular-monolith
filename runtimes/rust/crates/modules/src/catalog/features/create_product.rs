@@ -15,6 +15,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -32,8 +33,6 @@ pub struct CreateProductCommand {
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,
-    pub initial_stock_quantity: i32,
-    pub reorder_threshold: i32,
     pub publish_immediately: bool,
 }
 
@@ -50,7 +49,7 @@ impl CreateProductHandler {
         v.not_empty(&cmd.sku, "Sku");
         v.max_len(&cmd.sku, 40, "Sku");
         v.check(
-            is_slug_or_sku_chars(cmd.sku.trim()),
+            is_slug_or_sku_chars(&cmd.sku),
             "Sku.InvalidFormat",
             "'Sku' must match ^[a-zA-Z0-9-]+$.",
         );
@@ -59,28 +58,19 @@ impl CreateProductHandler {
         v.max_len(&cmd.description, 2000, "Description");
         v.check(
             cmd.unit_price > Decimal::ZERO,
-            "UnitPrice.GreaterThanZero",
+            "UnitPrice.GreaterThan",
             "'UnitPrice' must be greater than zero.",
         );
+        v.not_empty(&cmd.currency, "Currency");
         v.check(
-            cmd.currency.trim().len() == 3,
+            cmd.currency.chars().count() == 3,
             "Currency.Length",
             "'Currency' must be a 3-letter ISO currency code.",
         );
         v.check(
             cmd.weight_grams > 0,
-            "WeightGrams.GreaterThanZero",
+            "WeightGrams.GreaterThan",
             "'WeightGrams' must be greater than zero.",
-        );
-        v.check(
-            cmd.initial_stock_quantity >= 0,
-            "InitialStockQuantity.NonNegative",
-            "'InitialStockQuantity' must be non-negative.",
-        );
-        v.check(
-            cmd.reorder_threshold >= 0,
-            "ReorderThreshold.NonNegative",
-            "'ReorderThreshold' must be non-negative.",
         );
         v.finish()?;
 
@@ -102,8 +92,6 @@ impl CreateProductHandler {
             cmd.unit_price,
             &cmd.currency,
             cmd.weight_grams,
-            cmd.initial_stock_quantity,
-            cmd.reorder_threshold,
             now,
         )?;
 
@@ -117,10 +105,6 @@ impl CreateProductHandler {
     }
 }
 
-fn default_reorder_threshold() -> i32 {
-    5
-}
-
 fn default_publish_immediately() -> bool {
     true
 }
@@ -128,20 +112,18 @@ fn default_publish_immediately() -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateProductRequest {
+    #[serde(default)]
     category_id: Uuid,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     sku: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
     description: Option<String>,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(default, with = "rust_decimal::serde::float")]
     unit_price: Decimal,
     currency: Option<String>,
-    weight_grams: i32,
     #[serde(default)]
-    initial_stock_quantity: i32,
-    #[serde(default = "default_reorder_threshold")]
-    reorder_threshold: i32,
+    weight_grams: i32,
     #[serde(default = "default_publish_immediately")]
     publish_immediately: bool,
 }
@@ -165,8 +147,6 @@ pub(crate) async fn create_product(
             unit_price: req.unit_price,
             currency: req.currency.unwrap_or_else(|| "USD".to_string()),
             weight_grams: req.weight_grams,
-            initial_stock_quantity: req.initial_stock_quantity,
-            reorder_threshold: req.reorder_threshold,
             publish_immediately: req.publish_immediately,
         },
     )

@@ -20,6 +20,7 @@ use features::adjust_stock::adjust_stock;
 use features::adjust_stock::LowStockDetectedDomainEventHandler;
 use features::cancel_purchase_order::cancel_purchase_order;
 use features::commit_dispatched_stock::ShipmentDispatchedIntegrationEventHandler;
+use features::demo_opening_stock::DemoOpeningStock;
 use features::get_purchase_orders::get_purchase_orders;
 use features::get_stock_by_product::get_stock_by_product;
 use features::get_stock_items::get_stock_items;
@@ -53,6 +54,7 @@ pub struct InventoryModule {
     pub pool: PgPool,
     pub clock: Clock,
     pub event_bus: Arc<dyn EventBus>,
+    opening_stock: DemoOpeningStock,
     outbox: OnceLock<Arc<OutboxProcessor>>,
 }
 
@@ -61,6 +63,11 @@ fn lock_failed(error: String) -> AppError {
 }
 
 impl InventoryModule {
+    /// Gives the demo catalog its opening warehouse count when it is published.
+    pub fn enable_demo_opening_stock(&self) {
+        self.opening_stock.enable();
+    }
+
     pub fn new(ctx: &ModuleContext) -> Arc<Self> {
         let wakeup = OutboxWakeupSignal::new();
         let module = Arc::new(Self {
@@ -71,6 +78,7 @@ impl InventoryModule {
             pool: ctx.pool.clone(),
             clock: ctx.clock,
             event_bus: Arc::clone(&ctx.event_bus),
+            opening_stock: DemoOpeningStock::default(),
             outbox: OnceLock::new(),
         });
         module.subscribe(ctx, &wakeup);
@@ -136,7 +144,13 @@ impl InventoryModule {
             move |event: ProductPublishedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    ProductPublishedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                    ProductPublishedIntegrationEventHandler::handle(
+                        &m.db,
+                        &m.clock,
+                        &m.opening_stock,
+                        event,
+                    )
+                    .await
                 }
             },
         );
@@ -194,6 +208,11 @@ impl InventoryModule {
             move |event: ShipmentDispatchedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
+                    // Same per-order lock as reserve and release, so a cancellation and a dispatch
+                    // never interleave.
+                    lock_order_and_track_cancellation(event.order_id, false)
+                        .await
+                        .map_err(lock_failed)?;
                     ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
                 }
             },

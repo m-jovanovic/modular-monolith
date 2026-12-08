@@ -138,10 +138,17 @@ public final class UsersDb {
         return Optional.of(new UserRow(
                 first.id(), first.email(), first.firstName(), first.lastName(), first.active(), first.createdAtUtc(), roles));
     }
-    public List<UserRow> findAllUsers() {
+    public int countUsers() {
+        Integer total = jdbc.queryForObject("SELECT COUNT(*)::int FROM users.users", Integer.class);
+        return total == null ? 0 : total;
+    }
+
+    public List<UserRow> findUsersPage(int limit, int offset) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC");
+                        + "FROM (SELECT * FROM users.users ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "
+                        + "LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC, u.id DESC",
+                limit, offset);
         Map<UUID, List<FlatUserRow>> grouped = new LinkedHashMap<>();
         for (FlatUserRow r : rows) {
             grouped.computeIfAbsent(r.id(), k -> new ArrayList<>()).add(r);

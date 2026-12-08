@@ -56,6 +56,12 @@ public final class TraceContext {
         globalExporter = exporter != null ? exporter : span -> { };
     }
 
+    /** Wall-clock time in Unix nanoseconds, as OTLP timestamps expect. */
+    public static long nowUnixNano() {
+        Instant now = Instant.now();
+        return now.getEpochSecond() * 1_000_000_000L + now.getNano();
+    }
+
     public static TraceContext current() {
         return CURRENT.get();
     }
@@ -213,11 +219,6 @@ public final class TraceContext {
                     error,
                     errorMessage,
                     attributes));
-        }
-
-        private static long nowUnixNano() {
-            Instant now = Instant.now();
-            return now.getEpochSecond() * 1_000_000_000L + now.getNano();
         }
     }
 }

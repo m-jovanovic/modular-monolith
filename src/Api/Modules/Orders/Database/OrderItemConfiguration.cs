@@ -8,7 +8,12 @@ internal sealed class OrderItemConfiguration : IEntityTypeConfiguration<OrderIte
 {
     public void Configure(EntityTypeBuilder<OrderItem> builder)
     {
-        builder.ToTable("order_items");
+        builder.ToTable("order_items", table =>
+        {
+            table.HasCheckConstraint("ck_order_items_quantity", "quantity > 0");
+            table.HasCheckConstraint("ck_order_items_unit_price", "unit_price >= 0");
+            table.HasCheckConstraint("ck_order_items_line_total", "line_total >= 0");
+        });
         builder.HasKey(i => i.Id);
 
         builder.Property(i => i.Sku).HasMaxLength(40).IsRequired();

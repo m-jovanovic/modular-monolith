@@ -49,7 +49,7 @@ class InMemoryEventBus:
         if queues is None:
             raise RuntimeError("The event bus has not started.")
         topic_name = build_topic_name(type(integration_event))
-        self._dispatcher.published += 1
+        self._dispatcher.record_published(topic_name)
         subscriptions = self._subscriptions.for_topic(topic_name)
         if not subscriptions:
             return

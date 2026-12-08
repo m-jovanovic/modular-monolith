@@ -11,8 +11,6 @@ pub struct ProductPublishedDomainEvent {
     #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
     pub unit_price: Decimal,
     pub currency: String,
-    pub initial_stock_quantity: i32,
-    pub reorder_threshold: i32,
 }
 
 impl ProductPublishedDomainEvent {

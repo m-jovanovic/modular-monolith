@@ -30,8 +30,6 @@ export class GetProductByIdQueryHandler {
         p.unit_price,
         p.currency,
         p.weight_grams,
-        p.initial_stock_quantity,
-        p.reorder_threshold,
         p.status,
         p.created_at_utc,
         p.updated_at_utc

@@ -19,6 +19,8 @@ import {
 
 function NewOrder({ data, token, done }: ScreenProps) {
   const [lines, setLines] = useState([{ key: 0, productId: '', quantity: '1' }]);
+  // One key per order form: resubmitting after a lost response returns the order already placed.
+  const [checkoutKey] = useState(() => crypto.randomUUID());
   const products = data.products.filter((p) => p.status === 'Active');
   const prices = new Map(products.map((product) => [product.id, product]));
   const totals = new Map<string, number>();
@@ -53,7 +55,8 @@ function NewOrder({ data, token, done }: ScreenProps) {
               quantity: Number(line.quantity)
             }))
           },
-          token
+          token,
+          checkoutKey
         );
         // Placement has committed. A delayed projection must never invite a second submission.
         for (let attempt = 0; attempt < 5; attempt++) {

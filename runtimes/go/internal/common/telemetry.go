@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -74,38 +76,30 @@ type otlpAnyValue struct {
 	StringValue string `json:"stringValue"`
 }
 
-type otlpExportPayload struct {
-	ResourceSpans []otlpResourceSpan `json:"resourceSpans"`
-}
-
-type otlpResourceSpan struct {
-	Resource   otlpResource    `json:"resource"`
-	ScopeSpans []otlpScopeSpan `json:"scopeSpans"`
-}
-
 type otlpResource struct {
 	Attributes []otlpKeyValue `json:"attributes"`
-}
-
-type otlpScopeSpan struct {
-	Scope otlpScope  `json:"scope"`
-	Spans []otlpSpan `json:"spans"`
 }
 
 type otlpScope struct {
 	Name string `json:"name"`
 }
 
-// OTLPTracer asynchronously ships spans to OTLP HTTP (/v1/traces).
-type OTLPTracer struct {
+const telemetryScope = "ModularMonolith.Go.Telemetry"
+
+// Telemetry ships traces, metrics and logs to an OTLP/HTTP collector (/v1/traces, /v1/metrics, /v1/logs)
+// as OTLP JSON. Without an endpoint every method is a cheap no-op apart from trace-context bookkeeping.
+type Telemetry struct {
 	serviceName     string
-	tracesEndpoint  string
+	baseURL         string
 	displayEndpoint string
-	ch              chan otlpSpan
+	spans           chan otlpSpan
+	logs            chan otlpLogRecord
+	metrics         *Metrics
+	metricInterval  time.Duration
 	client          *http.Client
 }
 
-func NewOTLPTracer(cfg Config) *OTLPTracer {
+func NewTelemetry(cfg Config) *Telemetry {
 	displayEndpoint := cfg.OtelHttpEndpoint
 	if displayEndpoint == "" {
 		displayEndpoint = cfg.OtelEndpoint
@@ -115,32 +109,29 @@ func NewOTLPTracer(cfg Config) *OTLPTracer {
 	if httpBase == "" && cfg.OtelEndpoint != "" && !strings.EqualFold(cfg.OtelProtocol, "grpc") {
 		httpBase = cfg.OtelEndpoint
 	}
+	httpBase = strings.TrimSuffix(strings.TrimRight(httpBase, "/"), "/v1/traces")
 
-	tracesURL := ""
-	if httpBase != "" {
-		trimmed := strings.TrimRight(httpBase, "/")
-		if strings.HasSuffix(trimmed, "/v1/traces") {
-			tracesURL = trimmed
-		} else {
-			tracesURL = trimmed + "/v1/traces"
-		}
-	}
-
-	t := &OTLPTracer{
+	return &Telemetry{
 		serviceName:     cfg.OtelServiceName,
-		tracesEndpoint:  tracesURL,
+		baseURL:         httpBase,
 		displayEndpoint: displayEndpoint,
-		ch:              make(chan otlpSpan, 2048),
+		spans:           make(chan otlpSpan, 2048),
+		logs:            make(chan otlpLogRecord, 2048),
+		metrics:         NewMetrics(),
+		metricInterval:  cfg.OtelMetricExportInterval,
 		client:          &http.Client{Timeout: 3 * time.Second},
 	}
-	return t
 }
 
-func (t *OTLPTracer) Enabled() bool {
+func (t *Telemetry) Enabled() bool {
 	return t.displayEndpoint != ""
 }
 
-func (t *OTLPTracer) DisplayEndpoint() *string {
+func (t *Telemetry) exporting() bool {
+	return t != nil && t.baseURL != ""
+}
+
+func (t *Telemetry) DisplayEndpoint() *string {
 	if t.displayEndpoint == "" {
 		return nil
 	}
@@ -148,44 +139,69 @@ func (t *OTLPTracer) DisplayEndpoint() *string {
 	return &s
 }
 
-func (t *OTLPTracer) Start(ctx context.Context) {
-	if t.tracesEndpoint == "" {
+// Metrics returns the instrument registry. It is never nil, so callers can record unconditionally.
+func (t *Telemetry) Metrics() *Metrics {
+	if t == nil {
+		return nil
+	}
+	return t.metrics
+}
+
+// Start runs the export loop until ctx is cancelled, then flushes every signal once more.
+func (t *Telemetry) Start(ctx context.Context) {
+	if !t.exporting() {
 		return
 	}
+	interval := t.metricInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
 	go func() {
-		ticker := time.NewTicker(1 * time.Second)
+		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		metricTicker := time.NewTicker(interval)
+		defer metricTicker.Stop()
 
-		batch := make([]otlpSpan, 0, 64)
+		spans := make([]otlpSpan, 0, 64)
+		logs := make([]otlpLogRecord, 0, 64)
 		flush := func() {
-			if len(batch) == 0 {
-				return
+			if len(spans) > 0 {
+				t.exportSpans(spans)
+				spans = make([]otlpSpan, 0, 64)
 			}
-			toSend := make([]otlpSpan, len(batch))
-			copy(toSend, batch)
-			batch = batch[:0]
-			t.exportBatch(toSend)
+			if len(logs) > 0 {
+				t.exportLogs(logs)
+				logs = make([]otlpLogRecord, 0, 64)
+			}
 		}
 
 		for {
 			select {
 			case <-ctx.Done():
 				flush()
+				t.exportMetrics()
 				return
-			case s := <-t.ch:
-				batch = append(batch, s)
-				if len(batch) >= 64 {
+			case s := <-t.spans:
+				spans = append(spans, s)
+				if len(spans) >= 64 {
+					flush()
+				}
+			case l := <-t.logs:
+				logs = append(logs, l)
+				if len(logs) >= 64 {
 					flush()
 				}
 			case <-ticker.C:
 				flush()
+			case <-metricTicker.C:
+				t.exportMetrics()
 			}
 		}
 	}()
 }
 
 // RecordSpan records an OTLP span linked to parentTraceParent and returns the child W3C traceparent.
-func (t *OTLPTracer) RecordSpan(
+func (t *Telemetry) RecordSpan(
 	name string,
 	kind int,
 	parentTraceParent string,
@@ -194,25 +210,14 @@ func (t *OTLPTracer) RecordSpan(
 	errMsg string,
 ) string {
 	tid, pid, sid, childTP := GenerateChildOrRootTraceParent(parentTraceParent)
-	if t == nil || t.tracesEndpoint == "" {
+	if !t.exporting() {
 		return childTP
 	}
 
-	kv := make([]otlpKeyValue, 0, len(attrs))
-	for k, v := range attrs {
-		kv = append(kv, otlpKeyValue{
-			Key:   k,
-			Value: otlpAnyValue{StringValue: v},
-		})
-	}
-
-	var status *otlpSpanStatus
+	status := &otlpSpanStatus{Code: 1}
 	if errMsg != "" {
 		status = &otlpSpanStatus{Code: 2, Message: errMsg}
-	} else {
-		status = &otlpSpanStatus{Code: 1}
 	}
-
 	if endUTC.Before(startUTC) {
 		endUTC = startUTC
 	}
@@ -223,52 +228,85 @@ func (t *OTLPTracer) RecordSpan(
 		ParentSpanID:      pid,
 		Name:              name,
 		Kind:              kind,
-		StartTimeUnixNano: fmt.Sprintf("%d", startUTC.UnixNano()),
-		EndTimeUnixNano:   fmt.Sprintf("%d", endUTC.UnixNano()),
-		Attributes:        kv,
+		StartTimeUnixNano: strconv.FormatInt(startUTC.UnixNano(), 10),
+		EndTimeUnixNano:   strconv.FormatInt(endUTC.UnixNano(), 10),
+		Attributes:        keyValues(attrs),
 		Status:            status,
 	}
 
 	select {
-	case t.ch <- span:
+	case t.spans <- span:
 	default:
 	}
 	return childTP
 }
 
-func (t *OTLPTracer) exportBatch(spans []otlpSpan) {
-	payload := otlpExportPayload{
-		ResourceSpans: []otlpResourceSpan{
-			{
-				Resource: otlpResource{
-					Attributes: []otlpKeyValue{
-						{Key: "service.name", Value: otlpAnyValue{StringValue: t.serviceName}},
-						{Key: "telemetry.sdk.language", Value: otlpAnyValue{StringValue: "go"}},
-					},
-				},
-				ScopeSpans: []otlpScopeSpan{
-					{
-						Scope: otlpScope{Name: "ModularMonolith.Go.Telemetry"},
-						Spans: spans,
-					},
-				},
-			},
-		},
-	}
+func (t *Telemetry) resource() otlpResource {
+	return otlpResource{Attributes: []otlpKeyValue{
+		{Key: "service.name", Value: otlpAnyValue{StringValue: t.serviceName}},
+		{Key: "telemetry.sdk.language", Value: otlpAnyValue{StringValue: "go"}},
+	}}
+}
 
+func (t *Telemetry) exportSpans(spans []otlpSpan) {
+	t.post("/v1/traces", map[string]any{
+		"resourceSpans": []map[string]any{{
+			"resource":   t.resource(),
+			"scopeSpans": []map[string]any{{"scope": otlpScope{Name: telemetryScope}, "spans": spans}},
+		}},
+	})
+}
+
+func (t *Telemetry) exportLogs(records []otlpLogRecord) {
+	t.post("/v1/logs", map[string]any{
+		"resourceLogs": []map[string]any{{
+			"resource":  t.resource(),
+			"scopeLogs": []map[string]any{{"scope": otlpScope{Name: telemetryScope}, "logRecords": records}},
+		}},
+	})
+}
+
+func (t *Telemetry) exportMetrics() {
+	metrics := t.metrics.collect(time.Now())
+	if len(metrics) == 0 {
+		return
+	}
+	t.post("/v1/metrics", map[string]any{
+		"resourceMetrics": []map[string]any{{
+			"resource":     t.resource(),
+			"scopeMetrics": []map[string]any{{"scope": otlpScope{Name: telemetryScope}, "metrics": metrics}},
+		}},
+	})
+}
+
+func (t *Telemetry) post(path string, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-
-	req, err := http.NewRequest(http.MethodPost, t.tracesEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, t.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-
 	resp, err := t.client.Do(req)
 	if err == nil && resp != nil {
 		_ = resp.Body.Close()
 	}
+}
+
+func keyValues(attrs map[string]string) []otlpKeyValue {
+	if len(attrs) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	kv := make([]otlpKeyValue, 0, len(keys))
+	for _, k := range keys {
+		kv = append(kv, otlpKeyValue{Key: k, Value: otlpAnyValue{StringValue: attrs[k]}})
+	}
+	return kv
 }

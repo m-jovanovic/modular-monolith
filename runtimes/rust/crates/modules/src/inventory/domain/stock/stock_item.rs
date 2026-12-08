@@ -36,7 +36,7 @@ impl StockItem {
         utc_now: DateTime<Utc>,
     ) -> (Self, Option<StockMovement>) {
         let safe_initial = initial_quantity.max(0);
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let clean_sku = sku.trim().to_ascii_uppercase();
         let item = Self {
             id,
@@ -58,7 +58,7 @@ impl StockItem {
                 &clean_sku,
                 StockMovementType::InitialStock,
                 safe_initial,
-                "Catalog publish provisioning".to_string(),
+                "Opening stock".to_string(),
                 utc_now,
             ))
         } else {
@@ -230,6 +230,28 @@ impl StockItem {
         )
     }
 
+    /// Takes shipped units off the shelf when their reservation was already released, without touching
+    /// what other orders hold reserved.
+    pub fn dispatch_released(
+        &mut self,
+        quantity: i32,
+        shipment_number: &str,
+        utc_now: DateTime<Utc>,
+    ) -> StockMovement {
+        let dispatched = quantity.min(self.quantity_on_hand).max(0);
+        self.quantity_on_hand -= dispatched;
+        self.updated_at_utc = utc_now;
+        StockMovement::create(
+            self.id,
+            self.product_id,
+            &self.sku,
+            StockMovementType::Dispatched,
+            -dispatched,
+            format!("Dispatched in shipment {shipment_number} after its order was cancelled"),
+            utc_now,
+        )
+    }
+
     pub fn mark_discontinued(&mut self, utc_now: DateTime<Utc>) {
         self.is_discontinued = true;
         self.updated_at_utc = utc_now;
@@ -262,26 +284,44 @@ mod tests {
     use crate::inventory::domain::{ReservationStatus, ReservedLineSnapshot, StockReservation};
 
     #[test]
+    fn dispatching_a_released_order_takes_only_on_hand_stock() {
+        let now = Utc::now();
+        let (mut item, _) = StockItem::provision(Uuid::now_v7(), "SKU-R", "Released", 5, 1, now);
+        item.reserve(2, "ORD-OTHER", now).expect("reserved");
+        let movement = item.dispatch_released(3, "SHP-1", now);
+        assert_eq!(item.quantity_on_hand, 2);
+        assert_eq!(item.quantity_reserved, 2);
+        assert_eq!(movement.quantity_delta, -3);
+        assert_eq!(
+            movement.reference,
+            "Dispatched in shipment SHP-1 after its order was cancelled"
+        );
+        let capped = item.dispatch_released(10, "SHP-2", now);
+        assert_eq!(capped.quantity_delta, -2);
+        assert_eq!(item.quantity_on_hand, 0);
+    }
+
+    #[test]
     fn stock_item_reserve_release_and_commit_enforce_available_bounds() {
         let now = Utc::now();
         let (mut item, init_mov) =
-            StockItem::provision(Uuid::new_v4(), "GPU-H200", "Tensor GPU", 5, 2, now);
+            StockItem::provision(Uuid::now_v7(), "GPU-H200", "Tensor GPU", 5, 2, now);
         assert!(init_mov.is_some());
         assert_eq!(item.available_quantity(), 5);
 
-        item.reserve(3, "ORB-1", now).expect("reserved 3");
+        item.reserve(3, "ORD-1", now).expect("reserved 3");
         assert_eq!(item.quantity_reserved, 3);
         assert_eq!(item.available_quantity(), 2);
         // Low stock threshold reached (2 <= 2)
         assert_eq!(item.take_domain_events().len(), 1);
 
-        assert!(item.reserve(3, "ORB-2", now).is_err());
+        assert!(item.reserve(3, "ORD-2", now).is_err());
 
         item.commit_dispatch(2, "SHP-1", now);
         assert_eq!(item.quantity_on_hand, 3);
         assert_eq!(item.quantity_reserved, 1);
 
-        item.release_reservation(1, "ORB-1", now);
+        item.release_reservation(1, "ORD-1", now);
         assert_eq!(item.quantity_reserved, 0);
         assert_eq!(item.available_quantity(), 3);
     }
@@ -309,10 +349,10 @@ mod tests {
             assert_eq!(ReservationStatus::parse(raw), st);
         }
 
-        let product_id = Uuid::new_v4();
+        let product_id = Uuid::now_v7();
         let (mut item, no_mov) = StockItem::provision(product_id, "sku-zero", "Zero", 0, 2, now);
         assert!(no_mov.is_none());
-        assert!(item.reserve(0, "ORB-0", now).is_err());
+        assert!(item.reserve(0, "ORD-0", now).is_err());
         assert!(item.restock(0, "", now).is_err());
 
         let m_default = item.restock(10, "  ", now).expect("restock default ref");
@@ -351,9 +391,9 @@ mod tests {
         assert_eq!(rehydrated.available_quantity(), 4);
 
         let mut res = StockReservation::create_reserved(
-            Uuid::new_v4(),
+            Uuid::now_v7(),
             None,
-            "ORB-100".into(),
+            "ORD-100".into(),
             "Buyer".into(),
             "Street".into(),
             "City".into(),
@@ -370,12 +410,14 @@ mod tests {
         assert_eq!(res.take_domain_events().len(), 1);
         assert!(res.mark_released(now));
         assert!(!res.mark_released(now));
+        // A shipment that left before the cancellation landed still commits the released hold.
+        assert!(res.mark_committed(now));
         assert!(!res.mark_committed(now));
 
         let mut res2 = StockReservation::rehydrate(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            "ORB-101".into(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            "ORD-101".into(),
             "Buyer".into(),
             "Street".into(),
             "City".into(),
@@ -391,8 +433,8 @@ mod tests {
         assert!(!res2.mark_committed(now));
 
         let mut rejected = StockReservation::create_rejected(
-            Uuid::new_v4(),
-            "ORB-102".into(),
+            Uuid::now_v7(),
+            "ORD-102".into(),
             "Buyer".into(),
             "Out".into(),
             now,

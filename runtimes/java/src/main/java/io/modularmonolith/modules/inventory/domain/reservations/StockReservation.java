@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.inventory.domain.reservations;
 
 import io.modularmonolith.common.domain.Entity;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,7 +46,7 @@ public final class StockReservation extends Entity {
             String shippingPostalCode,
             List<ReservedLineSnapshot> items,
             Instant utcNow) {
-        UUID rid = UUID.randomUUID();
+        UUID rid = Uuids.newUuid();
         StockReservation r = new StockReservation();
         r.id = rid;
         r.orderId = orderId;
@@ -60,7 +61,7 @@ public final class StockReservation extends Entity {
         r.updatedAtUtc = utcNow;
         for (ReservedLineSnapshot item : items) {
             r.lines.add(new ReservationLine(
-                    UUID.randomUUID(), rid, item.productId(), item.sku(), item.productName(), item.quantity()));
+                    Uuids.newUuid(), rid, item.productId(), item.sku(), item.productName(), item.quantity()));
         }
         r.raise(new OrderStockReservedDomainEvent(
                 orderId, customerId, orderNumber, recipientName,
@@ -76,7 +77,7 @@ public final class StockReservation extends Entity {
             String reason,
             Instant utcNow) {
         StockReservation r = new StockReservation();
-        r.id = UUID.randomUUID();
+        r.id = Uuids.newUuid();
         r.orderId = orderId;
         r.orderNumber = orderNumber;
         r.recipientName = recipientName != null ? recipientName : "";
@@ -132,8 +133,12 @@ public final class StockReservation extends Entity {
         return true;
     }
 
+    /**
+     * Commits a reserved order on dispatch. A released one is committed too: the warehouse started before the
+     * cancellation landed, so the goods left even though the hold was given back.
+     */
     public boolean markCommitted(Instant utcNow) {
-        if (status != ReservationStatus.Reserved) {
+        if (status != ReservationStatus.Reserved && status != ReservationStatus.Released) {
             return false;
         }
         status = ReservationStatus.Committed;

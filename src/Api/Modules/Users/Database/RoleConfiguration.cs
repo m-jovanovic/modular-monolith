@@ -65,7 +65,6 @@ internal sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
                         // Customer
                         Grant(Role.Customer, Permission.GetUser),
                         Grant(Role.Customer, Permission.ReadCatalog),
-                        Grant(Role.Customer, Permission.ReadInventory),
                         Grant(Role.Customer, Permission.ReadOrders),
                         Grant(Role.Customer, Permission.CreateOrders),
                         Grant(Role.Customer, Permission.ReadShipments));

@@ -10,6 +10,7 @@ using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog;
+using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Users;
 
 namespace ModularMonolith.Api.Extensions;
@@ -71,6 +72,7 @@ internal static class MigrationAndSeedExtensions
                 .Select(p => new DemoUser(p.Email, p.Password, p.FirstName, p.LastName, p.Role)));
         }
 
+        services.EnableDemoOpeningStock();
         await services.SeedDemoCatalogAsync(logger);
     }
 }

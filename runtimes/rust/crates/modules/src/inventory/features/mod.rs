@@ -1,6 +1,7 @@
 pub mod adjust_stock;
 pub mod cancel_purchase_order;
 pub mod commit_dispatched_stock;
+pub mod demo_opening_stock;
 pub mod get_purchase_orders;
 pub mod get_stock_by_product;
 pub mod get_stock_items;

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all runtime configuration loaded from environment variables.
@@ -37,6 +38,10 @@ type Config struct {
 
 	OutboxMaxAttempts       int
 	OutboxRetryDelaySeconds int
+	OutboxRetentionDays     int
+
+	// TrustedProxies lists the proxies (IPs or CIDRs) whose X-Forwarded-For is believed.
+	TrustedProxies string
 
 	AuthRateLimitPermits       int
 	AuthRateLimitWindowSeconds int
@@ -47,6 +52,8 @@ type Config struct {
 	OtelEndpoint     string
 	OtelHttpEndpoint string
 	OtelProtocol     string
+	// OtelMetricExportInterval is OTEL_METRIC_EXPORT_INTERVAL (milliseconds, default 60000).
+	OtelMetricExportInterval time.Duration
 }
 
 func LoadConfigFromEnv() (Config, error) {
@@ -124,7 +131,7 @@ func LoadConfigFromEnv() (Config, error) {
 		JwtIssuer:              FirstNonEmpty(os.Getenv("Jwt__Issuer"), os.Getenv("JWT_ISSUER"), "modular-monolith-api"),
 		JwtAudience:            FirstNonEmpty(os.Getenv("Jwt__Audience"), os.Getenv("JWT_AUDIENCE"), "modular-monolith-web"),
 		JwtSecretKey:           secretKey,
-		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 480),
+		JwtExpirationInMinutes: parseIntEnv([]string{"Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"}, 60),
 
 		EventBusChannelCapacity:     parseIntEnv([]string{"EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"}, 1024),
 		EventBusMaxDeliveryAttempts: parseIntEnv([]string{"EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"}, 3),
@@ -136,16 +143,19 @@ func LoadConfigFromEnv() (Config, error) {
 
 		OutboxMaxAttempts:       parseIntEnv([]string{"Outbox__MaxAttempts"}, 10),
 		OutboxRetryDelaySeconds: parseIntEnv([]string{"Outbox__RetryDelaySeconds"}, 30),
+		OutboxRetentionDays:     parseIntEnv([]string{"Outbox__RetentionDays"}, 7),
+		TrustedProxies:          os.Getenv("ForwardedHeaders__TrustedProxies"),
 
 		AuthRateLimitPermits:       parseIntEnv([]string{"RateLimiting__AuthPermitLimit"}, 20),
 		AuthRateLimitWindowSeconds: parseIntEnv([]string{"RateLimiting__AuthWindowSeconds"}, 60),
 
 		CorsAllowedOrigins: origins,
 
-		OtelServiceName:  FirstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
-		OtelEndpoint:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
-		OtelHttpEndpoint: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
-		OtelProtocol:     strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
+		OtelServiceName:          FirstNonEmpty(os.Getenv("OTEL_SERVICE_NAME"), "ModularMonolith.Api"),
+		OtelEndpoint:             strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		OtelHttpEndpoint:         strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")),
+		OtelProtocol:             strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")),
+		OtelMetricExportInterval: time.Duration(parseIntEnv([]string{"OTEL_METRIC_EXPORT_INTERVAL"}, 60000)) * time.Millisecond,
 	}, nil
 }
 

@@ -28,4 +28,8 @@ export const OrderErrors = {
       `Order in status '${status}' cannot be cancelled.`,
     );
   },
+  fulfilmentStarted: Errors.conflict(
+    "Orders.FulfilmentStarted",
+    "The warehouse has started picking this order, so it can no longer be cancelled.",
+  ),
 } as const;

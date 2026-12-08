@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from modular_monolith.modules.users.domain.users import (
-    Permission,
     Role,
     User,
     UserErrors,
@@ -10,7 +9,6 @@ from modular_monolith.modules.users.domain.users import (
 )
 
 __all__ = [
-    "Permission",
     "Role",
     "User",
     "UserErrors",

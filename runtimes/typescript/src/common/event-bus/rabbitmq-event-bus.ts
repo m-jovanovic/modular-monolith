@@ -4,6 +4,7 @@ import { runWithSpan } from "../telemetry.js";
 import type { SubscriptionDispatcher } from "./dispatcher.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "./events.js";
 import type { EventBusSubscription, EventBusSubscriptions } from "./subscriptions.js";
+import { logger } from "../logger.js";
 
 export interface RabbitMqOptions {
   readonly connectionString: string;
@@ -54,7 +55,7 @@ export class RabbitMqEventBus implements IEventBus {
 
   public async publish<TEvent extends IIntegrationEvent>(event: TEvent): Promise<void> {
     const topicName = buildTopicName(event.eventTypeName);
-    this.dispatcher.published += 1;
+    this.dispatcher.recordPublished(topicName);
     const channel = await this.waitForPublishChannel(10_000);
 
     await runWithSpan(
@@ -121,16 +122,16 @@ export class RabbitMqEventBus implements IEventBus {
         for (const sub of this.subscriptions.all()) {
           await this.consume(connection, sub);
         }
-        console.info(`RabbitMQ event bus consuming ${this.subscriptions.all().length} subscriptions on exchange ${this.options.exchange}.`);
+        logger.info(`RabbitMQ event bus consuming ${this.subscriptions.all().length} subscriptions on exchange ${this.options.exchange}.`);
         await closed;
         this.connection = null;
         this.publishChannel = null;
         this.consumers = [];
         if (!this.stopping) {
-          console.warn("RabbitMQ connection closed; reconnecting.");
+          logger.warn("RabbitMQ connection closed; reconnecting.");
         }
       } catch (err) {
-        console.warn(`RabbitMQ is unreachable; retrying in 2s: ${err instanceof Error ? err.message : String(err)}`);
+        logger.warn(`RabbitMQ is unreachable; retrying in 2s: ${err instanceof Error ? err.message : String(err)}`);
         await delay(2000);
       }
     }
@@ -167,7 +168,7 @@ export class RabbitMqEventBus implements IEventBus {
           }
         } catch (err) {
           // The channel closed mid-delivery: the broker redelivers the message, and the inbox skips duplicates.
-          console.warn(`Subscription ${sub.name} could not settle message ${msg.properties.messageId ?? "?"}: ${String(err)}`);
+          logger.warn(`Subscription ${sub.name} could not settle message ${msg.properties.messageId ?? "?"}: ${String(err)}`);
         }
       });
     });
@@ -181,7 +182,7 @@ export class RabbitMqEventBus implements IEventBus {
       try {
         event = sub.decode(msg.content.toString("utf8"));
       } catch (err) {
-        console.error(`Subscription ${sub.name} received an unreadable message; dead-lettered: ${String(err)}`);
+        logger.error(`Subscription ${sub.name} received an unreadable message; dead-lettered: ${String(err)}`);
         return false;
       }
       const header: unknown = msg.properties.headers?.["traceparent"];

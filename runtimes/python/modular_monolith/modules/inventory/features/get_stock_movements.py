@@ -45,7 +45,7 @@ class GetStockMovementsQueryHandler:
             m.occurred_at_utc
         FROM inventory.stock_movements m
         WHERE (%s::uuid IS NULL OR m.product_id = %s::uuid)
-        ORDER BY m.occurred_at_utc DESC
+        ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
         LIMIT %s
     """
 

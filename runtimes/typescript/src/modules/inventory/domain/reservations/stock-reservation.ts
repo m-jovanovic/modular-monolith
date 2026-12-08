@@ -188,8 +188,12 @@ export class StockReservation extends Entity {
     return true;
   }
 
+  /**
+   * Commits a reserved order on dispatch. A released one is committed too: the warehouse started before
+   * the cancellation landed, so the goods left even though the hold was given back.
+   */
   public markCommitted(utcNow: Date): boolean {
-    if (this.props.status !== "Reserved") {
+    if (this.props.status !== "Reserved" && this.props.status !== "Released") {
       return false;
     }
     this.props.status = "Committed";

@@ -6,14 +6,18 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, BeforeValidator, model_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Error, ErrorType, ValidationError
+from modular_monolith.common.trusted_proxies import TrustedProxies
 
 logger = logging.getLogger("modular_monolith.web")
 
@@ -72,6 +76,51 @@ def problem_response(error: Error) -> JSONResponse:
     return JSONResponse(status_code=status_code, content=body, media_type="application/problem+json")
 
 
+def routing_problem_response(status_code: int, headers: dict[str, str] | None = None) -> JSONResponse:
+    """The 404 ``General.NotFound`` / 405 ``General.MethodNotAllowed`` body for an unknown route, method or id."""
+    if status_code == 405:
+        body = {
+            "type": "https://tools.ietf.org/html/rfc9110#section-15.5.6",
+            "title": "General.MethodNotAllowed",
+            "status": 405,
+            "detail": "The HTTP method is not allowed for this resource.",
+        }
+    else:
+        body = {
+            "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+            "title": "General.NotFound",
+            "status": 404,
+            "detail": "The requested resource was not found.",
+        }
+    return JSONResponse(status_code=status_code, content=body, media_type="application/problem+json", headers=headers)
+
+
+def _require_json_number(value: object) -> object:
+    if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
+        raise ValueError("Expected a JSON number.")
+    return value
+
+
+JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number)]
+"""A decimal that must arrive as a JSON number (never a string)."""
+
+EMPTY_UUID = UUID(int=0)
+
+
+class RequestModel(BaseModel):
+    """A request body read per spec 5.1: values must have the right JSON type (use ``StrictStr``, ``StrictInt``,
+    ``StrictBool``, ``JsonDecimal``), a missing field takes its default, and a null string means ``""``.
+    Null for a number, boolean or UUID stays an error, which surfaces as ``Request.InvalidJson``."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_strings_are_empty(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        plain_strings = {name for name, field in cls.model_fields.items() if field.annotation is str}
+        return {key: "" if value is None and key in plain_strings else value for key, value in data.items()}
+
+
 def no_content_response() -> Response:
     return Response(status_code=204)
 
@@ -79,22 +128,21 @@ def no_content_response() -> Response:
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
-        validation_items: list[Error] = []
-        for err in exc.errors():
-            loc_parts = [str(p) for p in err.get("loc", ()) if p != "body"]
-            field_label = ".".join(loc_parts) if loc_parts else "Request"
-            msg = str(err.get("msg", "Invalid value."))
-            validation_items.append(Error.validation(f"{field_label}.Invalid", msg))
-        if not validation_items:
-            validation_items.append(Error.validation("Request.Invalid", "Invalid request payload."))
-        return problem_response(ValidationError.create(validation_items))
+        # A path id that is not a UUID matches no resource; any other unreadable input is Request.InvalidJson.
+        if any(err.get("loc", ("",))[0] == "path" for err in exc.errors()):
+            return routing_problem_response(404)
+        return problem_response(
+            ValidationError.create(
+                [Error.validation("Request.InvalidJson", "The request body is not valid JSON for this endpoint.")]
+            )
+        )
 
-    @app.exception_handler(HTTPException)
-    async def _handle_http_exception(_request: Request, exc: HTTPException) -> Response:
+    @app.exception_handler(StarletteHTTPException)
+    async def _handle_http_exception(_request: Request, exc: StarletteHTTPException) -> Response:
         if exc.status_code in (401, 403, 429):
             return Response(status_code=exc.status_code, headers=exc.headers)
-        if exc.status_code == 404:
-            return problem_response(Error.not_found("General.NotFound", str(exc.detail or "Resource not found.")))
+        if exc.status_code in (404, 405):
+            return routing_problem_response(exc.status_code, exc.headers)
         return problem_response(Error.problem("General.BadRequest", str(exc.detail or "Bad request.")))
 
     @app.exception_handler(RateLimitExceeded)
@@ -137,7 +185,10 @@ def require_permission(permission: str) -> Callable[[AuthContext], Awaitable[Aut
 class FixedWindowRateLimiter:
     """A fixed-window limit per client IP, used on the anonymous login and register endpoints."""
 
-    def __init__(self, permit_limit: int, window_seconds: int) -> None:
+    def __init__(
+        self, permit_limit: int, window_seconds: int, trusted_proxies: TrustedProxies | None = None
+    ) -> None:
+        self._trusted_proxies = trusted_proxies or TrustedProxies()
         self._permits = max(1, permit_limit)
         self._window = float(max(1, window_seconds))
         self._windows: dict[str, tuple[float, int]] = {}
@@ -155,7 +206,8 @@ class FixedWindowRateLimiter:
         return None
 
     async def __call__(self, request: Request) -> None:
-        key = request.client.host if request.client else "unknown"
+        peer = request.client.host if request.client else "unknown"
+        key = self._trusted_proxies.client_ip(peer, request.headers.get("x-forwarded-for"))
         retry_after = self._try_acquire(key, time.monotonic())
         if retry_after is not None:
             raise RateLimitExceeded(max(1, math.ceil(retry_after)))

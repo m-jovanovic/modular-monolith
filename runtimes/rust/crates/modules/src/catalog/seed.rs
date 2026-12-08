@@ -64,8 +64,6 @@ impl CatalogModule {
                     unit_price: Decimal::new(425000, 2),
                     currency: "USD".into(),
                     weight_grams: 14800,
-                    initial_stock_quantity: 18,
-                    reorder_threshold: 5,
                     publish_immediately: true,
                 },
             )
@@ -84,8 +82,6 @@ impl CatalogModule {
                     unit_price: Decimal::new(890000, 2),
                     currency: "USD".into(),
                     weight_grams: 3200,
-                    initial_stock_quantity: 2,
-                    reorder_threshold: 3,
                     publish_immediately: true,
                 },
             )
@@ -105,8 +101,6 @@ impl CatalogModule {
                     unit_price: Decimal::new(610000, 2),
                     currency: "USD".into(),
                     weight_grams: 9400,
-                    initial_stock_quantity: 12,
-                    reorder_threshold: 4,
                     publish_immediately: true,
                 },
             )
@@ -126,8 +120,6 @@ impl CatalogModule {
                         unit_price: Decimal::new(39000, 2),
                         currency: "USD".into(),
                         weight_grams: 180,
-                        initial_stock_quantity: 60,
-                        reorder_threshold: 15,
                         publish_immediately: true,
                     },
                 )
@@ -148,8 +140,6 @@ impl CatalogModule {
                     unit_price: Decimal::new(115000, 2),
                     currency: "USD".into(),
                     weight_grams: 2100,
-                    initial_stock_quantity: 24,
-                    reorder_threshold: 6,
                     publish_immediately: true,
                 },
             )
@@ -165,8 +155,6 @@ impl CatalogModule {
                     unit_price: Decimal::new(78000, 2),
                     currency: "USD".into(),
                     weight_grams: 950,
-                    initial_stock_quantity: 15,
-                    reorder_threshold: 5,
                     publish_immediately: false,
                 })
                 .await;

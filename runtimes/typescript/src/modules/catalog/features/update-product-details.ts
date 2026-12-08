@@ -1,5 +1,5 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors } from "../domain/index.js";
 import type { Hono } from "hono";
@@ -13,23 +13,13 @@ export interface UpdateProductDetailsCommand {
   readonly weightGrams: number;
 }
 
-export function validateUpdateProductDetails(
-  cmd: UpdateProductDetailsCommand,
-): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.productId)) {
-    errs.push(Errors.validationItem("ProductId.Invalid", "Valid productId is required."));
-  }
-  if (typeof cmd.name !== "string" || cmd.name.trim().length === 0 || cmd.name.length > 200) {
-    errs.push(Errors.validationItem("Name.Invalid", "Name is required (max 200 chars)."));
-  }
-  if (typeof cmd.description !== "string" || cmd.description.length > 2000) {
-    errs.push(Errors.validationItem("Description.Invalid", "Description max 2000 chars."));
-  }
-  if (typeof cmd.weightGrams !== "number" || !Number.isInteger(cmd.weightGrams) || cmd.weightGrams <= 0) {
-    errs.push(Errors.validationItem("WeightGrams.Invalid", "WeightGrams must be > 0."));
-  }
-  return errs;
+export function validateUpdateProductDetails(cmd: UpdateProductDetailsCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  v.notEmpty("Name", cmd.name).maxLength("Name", cmd.name, 200);
+  v.maxLength("Description", cmd.description, 2000);
+  v.greaterThan("WeightGrams", cmd.weightGrams, 0);
+  return v.errors;
 }
 
 export class UpdateProductDetailsCommandHandler {
@@ -87,7 +77,7 @@ export function registerUpdateProductDetailsEndpoint(
         name?: string;
         description?: string | null;
         weightGrams?: number;
-      }>(c);
+      }>(c, { name: "string", description: "string", weightGrams: "integer" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }
@@ -96,10 +86,7 @@ export function registerUpdateProductDetailsEndpoint(
         productId: id,
         name: bodyResult.value.name ?? "",
         description: bodyResult.value.description ?? "",
-        weightGrams:
-          typeof bodyResult.value.weightGrams === "number"
-            ? bodyResult.value.weightGrams
-            : Number(bodyResult.value.weightGrams),
+        weightGrams: bodyResult.value.weightGrams ?? 0,
       });
 
       if (result.isFailure) {

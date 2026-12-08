@@ -1,6 +1,7 @@
 package io.modularmonolith.common.outbox;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +25,8 @@ public final class OutboxProcessor implements AutoCloseable {
     private static final int BATCH_SIZE = 25;
     private static final int MAX_ERROR_LENGTH = 1900;
     private static final Duration FALLBACK_POLL = Duration.ofSeconds(2);
+    private static final int RETENTION_BATCH_SIZE = 1000;
+    private static final Duration RETENTION_INTERVAL = Duration.ofHours(1);
 
     private record OutboxRow(UUID id, String type, String content, String traceParent, Instant occurredOnUtc,
             int attemptCount) {
@@ -39,6 +42,7 @@ public final class OutboxProcessor implements AutoCloseable {
     private final List<IDomainEventHandler<?>> handlers;
     private final String messagesTable;
     private final String consumersTable;
+    private final List<String> purgeStatements;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread workerThread;
 
@@ -62,6 +66,52 @@ public final class OutboxProcessor implements AutoCloseable {
         this.handlers = List.copyOf(handlers);
         this.messagesTable = ModuleSql.table(schema, "outbox_messages");
         this.consumersTable = ModuleSql.table(schema, "outbox_message_consumers");
+        this.purgeStatements = List.of(
+                purgeSql(messagesTable, consumersTable, "outbox_message_id"),
+                purgeSql(ModuleSql.table(schema, "inbox_messages"), ModuleSql.table(schema, "inbox_message_consumers"),
+                        "inbox_message_id"));
+    }
+
+    /** Deletes one batch of expired processed messages and their consumer rows, returning the count. */
+    private static String purgeSql(String messages, String consumers, String foreignKey) {
+        return "WITH expired AS (DELETE FROM " + messages + " WHERE id IN ("
+                + "SELECT id FROM " + messages + " WHERE processed_on_utc < now() - make_interval(days => ?) "
+                + "ORDER BY processed_on_utc LIMIT " + RETENTION_BATCH_SIZE + ") RETURNING id), "
+                + "consumers AS (DELETE FROM " + consumers + " WHERE " + foreignKey
+                + " IN (SELECT id FROM expired)) SELECT COUNT(*)::int AS deleted FROM expired";
+    }
+
+    /** Deletes processed outbox messages and inbox records older than {@code retentionDays}, in batches. */
+    public int purgeExpired() {
+        if (options.retentionDays() <= 0) {
+            return 0;
+        }
+        int purged = 0;
+        for (String sql : purgeStatements) {
+            int deleted;
+            do {
+                Integer count = jdbcTemplate.queryForObject(sql, Integer.class, options.retentionDays());
+                deleted = count == null ? 0 : count;
+                purged += deleted;
+            } while (deleted >= RETENTION_BATCH_SIZE);
+        }
+        return purged;
+    }
+
+    /** Runs the purge when it is due and returns when the next one is due; a failure never stops the loop. */
+    long purgeIfDue(long nextPurgeNanos) {
+        if (System.nanoTime() - nextPurgeNanos < 0) {
+            return nextPurgeNanos;
+        }
+        try {
+            int purged = purgeExpired();
+            if (purged > 0) {
+                LOG.info("Purged {} expired outbox and inbox messages for {}", purged, contextName);
+            }
+        } catch (RuntimeException ex) {
+            LOG.warn("Purging expired messages failed for {}.", contextName, ex);
+        }
+        return System.nanoTime() + RETENTION_INTERVAL.toNanos();
     }
 
     public synchronized void start() {
@@ -72,6 +122,7 @@ public final class OutboxProcessor implements AutoCloseable {
     }
 
     private void runLoop() {
+        long nextPurge = System.nanoTime();
         while (running.get()) {
             try {
                 int claimed;
@@ -84,6 +135,7 @@ public final class OutboxProcessor implements AutoCloseable {
                 }
                 LOG.warn("Outbox cycle for {} failed; will retry.", contextName, ex);
             }
+            nextPurge = purgeIfDue(nextPurge);
             try {
                 wakeupSignal.waitForSignalOrTimeout(FALLBACK_POLL);
             } catch (InterruptedException ex) {
@@ -121,11 +173,13 @@ public final class OutboxProcessor implements AutoCloseable {
         for (OutboxRow row : rows) {
             String error = dispatch(row);
             if (error == null) {
+                Metrics.global().add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", contextName));
                 jdbcTemplate.update(
                         "UPDATE " + messagesTable
                                 + " SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ?",
                         row.id());
             } else {
+                Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
                 int attempt = row.attemptCount() + 1;
                 if (attempt >= options.maxAttempts()) {
                     LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",

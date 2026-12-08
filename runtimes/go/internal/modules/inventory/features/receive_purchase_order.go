@@ -2,6 +2,7 @@ package features
 
 import (
 	"context"
+	"math"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -65,6 +66,10 @@ func (h *ReceivePurchaseOrderHandler) Handle(ctx context.Context, cmd ReceivePur
 		}
 		if item.IsDiscontinued {
 			out = domain.FailureUnit(invdomain.ErrPurchaseOrderDiscontinued)
+			return nil
+		}
+		if item.QuantityOnHand > math.MaxInt32-receipt.Quantity {
+			out = domain.FailureUnit(invdomain.ErrStockCapacityExceeded)
 			return nil
 		}
 

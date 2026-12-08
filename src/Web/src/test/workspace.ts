@@ -106,8 +106,6 @@ const PRODUCTS: Product[] = [
     unitPrice: 4500,
     currency: 'USD',
     weightGrams: 9000,
-    initialStockQuantity: 10,
-    reorderThreshold: 5,
     status: 'Active',
     createdAtUtc: '2026-01-01T00:00:00Z',
     updatedAtUtc: '2026-01-01T00:00:00Z'
@@ -122,8 +120,6 @@ const PRODUCTS: Product[] = [
     unitPrice: 1200,
     currency: 'USD',
     weightGrams: 3000,
-    initialStockQuantity: 5,
-    reorderThreshold: 2,
     status: 'Draft',
     createdAtUtc: '2026-01-02T00:00:00Z',
     updatedAtUtc: '2026-01-02T00:00:00Z'
@@ -138,8 +134,6 @@ const PRODUCTS: Product[] = [
     unitPrice: 800,
     currency: 'USD',
     weightGrams: 4000,
-    initialStockQuantity: 2,
-    reorderThreshold: 1,
     status: 'Discontinued',
     createdAtUtc: '2026-01-03T00:00:00Z',
     updatedAtUtc: '2026-01-03T00:00:00Z'
@@ -154,8 +148,6 @@ const PRODUCTS: Product[] = [
     unitPrice: 2200,
     currency: 'USD',
     weightGrams: 5500,
-    initialStockQuantity: 25,
-    reorderThreshold: 5,
     status: 'Active',
     createdAtUtc: '2026-01-04T00:00:00Z',
     updatedAtUtc: '2026-01-04T00:00:00Z'
@@ -496,6 +488,17 @@ const READINESS: ReadinessReport = {
   ]
 };
 
+export function pagedResponse<T>(items: T[]): Response {
+  return jsonResponse({
+    items,
+    page: 1,
+    pageSize: 100,
+    totalCount: items.length,
+    hasNextPage: false,
+    hasPreviousPage: false
+  });
+}
+
 export function jsonResponse(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -527,7 +530,7 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(ADMIN_SESSION);
     }
 
-    if (url === '/api/inventory/purchase-orders' && method === 'GET') return jsonResponse([]);
+    if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse([]);
     if (url === '/api/catalog/categories') return jsonResponse(CATEGORIES);
     if (url.startsWith('/api/catalog/products?')) {
       return jsonResponse({
@@ -546,8 +549,8 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(null, 204);
     }
 
-    if (url.startsWith('/api/inventory/stock?')) return jsonResponse(STOCK_ITEMS);
-    if (url.match(/^\/api\/inventory\/stock\/[^/]+\/restock$/) && method === 'POST') {
+    if (url.startsWith('/api/inventory/stock?')) return pagedResponse(STOCK_ITEMS);
+    if (url.match(/^\/api\/inventory\/stock\/[^/]+\/(restock|adjust)$/) && (method === 'POST' || method === 'PUT')) {
       return jsonResponse(null, 204);
     }
     if (url.startsWith('/api/inventory/movements')) return jsonResponse(STOCK_MOVEMENTS);
@@ -578,7 +581,7 @@ export function installFetchMock(override?: RouteOverride) {
       });
     }
 
-    if (url.startsWith('/api/shipments') && method === 'GET') return jsonResponse(SHIPMENTS);
+    if (url.startsWith('/api/shipments?') && method === 'GET') return pagedResponse(SHIPMENTS);
     if (url.match(/^\/api\/shipments\/[^/]+\/(start-picking|pack|dispatch|deliver)$/)) {
       return jsonResponse(null, 204);
     }

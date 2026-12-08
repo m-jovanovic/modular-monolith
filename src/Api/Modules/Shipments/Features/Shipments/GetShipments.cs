@@ -5,12 +5,17 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 
 namespace ModularMonolith.Modules.Shipments.Features.Shipments;
 
-public sealed record GetShipmentsQuery(string? Status = null, Guid? CustomerId = null);
+public sealed record GetShipmentsQuery(
+    string? Status = null,
+    Guid? CustomerId = null,
+    int Page = 1,
+    int PageSize = Paging.DefaultPageSize);
 
 internal sealed class ShipmentHeadRow
 {
@@ -77,14 +82,19 @@ public sealed record ShipmentResponse(
 
 internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 {
-    public async Task<Result<IReadOnlyCollection<ShipmentResponse>>> Handle(
+    public async Task<Result<PagedList<ShipmentResponse>>> Handle(
         GetShipmentsQuery query,
         CancellationToken cancellationToken = default)
     {
+        (int page, int pageSize, int offset) = Paging.Normalize(query.Page, query.PageSize);
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         const string sql =
             """
+            SELECT COUNT(*)::int
+            FROM shipments.shipments s
+            WHERE (@Status IS NULL OR s.status = @Status) AND (@CustomerId IS NULL OR s.customer_id = @CustomerId);
+
             SELECT
                 s.id AS Id,
                 s.shipment_number AS ShipmentNumber,
@@ -103,17 +113,25 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
                 s.delivered_at_utc AS DeliveredAtUtc
             FROM shipments.shipments s
             WHERE (@Status IS NULL OR s.status = @Status) AND (@CustomerId IS NULL OR s.customer_id = @CustomerId)
-            ORDER BY s.created_at_utc DESC
-            LIMIT 100
+            ORDER BY s.created_at_utc DESC, s.id DESC
+            LIMIT @PageSize OFFSET @Offset
             """;
 
-        ShipmentHeadRow[] heads = (await connection.QueryAsync<ShipmentHeadRow>(
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
             sql,
-            new { query.CustomerId, Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim() })).ToArray();
+            new
+            {
+                query.CustomerId,
+                Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(),
+                PageSize = pageSize,
+                Offset = offset
+            });
+        int totalCount = await multi.ReadSingleAsync<int>();
+        ShipmentHeadRow[] heads = (await multi.ReadAsync<ShipmentHeadRow>()).ToArray();
 
         if (heads.Length == 0)
         {
-            return Result.Success<IReadOnlyCollection<ShipmentResponse>>([]);
+            return new PagedList<ShipmentResponse>([], page, pageSize, totalCount);
         }
 
         Guid[] shipmentIds = heads.Select(h => h.Id).ToArray();
@@ -142,7 +160,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
             .Select(h => h.ToResponse(itemsByShipment[h.Id].ToArray()))
             .ToArray();
 
-        return Result.Success<IReadOnlyCollection<ShipmentResponse>>(result);
+        return new PagedList<ShipmentResponse>(result, page, pageSize, totalCount);
     }
 
     private sealed class ShipmentItemWithParentRow
@@ -163,6 +181,8 @@ internal static class GetShipmentsEndpoint
         app.MapGet("api/shipments", async (
             ClaimsPrincipal claims,
             string? status,
+            int? page,
+            int? pageSize,
             GetShipmentsQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
@@ -171,8 +191,9 @@ internal static class GetShipmentsEndpoint
                 return Results.Unauthorized();
             }
 
-            Result<IReadOnlyCollection<ShipmentResponse>> result =
-                await handler.Handle(new GetShipmentsQuery(status, customerId), cancellationToken);
+            Result<PagedList<ShipmentResponse>> result = await handler.Handle(
+                new GetShipmentsQuery(status, customerId, page ?? 1, pageSize ?? Paging.DefaultPageSize),
+                cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);
         })

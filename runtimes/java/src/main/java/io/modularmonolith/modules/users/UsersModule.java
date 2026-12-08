@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.users;
 
 import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.auth.IPermissionService;
@@ -94,8 +95,8 @@ public final class UsersModule implements IPermissionService {
         return getUserHandler.handle(new GetUserQuery(userId));
     }
 
-    public Result<List<UserResponse>> getAllUsers() {
-        return getUsersHandler.handle(new GetUsersQuery());
+    public Result<PagedList<UserResponse>> getUsers(Integer page, Integer pageSize) {
+        return getUsersHandler.handle(new GetUsersQuery(page, pageSize));
     }
 
     @Override

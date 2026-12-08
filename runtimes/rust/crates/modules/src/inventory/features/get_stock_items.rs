@@ -11,6 +11,7 @@ use chrono::Utc;
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
 use serde::Serialize;
@@ -38,8 +39,13 @@ pub struct StockItemResponse {
 pub struct GetStockItemsHandler;
 
 impl GetStockItemsHandler {
-    pub async fn handle(pool: &PgPool, low_stock_only: bool) -> AppResult<Vec<StockItemResponse>> {
-        query_get_stock_items(pool, low_stock_only).await
+    pub async fn handle(
+        pool: &PgPool,
+        low_stock_only: bool,
+        page: Option<i32>,
+        page_size: Option<i32>,
+    ) -> AppResult<PagedList<StockItemResponse>> {
+        query_get_stock_items(pool, low_stock_only, page, page_size).await
     }
 }
 
@@ -47,13 +53,22 @@ impl GetStockItemsHandler {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StockQueryParams {
     low_stock_only: Option<bool>,
+    page: Option<i32>,
+    page_size: Option<i32>,
 }
 
 pub(crate) async fn get_stock_items(
     State(module): State<Arc<InventoryModule>>,
     Query(params): Query<StockQueryParams>,
 ) -> Response {
-    match GetStockItemsHandler::handle(&module.pool, params.low_stock_only.unwrap_or(false)).await {
+    match GetStockItemsHandler::handle(
+        &module.pool,
+        params.low_stock_only.unwrap_or(false),
+        params.page,
+        params.page_size,
+    )
+    .await
+    {
         Ok(items) => (StatusCode::OK, Json(items)).into_response(),
         Err(err) => api_problem(err),
     }
@@ -62,7 +77,19 @@ pub(crate) async fn get_stock_items(
 pub(crate) async fn query_get_stock_items(
     pool: &PgPool,
     low_stock_only: bool,
-) -> AppResult<Vec<StockItemResponse>> {
+    page: Option<i32>,
+    page_size: Option<i32>,
+) -> AppResult<PagedList<StockItemResponse>> {
+    let (page, page_size, offset) = normalize_paging(page, page_size);
+    let total_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM inventory.stock_items s
+           WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))"#,
+    )
+    .bind(low_stock_only)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
     let rows = sqlx::query(
         r#"SELECT
             s.id,
@@ -78,12 +105,20 @@ pub(crate) async fn query_get_stock_items(
             s.updated_at_utc
         FROM inventory.stock_items s
         WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-        ORDER BY s.sku ASC"#,
+        ORDER BY s.sku ASC
+        LIMIT $2 OFFSET $3"#,
     )
     .bind(low_stock_only)
+    .bind(i64::from(page_size))
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
-    Ok(rows.iter().map(map_stock_response).collect())
+    Ok(PagedList::new(
+        rows.iter().map(map_stock_response).collect(),
+        page,
+        page_size,
+        i32::try_from(total_count).unwrap_or(i32::MAX),
+    ))
 }

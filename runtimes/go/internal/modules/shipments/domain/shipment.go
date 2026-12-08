@@ -37,15 +37,15 @@ func CreateShipment(
 	inputs []ShipmentItemInput,
 	now time.Time,
 ) *Shipment {
-	id := uuid.New()
+	id := uuid.Must(uuid.NewV7())
 	ts := now.UTC()
-	shortToken := strings.ToUpper(strings.ReplaceAll(id.String(), "-", "")[:8])
+	shortToken := strings.ToUpper(strings.ReplaceAll(id.String(), "-", "")[20:])
 	shipmentNumber := fmt.Sprintf("SHP-%s-%s", ts.Format("20060102"), shortToken)
 
 	items := make([]ShipmentItem, 0, len(inputs))
 	for _, in := range inputs {
 		items = append(items, ShipmentItem{
-			ID:          uuid.New(),
+			ID:          uuid.Must(uuid.NewV7()),
 			ShipmentID:  id,
 			ProductID:   in.ProductID,
 			SKU:         in.SKU,
@@ -75,6 +75,7 @@ func (s *Shipment) StartPicking(now time.Time) domain.Result[struct{}] {
 	if s.Status != ShipmentStatusPending {
 		return domain.FailureUnit(ErrInvalidShipmentTransition(s.Status, "start-picking"))
 	}
+	s.startFulfilment(now)
 	s.Status = ShipmentStatusPicking
 	s.UpdatedAtUTC = now.UTC()
 	return domain.SuccessUnit()
@@ -84,9 +85,27 @@ func (s *Shipment) MarkPacked(now time.Time) domain.Result[struct{}] {
 	if s.Status != ShipmentStatusPending && s.Status != ShipmentStatusPicking {
 		return domain.FailureUnit(ErrInvalidShipmentTransition(s.Status, "mark-packed"))
 	}
+	s.startFulfilment(now)
 	s.Status = ShipmentStatusPacked
 	s.UpdatedAtUTC = now.UTC()
 	return domain.SuccessUnit()
+}
+
+// startFulfilment tells Orders, once, that the warehouse has started on this shipment.
+func (s *Shipment) startFulfilment(now time.Time) {
+	if s.Status != ShipmentStatusPending {
+		return
+	}
+	s.Raise(ShipmentFulfilmentStartedDomainEvent{
+		BaseDomainEvent: domain.BaseDomainEvent{
+			ID:            uuid.Must(uuid.NewV7()),
+			OccurredAtUTC: now.UTC(),
+			Type:          EventTypeShipmentFulfilmentStarted,
+		},
+		ShipmentID:     s.ID,
+		ShipmentNumber: s.ShipmentNumber,
+		OrderID:        s.OrderID,
+	})
 }
 
 func (s *Shipment) Dispatch(carrier string, trackingCode *string, now time.Time) domain.Result[struct{}] {
@@ -103,11 +122,12 @@ func (s *Shipment) Dispatch(carrier string, trackingCode *string, now time.Time)
 	if trackingCode != nil && strings.TrimSpace(*trackingCode) != "" {
 		resolvedTracking = strings.ToUpper(strings.TrimSpace(*trackingCode))
 	} else {
-		token10 := strings.ToUpper(strings.ReplaceAll(s.ID.String(), "-", "")[:10])
-		resolvedTracking = "TRK-" + token10
+		token := strings.ToUpper(strings.ReplaceAll(s.ID.String(), "-", "")[20:])
+		resolvedTracking = "TRK-" + token
 	}
 
 	ts := now.UTC()
+	s.startFulfilment(ts)
 	s.Status = ShipmentStatusDispatched
 	s.Carrier = &cleanCarrier
 	s.TrackingCode = &resolvedTracking
@@ -116,7 +136,7 @@ func (s *Shipment) Dispatch(carrier string, trackingCode *string, now time.Time)
 
 	s.Raise(ShipmentDispatchedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeShipmentDispatched,
 		},
@@ -140,7 +160,7 @@ func (s *Shipment) ConfirmDelivery(now time.Time) domain.Result[struct{}] {
 
 	s.Raise(ShipmentDeliveredDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeShipmentDelivered,
 		},

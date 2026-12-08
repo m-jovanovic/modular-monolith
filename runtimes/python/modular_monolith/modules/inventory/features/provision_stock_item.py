@@ -8,6 +8,7 @@ from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.catalog.contracts import ProductPublishedIntegrationEvent
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import StockItem
+from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock
 
 
 @dataclass(frozen=True)
@@ -45,17 +46,19 @@ class ProvisionStockItemCommandHandler:
 
 
 class ProductPublishedIntegrationEventHandler:
-    def __init__(self, handler: ProvisionStockItemCommandHandler) -> None:
+    def __init__(self, handler: ProvisionStockItemCommandHandler, opening_stock: DemoOpeningStock) -> None:
         self._handler = handler
+        self._opening_stock = opening_stock
 
     async def handle(self, ev: ProductPublishedIntegrationEvent) -> None:
+        opening = self._opening_stock.level_for(ev.sku)
         res = await self._handler.handle(
             ProvisionStockItemCommand(
                 product_id=ev.product_id,
                 sku=ev.sku,
                 product_name=ev.name,
-                initial_quantity=ev.initial_stock_quantity,
-                reorder_threshold=ev.reorder_threshold,
+                initial_quantity=opening.quantity,
+                reorder_threshold=opening.reorder_threshold,
             )
         )
         if res.is_failure:

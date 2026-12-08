@@ -134,7 +134,7 @@ impl DomainEventEnvelope {
         occurred_on_utc: DateTime<Utc>,
         payload: &T,
     ) -> Self {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let mut content = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
         if let serde_json::Value::Object(ref mut map) = content {
             map.insert("id".to_string(), serde_json::Value::String(id.to_string()));

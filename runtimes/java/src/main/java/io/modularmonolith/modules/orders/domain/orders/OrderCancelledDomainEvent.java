@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.orders.domain.orders;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -12,6 +13,6 @@ public record OrderCancelledDomainEvent(
         String reason) implements IDomainEvent {
 
     public OrderCancelledDomainEvent(UUID orderId, String orderNumber, String reason, Instant occurredOnUtc) {
-        this(UUID.randomUUID(), occurredOnUtc, orderId, orderNumber, reason);
+        this(Uuids.newUuid(), occurredOnUtc, orderId, orderNumber, reason);
     }
 }

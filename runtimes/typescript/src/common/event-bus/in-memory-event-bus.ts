@@ -50,7 +50,7 @@ export class InMemoryEventBus implements IEventBus {
       throw new Error("The event bus has not started.");
     }
     const topicName = buildTopicName(event.eventTypeName);
-    this.dispatcher.published += 1;
+    this.dispatcher.recordPublished(topicName);
     const subscriptions = this.subscriptions.forTopic(topicName);
     if (subscriptions.length === 0) {
       return;

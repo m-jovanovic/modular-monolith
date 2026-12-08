@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.inventory;
 
 import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
@@ -26,6 +27,7 @@ import io.modularmonolith.modules.inventory.features.GetStockMovements.StockMove
 import io.modularmonolith.modules.inventory.features.ListPurchaseOrders.ListPurchaseOrdersHandler;
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.MarkStockDiscontinuedCommand;
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.MarkStockDiscontinuedCommandHandler;
+import io.modularmonolith.modules.inventory.features.DemoOpeningStock;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommand;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommandHandler;
 import io.modularmonolith.modules.inventory.features.ReceivePurchaseOrder.ReceivePurchaseOrderCommand;
@@ -42,6 +44,7 @@ import java.util.List;
 import java.util.UUID;
 
 public final class InventoryModule {
+    private final DemoOpeningStock demoOpeningStock = new DemoOpeningStock();
     private final ProvisionStockItemCommandHandler provisionHandler;
     private final RestockItemCommandHandler restockHandler;
     private final AdjustStockCommandHandler adjustHandler;
@@ -89,8 +92,17 @@ public final class InventoryModule {
         return cancelPurchaseOrderHandler.handle(id);
     }
 
-    public List<PurchaseOrderResponse> listPurchaseOrders() {
-        return listPurchaseOrdersHandler.handle();
+    public PagedList<PurchaseOrderResponse> listPurchaseOrders(Integer page, Integer pageSize) {
+        return listPurchaseOrdersHandler.handle(page, pageSize);
+    }
+
+    /** Gives the demo catalog its opening stock when it is provisioned; called only when seeding. */
+    public void enableDemoOpeningStock() {
+        demoOpeningStock.enable();
+    }
+
+    public DemoOpeningStock demoOpeningStock() {
+        return demoOpeningStock;
     }
 
     public Result<Void> provisionStockItem(ProvisionStockItemCommand cmd) {
@@ -121,7 +133,7 @@ public final class InventoryModule {
         return markDiscontinuedHandler.handle(cmd);
     }
 
-    public Result<List<StockItemResponse>> getStockItems(boolean lowStockOnly) {
+    public Result<PagedList<StockItemResponse>> getStockItems(boolean lowStockOnly) {
         return getStockItemsHandler.handle(new GetStockItemsQuery(lowStockOnly));
     }
 

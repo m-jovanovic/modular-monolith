@@ -34,7 +34,7 @@ if [ "$FAST" = true ]; then
     exit 0
 fi
 
-echo "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)"
+echo "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL + RabbitMQ Integration + JaCoCo >= 95%)"
 
 EXTERNAL_DB=false
 if [ -n "${APP_TEST_DATABASE_URL:-}" ] || [ -n "${SPRING_DATASOURCE_URL:-}" ]; then
@@ -44,12 +44,18 @@ fi
 SUFFIX="$$-$(date +%s)"
 PG_CONTAINER="modular-monolith-java-test-pg-${SUFFIX}"
 NET_NAME="modular-monolith-java-test-net-${SUFFIX}"
+RMQ_CONTAINER="modular-monolith-java-test-rmq-${SUFFIX}"
+RMQ_IMAGE="rabbitmq:4.2-alpine"
 STARTED_PG=false
+STARTED_RMQ=false
 CREATED_NET=false
 
 cleanup() {
     if [ "$STARTED_PG" = true ]; then
         docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
+    fi
+    if [ "$STARTED_RMQ" = true ]; then
+        docker rm -f "$RMQ_CONTAINER" >/dev/null 2>&1 || true
     fi
     if [ "$CREATED_NET" = true ]; then
         docker network rm "$NET_NAME" >/dev/null 2>&1 || true
@@ -69,8 +75,28 @@ wait_postgres_ready() {
     return 1
 }
 
+wait_rabbitmq_ready() {
+    local container="$1"
+    for _ in $(seq 1 300); do
+        if docker exec "$container" rabbitmq-diagnostics -q check_port_connectivity >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "RabbitMQ container '$container' did not become ready in time." >&2
+    return 1
+}
+
+# The RabbitMQ transport test runs against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
 if [ "$HAS_LOCAL_MVN" = true ]; then
     PG_START_PID=""
+    RMQ_START_PID=""
+    if [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
+        echo "Starting ephemeral ${RMQ_IMAGE} container ($RMQ_CONTAINER) in background..."
+        docker run -d --rm --name "$RMQ_CONTAINER" -p 127.0.0.1:0:5672 "$RMQ_IMAGE" >/dev/null &
+        RMQ_START_PID=$!
+        STARTED_RMQ=true
+    fi
     if [ "$EXTERNAL_DB" = false ]; then
         echo "Starting ephemeral postgres:18-alpine container ($PG_CONTAINER) in background..."
         docker run -d --rm \
@@ -98,12 +124,26 @@ if [ "$HAS_LOCAL_MVN" = true ]; then
         export SPRING_DATASOURCE_USERNAME="modular_monolith"
         export SPRING_DATASOURCE_PASSWORD="modular_monolith_dev_password"
     fi
+    if [ -n "$RMQ_START_PID" ]; then
+        wait "$RMQ_START_PID"
+        wait_rabbitmq_ready "$RMQ_CONTAINER"
+        RMQ_PORT="$(docker port "$RMQ_CONTAINER" 5672/tcp | head -n 1 | awk -F: '{print $NF}')"
+        export APP_TEST_RABBITMQ_URL="amqp://guest:guest@127.0.0.1:${RMQ_PORT}/"
+    fi
     (cd "$SCRIPT_DIR" && mvn -B verify)
 else
     echo "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with modular-monolith-m2-cache..."
+    RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
     if [ "$EXTERNAL_DB" = false ]; then
         docker network create "$NET_NAME" >/dev/null
         CREATED_NET=true
+
+        if [ -z "$RMQ_URL" ]; then
+            echo "Starting ephemeral ${RMQ_IMAGE} container ($RMQ_CONTAINER) on network '$NET_NAME'..."
+            docker run -d --rm --name "$RMQ_CONTAINER" --network "$NET_NAME" --network-alias rabbitmq "$RMQ_IMAGE" >/dev/null
+            STARTED_RMQ=true
+            RMQ_URL="amqp://guest:guest@rabbitmq:5672/"
+        fi
 
         echo "Starting ephemeral postgres:18-alpine container ($PG_CONTAINER) on network '$NET_NAME'..."
         docker run -d --rm \
@@ -116,6 +156,9 @@ else
             postgres:18-alpine >/dev/null
         STARTED_PG=true
         wait_postgres_ready "$PG_CONTAINER"
+        if [ "$STARTED_RMQ" = true ]; then
+            wait_rabbitmq_ready "$RMQ_CONTAINER"
+        fi
 
         docker run --rm \
             --network "$NET_NAME" \
@@ -127,11 +170,12 @@ else
             -e "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/modular_monolith" \
             -e "SPRING_DATASOURCE_USERNAME=modular_monolith" \
             -e "SPRING_DATASOURCE_PASSWORD=modular_monolith_dev_password" \
+            -e "APP_TEST_RABBITMQ_URL=${RMQ_URL}" \
             maven:3.10.0-eclipse-temurin-27 \
             mvn -B verify
     else
         ENV_ARGS=()
-        for var in APP_TEST_DATABASE_URL DATABASE_URL SPRING_DATASOURCE_URL SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
+        for var in APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL DATABASE_URL SPRING_DATASOURCE_URL SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
             if [ -n "${!var:-}" ]; then
                 ENV_ARGS+=(-e "${var}=${!var}")
             fi
@@ -147,4 +191,4 @@ else
     fi
 fi
 
-echo "==> Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!"
+echo "==> Java 27 full verification passed with zero warnings and >= 95% JaCoCo line coverage!"

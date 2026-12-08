@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from modular_monolith.common.domain import Entity
+from modular_monolith.common.domain import Entity, new_uuid
 from modular_monolith.modules.inventory.domain.reservations.order_stock_rejected_domain_event import (
     OrderStockRejectedDomainEvent,
 )
@@ -65,7 +65,7 @@ class StockReservation(Entity):
         utc_now: datetime,
         customer_id: UUID | None = None,
     ) -> StockReservation:
-        res_id = uuid4()
+        res_id = new_uuid()
         lines = [StockReservationLine.create(res_id, i.product_id, i.sku, i.product_name, i.quantity) for i in items]
         reservation = StockReservation(
             reservation_id=res_id,
@@ -106,7 +106,7 @@ class StockReservation(Entity):
         utc_now: datetime,
     ) -> StockReservation:
         reservation = StockReservation(
-            reservation_id=uuid4(),
+            reservation_id=new_uuid(),
             order_id=order_id,
             order_number=order_number,
             recipient_name=recipient_name,
@@ -131,7 +131,9 @@ class StockReservation(Entity):
         return True
 
     def mark_committed(self, utc_now: datetime) -> bool:
-        if self.status != ReservationStatus.RESERVED:
+        """Commits a reserved order on dispatch. A released one is committed too: the warehouse started before
+        the cancellation landed, so the goods left even though the hold was given back."""
+        if self.status not in (ReservationStatus.RESERVED, ReservationStatus.RELEASED):
             return False
         self.status = ReservationStatus.COMMITTED
         self.updated_at_utc = utc_now

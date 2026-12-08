@@ -10,6 +10,7 @@ use axum::response::Response;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
@@ -37,7 +38,9 @@ impl ReceivePurchaseOrderHandler {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReceiveRequest {
+    #[serde(default)]
     quantity: i32,
+    #[serde(default, deserialize_with = "null_as_empty")]
     receipt_reference: String,
 }
 

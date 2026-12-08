@@ -74,12 +74,12 @@ export function useWorkspace(session: AuthSession | null, page: Page) {
               allPages((page) => api.getProducts({ page }))
             )
           : [],
-        stockView ? read('stock', api.getStock()) : [],
+        stockView ? read('stock', allPages((page) => api.getStock(page))) : [],
         page === 'inventory' && token && permissions.includes('inventory:read')
           ? read('stock movements', api.getMovements(token))
           : [],
         stockView && token && permissions.includes('inventory:modify')
-          ? read('purchase orders', api.getPurchaseOrders(token))
+          ? read('purchase orders', allPages((page) => api.getPurchaseOrders(token, page)))
           : [],
         page === 'orders' && token && permissions.includes('orders:read')
           ? read(
@@ -90,7 +90,7 @@ export function useWorkspace(session: AuthSession | null, page: Page) {
         (page === 'overview' || page === 'shipments') &&
         token &&
         permissions.includes('shipments:read')
-          ? read('shipments', api.getShipments(token))
+          ? read('shipments', allPages((page) => api.getShipments(token, undefined, page)))
           : []
       ]);
     if (current !== generation.current) return;

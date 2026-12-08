@@ -15,6 +15,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -41,7 +42,7 @@ impl CreateCategoryHandler {
         v.not_empty(&cmd.slug, "Slug");
         v.max_len(&cmd.slug, 80, "Slug");
         v.check(
-            is_slug_or_sku_chars(cmd.slug.trim()),
+            is_slug_or_sku_chars(&cmd.slug),
             "Slug.InvalidFormat",
             "'Slug' must match ^[a-zA-Z0-9-]+$.",
         );
@@ -64,9 +65,9 @@ impl CreateCategoryHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateCategoryRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     slug: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
     description: Option<String>,
 }

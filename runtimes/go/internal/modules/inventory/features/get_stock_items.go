@@ -14,6 +14,8 @@ import (
 
 type GetStockItemsQuery struct {
 	LowStockOnly bool
+	Page         int
+	PageSize     int
 }
 
 type GetStockItemsHandler struct {
@@ -24,21 +26,27 @@ func NewGetStockItemsHandler(pool *pgxpool.Pool) *GetStockItemsHandler {
 	return &GetStockItemsHandler{pool: pool}
 }
 
-func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQuery) (domain.Result[[]StockItemResponse], error) {
-	items, err := queryStockItems(ctx, h.pool, query.LowStockOnly)
+func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQuery) (domain.Result[domain.PagedList[StockItemResponse]], error) {
+	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	const countSQL = `
+		SELECT COUNT(*)::int FROM inventory.stock_items s
+		WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))`
+	var totalCount int
+	if err := h.pool.QueryRow(ctx, countSQL, query.LowStockOnly).Scan(&totalCount); err != nil {
+		return domain.Result[domain.PagedList[StockItemResponse]]{}, err
+	}
+	items, err := queryStockItems(ctx, h.pool, query.LowStockOnly, pageSize, offset)
 	if err != nil {
-		return domain.Result[[]StockItemResponse]{}, err
+		return domain.Result[domain.PagedList[StockItemResponse]]{}, err
 	}
-	if items == nil {
-		items = make([]StockItemResponse, 0)
-	}
-	return domain.Success(items), nil
+	return domain.Success(domain.NewPagedList(items, page, pageSize, totalCount)), nil
 }
 
 func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		lowStockOnly, _ := strconv.ParseBool(r.URL.Query().Get("lowStockOnly"))
-		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly})
+		page, pageSize := web.PagingFromQuery(r)
+		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return
@@ -51,7 +59,7 @@ func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 	}
 }
 
-func queryStockItems(ctx context.Context, pool *pgxpool.Pool, lowStockOnly bool) ([]StockItemResponse, error) {
+func queryStockItems(ctx context.Context, pool *pgxpool.Pool, lowStockOnly bool, limit, offset int) ([]StockItemResponse, error) {
 	const sql = `
 		SELECT s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
 		       (s.quantity_on_hand - s.quantity_reserved), s.reorder_threshold,
@@ -59,9 +67,10 @@ func queryStockItems(ctx context.Context, pool *pgxpool.Pool, lowStockOnly bool)
 		       s.is_discontinued, s.updated_at_utc
 		FROM inventory.stock_items s
 		WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-		ORDER BY s.sku ASC`
+		ORDER BY s.sku ASC
+		LIMIT $2 OFFSET $3`
 
-	rows, err := pool.Query(ctx, sql, lowStockOnly)
+	rows, err := pool.Query(ctx, sql, lowStockOnly, limit, offset)
 	if err != nil {
 		return nil, err
 	}

@@ -27,10 +27,11 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - Freeze an `O(1)` topic routing map (`topicName -> [subscription queue]`) at startup.
    - Each `(topicName, subscriptionName)` gets its **own isolated bounded queue/channel** (`capacity = max(16, EventBus__ChannelCapacity)`, default `1024`) and dedicated background consumer task/goroutine/virtual-thread.
    - Retry transient handler failures up to `EventBus__MaxDeliveryAttempts` (default `3`) with exponential backoff `InitialRetryDelayMs * (1 << (attempt - 1))` (`75ms`, `150ms`), recording `retriedCount` per retry and storing a `DeadLetterItem` (replayable via `POST /api/system/event-bus/dead-letters/{id}/replay`) after exhausting attempts without impacting sibling subscribers.
-   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED` (only `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` NULL or due), so several workers or replicas never publish the same row twice. A failure increments `attempt_count`, stores `error` and sets `next_attempt_on_utc = now() + Outbox__RetryDelaySeconds` (default `30`); a row at the limit stays unprocessed as a dead letter. Only `.v1` wire types are dispatched; an unknown or unversioned type is parked the same way. New messages use the simple domain-event name with a `.v1` suffix. Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`.
+   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED` (only `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` NULL or due), so several workers or replicas never publish the same row twice. A failure increments `attempt_count`, stores `error` and sets `next_attempt_on_utc = now() + Outbox__RetryDelaySeconds` (default `30`); a row at the limit stays unprocessed as a dead letter. Only `.v1` wire types are dispatched; an unknown or unversioned type is parked the same way. New messages use the simple domain-event name with a `.v1` suffix. Each `DomainEventHandler` records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` and sets `processed_on_utc`. An hourly retention pass deletes processed outbox messages and inbox records older than `Outbox__RetentionDays` (default `7`; `0` or less disables it), with their consumer rows, in batches of 1,000.
    - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction whose first statement is `INSERT INTO <consumer_schema>.inbox_message_consumers (inbox_message_id, name) VALUES (...) ON CONFLICT DO NOTHING`. If no row was inserted the message was already handled and the handler is skipped. Otherwise the handler runs and its writes commit with the claim. A concurrent duplicate blocks on the primary key until the first transaction ends, so there is no read-then-write race and no advisory lock. `<consumer_schema>.inbox_messages` is recorded in the same transaction.
 5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
+   - **Metrics and logs** go to the same OTLP/HTTP collector (`/v1/metrics`, `/v1/logs`, OTLP JSON). Every runtime emits the same instruments: `http.server.request.duration` (histogram, seconds, semantic-convention buckets, attributes `http.request.method`, `http.response.status_code` and `http.route` as the route *template*, never the raw path), `outbox.dispatched` / `outbox.failed` (`context`), `eventbus.published` (`topic`), and `eventbus.delivered` / `eventbus.retried` / `eventbus.dead_lettered` (`topic`, `subscription`), all cumulative, exported every `OTEL_METRIC_EXPORT_INTERVAL` ms (default `60000`). Application log records carry the active `traceId`/`spanId`.
 6. **Zero-Warning Build**:
    - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`).
 
@@ -55,293 +56,41 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 - **CORS**:
   - Allow origins from `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, `Cors__AllowedOrigins__2` (defaulting to `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`), allowing any header and methods `GET, POST, PUT, DELETE, OPTIONS`.
 - **OpenTelemetry**:
-  - `OTEL_SERVICE_NAME` (default `"ModularMonolith.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`.
+  - `OTEL_SERVICE_NAME` (default `"ModularMonolith.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_METRIC_EXPORT_INTERVAL` (ms, default `60000`).
 
 ---
 
-## 3. Exact PostgreSQL 18 DDL Per Schema (`CREATE IF NOT EXISTS`)
+## 3. PostgreSQL 18 Schema: One Cumulative Migration per Module
 
-Every module owns its own migration runner that executes `CREATE SCHEMA IF NOT EXISTS <schema>` and creates ONLY its own schema's tables (plus `<schema>.schema_migrations`, `<schema>.outbox_messages`, `<schema>.outbox_message_consumers`, `<schema>.inbox_messages`, `<schema>.inbox_message_consumers`).
+Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
 
-### 3.1 Per-Schema Infrastructure DDL Template (Substitute `<schema>` for each of `users`, `catalog`, `inventory`, `orders`, `shipments`)
-```sql
-CREATE SCHEMA IF NOT EXISTS <schema>;
+| Runtime | Generated schema file |
+| --- | --- |
+| Go | `runtimes/go/internal/modules/<schema>/database/schema.sql` |
+| Rust | `runtimes/rust/crates/modules/src/<schema>/database/schema.sql` |
+| TypeScript | `runtimes/typescript/src/modules/<schema>/database/schema-sql.ts` |
+| Python | `runtimes/python/modular_monolith/modules/<schema>/database/schema.sql` |
+| Java | `runtimes/java/src/main/resources/db/<schema>.sql` |
 
-CREATE TABLE IF NOT EXISTS <schema>.schema_migrations (
-    version varchar(150) PRIMARY KEY,
-    applied_at_utc timestamptz NOT NULL DEFAULT now()
-);
+Every file is re-runnable (`CREATE ... IF NOT EXISTS`, seed rows `ON CONFLICT DO NOTHING`) and records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. A runtime applies each file in one transaction under `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))`. A guard at the top refuses a schema that holds a different migration id (or the old `schema_migrations` table): recreate the database (`docker compose down -v`) after the template's schema changes. Schema changes are folded into `InitialCreate`; a module never gets a second migration.
 
-CREATE TABLE IF NOT EXISTS <schema>.outbox_messages (
-    id uuid PRIMARY KEY,
-    type varchar(300) NOT NULL,
-    content jsonb NOT NULL,
-    trace_parent varchar(128) NULL,
-    occurred_on_utc timestamptz NOT NULL,
-    processed_on_utc timestamptz NULL,
-    error varchar(2000) NULL,
-    attempt_count integer NOT NULL DEFAULT 0,
-    next_attempt_on_utc timestamptz NULL
-);
-CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc_occurred_on_utc
-    ON <schema>.outbox_messages (processed_on_utc, occurred_on_utc);
+Tables per schema (each schema also has `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers` and `"__EFMigrationsHistory"`):
 
-CREATE TABLE IF NOT EXISTS <schema>.outbox_message_consumers (
-    outbox_message_id uuid NOT NULL,
-    name varchar(500) NOT NULL,
-    PRIMARY KEY (outbox_message_id, name)
-);
+- `users`: `permissions`, `roles`, `role_permissions`, `users`, `user_roles`.
+- `catalog`: `categories`, `products` (description, price and lifecycle only; stock levels belong to Inventory).
+- `inventory`: `stock_items`, `stock_movements`, `stock_reservations`, `stock_reservation_lines`, `cancelled_orders`, `purchase_orders`, `purchase_order_receipts`.
+- `orders`: `customers`, `orders` (including `idempotency_key` with a unique `(customer_id, idempotency_key)` index and `fulfilment_started_at_utc`), `order_items`.
+- `shipments`: `shipments`, `shipment_items`, `cancelled_orders`.
 
-CREATE TABLE IF NOT EXISTS <schema>.inbox_messages (
-    id uuid PRIMARY KEY,
-    type varchar(300) NOT NULL,
-    content jsonb NOT NULL,
-    occurred_on_utc timestamptz NOT NULL,
-    processed_on_utc timestamptz NOT NULL
-);
+Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stays random.
 
-CREATE TABLE IF NOT EXISTS <schema>.inbox_message_consumers (
-    inbox_message_id uuid NOT NULL,
-    name varchar(500) NOT NULL,
-    PRIMARY KEY (inbox_message_id, name)
-);
-```
-
-### 3.2 `users` Schema Domain DDL + RBAC Seed
-```sql
-CREATE TABLE IF NOT EXISTS users.permissions (
-    code varchar(100) PRIMARY KEY
-);
-
-CREATE TABLE IF NOT EXISTS users.roles (
-    name varchar(50) PRIMARY KEY
-);
-
-CREATE TABLE IF NOT EXISTS users.role_permissions (
-    role_name varchar(50) NOT NULL REFERENCES users.roles(name) ON DELETE CASCADE,
-    permission_code varchar(100) NOT NULL REFERENCES users.permissions(code) ON DELETE CASCADE,
-    PRIMARY KEY (role_name, permission_code)
-);
-CREATE INDEX IF NOT EXISTS ix_role_permissions_permission_code ON users.role_permissions (permission_code);
-
-CREATE TABLE IF NOT EXISTS users.users (
-    id uuid PRIMARY KEY,
-    email varchar(256) NOT NULL,
-    first_name varchar(100) NOT NULL,
-    last_name varchar(100) NOT NULL,
-    password_hash varchar(512) NULL,
-    identity_id varchar(128) NOT NULL,
-    is_active boolean NOT NULL,
-    created_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users.users (email);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_users_identity_id ON users.users (identity_id);
-
-CREATE TABLE IF NOT EXISTS users.user_roles (
-    user_id uuid NOT NULL REFERENCES users.users(id) ON DELETE CASCADE,
-    role_name varchar(50) NOT NULL REFERENCES users.roles(name) ON DELETE CASCADE,
-    PRIMARY KEY (user_id, role_name)
-);
-CREATE INDEX IF NOT EXISTS ix_user_roles_role_name ON users.user_roles (role_name);
-```
-**Seeded Permissions (13) & Roles (4)** (`INSERT ... ON CONFLICT DO NOTHING` during `users` migration):
+**Seeded Permissions (13) & Roles (4)** (seed rows of the `users` migration):
 - Permissions: `users:read`, `users:modify`, `catalog:read`, `catalog:modify`, `inventory:read`, `inventory:modify`, `orders:read`, `orders:create`, `orders:manage`, `shipments:read`, `shipments:manage`, `system:read`, `system:manage`.
 - Roles -> Permissions:
   - `Admin`: all 13 permissions
   - `CatalogManager`: `users:read`, `catalog:read`, `catalog:modify`, `inventory:read`, `orders:read`, `system:read`
   - `WarehouseOperator`: `users:read`, `catalog:read`, `inventory:read`, `inventory:modify`, `orders:read`, `shipments:read`, `shipments:manage`, `system:read`
-  - `Customer`: `users:read`, `catalog:read`, `inventory:read`, `orders:read`, `orders:create`, `shipments:read`
-
-### 3.3 `catalog` Schema Domain DDL
-```sql
-CREATE TABLE IF NOT EXISTS catalog.categories (
-    id uuid PRIMARY KEY,
-    slug varchar(80) NOT NULL,
-    name varchar(120) NOT NULL,
-    description varchar(500) NOT NULL,
-    created_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_categories_slug ON catalog.categories (slug);
-
-CREATE TABLE IF NOT EXISTS catalog.products (
-    id uuid PRIMARY KEY,
-    category_id uuid NOT NULL REFERENCES catalog.categories(id) ON DELETE RESTRICT,
-    sku varchar(40) NOT NULL,
-    name varchar(200) NOT NULL,
-    description varchar(2000) NOT NULL,
-    unit_price numeric(18,2) NOT NULL,
-    currency varchar(3) NOT NULL,
-    weight_grams integer NOT NULL,
-    initial_stock_quantity integer NOT NULL,
-    reorder_threshold integer NOT NULL,
-    status varchar(30) NOT NULL,
-    created_at_utc timestamptz NOT NULL,
-    updated_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_products_sku ON catalog.products (sku);
-CREATE INDEX IF NOT EXISTS ix_products_category_id ON catalog.products (category_id);
-CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (status, category_id);
-```
-
-### 3.4 `inventory` Schema Domain DDL
-```sql
-CREATE TABLE IF NOT EXISTS inventory.stock_items (
-    id uuid PRIMARY KEY,
-    product_id uuid NOT NULL,
-    sku varchar(40) NOT NULL,
-    product_name varchar(200) NOT NULL,
-    quantity_on_hand integer NOT NULL,
-    quantity_reserved integer NOT NULL,
-    reorder_threshold integer NOT NULL,
-    is_discontinued boolean NOT NULL,
-    updated_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_product_id ON inventory.stock_items (product_id);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_items_sku ON inventory.stock_items (sku);
-
-CREATE TABLE IF NOT EXISTS inventory.purchase_orders (
-    id uuid PRIMARY KEY,
-    product_id uuid NOT NULL REFERENCES inventory.stock_items(product_id) ON DELETE RESTRICT,
-    supplier varchar(120) NOT NULL,
-    ordered_quantity integer NOT NULL CHECK (ordered_quantity BETWEEN 1 AND 1000000),
-    received_quantity integer NOT NULL CHECK (received_quantity BETWEEN 0 AND ordered_quantity),
-    status varchar(30) NOT NULL CHECK (status IN ('Open', 'PartiallyReceived', 'Received', 'Cancelled')),
-    created_at_utc timestamptz NOT NULL,
-    updated_at_utc timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_purchase_orders_product_id ON inventory.purchase_orders (product_id);
-CREATE INDEX IF NOT EXISTS ix_purchase_orders_created_at_utc ON inventory.purchase_orders (created_at_utc);
-
-CREATE TABLE IF NOT EXISTS inventory.purchase_order_receipts (
-    purchase_order_id uuid NOT NULL REFERENCES inventory.purchase_orders(id) ON DELETE CASCADE,
-    receipt_reference varchar(100) NOT NULL,
-    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000000),
-    PRIMARY KEY (purchase_order_id, receipt_reference)
-);
-
-CREATE TABLE IF NOT EXISTS inventory.stock_movements (
-    id uuid PRIMARY KEY,
-    stock_item_id uuid NOT NULL,
-    product_id uuid NOT NULL,
-    sku varchar(40) NOT NULL,
-    movement_type varchar(30) NOT NULL,
-    quantity_delta integer NOT NULL,
-    reference varchar(250) NOT NULL,
-    occurred_at_utc timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_stock_movements_product_id_occurred_at_utc
-    ON inventory.stock_movements (product_id, occurred_at_utc);
-
-CREATE TABLE IF NOT EXISTS inventory.stock_reservations (
-    id uuid PRIMARY KEY,
-    order_id uuid NOT NULL,
-    order_number varchar(40) NOT NULL,
-    recipient_name varchar(200) NOT NULL,
-    shipping_street varchar(250) NOT NULL,
-    shipping_city varchar(100) NOT NULL,
-    shipping_country varchar(100) NOT NULL,
-    shipping_postal_code varchar(30) NOT NULL,
-    status varchar(30) NOT NULL,
-    rejection_reason varchar(1000) NULL,
-    created_at_utc timestamptz NOT NULL,
-    updated_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_reservations_order_id ON inventory.stock_reservations (order_id);
-
-CREATE TABLE IF NOT EXISTS inventory.stock_reservation_lines (
-    id uuid PRIMARY KEY,
-    stock_reservation_id uuid NOT NULL REFERENCES inventory.stock_reservations(id) ON DELETE CASCADE,
-    product_id uuid NOT NULL,
-    sku varchar(40) NOT NULL,
-    product_name varchar(200) NOT NULL,
-    quantity integer NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id
-    ON inventory.stock_reservation_lines (stock_reservation_id);
-```
-
-### 3.5 `orders` Schema Domain DDL
-```sql
-CREATE TABLE IF NOT EXISTS orders.customers (
-    id uuid PRIMARY KEY,
-    email varchar(256) NOT NULL,
-    first_name varchar(100) NOT NULL,
-    last_name varchar(100) NOT NULL,
-    created_at_utc timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_customers_email ON orders.customers (email);
-
-CREATE TABLE IF NOT EXISTS orders.orders (
-    id uuid PRIMARY KEY,
-    order_number varchar(40) NOT NULL,
-    customer_id uuid NOT NULL,
-    customer_name varchar(200) NOT NULL,
-    customer_email varchar(256) NOT NULL,
-    shipping_street varchar(250) NOT NULL,
-    shipping_city varchar(100) NOT NULL,
-    shipping_country varchar(100) NOT NULL,
-    shipping_postal_code varchar(30) NOT NULL,
-    currency varchar(3) NOT NULL,
-    total_amount numeric(18,2) NOT NULL,
-    status varchar(30) NOT NULL,
-    carrier varchar(80) NULL,
-    tracking_code varchar(80) NULL,
-    rejection_reason varchar(1000) NULL,
-    cancellation_reason varchar(500) NULL,
-    created_at_utc timestamptz NOT NULL,
-    updated_at_utc timestamptz NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_order_number ON orders.orders (order_number);
-CREATE INDEX IF NOT EXISTS ix_orders_customer_id_created_at_utc ON orders.orders (customer_id, created_at_utc);
-CREATE INDEX IF NOT EXISTS ix_orders_status ON orders.orders (status);
-
-CREATE TABLE IF NOT EXISTS orders.order_items (
-    id uuid PRIMARY KEY,
-    order_id uuid NOT NULL REFERENCES orders.orders(id) ON DELETE CASCADE,
-    product_id uuid NOT NULL,
-    sku varchar(40) NOT NULL,
-    product_name varchar(200) NOT NULL,
-    quantity integer NOT NULL,
-    unit_price numeric(18,2) NOT NULL,
-    line_total numeric(18,2) NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_order_items_order_id ON orders.order_items (order_id);
-```
-
-### 3.6 `shipments` Schema Domain DDL
-```sql
-CREATE TABLE IF NOT EXISTS shipments.shipments (
-    id uuid PRIMARY KEY,
-    shipment_number varchar(40) NOT NULL,
-    order_id uuid NOT NULL,
-    order_number varchar(40) NOT NULL,
-    recipient_name varchar(200) NOT NULL,
-    shipping_street varchar(250) NOT NULL,
-    shipping_city varchar(100) NOT NULL,
-    shipping_country varchar(100) NOT NULL,
-    shipping_postal_code varchar(30) NOT NULL,
-    status varchar(30) NOT NULL,
-    carrier varchar(80) NULL,
-    tracking_code varchar(80) NULL,
-    created_at_utc timestamptz NOT NULL,
-    updated_at_utc timestamptz NOT NULL,
-    dispatched_at_utc timestamptz NULL,
-    delivered_at_utc timestamptz NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.shipments (shipment_number);
-CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_order_id ON shipments.shipments (order_id);
-CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);
-
-CREATE TABLE IF NOT EXISTS shipments.shipment_items (
-    id uuid PRIMARY KEY,
-    shipment_id uuid NOT NULL REFERENCES shipments.shipments(id) ON DELETE CASCADE,
-    product_id uuid NOT NULL,
-    sku varchar(40) NOT NULL,
-    product_name varchar(200) NOT NULL,
-    quantity integer NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_items (shipment_id);
-```
+  - `Customer`: `users:read`, `catalog:read`, `orders:read`, `orders:create`, `shipments:read` (stock levels are public; movements are warehouse data)
 
 ---
 
@@ -382,14 +131,15 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
    *(Ensure `orders.customers` is populated via Outbox -> EventBus -> Inbox `UserRegisteredIntegrationEvent`!)*
 2. **3 Categories & 6 Products** (seed only if `SELECT COUNT(*) FROM catalog.categories` == 0):
    - `compute-nodes` ("Compute & Rack Nodes", "High-density rack servers and AI inference blade units."):
-     - `SRV-BLADE-X2` | "Rackmount Blade Server X2 (64-Core)" | "Dual-socket 2U rackmount compute node with redundant NVMe bays." | `4250.00` | `"USD"` | `14800`g | stock `18` | reorder `5` | `publishImmediately: true` (`Active`)
-     - `GPU-MOD-H200` | "Tensor Accelerator Module 141GB" | "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation." | `8900.00` | `"USD"` | `3200`g | stock `2` | reorder `3` | `publishImmediately: true` (`Active`, starts low-stock!)
+     - `SRV-BLADE-X2` | "Rackmount Blade Server X2 (64-Core)" | "Dual-socket 2U rackmount compute node with redundant NVMe bays." | `4250.00` | `"USD"` | `14800`g | `publishImmediately: true` (`Active`)
+     - `GPU-MOD-H200` | "Tensor Accelerator Module 141GB" | "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation." | `8900.00` | `"USD"` | `3200`g | `publishImmediately: true` (`Active`, starts low-stock!)
    - `optical-networking` ("Optical Networking", "Top-of-rack switches, transceivers, and low-latency interconnects."):
-     - `SW-TOR-400G` | "32-Port 400GbE Top-of-Rack Switch" | "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs." | `6100.00` | `"USD"` | `9400`g | stock `12` | reorder `4` | `publishImmediately: true` (`Active`)
-     - `OPT-QSFP-DD` | "400G QSFP-DD Optical Transceiver" | "Single-mode 2km optical transceiver module for data center fabrics." | `390.00` | `"USD"` | `180`g | stock `60` | reorder `15` | `publishImmediately: true` (`Active`)
+     - `SW-TOR-400G` | "32-Port 400GbE Top-of-Rack Switch" | "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs." | `6100.00` | `"USD"` | `9400`g | `publishImmediately: true` (`Active`)
+     - `OPT-QSFP-DD` | "400G QSFP-DD Optical Transceiver" | "Single-mode 2km optical transceiver module for data center fabrics." | `390.00` | `"USD"` | `180`g | `publishImmediately: true` (`Active`)
    - `industrial-edge` ("Industrial Edge Gateways", "Ruggedized telemetry gateways and DIN-rail sensor controllers."):
-     - `EDG-GW-PRO` | "Rugged Industrial Telemetry Gateway" | "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA." | `1150.00` | `"USD"` | `2100`g | stock `24` | reorder `6` | `publishImmediately: true` (`Active`)
-     - `EDG-NPU-MINI` | "Compact Vision Edge Unit (Draft)" | "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off." | `780.00` | `"USD"` | `950`g | stock `15` | reorder `5` | `publishImmediately: false` (`Draft` — NOT in `inventory.stock_items` until published!)
+     - `EDG-GW-PRO` | "Rugged Industrial Telemetry Gateway" | "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA." | `1150.00` | `"USD"` | `2100`g | `publishImmediately: true` (`Active`)
+     - `EDG-NPU-MINI` | "Compact Vision Edge Unit (Draft)" | "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off." | `780.00` | `"USD"` | `950`g | `publishImmediately: false` (`Draft` — NOT in `inventory.stock_items` until published!)
+   - Opening stock is Inventory's, not Catalog's. When the host seeds demo data, Inventory provisions these SKUs with opening stock (`Opening stock` movement): `SRV-BLADE-X2` 18 / reorder 5, `GPU-MOD-H200` 2 / 3 (starts low-stock), `SW-TOR-400G` 12 / 4, `OPT-QSFP-DD` 60 / 15, `EDG-GW-PRO` 24 / 6, `EDG-NPU-MINI` 15 / 5. Every other product is provisioned with 0 / 0 and stocked through adjustments, restocks and purchase orders.
 
 ---
 
@@ -403,9 +153,15 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
     "title": "General.Validation",
     "status": 400,
     "detail": "One or more validation errors occurred.",
-    "errors": [{ "code": "Field.Invalid", "description": "Human-readable validation message.", "type": 1 }]
+    "errors": [{ "code": "Email.InvalidFormat", "description": "Human-readable validation message.", "type": 1 }]
   }
   ```
+  - Every `errors[]` entry has `type: 1` and a `code` of the form `<Field>.<Rule>`. `<Field>` is the request field in PascalCase (`Email`, `ShippingStreet`, `RecipientName`); items in a list are indexed (`Items[0].Quantity`).
+  - `<Rule>` is one of: `NotEmpty` (missing, blank, empty UUID or empty list), `MinLength`, `MaxLength`, `Length` (exact length), `InvalidFormat` (email, slug, SKU pattern), `GreaterThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `OutOfRange` (inclusive range).
+  - Each field reports **at most one** error: the first failing rule, checked in the order `NotEmpty`, length rules, `InvalidFormat`, numeric rules. All fields are validated (no stopping at the first invalid field). `description` is free text and not part of the contract.
+  - Strings are trimmed only where a rule says so (supplier name, receipt reference, recipient name). A missing JSON field or `null` string is treated as its default (`""`, `0`, empty UUID) and validated normally.
+- Unreadable request body (`400`): malformed JSON, a missing body on an endpoint that takes one, or a JSON value of the wrong type (a number where a string is expected, `null` or a string for a number, UUID or boolean) returns `General.Validation` with exactly one error, `{ "code": "Request.InvalidJson", "type": 1 }`. It is never a `500`. A fractional number for an integer field is also unreadable. A field that is **missing** from the JSON object takes its type's default (`0`, `false`, the empty UUID, `""`, an empty list) and is then validated, so `{}` on restock returns `Quantity.GreaterThan`; a `null` string is read as `""` and validated the same way.
+- Unknown route (`404`) and a path id that is not a UUID (`404`): `{ "title": "General.NotFound", "status": 404 }`. Known path with an unsupported method (`405`): `{ "title": "General.MethodNotAllowed", "status": 405 }`.
 - Domain Problem (`400`), NotFound (`404`), Conflict (`409`):
   ```json
   {
@@ -415,7 +171,8 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
     "detail": "A product with the specified SKU already exists."
   }
   ```
-- `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`.
+- `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`. `page` below 1 becomes 1 and `pageSize` is clamped to 1–100.
+- Money: prices are decimals rounded to 2 places with banker's rounding (half to even): `12.345` is stored as `12.34`, `12.355` as `12.36`. Runtimes MUST NOT do money arithmetic in binary floating point.
 - Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenue` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
 
 ### 5.2 System (7 Endpoints)
@@ -449,32 +206,32 @@ CREATE INDEX IF NOT EXISTS ix_shipment_items_shipment_id ON shipments.shipment_i
 7. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
 
 ### 5.3 Users (6 Endpoints)
-Register and login share a fixed-window limit per client IP (`RateLimiting__AuthPermitLimit`, default `20`, per `RateLimiting__AuthWindowSeconds`, default `60`). Over the limit they return `429 Too Many Requests` as `ProblemDetails` with a `Retry-After` header. The conformance suite raises the limit.
+Register and login share a fixed-window limit per client IP. The client IP is the TCP peer unless the peer is a trusted proxy (loopback, plus the comma-separated IPs or CIDR ranges in `ForwardedHeaders__TrustedProxies`); then it is the rightmost `X-Forwarded-For` hop that is not itself trusted, so a client cannot pick its own bucket by sending the header (`RateLimiting__AuthPermitLimit`, default `20`, per `RateLimiting__AuthWindowSeconds`, default `60`). Over the limit they return `429 Too Many Requests` as `ProblemDetails` with a `Retry-After` header. The conformance suite raises the limit.
 
 1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Always assigns the `"Customer"` role (the body has no role field), raises `UserRegisteredDomainEvent`.
 2. `POST /api/users/login` (Anon) -> `{ email, password }` -> `200 OK` `{ accessToken, userId, email, firstName, lastName, roles, permissions }` (`400` invalid credentials or OIDC mode).
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
-4. `GET /api/users` (`users:modify`) -> `200 OK` `UserResponse[]` ordered by `created_at_utc DESC`.
+4. `GET /api/users` (`users:modify`) -> `?page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`.
 5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed).
 6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache).
 
 ### 5.4 Catalog (9 Endpoints)
 1. `GET /api/catalog/categories` (Anon) -> `200 OK` `CategoryResponse[]` (`{ id, slug, name, description, productCount, createdAtUtc }`, ordered by `name ASC`).
 2. `POST /api/catalog/categories` (`catalog:modify`) -> `{ slug, name, description? }` -> `201 Created` `{ "categoryId": "..." }` (`409` duplicate slug, `400` invalid slug `^[a-zA-Z0-9-]+$`).
-3. `GET /api/catalog/products` (Anon) -> `?search=&categoryId=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<ProductResponse>` (`{ id, categoryId, categoryName, sku, name, description, unitPrice, currency, weightGrams, initialStockQuantity, reorderThreshold, status, createdAtUtc, updatedAtUtc }`, ordered by `created_at_utc DESC`).
+3. `GET /api/catalog/products` (Anon) -> `?search=&categoryId=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<ProductResponse>` (`{ id, categoryId, categoryName, sku, name, description, unitPrice, currency, weightGrams, status, createdAtUtc, updatedAtUtc }`, ordered by `created_at_utc DESC`).
 4. `GET /api/catalog/products/{id}` (Anon) -> `200 OK` `ProductResponse` or `404`.
-5. `POST /api/catalog/products` (`catalog:modify`) -> `{ categoryId, sku, name, description="", unitPrice, currency="USD", weightGrams, initialStockQuantity=0, reorderThreshold=5, publishImmediately=true }` -> `201 Created` `{ "productId": "..." }` (`404` category missing, `409` duplicate SKU, `400` validation). If `publishImmediately == true`, status is `"Active"` and raises `ProductPublishedDomainEvent`.
+5. `POST /api/catalog/products` (`catalog:modify`) -> `{ categoryId, sku, name, description="", unitPrice, currency="USD", weightGrams, publishImmediately=true }` -> `201 Created` `{ "productId": "..." }` (`404` category missing, `409` duplicate SKU, `400` validation). If `publishImmediately == true`, status is `"Active"` and raises `ProductPublishedDomainEvent`.
 6. `POST /api/catalog/products/{id}/publish` (`catalog:modify`) -> `204 No Content` (`404`, `409` if already `Active`, `400` if `Discontinued`). Raises `ProductPublishedDomainEvent`.
 7. `PUT /api/catalog/products/{id}` (`catalog:modify`) -> `{ name, description="", weightGrams }` -> `204 No Content` (`404`, `400` if `Discontinued`).
 8. `PUT /api/catalog/products/{id}/price` (`catalog:modify`) -> `{ unitPrice }` -> `204 No Content` (`404`, `400` if `<= 0` or `Discontinued`). Raises `ProductPriceUpdatedDomainEvent` if `Active` and changed.
 9. `POST /api/catalog/products/{id}/discontinue` (`catalog:modify`) -> `204 No Content` (`404`, `400` if already `Discontinued`). Raises `ProductDiscontinuedDomainEvent` if previously `Active`.
 
 ### 5.5 Inventory (9 Endpoints)
-1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false` -> `200 OK` `StockItemResponse[]` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`).
+1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false&page=1&pageSize=25` -> `200 OK` `PagedList<StockItemResponse>` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`).
 2. `GET /api/inventory/stock/{productId}` (Anon) -> `200 OK` `StockItemResponse` or `404` *(lookup by `product_id`!)*.
 3. `POST /api/inventory/stock/{productId}/restock` (`inventory:modify`) -> `{ quantity, reference? }` -> `204 No Content` (`400` if `quantity <= 0` or `isDiscontinued`, `404`). Default reference: `"Manual warehouse restock"`.
 4. `PUT /api/inventory/stock/{productId}/adjust` (`inventory:modify`) -> `{ quantityDelta, reorderThreshold?, reason }` -> `204 No Content` (`400` if `quantityOnHand + quantityDelta < quantityReserved` or empty reason, `404`).
-5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`).
+5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`, then `sku ASC`, then `movement_type ASC`).
 
 #### Supplier purchase orders
 
@@ -482,7 +239,7 @@ All four operations require `inventory:modify`, including the list. Anonymous ca
 
 | Method and path | Request | Success |
 | --- | --- | --- |
-| `GET /api/inventory/purchase-orders` | — | `200` array, newest first. Each row contains `id`, `productId`, `sku`, `productName`, `supplier`, `orderedQuantity`, `receivedQuantity`, `status`, `createdAtUtc` and `updatedAtUtc`. |
+| `GET /api/inventory/purchase-orders` | `?page=1&pageSize=25` | `200` `PagedList`, newest first. Each row contains `id`, `productId`, `sku`, `productName`, `supplier`, `orderedQuantity`, `receivedQuantity`, `status`, `createdAtUtc` and `updatedAtUtc`. |
 | `POST /api/inventory/purchase-orders` | `{ productId, supplier, quantity }` | `201` with `{ purchaseOrderId }`. Orders one active inventory SKU. The order starts `Open` with zero units received. |
 | `POST /api/inventory/purchase-orders/{id}/receive` | `{ quantity, receiptReference }` | `204`. A receipt changes the order to `PartiallyReceived` or, when the full quantity arrives, `Received`. |
 | `POST /api/inventory/purchase-orders/{id}/cancel` | No body | `204`. Closes the outstanding balance of an `Open` or `PartiallyReceived` order. Earlier receipts and stock movements remain in place. Repeating the cancellation returns `204`. |
@@ -491,7 +248,7 @@ Order and receipt quantities must be whole numbers between 1 and 1,000,000. Supp
 
 A receipt locks the purchase order before checking its delivery reference. A matching prior reference and quantity returns `204`, even after closure. Reusing that reference with a different quantity returns `409`. A new receipt locks the stock item and commits the receipt, purchase order update, on-hand increment and one positive `Restock` movement together. The movement carries the trimmed delivery reference.
 
-The following conflicts return `409`: ordering or receiving a discontinued SKU, receiving more than the outstanding balance, receiving on a closed order, exceeding stock capacity, or cancelling a fully received order. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
+The following conflicts return `409` with these titles: ordering or receiving a discontinued SKU (`Inventory.ProductDiscontinued`), receiving more than the outstanding balance (`Inventory.OverReceipt`), receiving on a closed order or cancelling a fully received order (`Inventory.PurchaseOrderClosed`), reusing a delivery reference with a different quantity (`Inventory.ReceiptConflict`), or exceeding stock capacity (`Inventory.StockCapacityExceeded`). A missing purchase order is `404` `Inventory.PurchaseOrderNotFound`. Only `Open` and `PartiallyReceived` orders contribute `orderedQuantity - receivedQuantity` to the on-order balance.
 
 Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurrently, races two deliveries against the final units, and checks the resulting stock movements. It also verifies cancellation after partial delivery, missing identifiers, and buyer access restrictions.
 
@@ -500,7 +257,8 @@ Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurren
    - Consolidates duplicate `productId` lines by summing quantities.
    - Calls `CatalogPublicApi.GetActiveProductsByIds(productIds)` synchronously (400 `Orders.ProductUnavailable` if any missing/not `Active`; 400 `Orders.MixedCurrencies` if >1 currency).
    - Resolves customer from `orders.customers` by `customerId` (or creates fallback customer from JWT `email` + `recipientName`). Note: if `orders.customers` exists, `order.customerName` is `customer.firstName + " " + customer.lastName` trimmed, while `recipientName` (fallback to `order.customerName`) is passed on `OrderPlacedDomainEvent` -> `Inventory` -> `Shipments.recipientName`!
-   - Order number format: `ORB-YYYYMMDD-<FIRST_8_HEX_UPPERCASE_OF_UUID>`.
+   - Order number format: `ORD-YYYYMMDD-<LAST_12_HEX_UPPERCASE_OF_UUIDV7>` (the random tail, not the timestamp prefix).
+   - Optional `Idempotency-Key` header (at most 100 characters, else `400` with `IdempotencyKey.MaxLength`): a retry with the same key by the same customer returns `201` with the first order's id and places nothing new, including when the retries race (unique `(customer_id, idempotency_key)` index).
    - Saves `Order` in `"PendingStock"` + `OrderPlacedDomainEvent` in `orders.outbox_messages`.
    - Returns `201 Created` `{ "orderId": "..." }`.
 2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.
@@ -508,17 +266,17 @@ Detail, overview and cancellation use the same customer scope as the order list.
 
 3. `GET /api/orders/{id}` (`orders:read`) -> `200 OK` `OrderResponse` or `404`.
 4. `GET /api/orders/overview` (`orders:read`) -> `200 OK` `{ totalOrders, pendingStockCount, confirmedCount, shippedCount, deliveredCount, rejectedOrCancelledCount, confirmedRevenue }` (`confirmedRevenue` sums `total_amount` where `status IN ('Confirmed', 'Shipped', 'Delivered')`).
-5. `POST /api/orders/{id}/cancel` (`orders:create`) -> optional `{ reason? }` -> `204 No Content` (`404`, `409` if status not `PendingStock` or `Confirmed`). Transitions to `"Cancelled"` and raises `OrderCancelledDomainEvent`.
+5. `POST /api/orders/{id}/cancel` (`orders:create`) -> optional `{ reason? }` -> `204 No Content` (`404`, `409` if status not `PendingStock` or `Confirmed`, `409` `Orders.FulfilmentStarted` once the warehouse has started picking, packing or dispatching the shipment). Transitions to `"Cancelled"` and raises `OrderCancelledDomainEvent`.
 
 ### 5.7 Shipments (6 Endpoints)
 
 Shipment detail and listing use the purchaser ID propagated from the order. Staff with `shipments:manage` can access all records, including historical shipments without a known purchaser. Other callers receive 404 for foreign shipment IDs.
 
-1. `GET /api/shipments` (`shipments:read`) -> `?status=` -> `200 OK` `ShipmentResponse[]` (ordered by `created_at_utc DESC`, limit 100).
+1. `GET /api/shipments` (`shipments:read`) -> `?status=&page=1&pageSize=25` -> `200 OK` `PagedList<ShipmentResponse>` (ordered by `created_at_utc DESC`).
 2. `GET /api/shipments/{id}` (`shipments:read`) -> `200 OK` `ShipmentResponse` or `404`.
 3. `POST /api/shipments/{id}/start-picking` (`shipments:manage`) -> `Pending -> Picking` -> `204 No Content` (`404`, `409`).
 4. `POST /api/shipments/{id}/pack` (`shipments:manage`) -> `Pending|Picking -> Packed` -> `204 No Content` (`404`, `409`).
-5. `POST /api/shipments/{id}/dispatch` (`shipments:manage`) -> `{ carrier, trackingCode? }` -> `Pending|Picking|Packed -> Dispatched` -> `204 No Content` (`400` empty carrier, `404`, `409`). Auto-generates `"TRK-" + first10HexUpper(id)` if `trackingCode` null/blank, else `trackingCode.trim().toUpperCase()`. Raises `ShipmentDispatchedDomainEvent`.
+5. `POST /api/shipments/{id}/dispatch` (`shipments:manage`) -> `{ carrier, trackingCode? }` -> `Pending|Picking|Packed -> Dispatched` -> `204 No Content` (`400` empty carrier, `404`, `409`). Auto-generates `"TRK-" + last12HexUpper(id)` if `trackingCode` null/blank, else `trackingCode.trim().toUpperCase()`. Raises `ShipmentDispatchedDomainEvent`.
 6. `POST /api/shipments/{id}/deliver` (`shipments:manage`) -> `Dispatched -> Delivered` -> `204 No Content` (`404`, `409`). Raises `ShipmentDeliveredDomainEvent`.
 
 ---
@@ -527,7 +285,7 @@ Shipment detail and listing use the purchaser ID propagated from the order. Staf
 
 1. `orders.user-registered` (`topic: user-registered`, `eventTypeName: UserRegisteredIntegrationEvent`) -> Upsert `orders.customers`.
 2. `orders.user-profile-updated` (`topic: user-profile-updated`, `eventTypeName: UserProfileUpdatedIntegrationEvent`) -> Update `orders.customers` name.
-3. `inventory.product-published` (`topic: product-published`, `eventTypeName: ProductPublishedIntegrationEvent`) -> Idempotently insert `inventory.stock_items` + `InitialStock` movement (if `initialQty > 0`).
+3. `inventory.product-published` (`topic: product-published`, `eventTypeName: ProductPublishedIntegrationEvent`) -> Idempotently insert `inventory.stock_items` (empty, or the demo opening stock when seeding) + `InitialStock` movement when the opening quantity is positive.
 4. `inventory.product-discontinued` (`topic: product-discontinued`, `eventTypeName: ProductDiscontinuedIntegrationEvent`) -> Set `is_discontinued = true` on `inventory.stock_items`.
 5. `inventory.order-placed` (`topic: order-placed`, `eventTypeName: OrderPlacedIntegrationEvent`) ->
    - Sort distinct `productIds` ASC and lock rows inside transaction:
@@ -535,11 +293,12 @@ Shipment detail and listing use the purchaser ID propagated from the order. Staf
    - All-or-nothing check: if ANY SKU missing or `quantity_on_hand - quantity_reserved < qty`, do NOT mutate `stock_items`; insert `stock_reservations` (`status = 'Rejected'`, `rejection_reason = ...`) and emit `OrderStockRejectedIntegrationEvent` via Outbox.
    - Otherwise increment `quantity_reserved += qty`, insert `Reserved` movement (`-qty`), insert `stock_reservations` (`status = 'Reserved'`) + lines, and emit `OrderStockReservedIntegrationEvent` (plus `LowStockDetectedIntegrationEvent` if `available <= reorder_threshold && !is_discontinued`) via Outbox!
 6. `orders.order-stock-reserved` (`topic: order-stock-reserved`, `eventTypeName: OrderStockReservedIntegrationEvent`) -> Transition `Order` `PendingStock -> Confirmed`.
-7. `shipments.order-stock-reserved` (`topic: order-stock-reserved`, `eventTypeName: OrderStockReservedIntegrationEvent`) -> Idempotently create `Pending` shipment (`SHP-YYYYMMDD-<8HEX>`) + items.
+7. `shipments.order-stock-reserved` (`topic: order-stock-reserved`, `eventTypeName: OrderStockReservedIntegrationEvent`) -> Idempotently create `Pending` shipment (`SHP-YYYYMMDD-<LAST_12_HEX>`) + items.
 8. `orders.order-stock-rejected` (`topic: order-stock-rejected`, `eventTypeName: OrderStockRejectedIntegrationEvent`) -> Compensate `Order` `PendingStock -> StockRejected` with `rejectionReason`.
-9. `inventory.order-cancelled` (`topic: order-cancelled`, `eventTypeName: OrderCancelledIntegrationEvent`) -> If reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Released`, decrement `quantity_reserved`, insert `Released` movement (`+released`).
+9. `inventory.order-cancelled` (`topic: order-cancelled`, `eventTypeName: OrderCancelledIntegrationEvent`) -> Under the per-order advisory lock shared with reserve and dispatch: if reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Released`, decrement `quantity_reserved`, insert `Released` movement (`+released`).
 10. `shipments.order-cancelled` (`topic: order-cancelled`, `eventTypeName: OrderCancelledIntegrationEvent`) -> If shipment exists in `Pending|Picking|Packed`, mark `Cancelled` (if already `Dispatched|Delivered`, succeed as no-op without throwing!).
-11. `inventory.shipment-dispatched` (`topic: shipment-dispatched`, `eventTypeName: ShipmentDispatchedIntegrationEvent`) -> If reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Committed`, decrement BOTH `quantity_reserved` AND `quantity_on_hand`, insert `Dispatched` movement (`-committed`).
+11. `inventory.shipment-dispatched` (`topic: shipment-dispatched`, `eventTypeName: ShipmentDispatchedIntegrationEvent`) -> Under the same per-order advisory lock: if reservation `Reserved`, lock `stock_items` `FOR UPDATE`, mark reservation `Committed`, decrement BOTH `quantity_reserved` AND `quantity_on_hand`, insert `Dispatched` movement (`-committed`). If the reservation was already `Released` (a cancellation raced the dispatch), the goods still left: mark it `Committed` and take the units from `quantity_on_hand` only, never from what other orders hold reserved.
 12. `orders.shipment-dispatched` (`topic: shipment-dispatched`, `eventTypeName: ShipmentDispatchedIntegrationEvent`) -> Mark `Order` `Shipped` with `carrier` & `trackingCode`.
 13. `orders.shipment-delivered` (`topic: shipment-delivered`, `eventTypeName: ShipmentDeliveredIntegrationEvent`) -> Mark `Order` `Delivered`.
-*(Total: 13 active subscriptions across 9 subscribed topics, plus 2 unsubscribed topics `product-price-updated` & `low-stock-detected` = 11 total topics.)*
+14. `orders.shipment-fulfilment-started` (`topic: shipment-fulfilment-started`, `eventTypeName: ShipmentFulfilmentStartedIntegrationEvent`) -> Lock the order row (`FOR UPDATE`) and set `fulfilment_started_at_utc`; from then on cancellation returns `409` `Orders.FulfilmentStarted`. Shipments raises it once, when a shipment first leaves `Pending` (start-picking, pack or dispatch).
+*(Total: 14 active subscriptions across 10 subscribed topics, plus 2 unsubscribed topics `product-price-updated` & `low-stock-detected` = 12 total topics.)*

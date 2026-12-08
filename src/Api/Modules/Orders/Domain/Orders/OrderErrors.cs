@@ -19,6 +19,9 @@ public static class OrderErrors
     public static readonly Error MixedCurrenciesNotSupported =
         Error.Problem("Orders.MixedCurrencies", "All items in an order must share the same currency.");
 
+    public static readonly Error FulfilmentStarted =
+        Error.Conflict("Orders.FulfilmentStarted", "The warehouse has started picking this order, so it can no longer be cancelled.");
+
     public static Error CannotCancelInStatus(OrderStatus status) =>
         Error.Conflict("Orders.CannotCancel", $"Order in status '{status}' cannot be cancelled.");
 }

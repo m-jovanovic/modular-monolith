@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.shipments;
 
 import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
@@ -16,6 +17,7 @@ import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.Crea
 import io.modularmonolith.modules.shipments.features.DispatchShipment.DispatchShipmentCommand;
 import io.modularmonolith.modules.shipments.features.DispatchShipment.DispatchShipmentCommandHandler;
 import io.modularmonolith.modules.shipments.features.DispatchShipment.ShipmentDispatchedDomainEventHandler;
+import io.modularmonolith.modules.shipments.features.StartShipmentPicking.ShipmentFulfilmentStartedDomainEventHandler;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.GetShipmentByIdQuery;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.GetShipmentByIdQueryHandler;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.ShipmentResponse;
@@ -76,11 +78,11 @@ public final class ShipmentsModule {
         return cancelByOrderHandler.handle(new CancelShipmentByOrderCommand(orderId));
     }
 
-    public Result<List<ShipmentResponse>> getShipments(String status) {
+    public Result<PagedList<ShipmentResponse>> getShipments(String status) {
         return getShipments(status, null);
     }
 
-    public Result<List<ShipmentResponse>> getShipments(String status, UUID customerId) {
+    public Result<PagedList<ShipmentResponse>> getShipments(String status, UUID customerId) {
         return getShipmentsHandler.handle(new GetShipmentsQuery(status, customerId));
     }
 
@@ -94,6 +96,7 @@ public final class ShipmentsModule {
 
     public static List<IDomainEventHandler<?>> domainEventHandlers(IEventBus eventBus) {
         return List.of(
+                new ShipmentFulfilmentStartedDomainEventHandler(eventBus),
                 new ShipmentDispatchedDomainEventHandler(eventBus),
                 new ShipmentDeliveredDomainEventHandler(eventBus));
     }

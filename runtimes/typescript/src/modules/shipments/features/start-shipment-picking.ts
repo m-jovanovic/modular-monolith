@@ -1,7 +1,10 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { ShipmentErrors } from "../domain/index.js";
+import { type ShipmentFulfilmentStartedDomainEvent, ShipmentErrors } from "../domain/index.js";
+import { createShipmentFulfilmentStartedIntegrationEvent } from "../contracts/shipment-fulfilment-started-integration-event.js";
+import type { DomainEventHandler } from "../../../common/kernel.js";
+import type { IEventBus } from "../../../common/event-bus/events.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
@@ -10,12 +13,10 @@ export interface StartShipmentPickingCommand {
   readonly shipmentId: string;
 }
 
-export function validateStartShipmentPicking(
-  cmd: StartShipmentPickingCommand,
-): readonly DomainError[] {
-  return isValidUuid(cmd.shipmentId)
-    ? []
-    : [Errors.validationItem("ShipmentId.Invalid", "Valid shipmentId is required.")];
+export function validateStartShipmentPicking(cmd: StartShipmentPickingCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ShipmentId", cmd.shipmentId);
+  return v.errors;
 }
 
 export class StartShipmentPickingCommandHandler {
@@ -68,4 +69,24 @@ export function registerStartShipmentPickingEndpoint(
       return c.body(null, 204);
     },
   );
+}
+
+export function createShipmentFulfilmentStartedDomainEventHandler(deps: {
+  eventBus: IEventBus;
+}): DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> {
+  return {
+    handlerName: "Shipments.ShipmentFulfilmentStartedDomainEventHandler",
+    eventType: "Shipments.ShipmentFulfilmentStartedDomainEvent",
+    async handle(domainEvent: ShipmentFulfilmentStartedDomainEvent): Promise<void> {
+      await deps.eventBus.publish(
+        createShipmentFulfilmentStartedIntegrationEvent({
+          id: domainEvent.id,
+          occurredOnUtc: domainEvent.occurredOnUtc,
+          shipmentId: domainEvent.shipmentId,
+          shipmentNumber: domainEvent.shipmentNumber,
+          orderId: domainEvent.orderId,
+        }),
+      );
+    },
+  };
 }

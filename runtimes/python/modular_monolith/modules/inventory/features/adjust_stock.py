@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictInt
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.inventory.contracts import LowStockDetectedIntegrationEvent
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors, LowStockDetectedDomainEvent
@@ -79,10 +79,10 @@ class LowStockDetectedDomainEventHandler:
         )
 
 
-class AdjustStockRequest(BaseModel):
+class AdjustStockRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    quantityDelta: int = 0
-    reorderThreshold: int | None = None
+    quantityDelta: StrictInt = 0
+    reorderThreshold: StrictInt | None = None
     reason: str = ""
 
 

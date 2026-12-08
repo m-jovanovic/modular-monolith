@@ -110,6 +110,9 @@ flowchart TB
    APP_RUNTIME=python docker compose up -d --build
    APP_RUNTIME=java docker compose up -d --build
    ```
+   Without a `.env`, Compose runs with `ASPNETCORE_ENVIRONMENT=Production`, and every runtime then refuses to start with the built-in development JWT key: set `JWT_SECRET_KEY` to a random secret of at least 64 bytes, or use the `.env.example` defaults for local work.
+
+   Each module's schema comes from one cumulative migration that every runtime applies. A database volume created by an older version of the template is refused at startup with a clear message; recreate it with `docker compose down -v`.
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
    - **Traefik v3 Edge Gateway & OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus `/ping`, `/health`, `/ready`)
@@ -195,7 +198,7 @@ The reference app works out of the box with **any AI coding agent** (Claude Code
   - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
   - `cross-module-messaging` — Wire Outbox -> event bus topic pub/sub -> idempotent Inbox flows.
   - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
-  - `database-migrations` — Manage per-module PostgreSQL 18 schemas, `xmin` tokens, and `FOR UPDATE` locks.
+  - `database-migrations` — Manage per-module PostgreSQL 18 schemas (one cumulative migration per module, synced to every runtime by `scripts/SyncRuntimeSchemas.cs`), `xmin` tokens, and `FOR UPDATE` locks.
   - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
   - `observe-telemetry` — Query live Tempo traces, Loki logs, and Prometheus metrics via `mcp/grafana` or zero-auth HTTP endpoints.
   - `frontend-feature` — Extend the shared React + TailwindCSS console.

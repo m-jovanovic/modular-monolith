@@ -3,6 +3,7 @@ package io.modularmonolith.modules.catalog.domain.categories;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
@@ -22,7 +23,7 @@ public final class Category extends Entity {
             return Result.failure(DomainError.problem("Catalog.InvalidCategory", "Category slug and name are required."));
         }
         Category c = new Category();
-        c.id = UUID.randomUUID();
+        c.id = Uuids.newUuid();
         c.slug = slug.trim().toLowerCase(Locale.ROOT);
         c.name = name.trim();
         c.description = description != null ? description.trim() : "";

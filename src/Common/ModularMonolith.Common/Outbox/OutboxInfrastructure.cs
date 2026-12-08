@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
@@ -61,6 +62,65 @@ public sealed class OutboxOptions
     public int MaxAttempts { get; set; } = 10;
 
     public int RetryDelaySeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Processed outbox rows and inbox records older than this are deleted (with their consumer rows), so the
+    /// tables and the event payloads they hold do not grow forever. Zero or less keeps them indefinitely.
+    /// </summary>
+    public int RetentionDays { get; set; } = 7;
+}
+
+/// <summary>Deletes processed outbox messages and inbox records past the retention window, in small batches.</summary>
+public static class MessageRetention
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromHours(1);
+
+    private const int BatchSize = 1000;
+
+    public static async Task<int> PurgeAsync(DbContext dbContext, string schema, int retentionDays, CancellationToken cancellationToken)
+    {
+        if (retentionDays <= 0)
+        {
+            return 0;
+        }
+
+        DbConnection connection = dbContext.Database.GetDbConnection();
+        bool opened = connection.State != System.Data.ConnectionState.Open;
+        if (opened)
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+
+        try
+        {
+            int purged = 0;
+            foreach (string sql in new[] { ModuleSql.PurgeOutbox(schema, BatchSize), ModuleSql.PurgeInbox(schema, BatchSize) })
+            {
+                int deleted;
+                do
+                {
+                    await using DbCommand command = connection.CreateCommand();
+                    command.CommandText = sql;
+                    DbParameter days = command.CreateParameter();
+                    days.ParameterName = "retention_days";
+                    days.Value = retentionDays;
+                    command.Parameters.Add(days);
+                    deleted = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+                    purged += deleted;
+                }
+                while (deleted == BatchSize);
+            }
+
+            return purged;
+        }
+        finally
+        {
+            if (opened)
+            {
+                await connection.CloseAsync();
+            }
+        }
+    }
 }
 
 public sealed class OutboxMessageConsumer(Guid outboxMessageId, string name)
@@ -84,7 +144,14 @@ public sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outbox
         builder.Property(o => o.Error).HasMaxLength(2000);
 
         builder.Property(o => o.AttemptCount).HasDefaultValue(0);
-        builder.HasIndex(o => new { o.ProcessedOnUtc, o.OccurredOnUtc });
+
+        // Pending rows are claimed oldest first; processed rows are found by age for retention.
+        builder.HasIndex(o => o.OccurredOnUtc)
+            .HasDatabaseName("ix_outbox_messages_pending")
+            .HasFilter("processed_on_utc IS NULL");
+        builder.HasIndex(o => o.ProcessedOnUtc)
+            .HasDatabaseName("ix_outbox_messages_processed_on_utc")
+            .HasFilter("processed_on_utc IS NOT NULL");
     }
 }
 
@@ -278,6 +345,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
     private readonly OutboxOptions _options = options.Value;
+    private DateTime _nextPurgeUtc = DateTime.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -306,7 +374,34 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                     typeof(TDbContext).Name);
             }
 
+            await PurgeExpiredMessagesAsync(stoppingToken);
             await signal.WaitForSignalOrTimeoutAsync(TimeSpan.FromSeconds(FallbackPollSeconds), stoppingToken);
+        }
+    }
+
+    private async Task PurgeExpiredMessagesAsync(CancellationToken cancellationToken)
+    {
+        if (DateTime.UtcNow < _nextPurgeUtc)
+        {
+            return;
+        }
+
+        _nextPurgeUtc = DateTime.UtcNow.Add(MessageRetention.Interval);
+        try
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            TDbContext dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
+            string schema = dbContext.Model.FindEntityType(typeof(OutboxMessage))?.GetSchema()
+                ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map outbox_messages to a schema.");
+            int purged = await MessageRetention.PurgeAsync(dbContext, schema, _options.RetentionDays, cancellationToken);
+            if (purged > 0)
+            {
+                logger.LogInformation("Purged {Count} expired outbox and inbox messages from {Schema}.", purged, schema);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Purging expired messages for {DbContextName} failed; will retry.", typeof(TDbContext).Name);
         }
     }
 

@@ -8,7 +8,10 @@ internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
 {
     public void Configure(EntityTypeBuilder<Shipment> builder)
     {
-        builder.ToTable("shipments");
+        builder.ToTable("shipments", table =>
+            table.HasCheckConstraint(
+                "ck_shipments_status",
+                "status IN ('Pending', 'Picking', 'Packed', 'Dispatched', 'Delivered', 'Cancelled')"));
         builder.HasKey(s => s.Id);
 
         builder.Property(s => s.ShipmentNumber).HasMaxLength(40).IsRequired();
@@ -38,5 +41,6 @@ internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.HasIndex(s => new { s.CustomerId, s.CreatedAtUtc });
         builder.HasIndex(s => s.OrderId).IsUnique();
         builder.HasIndex(s => s.Status);
+        builder.HasIndex(s => s.CreatedAtUtc);
     }
 }

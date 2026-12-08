@@ -23,3 +23,16 @@ func NewPagedList[T any](items []T, page, pageSize, totalCount int) PagedList[T]
 		HasPreviousPage: page > 1,
 	}
 }
+
+// DefaultPageSize and MaxPageSize bound every paged list endpoint.
+const (
+	DefaultPageSize = 25
+	MaxPageSize     = 100
+)
+
+// NormalizePaging clamps a requested page to at least 1 and the page size to 1..MaxPageSize.
+func NormalizePaging(page, pageSize int) (int, int, int) {
+	page = max(page, 1)
+	pageSize = min(max(pageSize, 1), MaxPageSize)
+	return page, pageSize, (page - 1) * pageSize
+}

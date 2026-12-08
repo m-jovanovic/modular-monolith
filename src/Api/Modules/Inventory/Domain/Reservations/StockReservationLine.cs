@@ -30,7 +30,7 @@ public sealed class StockReservationLine : Entity
         int quantity) =>
         new()
         {
-            Id = Guid.NewGuid(),
+            Id = Guid.CreateVersion7(),
             StockReservationId = reservationId,
             ProductId = productId,
             Sku = sku,

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
+
+from modular_monolith.common.domain import new_uuid
 
 
 def _round_money(val: Decimal) -> Decimal:
@@ -30,7 +32,7 @@ class OrderItem:
         unit_price: Decimal,
     ) -> OrderItem:
         return OrderItem(
-            id=uuid4(),
+            id=new_uuid(),
             order_id=order_id,
             product_id=product_id,
             sku=sku,

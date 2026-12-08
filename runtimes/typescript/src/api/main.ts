@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { loadAppConfig } from "../common/config.js";
 import { bootstrapModularMonolithApp } from "./app.js";
+import { logger } from "../common/logger.js";
 
 async function main(): Promise<void> {
   const config = loadAppConfig(process.env);
@@ -13,9 +14,7 @@ async function main(): Promise<void> {
       port: config.port,
     },
     (info) => {
-      console.log(
-        `TypeScript (Node 24 + Hono) runtime listening on http://0.0.0.0:${info.port}`,
-      );
+      logger.info(`TypeScript (Node 26 + Hono) runtime listening on http://0.0.0.0:${info.port}`);
     },
   );
 
@@ -25,7 +24,7 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
-    console.log(`Received ${signal}, shutting down TypeScript runtime...`);
+    logger.info(`Received ${signal}, shutting down TypeScript runtime...`);
     server.close();
     await runtime.shutdown();
     process.exit(0);

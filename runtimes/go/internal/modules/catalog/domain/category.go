@@ -22,7 +22,7 @@ func CreateCategory(slug, name, description string, now time.Time) domain.Result
 		return domain.Failure[*Category](domain.NewProblem("Catalog.InvalidCategory", "Category slug and name are required."))
 	}
 	return domain.Success(&Category{
-		ID:           uuid.New(),
+		ID:           uuid.Must(uuid.NewV7()),
 		Slug:         strings.ToLower(strings.TrimSpace(slug)),
 		Name:         strings.TrimSpace(name),
 		Description:  strings.TrimSpace(description),

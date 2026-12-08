@@ -4,18 +4,18 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import EMPTY_UUID, RequestModel, problem_response, require_permission
 from modular_monolith.modules.catalog.contracts import CatalogPublicApi
 from modular_monolith.modules.orders.contracts import OrderLineItemContract, OrderPlacedIntegrationEvent
-from modular_monolith.modules.orders.database.orders_db import OrdersDb
+from modular_monolith.modules.orders.database.orders_db import OrdersDb, is_idempotency_key_conflict
 from modular_monolith.modules.orders.domain import (
     Customer,
     Order,
@@ -42,6 +42,7 @@ class PlaceOrderCommand:
     shipping_country: str
     shipping_postal_code: str
     items: tuple[PlaceOrderLineRequest, ...]
+    idempotency_key: str | None = None
 
 
 class PlaceOrderCommandHandler:
@@ -64,6 +65,7 @@ class PlaceOrderCommandHandler:
             .not_empty("ShippingPostalCode", command.shipping_postal_code)
             .max_length("ShippingPostalCode", command.shipping_postal_code, 30)
             .not_empty_collection("Items", command.items)
+            .max_length("IdempotencyKey", (command.idempotency_key or "").strip(), 100)
         )
         for idx, line in enumerate(command.items):
             v.not_empty_uuid(f"Items[{idx}].ProductId", line.product_id)
@@ -74,6 +76,30 @@ class PlaceOrderCommandHandler:
         if err is not None:
             return Result.failure(err)
 
+        # A retried request with the same key gets the order the first attempt placed.
+        key = command.idempotency_key.strip() if command.idempotency_key and command.idempotency_key.strip() else None
+        if key is not None:
+            existing = await self._find_by_idempotency_key(command.customer_id, key)
+            if existing is not None:
+                return Result.success(existing)
+
+        try:
+            async with self._db.transaction_scope():
+                return await self._place(command, key)
+        except Exception as exc:
+            if key is None or not is_idempotency_key_conflict(exc):
+                raise
+            # A concurrent retry with the same key placed the order first.
+            existing = await self._find_by_idempotency_key(command.customer_id, key)
+            if existing is None:
+                raise
+            return Result.success(existing)
+
+    async def _find_by_idempotency_key(self, customer_id: UUID, key: str) -> UUID | None:
+        async with self._db.transaction_scope():
+            return await self._db.find_order_id_by_idempotency_key(customer_id, key)
+
+    async def _place(self, command: PlaceOrderCommand, idempotency_key: str | None) -> Result[UUID]:
         now = self._clock()
         customer = await self._db.get_customer(command.customer_id)
         if customer is None:
@@ -132,6 +158,7 @@ class PlaceOrderCommandHandler:
             line_snapshots=snapshots,
             utc_now=now,
             recipient_name=command.recipient_name,
+            idempotency_key=idempotency_key,
         )
         if created.is_failure:
             return Result.failure(created.error)
@@ -167,15 +194,15 @@ class OrderPlacedDomainEventHandler:
         )
 
 
-class OrderLineItemInput(BaseModel):
+class OrderLineItemInput(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    productId: UUID
-    quantity: int = 0
+    productId: UUID = EMPTY_UUID
+    quantity: StrictInt = 0
 
 
-class PlaceOrderRequest(BaseModel):
+class PlaceOrderRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    recipientName: str | None = None
+    recipientName: StrictStr | None = None
     shippingStreet: str = ""
     shippingCity: str = ""
     shippingCountry: str = ""
@@ -190,6 +217,7 @@ def register_place_order_endpoint(
     async def place_order(
         body: PlaceOrderRequest,
         auth: AuthContext = Depends(require_permission(ORDERS_CREATE)),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> Response:
         lines = tuple(PlaceOrderLineRequest(product_id=i.productId, quantity=i.quantity) for i in body.items)
         res = await handler(
@@ -202,6 +230,7 @@ def register_place_order_endpoint(
                 shipping_country=body.shippingCountry,
                 shipping_postal_code=body.shippingPostalCode,
                 items=lines,
+                idempotency_key=idempotency_key,
             )
         )
         if res.is_failure:

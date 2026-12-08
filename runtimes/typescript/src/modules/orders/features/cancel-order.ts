@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type OrderCancelledDomainEvent, OrderErrors } from "../domain/index.js";
@@ -15,14 +15,10 @@ export interface CancelOrderCommand {
 }
 
 export function validateCancelOrder(cmd: CancelOrderCommand): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.orderId)) {
-    errs.push(Errors.validationItem("OrderId.Invalid", "Valid orderId is required."));
-  }
-  if (typeof cmd.reason !== "string" || cmd.reason.length > 500) {
-    errs.push(Errors.validationItem("Reason.Invalid", "Cancellation reason max 500 chars."));
-  }
-  return errs;
+  const v = new Validator();
+  v.notEmptyUuid("OrderId", cmd.orderId);
+  v.maxLength("Reason", cmd.reason, 500);
+  return v.errors;
 }
 
 export class CancelOrderCommandHandler {
@@ -91,7 +87,7 @@ export function registerCancelOrderEndpoint(
         return c.body(null, 404);
       }
 
-      const bodyResult = await parseJsonBody<{ reason?: string | null }>(c, true);
+      const bodyResult = await parseJsonBody<{ reason?: string | null }>(c, { reason: "string" }, true);
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }

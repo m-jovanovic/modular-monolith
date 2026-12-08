@@ -49,7 +49,7 @@ public sealed class EventBusDiagnostics(
                 subscription.TopicName,
                 subscription.EventType.Name,
                 subscription.Name,
-                subscription.HandlerType.Name,
+                HandlerDisplayName(subscription.HandlerType),
                 await eventBus.GetPendingCountAsync(subscription.Name, cancellationToken),
                 metrics.Delivered,
                 metrics.Retried,
@@ -109,4 +109,11 @@ public sealed class EventBusDiagnostics(
 
         return true;
     }
+
+    /// <summary>The idempotent inbox wrapper is generic; report the module handler it wraps.</summary>
+    private static string HandlerDisplayName(Type handlerType) =>
+        handlerType.IsGenericType
+            ? handlerType.GetGenericArguments().FirstOrDefault(a => typeof(IIntegrationEventHandler).IsAssignableFrom(a))?.Name
+              ?? handlerType.Name
+            : handlerType.Name;
 }

@@ -87,7 +87,7 @@ export class StockItem extends Entity {
             sku: item.sku,
             movementType: "InitialStock",
             quantityDelta: safeInitial,
-            reference: "Catalog publish provisioning",
+            reference: "Opening stock",
             occurredAtUtc: params.utcNow,
           })
         : null;
@@ -213,6 +213,26 @@ export class StockItem extends Entity {
       movementType: "Dispatched",
       quantityDelta: -committed,
       reference: `Dispatched in shipment ${shipmentNumber}`,
+      occurredAtUtc: utcNow,
+    });
+  }
+
+  /**
+   * Takes shipped units off the shelf when their reservation was already released, without touching what
+   * other orders hold reserved.
+   */
+  public dispatchReleased(quantity: number, shipmentNumber: string, utcNow: Date): StockMovement {
+    const dispatched = Math.max(0, Math.min(Math.trunc(quantity), this.props.quantityOnHand));
+    this.props.quantityOnHand -= dispatched;
+    this.props.updatedAtUtc = utcNow;
+
+    return StockMovement.create({
+      stockItemId: this.props.id,
+      productId: this.props.productId,
+      sku: this.props.sku,
+      movementType: "Dispatched",
+      quantityDelta: -dispatched,
+      reference: `Dispatched in shipment ${shipmentNumber} after its order was cancelled`,
       occurredAtUtc: utcNow,
     });
   }

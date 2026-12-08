@@ -39,11 +39,11 @@ impl StockReservation {
         items: Vec<ReservedLineSnapshot>,
         utc_now: DateTime<Utc>,
     ) -> Self {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let lines = items
             .iter()
             .map(|i| StockReservationLine {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 stock_reservation_id: id,
                 product_id: i.product_id,
                 sku: i.sku.clone(),
@@ -103,7 +103,7 @@ impl StockReservation {
             },
         );
         Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             order_id,
             order_number,
             recipient_name,
@@ -163,8 +163,13 @@ impl StockReservation {
         true
     }
 
+    /// Commits a reserved order on dispatch. A released one is committed too: the warehouse started
+    /// before the cancellation landed, so the goods left even though the hold was given back.
     pub fn mark_committed(&mut self, utc_now: DateTime<Utc>) -> bool {
-        if self.status != ReservationStatus::Reserved {
+        if !matches!(
+            self.status,
+            ReservationStatus::Reserved | ReservationStatus::Released
+        ) {
             return false;
         }
         self.status = ReservationStatus::Committed;

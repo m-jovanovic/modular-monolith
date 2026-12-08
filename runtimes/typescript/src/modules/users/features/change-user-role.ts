@@ -1,6 +1,6 @@
 import { UsersDb } from "../database/users-db.js";
 import { type InMemoryCacheService } from "../../../common/auth/cache.js";
-import { isValidUuid } from "../../../common/kernel.js";
+import { isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { Role, UserErrors } from "../domain/index.js";
 import type { Hono } from "hono";
@@ -13,14 +13,10 @@ export interface ChangeUserRoleCommand {
 }
 
 export function validateChangeRole(cmd: ChangeUserRoleCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidUuid(cmd.userId)) {
-    errors.push(Errors.validationItem("UserId.Invalid", "Valid userId is required."));
-  }
-  if (typeof cmd.roleName !== "string" || cmd.roleName.trim().length === 0 || cmd.roleName.length > 50) {
-    errors.push(Errors.validationItem("RoleName.Invalid", "Role name is required (max 50 chars)."));
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmptyUuid("UserId", cmd.userId);
+  v.notEmpty("RoleName", cmd.roleName).maxLength("RoleName", cmd.roleName, 50);
+  return v.errors;
 }
 
 export class ChangeUserRoleCommandHandler {
@@ -74,7 +70,7 @@ export function registerChangeUserRoleEndpoint(
       return c.body(null, 404);
     }
 
-    const bodyResult = await parseJsonBody<{ roleName?: string }>(c);
+    const bodyResult = await parseJsonBody<{ roleName?: string }>(c, { roleName: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

@@ -5,10 +5,14 @@ import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
+import io.modularmonolith.common.eventbus.IEventBus;
+import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
+import io.modularmonolith.modules.shipments.contracts.ShipmentFulfilmentStartedIntegrationEvent;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
+import io.modularmonolith.modules.shipments.domain.shipments.ShipmentFulfilmentStartedDomainEvent;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -51,6 +55,26 @@ public final class StartShipmentPicking {
                 uow.update(s);
                 return Result.success();
             });
+        }
+    }
+
+    public static final class ShipmentFulfilmentStartedDomainEventHandler
+            implements IDomainEventHandler<ShipmentFulfilmentStartedDomainEvent> {
+        private final IEventBus eventBus;
+
+        public ShipmentFulfilmentStartedDomainEventHandler(IEventBus eventBus) {
+            this.eventBus = eventBus;
+        }
+
+        @Override
+        public Class<ShipmentFulfilmentStartedDomainEvent> eventType() {
+            return ShipmentFulfilmentStartedDomainEvent.class;
+        }
+
+        @Override
+        public void handle(ShipmentFulfilmentStartedDomainEvent ev) {
+            eventBus.publish(new ShipmentFulfilmentStartedIntegrationEvent(
+                    ev.id(), ev.occurredOnUtc(), ev.shipmentId(), ev.shipmentNumber(), ev.orderId()));
         }
     }
 

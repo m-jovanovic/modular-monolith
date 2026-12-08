@@ -39,21 +39,18 @@ func (s *DB) GetStockItem(ctx context.Context, productID uuid.UUID) (*invdomain.
 		FROM inventory.stock_items
 		WHERE product_id = $1`
 
-	var item invdomain.StockItem
-	var err error
+	var row pgx.Row
 	if tx, _, ok := common.AmbientTx(ctx); ok {
-		err = tx.QueryRow(ctx, sql, productID).Scan(
-			&item.ID, &item.ProductID, &item.SKU, &item.ProductName,
-			&item.QuantityOnHand, &item.QuantityReserved, &item.ReorderThreshold,
-			&item.IsDiscontinued, &item.UpdatedAtUTC, &item.Xmin,
-		)
+		row = tx.QueryRow(ctx, sql, productID)
 	} else {
-		err = s.pool.QueryRow(ctx, sql, productID).Scan(
-			&item.ID, &item.ProductID, &item.SKU, &item.ProductName,
-			&item.QuantityOnHand, &item.QuantityReserved, &item.ReorderThreshold,
-			&item.IsDiscontinued, &item.UpdatedAtUTC, &item.Xmin,
-		)
+		row = s.pool.QueryRow(ctx, sql, productID)
 	}
+	var item invdomain.StockItem
+	err := row.Scan(
+		&item.ID, &item.ProductID, &item.SKU, &item.ProductName,
+		&item.QuantityOnHand, &item.QuantityReserved, &item.ReorderThreshold,
+		&item.IsDiscontinued, &item.UpdatedAtUTC, &item.Xmin,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

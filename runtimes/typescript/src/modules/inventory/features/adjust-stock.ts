@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, type LowStockDetectedDomainEvent } from "../domain/index.js";
@@ -16,17 +16,10 @@ export interface AdjustStockCommand {
 }
 
 export function validateAdjustStock(cmd: AdjustStockCommand): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.productId)) {
-    errs.push(Errors.validationItem("ProductId.Invalid", "Valid productId is required."));
-  }
-  if (typeof cmd.quantityDelta !== "number" || !Number.isInteger(cmd.quantityDelta)) {
-    errs.push(Errors.validationItem("QuantityDelta.Invalid", "QuantityDelta must be an integer."));
-  }
-  if (typeof cmd.reason !== "string" || cmd.reason.trim().length === 0 || cmd.reason.length > 250) {
-    errs.push(Errors.validationItem("Reason.Invalid", "Reason is required (max 250 chars)."));
-  }
-  return errs;
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  v.notEmpty("Reason", cmd.reason).maxLength("Reason", cmd.reason, 250);
+  return v.errors;
 }
 
 export class AdjustStockCommandHandler {
@@ -108,7 +101,7 @@ export function registerAdjustStockEndpoint(
         quantityDelta?: number;
         reorderThreshold?: number | null;
         reason?: string;
-      }>(c);
+      }>(c, { quantityDelta: "integer", reorderThreshold: "integer?", reason: "string" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }
@@ -117,7 +110,7 @@ export function registerAdjustStockEndpoint(
       const result = await deps.adjustStockHandler.handle({
         productId,
         quantityDelta:
-          typeof b.quantityDelta === "number" ? b.quantityDelta : Number(b.quantityDelta),
+          b.quantityDelta ?? 0,
         reorderThreshold:
           b.reorderThreshold === undefined || b.reorderThreshold === null
             ? null

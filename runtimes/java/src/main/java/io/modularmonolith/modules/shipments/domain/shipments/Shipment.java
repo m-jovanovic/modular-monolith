@@ -2,6 +2,7 @@ package io.modularmonolith.modules.shipments.domain.shipments;
 
 import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.Uuids;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -55,8 +56,8 @@ public final class Shipment extends Entity {
             String shippingPostalCode,
             List<ShipmentItemInput> inputs,
             Instant utcNow) {
-        UUID sid = UUID.randomUUID();
-        String shortHex = sid.toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
+        UUID sid = Uuids.newUuid();
+        String shortHex = sid.toString().replace("-", "").substring(20).toUpperCase(Locale.ROOT);
 
         Shipment s = new Shipment();
         s.id = sid;
@@ -74,7 +75,7 @@ public final class Shipment extends Entity {
 
         for (ShipmentItemInput in : inputs) {
             s.items.add(new ShipmentItem(
-                    UUID.randomUUID(), sid, in.productId(), in.sku(), in.productName(), in.quantity()));
+                    Uuids.newUuid(), sid, in.productId(), in.sku(), in.productName(), in.quantity()));
         }
         return s;
     }
@@ -122,6 +123,7 @@ public final class Shipment extends Entity {
         if (status != ShipmentStatus.Pending) {
             return Result.failure(ShipmentErrors.invalidTransition(status, "start-picking"));
         }
+        raiseFulfilmentStarted(utcNow);
         status = ShipmentStatus.Picking;
         updatedAtUtc = utcNow;
         return Result.success();
@@ -131,6 +133,7 @@ public final class Shipment extends Entity {
         if (status != ShipmentStatus.Pending && status != ShipmentStatus.Picking) {
             return Result.failure(ShipmentErrors.invalidTransition(status, "mark-packed"));
         }
+        raiseFulfilmentStarted(utcNow);
         status = ShipmentStatus.Packed;
         updatedAtUtc = utcNow;
         return Result.success();
@@ -142,9 +145,10 @@ public final class Shipment extends Entity {
         }
         String cleanCarrier = (rawCarrier == null || rawCarrier.isBlank()) ? "DHL Express" : rawCarrier.trim();
         String resolvedTracking = (rawTrackingCode == null || rawTrackingCode.isBlank())
-                ? "TRK-" + id.toString().replace("-", "").substring(0, 10).toUpperCase(Locale.ROOT)
+                ? "TRK-" + id.toString().replace("-", "").substring(20).toUpperCase(Locale.ROOT)
                 : rawTrackingCode.trim().toUpperCase(Locale.ROOT);
 
+        raiseFulfilmentStarted(utcNow);
         status = ShipmentStatus.Dispatched;
         carrier = cleanCarrier;
         trackingCode = resolvedTracking;
@@ -163,6 +167,13 @@ public final class Shipment extends Entity {
         updatedAtUtc = utcNow;
         raise(new ShipmentDeliveredDomainEvent(id, shipmentNumber, orderId, utcNow));
         return Result.success();
+    }
+
+    /** Leaving Pending is the point of no return for the order: Orders stops accepting cancellations. */
+    private void raiseFulfilmentStarted(Instant utcNow) {
+        if (status == ShipmentStatus.Pending) {
+            raise(new ShipmentFulfilmentStartedDomainEvent(id, shipmentNumber, orderId, utcNow));
+        }
     }
 
     public Result<Void> cancelBeforeDispatch(Instant utcNow) {

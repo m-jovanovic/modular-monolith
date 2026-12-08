@@ -8,7 +8,8 @@ internal sealed class ShipmentItemConfiguration : IEntityTypeConfiguration<Shipm
 {
     public void Configure(EntityTypeBuilder<ShipmentItem> builder)
     {
-        builder.ToTable("shipment_items");
+        builder.ToTable("shipment_items", table =>
+            table.HasCheckConstraint("ck_shipment_items_quantity", "quantity > 0"));
         builder.HasKey(i => i.Id);
 
         builder.Property(i => i.Sku).HasMaxLength(40).IsRequired();

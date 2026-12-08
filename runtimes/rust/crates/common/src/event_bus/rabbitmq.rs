@@ -169,7 +169,7 @@ impl Inner {
                     BasicQosOptions::default(),
                 )
                 .await?;
-            let tag = ShortString::from(format!("{}-{}", sub.name, Uuid::new_v4()));
+            let tag = ShortString::from(format!("{}-{}", sub.name, Uuid::now_v7()));
             let mut consumer = channel
                 .basic_consume(
                     sub.name.as_str().into(),
@@ -359,7 +359,7 @@ impl EventBus for RabbitMqEventBus {
 
     async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
         let inner = &self.inner;
-        inner.dispatcher.record_published();
+        inner.dispatcher.record_published(&event.topic_name);
         let parent = event
             .trace_parent
             .as_deref()

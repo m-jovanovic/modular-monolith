@@ -11,6 +11,7 @@ use axum::Json;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -44,8 +45,11 @@ struct OpenedOrder {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpenRequest {
+    #[serde(default)]
     product_id: Uuid,
+    #[serde(default, deserialize_with = "null_as_empty")]
     supplier: String,
+    #[serde(default)]
     quantity: i32,
 }
 

@@ -44,8 +44,6 @@ public final class GetProductById {
             BigDecimal unitPrice,
             String currency,
             int weightGrams,
-            int initialStockQuantity,
-            int reorderThreshold,
             String status,
             Instant createdAtUtc,
             Instant updatedAtUtc) {
@@ -61,8 +59,6 @@ public final class GetProductById {
                     row.unitPrice(),
                     row.currency(),
                     row.weightGrams(),
-                    row.initialStockQuantity(),
-                    row.reorderThreshold(),
                     row.status(),
                     row.createdAtUtc(),
                     row.updatedAtUtc());

@@ -1,5 +1,5 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDeliveredDomainEvent, ShipmentErrors } from "../domain/index.js";
@@ -12,12 +12,10 @@ export interface ConfirmShipmentDeliveryCommand {
   readonly shipmentId: string;
 }
 
-export function validateConfirmShipmentDelivery(
-  cmd: ConfirmShipmentDeliveryCommand,
-): readonly DomainError[] {
-  return isValidUuid(cmd.shipmentId)
-    ? []
-    : [Errors.validationItem("ShipmentId.Invalid", "Valid shipmentId is required.")];
+export function validateConfirmShipmentDelivery(cmd: ConfirmShipmentDeliveryCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ShipmentId", cmd.shipmentId);
+  return v.errors;
 }
 
 export class ConfirmShipmentDeliveryCommandHandler {
