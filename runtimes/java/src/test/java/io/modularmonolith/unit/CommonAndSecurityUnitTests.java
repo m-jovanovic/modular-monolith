@@ -678,8 +678,8 @@ class CommonAndSecurityUnitTests {
         registry.add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", "orders"));
         registry.add(Metrics.EVENT_BUS_PUBLISHED, 1, Map.of("topic", "t"));
         registry.add(Metrics.EVENT_BUS_DELIVERED, 1, Map.of());
-        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of("http.route", "/api/orders"));
-        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 42, Map.of("http.route", "/api/orders"));
+        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of("http.route", "/api/users/me"));
+        registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 42, Map.of("http.route", "/api/users/me"));
 
         org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger("io.modularmonolith.test.telemetry");
         String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
@@ -825,7 +825,7 @@ class CommonAndSecurityUnitTests {
         Method protectedMethod = DummyController.class.getMethod("protectedAction");
         Method publicMethod = DummyController.class.getMethod("publicAction");
 
-        MockHttpServletRequest optReq = new MockHttpServletRequest("OPTIONS", "/api/orders");
+        MockHttpServletRequest optReq = new MockHttpServletRequest("OPTIONS", "/api/users/me");
         MockHttpServletResponse optRes = new MockHttpServletResponse();
         assertTrue(interceptor.preHandle(optReq, optRes, new Object()));
         assertNotNull(optRes.getHeader("traceparent"));
@@ -841,20 +841,20 @@ class CommonAndSecurityUnitTests {
         assertTrue(interceptor.preHandle(pubReq, pubRes, new HandlerMethod(ctrl, publicMethod)));
         interceptor.afterCompletion(pubReq, pubRes, ctrl, null);
 
-        MockHttpServletRequest unauthReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest unauthReq = new MockHttpServletRequest("GET", "/api/users/me");
         MockHttpServletResponse unauthRes = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(unauthReq, unauthRes, new HandlerMethod(ctrl, protectedMethod)));
         assertEquals(401, unauthRes.getStatus());
         interceptor.afterCompletion(unauthReq, unauthRes, ctrl, null);
 
-        MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/users/me");
         forbReq.addHeader("Authorization", "Bearer forbidden");
         MockHttpServletResponse forbRes = new MockHttpServletResponse();
         assertFalse(interceptor.preHandle(forbReq, forbRes, new HandlerMethod(ctrl, protectedMethod)));
         assertEquals(403, forbRes.getStatus());
         interceptor.afterCompletion(forbReq, forbRes, ctrl, null);
 
-        MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/api/orders");
+        MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/api/users/me");
         okReq.addHeader("Authorization", "Bearer valid");
         MockHttpServletResponse okRes = new MockHttpServletResponse();
         assertTrue(interceptor.preHandle(okReq, okRes, new HandlerMethod(ctrl, protectedMethod)));

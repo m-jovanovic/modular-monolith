@@ -39,7 +39,7 @@ export interface AppRuntimeInstance {
   shutdown(): Promise<void>;
 }
 
-/** http.server.request.duration, labelled by route template ("/api/orders/{id}"), never by raw path. */
+/** http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path. */
 function recordRequestDuration(method: string, matchedRoute: string, status: number, startedMs: number): void {
   const attributes: Record<string, string> = {
     "http.request.method": method,

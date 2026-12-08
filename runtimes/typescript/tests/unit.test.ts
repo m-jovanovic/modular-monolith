@@ -609,8 +609,8 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       registry.add(MetricNames.outboxDispatched, 2, { context: "orders" });
       registry.add(MetricNames.outboxDispatched, 1, { context: "orders" });
       registry.add(MetricNames.outboxFailed, 1);
-      registry.record(MetricNames.httpServerRequestDuration, 0.003, { "http.route": "/api/orders" });
-      registry.record(MetricNames.httpServerRequestDuration, 42, { "http.route": "/api/orders" });
+      registry.record(MetricNames.httpServerRequestDuration, 0.003, { "http.route": "/api/users/me" });
+      registry.record(MetricNames.httpServerRequestDuration, 42, { "http.route": "/api/users/me" });
 
       const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
       await runWithSpan("logs", "INTERNAL", {}, async () => logger.warn("stock is low", { sku: "GPU-1" }), tp);

@@ -69,8 +69,8 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 	metrics := telemetry.Metrics()
 	metrics.Add(common.MetricOutboxDispatched, 2, map[string]string{"context": "orders"})
 	metrics.Add(common.MetricOutboxDispatched, 1, map[string]string{"context": "orders"})
-	metrics.Record(common.MetricHTTPServerRequestDuration, 0.003, map[string]string{"http.route": "/api/orders"})
-	metrics.Record(common.MetricHTTPServerRequestDuration, 42, map[string]string{"http.route": "/api/orders"})
+	metrics.Record(common.MetricHTTPServerRequestDuration, 0.003, map[string]string{"http.route": "/api/users/me"})
+	metrics.Record(common.MetricHTTPServerRequestDuration, 42, map[string]string{"http.route": "/api/users/me"})
 	metrics.Observe(func(report func(string, int64, map[string]string)) {
 		report(common.MetricEventBusDelivered, 7, map[string]string{"topic": "orders.order-placed"})
 	})

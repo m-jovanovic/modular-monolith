@@ -86,7 +86,7 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
         }
     }
 
-    /** http.server.request.duration, labelled by route template ("/api/orders/{id}"), never by raw path. */
+    /** http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path. */
     private static void recordRequestDuration(HttpServletRequest request, HttpServletResponse response) {
         if (!(request.getAttribute(ATTR_STARTED) instanceof Long started)) {
             return;

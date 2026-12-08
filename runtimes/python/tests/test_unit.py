@@ -670,8 +670,8 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         registry.add(OUTBOX_DISPATCHED, 1, {"context": "orders"})
         registry.add(EVENT_BUS_PUBLISHED, 1, {"topic": "t"})
         registry.add(EVENT_BUS_DELIVERED)
-        registry.record(HTTP_SERVER_REQUEST_DURATION, 0.005, {"http.route": "/api/orders"})
-        registry.record(HTTP_SERVER_REQUEST_DURATION, 42, {"http.route": "/api/orders"})
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 0.005, {"http.route": "/api/users/me"})
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 42, {"http.route": "/api/users/me"})
 
         exporter = OtlpHttpExporter(
             "ModularMonolith.Test", "http://collector:4318/", registry, metric_interval_seconds=0.05

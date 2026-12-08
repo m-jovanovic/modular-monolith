@@ -112,7 +112,7 @@ pub(crate) async fn trace_and_auth_middleware(
     response
 }
 
-/// `http.server.request.duration`, labelled by route template (`/api/orders/{id}`), never by raw path.
+/// `http.server.request.duration`, labelled by route template (`/api/users/{id}`), never by raw path.
 fn record_request_duration(
     method: &str,
     route: Option<&str>,
