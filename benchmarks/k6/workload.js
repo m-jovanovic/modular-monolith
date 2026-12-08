@@ -66,7 +66,11 @@ const thresholds = {};
 ENDPOINTS.forEach((name) => {
   thresholds[`http_req_duration{name:${name}}`] = ['max>=0'];
   thresholds[`http_reqs{name:${name}}`] = ['count>=0'];
+  thresholds[`http_req_failed{name:${name}}`] = ['rate>=0'];
 });
+// Status codes worth telling apart when something fails (0 is a transport error or timeout).
+const STATUSES = ['0', '400', '401', '403', '404', '409', '429', '500', '502', '503', '504'];
+STATUSES.forEach((status) => { thresholds[`http_reqs{status:${status}}`] = ['count>=0']; });
 
 export const options = {
   scenarios: { [PHASE]: SCENARIOS[PHASE] },
@@ -230,8 +234,12 @@ export function handleSummary(data) {
   ENDPOINTS.forEach((name) => {
     const sub = m[`http_req_duration{name:${name}}`];
     const reqs = m[`http_reqs{name:${name}}`];
+    const failed = m[`http_req_failed{name:${name}}`];
     if (sub && sub.values && sub.values.avg > 0) {
-      endpoints[name] = Object.assign({ requests: reqs ? reqs.values.count : null }, trend(sub));
+      endpoints[name] = Object.assign({
+        requests: reqs ? reqs.values.count : null,
+        failed: failed ? failed.values.passes : null,
+      }, trend(sub));
     }
   });
   const result = {
@@ -246,6 +254,11 @@ export function handleSummary(data) {
     failedRequests: m.http_req_failed ? m.http_req_failed.values.passes : 0,
     checksFailed: m.checks ? m.checks.values.fails : 0,
     latencyMs: trend(m.http_req_duration),
+    statusCounts: STATUSES.reduce((acc, status) => {
+      const metric = m[`http_reqs{status:${status}}`];
+      if (metric && metric.values.count > 0) acc[status] = metric.values.count;
+      return acc;
+    }, {}),
     dataReceivedBytes: m.data_received ? m.data_received.values.count : 0,
     dataSentBytes: m.data_sent ? m.data_sent.values.count : 0,
     endpoints,
