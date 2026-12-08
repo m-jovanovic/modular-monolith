@@ -1,6 +1,7 @@
 package io.modularmonolith.common.outbox;
 
 import io.modularmonolith.common.domain.IDomainEvent;
+import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import java.time.Duration;
 import java.time.Instant;
@@ -121,11 +122,13 @@ public final class OutboxProcessor implements AutoCloseable {
         for (OutboxRow row : rows) {
             String error = dispatch(row);
             if (error == null) {
+                Metrics.global().add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", contextName));
                 jdbcTemplate.update(
                         "UPDATE " + messagesTable
                                 + " SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ?",
                         row.id());
             } else {
+                Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
                 int attempt = row.attemptCount() + 1;
                 if (attempt >= options.maxAttempts()) {
                     LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",

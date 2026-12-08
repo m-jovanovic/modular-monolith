@@ -1,6 +1,7 @@
 package io.modularmonolith.common.eventbus;
 
 import io.modularmonolith.common.eventbus.EventBusSubscriptions.Subscription;
+import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import java.time.Instant;
 import java.util.Comparator;
@@ -43,8 +44,14 @@ public final class SubscriptionDispatcher {
         return published.get();
     }
 
-    public void recordPublished() {
+    /** Counts a publish for the architecture endpoint and the eventbus.published metric. */
+    public void recordPublished(String topic) {
         published.incrementAndGet();
+        Metrics.global().add(Metrics.EVENT_BUS_PUBLISHED, 1, Map.of("topic", topic));
+    }
+
+    private static void count(String name, Subscription subscription) {
+        Metrics.global().add(name, 1, Map.of("topic", subscription.topicName(), "subscription", subscription.name()));
     }
 
     public List<DeadLetterItem> deadLetters() {
@@ -93,6 +100,7 @@ public final class SubscriptionDispatcher {
                     subscription.handler().handleRaw(event);
                     deadLetters.remove(new DeadLetterKey(event.id(), subscription.name()));
                     subscription.recordDelivered();
+                    count(Metrics.EVENT_BUS_DELIVERED, subscription);
                     return true;
                 } catch (RuntimeException ex) {
                     span.recordError(ex);
@@ -101,12 +109,14 @@ public final class SubscriptionDispatcher {
                                 subscription.name(), maxAttempts, event.id(), ex);
                         recordDeadLetter(subscription, event, attempt, ex);
                         subscription.recordDeadLetter();
+                        count(Metrics.EVENT_BUS_DEAD_LETTERED, subscription);
                         return false;
                     }
                     long backoffMs = (long) options.initialRetryDelayMs() * (1L << (attempt - 1));
                     LOG.warn("Subscription {} failed event {} on attempt {}/{}; retrying in {}ms.",
                             subscription.name(), event.id(), attempt, maxAttempts, backoffMs, ex);
                     subscription.recordRetry();
+                    count(Metrics.EVENT_BUS_RETRIED, subscription);
                     try {
                         Thread.sleep(backoffMs);
                     } catch (InterruptedException ie) {

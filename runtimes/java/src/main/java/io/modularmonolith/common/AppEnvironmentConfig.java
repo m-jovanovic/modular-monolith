@@ -44,6 +44,7 @@ public final class AppEnvironmentConfig {
     private final String otelServiceName;
     private final String otlpHttpTracesUrl;
     private final String otlpReportedEndpoint;
+    private final long otelMetricExportIntervalMillis;
 
     public AppEnvironmentConfig(Map<String, String> env) {
         String dbUrl = firstNonBlank(env, "DATABASE_URL", "APP_TEST_DATABASE_URL", "SPRING_DATASOURCE_URL");
@@ -176,6 +177,16 @@ public final class AppEnvironmentConfig {
         }
         this.otlpHttpTracesUrl = chosenHttpBase != null ? normalizeTracesUrl(chosenHttpBase) : null;
         this.otlpReportedEndpoint = httpEndpoint != null ? httpEndpoint : genericEndpoint;
+        long metricInterval = 60_000;
+        String rawMetricInterval = firstNonBlank(env, "OTEL_METRIC_EXPORT_INTERVAL");
+        if (rawMetricInterval != null) {
+            try {
+                metricInterval = Long.parseLong(rawMetricInterval.strip());
+            } catch (NumberFormatException ignored) {
+                metricInterval = 60_000;
+            }
+        }
+        this.otelMetricExportIntervalMillis = Math.max(100, metricInterval);
     }
 
     public static AppEnvironmentConfig fromSystemEnv() {
@@ -386,6 +397,11 @@ public final class AppEnvironmentConfig {
 
     public String otelServiceName() {
         return otelServiceName;
+    }
+
+    /** OTEL_METRIC_EXPORT_INTERVAL in milliseconds (default 60000). */
+    public long otelMetricExportIntervalMillis() {
+        return otelMetricExportIntervalMillis;
     }
 
     public String otlpHttpTracesUrl() {

@@ -31,6 +31,7 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction whose first statement is `INSERT INTO <consumer_schema>.inbox_message_consumers (inbox_message_id, name) VALUES (...) ON CONFLICT DO NOTHING`. If no row was inserted the message was already handled and the handler is skipped. Otherwise the handler runs and its writes commit with the claim. A concurrent duplicate blocks on the primary key until the first transaction ends, so there is no read-then-write race and no advisory lock. `<consumer_schema>.inbox_messages` is recorded in the same transaction.
 5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
+   - **Metrics and logs** go to the same OTLP/HTTP collector (`/v1/metrics`, `/v1/logs`, OTLP JSON). Every runtime emits the same instruments: `http.server.request.duration` (histogram, seconds, semantic-convention buckets, attributes `http.request.method`, `http.response.status_code` and `http.route` as the route *template*, never the raw path), `outbox.dispatched` / `outbox.failed` (`context`), `eventbus.published` (`topic`), and `eventbus.delivered` / `eventbus.retried` / `eventbus.dead_lettered` (`topic`, `subscription`), all cumulative, exported every `OTEL_METRIC_EXPORT_INTERVAL` ms (default `60000`). Application log records carry the active `traceId`/`spanId`.
 6. **Zero-Warning Build**:
    - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`).
 
@@ -55,7 +56,7 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 - **CORS**:
   - Allow origins from `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, `Cors__AllowedOrigins__2` (defaulting to `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`), allowing any header and methods `GET, POST, PUT, DELETE, OPTIONS`.
 - **OpenTelemetry**:
-  - `OTEL_SERVICE_NAME` (default `"ModularMonolith.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`.
+  - `OTEL_SERVICE_NAME` (default `"ModularMonolith.Api"`), `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HTTP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_METRIC_EXPORT_INTERVAL` (ms, default `60000`).
 
 ---
 

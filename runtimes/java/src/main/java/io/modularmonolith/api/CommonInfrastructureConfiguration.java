@@ -19,7 +19,8 @@ import io.modularmonolith.common.eventbus.RabbitMqEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxSerializer;
-import io.modularmonolith.common.telemetry.OtlpHttpTraceExporter;
+import io.modularmonolith.common.telemetry.Metrics;
+import io.modularmonolith.common.telemetry.OtlpHttpExporter;
 import io.modularmonolith.common.telemetry.TraceContext;
 import io.modularmonolith.common.web.AuthRateLimiter;
 import java.math.BigDecimal;
@@ -143,13 +144,15 @@ public class CommonInfrastructureConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    public OtlpHttpTraceExporter otlpHttpTraceExporter(
+    public OtlpHttpExporter otlpHttpExporter(
             AppEnvironmentConfig config,
             OutboxSerializer serializer) {
-        OtlpHttpTraceExporter exporter = new OtlpHttpTraceExporter(
+        OtlpHttpExporter exporter = new OtlpHttpExporter(
                 config.otelServiceName(),
                 config.otlpHttpTracesUrl(),
-                serializer.objectMapper());
+                serializer.objectMapper(),
+                Metrics.global(),
+                config.otelMetricExportIntervalMillis());
         exporter.start();
         TraceContext.setGlobalExporter(exporter);
         return exporter;

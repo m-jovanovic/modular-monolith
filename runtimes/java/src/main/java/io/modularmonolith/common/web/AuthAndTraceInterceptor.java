@@ -4,15 +4,19 @@ import io.modularmonolith.common.auth.AppAuthContext;
 import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequestAuthenticator;
 import io.modularmonolith.common.auth.RequirePermission;
+import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.HashMap;
 import java.util.Map;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.HandlerMapping;
 
 public final class AuthAndTraceInterceptor implements HandlerInterceptor {
     private static final String ATTR_SPAN = "io.modularmonolith.httpSpan";
+    private static final String ATTR_STARTED = "io.modularmonolith.httpStartedNanos";
 
     private final RequestAuthenticator authenticator;
 
@@ -22,6 +26,7 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        request.setAttribute(ATTR_STARTED, System.nanoTime());
         String incomingTraceParent = request.getHeader("traceparent");
         TraceContext.SpanScope span = TraceContext.startSpan(
                 request.getMethod() + " " + request.getRequestURI(),
@@ -71,6 +76,7 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
             HttpServletResponse response,
             Object handler,
             Exception ex) {
+        recordRequestDuration(request, response);
         Object attr = request.getAttribute(ATTR_SPAN);
         if (attr instanceof TraceContext.SpanScope span) {
             if (ex != null || response.getStatus() >= 500) {
@@ -78,5 +84,20 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
             }
             span.close();
         }
+    }
+
+    /** http.server.request.duration, labelled by route template ("/api/orders/{id}"), never by raw path. */
+    private static void recordRequestDuration(HttpServletRequest request, HttpServletResponse response) {
+        if (!(request.getAttribute(ATTR_STARTED) instanceof Long started)) {
+            return;
+        }
+        Map<String, String> attributes = new HashMap<>();
+        attributes.put("http.request.method", request.getMethod());
+        attributes.put("http.response.status_code", Integer.toString(response.getStatus()));
+        if (request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route) {
+            attributes.put("http.route", route);
+        }
+        Metrics.global().record(
+                Metrics.HTTP_SERVER_REQUEST_DURATION, (System.nanoTime() - started) / 1e9, attributes);
     }
 }
