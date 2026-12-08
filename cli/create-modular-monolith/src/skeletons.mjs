@@ -24,6 +24,17 @@ const MOD_ALT = COMMERCE_MODULES.join("|");
 const PASCAL_ALT = PASCAL.join("|");
 
 const isCommercePersona = (block) => COMMERCE_ROLE_RE.test(block);
+
+/**
+ * Every runtime applies the same generated users schema (scripts/SyncRuntimeSchemas.cs); the skeleton keeps
+ * only the Admin and Customer roles and the users/system permissions in its seed rows.
+ */
+function dropCommerceSeedRows(e, rel) {
+  e.edit(rel, (s) =>
+    s.dropLines(new RegExp(`^\\s+\\('[^\n]*(?:${COMMERCE_RBAC_RE.source})`), "commerce RBAC seed rows", 20)
+      .tidy(noTrailingCommaBefore("ON CONFLICT")),
+  );
+}
 const noTrailingCommaBefore = (closer) => (t) => t.replace(new RegExp(`,(\\s*\\n\\s*${closer})`, "g"), "$1");
 
 export function applySkeletonMode(targetDir, runtime) {
@@ -85,6 +96,7 @@ function applyDotnetSkeleton(e) {
   e.edit("src/Api/Extensions/SystemAndMigrationExtensions.cs", (s) =>
     s
       .dropLines(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})`), "commerce usings")
+      .replace(/\n\s*services\.EnableDemoOpeningStock\(\);/, "", "the demo opening stock")
       .replace(/\n\s*await services\.SeedDemoCatalogAsync\(logger\);/, "", "the demo catalog seed")
       .replace(/\n\s*ILogger logger = services\.GetRequiredService<ILoggerFactory>\(\)\.CreateLogger\("ModularMonolith\.DemoSeed"\);/, "", "the demo seed logger")
       .dropBlocks(/^\s*new\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
@@ -138,13 +150,9 @@ function applyDotnetSkeleton(e) {
       .tidy(noTrailingCommaBefore("\\);"))
       .tidy((t) => t.replace(/\)\n\s*\);/, "));")),
   );
-  for (const migration of [
-    "20261202105234_InitialCreate.cs",
-    "20261202105234_InitialCreate.Designer.cs",
-    "20261206083815_OutboxRetries.Designer.cs",
-    "UsersDbContextModelSnapshot.cs",
-  ]) {
-    e.edit(`src/Api/Modules/Users/Database/Migrations/${migration}`, (s) =>
+  const migrations = "src/Api/Modules/Users/Database/Migrations";
+  for (const migration of e.list(migrations).filter((f) => f.endsWith(".cs"))) {
+    e.edit(`${migrations}/${migration}`, (s) =>
       s
         .dropBlocks(/^\s*new$/, { when: (b) => COMMERCE_RBAC_RE.test(b), what: "commerce seed rows", min: 0 })
         .dropLines(COMMERCE_RBAC_RE, "commerce seed rows", 0)
@@ -193,6 +201,7 @@ function applyRustSkeleton(e) {
       .dropLines(new RegExp(`(?:${PASCAL_ALT})Module::schema_descriptor\\(\\),`), "commerce schema descriptors", 4)
       .replace(/(\.merge\(users\.router\(\)\))(?:\s*\.merge\((?:catalog|inventory|orders|shipments)\.router\(\)\))+;/, "$1;", "commerce routers")
       .dropLines(new RegExp(`^\\s+(?:${MOD_ALT}),$`), "commerce app fields", 4)
+      .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\);$/, "the demo opening stock")
       .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, "),
   );
   e.edit("crates/modular-monolith-api/src/seed.rs", (s) =>
@@ -212,12 +221,7 @@ function applyRustSkeleton(e) {
       .dropLines(/\(Role::(?:CatalogManager|WarehouseOperator), "/, "commerce role names", 2)
       .replace(/Role::(?:CatalogManager|WarehouseOperator)\b/g, "Role::Admin", "commerce roles"),
   );
-  e.edit("crates/modules/src/users/database/migrations.rs", (s) =>
-    s
-      .dropBlocks(/^\s*\($/, { when: isCommercePersona, what: "commerce role grants", min: 2 })
-      .dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9)
-      .replace('["Admin", "CatalogManager", "WarehouseOperator", "Customer"]', '["Admin", "Customer"]'),
-  );
+  dropCommerceSeedRows(e, "crates/modules/src/users/database/schema.sql");
 }
 
 // ------------------------------------------------------------------------------------------------ Go
@@ -225,7 +229,7 @@ function applyRustSkeleton(e) {
 function applyGoSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`internal/modules/${mod}`);
   // The API-level suites drive the commerce endpoints end to end.
-  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go"]) {
+  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go"]) {
     e.remove(`cmd/modular-monolith-api/${suite}`);
   }
 
@@ -263,9 +267,7 @@ function applyGoSkeleton(e) {
 
   e.edit("internal/modules/users/domain/role.go", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
   e.edit("internal/modules/users/domain/permission.go", (s) => s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9));
-  e.edit("internal/modules/users/database/migrations.go", (s) =>
-    s.dropLines(COMMERCE_RBAC_RE, "commerce RBAC seed rows", 20).tidy(noTrailingCommaBefore("ON CONFLICT")),
-  );
+  dropCommerceSeedRows(e, "internal/modules/users/database/schema.sql");
 }
 
 // ---------------------------------------------------------------------------------------- TypeScript
@@ -292,6 +294,7 @@ function applyTypeScriptSkeleton(e) {
       .dropLines(new RegExp(`^\\s*(?:${MOD_ALT})Module\\.outboxProcessor,$`), "commerce outbox processors", 4)
       .dropLines(new RegExp(`await migrate(?:${PASCAL_ALT})Module\\(pool\\);`), "commerce migrations", 4)
       .dropLines(new RegExp(`app\\.route\\("/", (?:${MOD_ALT})Module\\.router\\);`), "commerce routers", 4)
+      .dropLines(/^\s*inventoryModule\.enableDemoOpeningStock\(\);$/, "the demo opening stock")
       .dropLines(/^\s*catalogModule(?:: CatalogModuleRegistration;|,)$/, "the catalog seed parameter", 2)
       .dropBlocks(/^\s*const existingCats = /, { what: "the demo catalog lookup" })
       .dropBlocks(/^\s*if \(!existingCats\./, { what: "the demo catalog seed" }),
@@ -321,14 +324,7 @@ function applyTypeScriptSkeleton(e) {
       .replace('"Admin" | "CatalogManager" | "WarehouseOperator" | "Customer"', '"Admin" | "Customer"')
       .dropLines(COMMERCE_ROLE_RE, "commerce roles", 6),
   );
-  e.edit("src/modules/users/domain/users/permission.ts", (s) =>
-    s
-      .dropBlocks(/^\s*(?:CatalogManager|WarehouseOperator): \[$/, { what: "commerce role grants", min: 2 })
-      .dropLines(COMMERCE_RBAC_RE, "commerce permissions", 9),
-  );
-  e.edit("src/modules/users/database/migrations.ts", (s) =>
-    s.replace('["Admin", "CatalogManager", "WarehouseOperator", "Customer"]', '["Admin", "Customer"]'),
-  );
+  dropCommerceSeedRows(e, "src/modules/users/database/schema-sql.ts");
 }
 
 // -------------------------------------------------------------------------------------------- Python
@@ -377,6 +373,7 @@ function applyPythonSkeleton(e) {
       )
       .replace(/\(users, catalog, inventory, orders, shipments\)/g, "(users,)", "the module tuples")
       .dropLines(new RegExp(`await apply_(?:${MOD_ALT})_migrations\\(pool\\)`), "commerce migrations", 4)
+      .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\)$/, "the demo opening stock")
       .replace("await _seed_demo_workspace(users, catalog)", "await _seed_demo_workspace(users)")
       .replace(
         "event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics",
@@ -386,13 +383,7 @@ function applyPythonSkeleton(e) {
   );
 
   e.edit("modular_monolith/modules/users/domain/users/role.py", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
-  e.edit("modular_monolith/modules/users/domain/users/permission.py", (s) =>
-    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 1),
-  );
-  e.edit("modular_monolith/modules/users/database/migrations.py", (s) =>
-    s.dropBlocks(/^\s*"(?:CatalogManager|WarehouseOperator)": [(\[]$/, { what: "commerce role grants", min: 0 })
-      .dropLines(COMMERCE_RBAC_RE, "commerce RBAC seed", 0),
-  );
+  dropCommerceSeedRows(e, "modular_monolith/modules/users/database/schema.sql");
 }
 
 // ---------------------------------------------------------------------------------------------- Java
@@ -403,6 +394,7 @@ function applyJavaSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`${main}/modules/${mod}`);
   e.remove(`${test}/integration`);
   e.remove(`${test}/unit/DomainAndFacadeUnitTests.java`);
+  e.remove(`${test}/unit/CommerceHardeningUnitTests.java`);
 
   e.edit(`${main}/api/ModularMonolithApplication.java`, (s) =>
     s
@@ -424,8 +416,16 @@ function applyJavaSkeleton(e) {
         'List.of("users", "catalog", "inventory", "orders", "shipments")',
         'List.of("users")',
       )
-      .replace(/,\n\s*CatalogModule catalogFacade\) \{/, ") {", "the catalog constructor parameter")
-      .dropLines(/modules\.catalog\.CatalogModule;|CatalogModule catalogFacade;|this\.catalogFacade = catalogFacade;|catalogFacade\.seedDemoCatalog\(\);/, "the catalog seed", 4)
+      .replace(
+        /,\n\s*CatalogModule catalogFacade,\n\s*InventoryModule inventoryFacade\) \{/,
+        ") {",
+        "the catalog and inventory constructor parameters",
+      )
+      .dropLines(
+        /modules\.(?:catalog\.CatalogModule|inventory\.InventoryModule);|(?:CatalogModule catalog|InventoryModule inventory)Facade;|this\.(?:catalog|inventory)Facade = (?:catalog|inventory)Facade;|catalogFacade\.seedDemoCatalog\(\);|inventoryFacade\.enableDemoOpeningStock\(\);/,
+        "the demo catalog and opening stock seed",
+        8,
+      )
       .replace(
         `(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) + "
                 + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL)"`,
@@ -452,12 +452,6 @@ function applyJavaSkeleton(e) {
 
   const users = `${main}/modules/users`;
   e.edit(`${users}/domain/users/Role.java`, (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
-  e.edit(`${users}/domain/users/Permission.java`, (s) =>
-    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9).tidy(noTrailingCommaBefore("\\);")),
-  );
-  e.edit(`${users}/database/UsersSchemaMigration.java`, (s) =>
-    s
-      .replace(/,\s*"(?:catalog|inventory|orders|shipments):\w+"/g, "", "commerce permissions in the Customer grants")
-      .dropLines(COMMERCE_ROLE_RE, "commerce role grants", 2),
-  );
+  for (const mod of COMMERCE_MODULES) e.remove(`src/main/resources/db/${mod}.sql`);
+  dropCommerceSeedRows(e, "src/main/resources/db/users.sql");
 }
