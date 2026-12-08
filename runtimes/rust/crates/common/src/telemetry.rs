@@ -495,6 +495,9 @@ pub fn record_publish_span(
 mod tests {
     use super::*;
 
+    /// Every OTLP exporter replaces the process-wide log sender, so tests that create one run one at a time.
+    static EXPORTER_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn span(name: &str, kind: SpanKind, error: Option<&str>) -> RecordedSpan {
         RecordedSpan {
             trace_id: "0123456789abcdef0123456789abcdef".into(),
@@ -534,6 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn task_local_trace_parent_sinks_and_otlp_payload_work() {
+        let _exporters = EXPORTER_TESTS.lock().await;
         assert!(current_trace_parent().is_none());
         let tp = W3cTraceContext::generate_root().to_traceparent();
         let seen = with_trace_parent(Some(tp.clone()), async { current_trace_parent() }).await;
@@ -597,6 +601,7 @@ mod tests {
     #[tokio::test]
     async fn otlp_exporter_posts_traces_logs_and_metrics() {
         use tracing_subscriber::layer::SubscriberExt;
+        let _exporters = EXPORTER_TESTS.lock().await;
 
         let received: Arc<StdMutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let store = Arc::clone(&received);
