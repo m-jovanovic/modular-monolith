@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import time
@@ -27,9 +28,17 @@ from modular_monolith.common.domain import Error, ErrorType, Result, ValidationE
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
+from modular_monolith.common.metrics import (
+    EVENT_BUS_DELIVERED,
+    EVENT_BUS_PUBLISHED,
+    HTTP_DURATION_BOUNDS,
+    HTTP_SERVER_REQUEST_DURATION,
+    OUTBOX_DISPATCHED,
+    Metrics,
+)
 from modular_monolith.common.serialization import decode, encode
 from modular_monolith.common.telemetry import (
-    OtlpHttpSpanExporter,
+    OtlpHttpExporter,
     SpanRecord,
     current_trace_context,
     current_traceparent,
@@ -576,7 +585,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(scope.staged_ops))
 
     async def test_otlp_http_span_exporter_disabled_and_enabled_flush(self) -> None:
-        disabled = OtlpHttpSpanExporter("ModularMonolith.Test", None)
+        disabled = OtlpHttpExporter("ModularMonolith.Test", None)
         span = SpanRecord(
             trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
             span_id="00f067aa0ba902b7",
@@ -607,7 +616,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             posted.append(bytes(req.data))
             return _FakeResponse()
 
-        exporter = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318")
+        exporter = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318")
         with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
             await exporter.start()
             exporter.enqueue(span)
@@ -632,13 +641,86 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
         )
 
-        # QueueFull + HTTP error swallow
-        exporter2 = OtlpHttpSpanExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
+        # Bounded queue + HTTP error swallow
+        exporter2 = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
         for _ in range(2050):
             exporter2.enqueue(span)
         with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")):
-            await exporter2._flush_batch([span])
-            await exporter2._flush_batch([])
+            await exporter2.flush()
+            await exporter2.flush()
+
+    async def test_otlp_exporter_sends_metrics_and_trace_correlated_logs(self) -> None:
+        posted: list[tuple[str, dict[str, Any]]] = []
+
+        class _FakeResponse:
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+        def _fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
+            assert req.data is not None
+            posted.append((req.full_url, json.loads(bytes(req.data))))
+            return _FakeResponse()
+
+        registry = Metrics()
+        self.assertEqual([], registry.collect())
+        registry.add(OUTBOX_DISPATCHED, 2, {"context": "orders"})
+        registry.add(OUTBOX_DISPATCHED, 1, {"context": "orders"})
+        registry.add(EVENT_BUS_PUBLISHED, 1, {"topic": "t"})
+        registry.add(EVENT_BUS_DELIVERED)
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 0.005, {"http.route": "/api/orders"})
+        registry.record(HTTP_SERVER_REQUEST_DURATION, 42, {"http.route": "/api/orders"})
+
+        exporter = OtlpHttpExporter(
+            "ModularMonolith.Test", "http://collector:4318/", registry, metric_interval_seconds=0.05
+        )
+        app_logger = logging.getLogger("modular_monolith.test.telemetry")
+        app_logger.setLevel(logging.DEBUG)
+        with patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            await exporter.start()
+            with trace_span("logs", parent_traceparent="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"):
+                app_logger.warning("stock is low for %s", "GPU-1")
+            try:
+                raise ValueError("boom")
+            except ValueError:
+                app_logger.exception("failed")
+            app_logger.info("info")
+            app_logger.debug("debug")
+            await asyncio.sleep(0.2)
+            await exporter.stop()
+        app_logger.warning("after stop, nothing is exported")
+
+        by_path: dict[str, list[dict[str, Any]]] = {}
+        for url, body in posted:
+            by_path.setdefault(url, []).append(body)
+        metric_body = by_path["http://collector:4318/v1/metrics"][-1]
+        exported = {m["name"]: m for m in metric_body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]}
+        self.assertEqual("3", exported[OUTBOX_DISPATCHED]["sum"]["dataPoints"][0]["asInt"])
+        self.assertTrue(exported[OUTBOX_DISPATCHED]["sum"]["isMonotonic"])
+        self.assertEqual("{message}", exported[OUTBOX_DISPATCHED]["unit"])
+        self.assertEqual("{event}", exported[EVENT_BUS_PUBLISHED]["unit"])
+        self.assertEqual("{delivery}", exported[EVENT_BUS_DELIVERED]["unit"])
+        point = exported[HTTP_SERVER_REQUEST_DURATION]["histogram"]["dataPoints"][0]
+        self.assertEqual("s", exported[HTTP_SERVER_REQUEST_DURATION]["unit"])
+        self.assertEqual("2", point["count"])
+        self.assertEqual(len(HTTP_DURATION_BOUNDS) + 1, len(point["bucketCounts"]))
+        self.assertEqual(("1", "1"), (point["bucketCounts"][0], point["bucketCounts"][-1]))
+
+        records = [
+            r
+            for body in by_path["http://collector:4318/v1/logs"]
+            for r in body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            if any(a["value"].get("stringValue") == app_logger.name for a in r["attributes"])
+        ]
+        self.assertEqual(["WARN", "ERROR", "INFO", "DEBUG"], [r["severityText"] for r in records])
+        self.assertEqual([13, 17, 9, 5], [r["severityNumber"] for r in records])
+        self.assertEqual("stock is low for GPU-1", records[0]["body"]["stringValue"])
+        self.assertEqual("4bf92f3577b34da6a3ce929d0e0e4736", records[0]["traceId"])
+        self.assertNotIn("traceId", records[1])
+        self.assertIn("boom", json.dumps(records[1]["attributes"]))
+        self.assertTrue(by_path["http://collector:4318/v1/traces"])
 
 
 class DomainInvariantsTests(unittest.TestCase):

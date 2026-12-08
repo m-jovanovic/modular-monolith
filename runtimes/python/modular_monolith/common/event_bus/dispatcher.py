@@ -9,9 +9,20 @@ from uuid import UUID, uuid4
 from modular_monolith.common.domain import utc_now
 from modular_monolith.common.event_bus.events import IntegrationEvent
 from modular_monolith.common.event_bus.subscriptions import Subscription
+from modular_monolith.common.metrics import (
+    EVENT_BUS_DEAD_LETTERED,
+    EVENT_BUS_DELIVERED,
+    EVENT_BUS_PUBLISHED,
+    EVENT_BUS_RETRIED,
+    metrics,
+)
 from modular_monolith.common.telemetry import trace_span
 
 logger = logging.getLogger("modular_monolith.event_bus")
+
+
+def _count(name: str, subscription: Subscription) -> None:
+    metrics.add(name, 1, {"topic": subscription.topic_name, "subscription": subscription.name})
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,11 @@ class SubscriptionDispatcher:
         finally:
             self.in_flight -= 1
 
+    def record_published(self, topic_name: str) -> None:
+        """Counts a publish for the architecture endpoint and the eventbus.published metric."""
+        self.published += 1
+        metrics.add(EVENT_BUS_PUBLISHED, 1, {"topic": topic_name})
+
     def dead_letters(self) -> list[DeadLetterItem]:
         return [d.item for d in self._dead_letters.values()]
 
@@ -103,6 +119,7 @@ class SubscriptionDispatcher:
                     await subscription.handler(event)
                 self._dead_letters.pop(key, None)
                 subscription.delivered += 1
+                _count(EVENT_BUS_DELIVERED, subscription)
                 return True
             except asyncio.CancelledError:
                 raise
@@ -131,6 +148,7 @@ class SubscriptionDispatcher:
                         event=event,
                     )
                     subscription.dead_lettered += 1
+                    _count(EVENT_BUS_DEAD_LETTERED, subscription)
                     return False
                 backoff_ms = self.options.initial_retry_delay_ms * (1 << (attempt - 1))
                 logger.warning(
@@ -143,5 +161,6 @@ class SubscriptionDispatcher:
                     exc,
                 )
                 subscription.retried += 1
+                _count(EVENT_BUS_RETRIED, subscription)
                 await asyncio.sleep(backoff_ms / 1000.0)
         return False

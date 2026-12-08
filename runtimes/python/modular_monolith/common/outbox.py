@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from modular_monolith.common.database import ModuleDatabase, qualified_table
+from modular_monolith.common.metrics import OUTBOX_DISPATCHED, OUTBOX_FAILED, metrics
 from modular_monolith.common.serialization import decode
 from modular_monolith.common.telemetry import trace_span
 
@@ -80,12 +81,14 @@ class OutboxProcessor:
                         error = str(exc)[:1900]
                     async with conn.cursor() as cur:
                         if error is None:
+                            metrics.add(OUTBOX_DISPATCHED, 1, {"context": self._db.db_context_name})
                             await cur.execute(
                                 f"UPDATE {self._messages} SET processed_on_utc = now(), error = NULL, "
                                 "next_attempt_on_utc = NULL WHERE id = %s",
                                 (row["id"],),
                             )
                         else:
+                            metrics.add(OUTBOX_FAILED, 1, {"context": self._db.db_context_name})
                             self._log_failure(row, error)
                             await cur.execute(
                                 f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "

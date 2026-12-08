@@ -113,6 +113,7 @@ class AppSettings:
     outbox_retry_delay_seconds: int = 30
     auth_rate_limit_permits: int = 20
     auth_rate_limit_window_seconds: int = 60
+    otel_metric_export_interval_ms: int = 60_000
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -186,6 +187,7 @@ class AppSettings:
         bus_cap = max(16, _parse_int(_env("EventBus__ChannelCapacity"), 1024))
         bus_attempts = max(1, _parse_int(_env("EventBus__MaxDeliveryAttempts"), 3))
         bus_delay = max(0, _parse_int(_env("EventBus__InitialRetryDelayMs"), 75))
+        metric_interval_ms = max(100, _parse_int(_env("OTEL_METRIC_EXPORT_INTERVAL"), 60_000))
         transport = (_env("EventBus__Transport") or "InMemory").strip()
         if transport.lower() not in {"inmemory", "rabbitmq"}:
             raise ValueError("EventBus__Transport must be InMemory or RabbitMq.")
@@ -231,6 +233,7 @@ class AppSettings:
             otel_service_name=otel_service,
             otlp_endpoint=raw_otlp_http or raw_otlp,
             otlp_http_endpoint=resolved_http,
+            otel_metric_export_interval_ms=metric_interval_ms,
             oidc_require_https_metadata=oidc_require_https,
             oidc_metadata_address=oidc_metadata_address,
             event_bus_transport="RabbitMq" if transport.lower() == "rabbitmq" else "InMemory",

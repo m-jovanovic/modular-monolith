@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import time
 import urllib.request
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
+
+from modular_monolith.common.metrics import Metrics
+from modular_monolith.common.metrics import metrics as process_metrics
 
 _TRACEPARENT_RE = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
@@ -111,98 +116,191 @@ def trace_span(
             )
 
 
-class OtlpHttpSpanExporter:
-    def __init__(self, service_name: str, endpoint: str | None) -> None:
-        self._service_name = service_name
-        self._traces_url: str | None = None
+_SEVERITY = ((logging.ERROR, 17, "ERROR"), (logging.WARNING, 13, "WARN"), (logging.INFO, 9, "INFO"))
+
+
+def _otlp_attribute(key: str, value: Any) -> dict[str, Any]:
+    if isinstance(value, bool):
+        return {"key": key, "value": {"boolValue": value}}
+    if isinstance(value, int):
+        return {"key": key, "value": {"intValue": str(value)}}
+    return {"key": key, "value": {"stringValue": str(value)}}
+
+
+def otlp_log_record(record: logging.LogRecord) -> dict[str, Any]:
+    """One OTLP JSON log record, carrying the trace and span ids active when it was logged."""
+    severity_number, severity_text = 5, "DEBUG"
+    for level, number, text in _SEVERITY:
+        if record.levelno >= level:
+            severity_number, severity_text = number, text
+            break
+    timestamp = str(int(record.created * 1_000_000_000))
+    item: dict[str, Any] = {
+        "timeUnixNano": timestamp,
+        "observedTimeUnixNano": timestamp,
+        "severityNumber": severity_number,
+        "severityText": severity_text,
+        "body": {"stringValue": record.getMessage()},
+        "attributes": [_otlp_attribute("log.logger", record.name)],
+    }
+    if record.exc_info and record.exc_info[1] is not None:
+        item["attributes"].append(_otlp_attribute("exception.message", str(record.exc_info[1])))
+    ctx = _CURRENT_TRACE.get()
+    if ctx is not None:
+        item["traceId"] = ctx.trace_id
+        item["spanId"] = ctx.span_id
+    return item
+
+
+class OtlpLogHandler(logging.Handler):
+    """A logging handler that queues every record for OTLP /v1/logs."""
+
+    def __init__(self, exporter: OtlpHttpExporter) -> None:
+        super().__init__()
+        self._exporter = exporter
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._exporter.enqueue_log(otlp_log_record(record))
+
+
+class OtlpHttpExporter:
+    """Ships traces, logs and metrics to an OTLP/HTTP collector as OTLP JSON.
+
+    Spans and logs are flushed every second; metrics every OTEL_METRIC_EXPORT_INTERVAL.
+    """
+
+    def __init__(
+        self,
+        service_name: str,
+        endpoint: str | None,
+        registry: Metrics | None = None,
+        metric_interval_seconds: float = 60.0,
+    ) -> None:
+        self._base_url: str | None = None
         if endpoint and endpoint.strip():
             base = endpoint.strip().rstrip("/")
-            self._traces_url = base if base.endswith("/v1/traces") else f"{base}/v1/traces"
-        self._queue: asyncio.Queue[SpanRecord] = asyncio.Queue(maxsize=2048)
+            self._base_url = base.removesuffix("/v1/traces")
+        self._resource = {
+            "attributes": [
+                _otlp_attribute("service.name", service_name),
+                _otlp_attribute("telemetry.sdk.language", "python"),
+            ]
+        }
+        self._metrics = registry if registry is not None else process_metrics
+        self._metric_interval = max(0.1, metric_interval_seconds)
+        # deques are thread-safe for append/popleft, so logging from worker threads is fine.
+        self._spans: deque[SpanRecord] = deque(maxlen=2048)
+        self._logs: deque[dict[str, Any]] = deque(maxlen=2048)
+        self._log_handler = OtlpLogHandler(self)
         self._task: asyncio.Task[None] | None = None
 
     def enqueue(self, span: SpanRecord) -> None:
-        if self._traces_url is None:
-            return
-        with suppress(asyncio.QueueFull):
-            self._queue.put_nowait(span)
+        if self._base_url is not None:
+            self._spans.append(span)
+
+    def enqueue_log(self, record: dict[str, Any]) -> None:
+        if self._base_url is not None:
+            self._logs.append(record)
 
     async def start(self) -> None:
-        if self._traces_url is None or self._task is not None:
+        if self._base_url is None or self._task is not None:
             return
         set_span_sink(self.enqueue)
+        logging.getLogger().addHandler(self._log_handler)
         self._task = asyncio.create_task(self._export_loop(), name="modular-monolith-otlp-exporter")
 
     async def stop(self) -> None:
         set_span_sink(None)
+        logging.getLogger().removeHandler(self._log_handler)
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
+            await self.flush()
+            await self.export_metrics()
 
     async def _export_loop(self) -> None:
+        next_metrics = time.monotonic() + self._metric_interval
         while True:
-            first = await self._queue.get()
-            batch = [first]
-            while len(batch) < 64:
-                try:
-                    batch.append(self._queue.get_nowait())
-                except asyncio.QueueEmpty:
-                    break
-            await self._flush_batch(batch)
+            await asyncio.sleep(min(1.0, self._metric_interval))
+            await self.flush()
+            if time.monotonic() >= next_metrics:
+                next_metrics = time.monotonic() + self._metric_interval
+                await self.export_metrics()
 
-    async def _flush_batch(self, spans: list[SpanRecord]) -> None:
-        if not self._traces_url or not spans:
-            return
-        otlp_spans: list[dict[str, Any]] = []
-        for s in spans:
-            attrs: list[dict[str, Any]] = []
-            for k, v in s.attributes.items():
-                if isinstance(v, bool):
-                    attrs.append({"key": k, "value": {"boolValue": v}})
-                elif isinstance(v, int):
-                    attrs.append({"key": k, "value": {"intValue": str(v)}})
-                else:
-                    attrs.append({"key": k, "value": {"stringValue": str(v)}})
-            item: dict[str, Any] = {
-                "traceId": s.trace_id,
-                "spanId": s.span_id,
-                "name": s.name,
-                "kind": s.kind,
-                "startTimeUnixNano": str(s.start_time_unix_nano),
-                "endTimeUnixNano": str(s.end_time_unix_nano),
-                "attributes": attrs,
-                "status": {"code": 2, "message": s.status_error} if s.status_error else {"code": 1},
-            }
-            if s.parent_span_id:
-                item["parentSpanId"] = s.parent_span_id
-            otlp_spans.append(item)
-
-        payload = {
-            "resourceSpans": [
+    async def flush(self) -> None:
+        spans = _drain(self._spans)
+        if spans:
+            await self._post(
+                "/v1/traces",
                 {
-                    "resource": {
-                        "attributes": [
-                            {"key": "service.name", "value": {"stringValue": self._service_name}},
-                            {"key": "telemetry.sdk.language", "value": {"stringValue": "python"}},
-                        ]
-                    },
-                    "scopeSpans": [{"scope": {"name": "modular_monolith.python"}, "spans": otlp_spans}],
-                }
-            ]
-        }
-        body = json.dumps(payload).encode("utf-8")
-        url = self._traces_url
-
-        def _post() -> None:
-            req = urllib.request.Request(
-                url,
-                data=body,
-                headers={"Content-Type": "application/json"},
-                method="POST",
+                    "resourceSpans": [
+                        {
+                            "resource": self._resource,
+                            "scopeSpans": [{"scope": _SCOPE, "spans": [_otlp_span(s) for s in spans]}],
+                        }
+                    ]
+                },
             )
+        logs = _drain(self._logs)
+        if logs:
+            await self._post(
+                "/v1/logs",
+                {"resourceLogs": [{"resource": self._resource, "scopeLogs": [{"scope": _SCOPE, "logRecords": logs}]}]},
+            )
+
+    async def export_metrics(self) -> None:
+        collected = self._metrics.collect()
+        if collected:
+            await self._post(
+                "/v1/metrics",
+                {
+                    "resourceMetrics": [
+                        {"resource": self._resource, "scopeMetrics": [{"scope": _SCOPE, "metrics": collected}]}
+                    ]
+                },
+            )
+
+    async def _post(self, path: str, payload: dict[str, Any]) -> None:
+        if self._base_url is None:
+            return
+        body = json.dumps(payload).encode("utf-8")
+        url = f"{self._base_url}{path}"
+
+        def _send() -> None:
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=2.0):
                 pass
 
         with suppress(Exception):
-            await asyncio.to_thread(_post)
+            await asyncio.to_thread(_send)
+
+
+_SCOPE = {"name": "modular_monolith.python"}
+_T = TypeVar("_T")
+
+
+def _drain(queue: deque[_T]) -> list[_T]:
+    items: list[_T] = []
+    while queue:
+        try:
+            items.append(queue.popleft())
+        except IndexError:
+            break
+    return items
+
+
+def _otlp_span(s: SpanRecord) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "traceId": s.trace_id,
+        "spanId": s.span_id,
+        "name": s.name,
+        "kind": s.kind,
+        "startTimeUnixNano": str(s.start_time_unix_nano),
+        "endTimeUnixNano": str(s.end_time_unix_nano),
+        "attributes": [_otlp_attribute(k, v) for k, v in s.attributes.items()],
+        "status": {"code": 2, "message": s.status_error} if s.status_error else {"code": 1},
+    }
+    if s.parent_span_id:
+        item["parentSpanId"] = s.parent_span_id
+    return item

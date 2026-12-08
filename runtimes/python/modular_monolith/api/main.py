@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import platform
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -38,8 +40,9 @@ from modular_monolith.common.event_bus import (
     create_event_bus,
 )
 from modular_monolith.common.kernel import system_clock
+from modular_monolith.common.metrics import HTTP_SERVER_REQUEST_DURATION, metrics
 from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-from modular_monolith.common.telemetry import OtlpHttpSpanExporter, trace_span
+from modular_monolith.common.telemetry import OtlpHttpExporter, trace_span
 from modular_monolith.common.web import (
     FixedWindowRateLimiter,
     format_utc,
@@ -360,7 +363,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         if cfg.is_oidc_mode
         else None
     )
-    otlp_exporter = OtlpHttpSpanExporter(cfg.otel_service_name, cfg.otlp_http_endpoint)
+    otlp_exporter = OtlpHttpExporter(
+        cfg.otel_service_name,
+        cfg.otlp_http_endpoint,
+        metric_interval_seconds=cfg.otel_metric_export_interval_ms / 1000,
+    )
 
     bus_runtime = create_event_bus(
         EventBusConfig(
@@ -457,8 +464,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "url.path": request.url.path,
             },
         ) as span_ctx:
+            started = time.perf_counter()
             response = await call_next(request)
             response.headers["traceparent"] = span_ctx.to_traceparent()
+            _record_request_duration(request, response.status_code, started)
             return response
 
     # System Endpoints (6 total including /openapi/v1.json)
@@ -578,9 +587,28 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     return app
 
 
+_ROUTE_PARAM = re.compile(r"\{(\w+)\}")
+
+
+def _camel_param(match: re.Match[str]) -> str:
+    head, *rest = match.group(1).split("_")
+    return "{" + head + "".join(part.title() for part in rest) + "}"
+
+
+def _record_request_duration(request: Request, status_code: int, started: float) -> None:
+    """http.server.request.duration, labelled by route template ("/api/orders/{id}"), never by raw path."""
+    attributes = {"http.request.method": request.method, "http.response.status_code": str(status_code)}
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    if isinstance(path, str):
+        attributes["http.route"] = _ROUTE_PARAM.sub(_camel_param, path)
+    metrics.record(HTTP_SERVER_REQUEST_DURATION, time.perf_counter() - started, attributes)
+
+
 def run() -> None:
     import uvicorn
 
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = AppSettings.from_env()
     uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.port, log_level="info")
 
