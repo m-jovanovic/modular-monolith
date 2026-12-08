@@ -90,10 +90,13 @@ impl Drop for ModularMonolithApp {
 pub async fn build_app(
     config: AppConfig,
 ) -> Result<ModularMonolithApp, Box<dyn std::error::Error>> {
-    let span_sink = config
-        .otlp_endpoint
-        .as_deref()
-        .and_then(|ep| SpanSink::otlp_http(config.otel_service_name.clone(), ep));
+    let span_sink = config.otlp_endpoint.as_deref().and_then(|ep| {
+        SpanSink::otlp_http(
+            config.otel_service_name.clone(),
+            ep,
+            Duration::from_millis(config.otel_metric_export_interval_ms),
+        )
+    });
     build_app_with_span_sink(config, span_sink).await
 }
 

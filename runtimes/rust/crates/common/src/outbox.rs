@@ -167,6 +167,11 @@ impl OutboxProcessor {
             let outcome = self.dispatch(&mut tx, row, id, &event_type).await;
             match outcome {
                 Ok(()) => {
+                    crate::metrics::metrics().add(
+                        crate::metrics::OUTBOX_DISPATCHED,
+                        1,
+                        &[("context", self.context_name)],
+                    );
                     sqlx::query(&format!(
                         "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = $1",
                         self.messages_table
@@ -177,6 +182,11 @@ impl OutboxProcessor {
                     .map_err(|e| e.to_string())?;
                 }
                 Err(error) => {
+                    crate::metrics::metrics().add(
+                        crate::metrics::OUTBOX_FAILED,
+                        1,
+                        &[("context", self.context_name)],
+                    );
                     let error: String = error.chars().take(1900).collect();
                     self.log_failure(id, &event_type, attempt_count + 1, &error);
                     sqlx::query(&format!(

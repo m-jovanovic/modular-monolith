@@ -172,42 +172,73 @@ impl SpanSink {
         }
     }
 
-    /// Batches spans to `<endpoint>/v1/traces` as OTLP JSON on a background task.
-    pub fn otlp_http(service_name: String, raw_endpoint: &str) -> Option<Self> {
-        let trimmed = raw_endpoint.trim();
+    /// Ships spans, logs and metrics to `<endpoint>/v1/{traces,logs,metrics}` as OTLP JSON from a
+    /// background task: spans and logs every second (or per 64), metrics every `metric_interval`.
+    /// Log records come from [`OtlpLogLayer`], which this exporter connects to.
+    pub fn otlp_http(
+        service_name: String,
+        raw_endpoint: &str,
+        metric_interval: Duration,
+    ) -> Option<Self> {
+        let trimmed = raw_endpoint.trim().trim_end_matches('/');
         if trimmed.is_empty() {
             return None;
         }
-        let traces_url = if trimmed.ends_with("/v1/traces") {
-            trimmed.to_string()
-        } else {
-            format!("{}/v1/traces", trimmed.trim_end_matches('/'))
-        };
-
-        let (sender, mut receiver) = mpsc::channel::<RecordedSpan>(2048);
+        let base_url = trimmed.trim_end_matches("/v1/traces").to_string();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
             .build()
             .ok()?;
 
+        let (sender, mut spans) = mpsc::channel::<RecordedSpan>(2048);
+        let (log_sender, mut logs) = mpsc::channel::<serde_json::Value>(2048);
+        if let Ok(mut slot) = LOG_SENDER.lock() {
+            *slot = Some(log_sender);
+        }
+
         tokio::spawn(async move {
-            let mut batch: Vec<RecordedSpan> = Vec::with_capacity(64);
+            let exporter = OtlpHttpClient {
+                client,
+                base_url,
+                resource: serde_json::json!({ "attributes": [
+                    { "key": "service.name", "value": { "stringValue": service_name } },
+                    { "key": "telemetry.sdk.language", "value": { "stringValue": "rust" } }
+                ]}),
+            };
+            let mut span_batch: Vec<RecordedSpan> = Vec::with_capacity(64);
+            let mut log_batch: Vec<serde_json::Value> = Vec::with_capacity(64);
+            let mut flush_tick = tokio::time::interval(Duration::from_secs(1));
+            let mut metric_tick =
+                tokio::time::interval(metric_interval.max(Duration::from_millis(100)));
+            metric_tick.tick().await;
             loop {
-                let first = receiver.recv().await;
-                let Some(span) = first else {
-                    break;
-                };
-                batch.push(span);
-                while batch.len() < 64 {
-                    match receiver.try_recv() {
-                        Ok(next_span) => batch.push(next_span),
-                        Err(_) => break,
+                tokio::select! {
+                    span = spans.recv() => {
+                        let Some(span) = span else { break };
+                        span_batch.push(span);
+                        if span_batch.len() >= 64 {
+                            exporter.spans(&mut span_batch).await;
+                        }
                     }
+                    Some(log) = logs.recv() => {
+                        log_batch.push(log);
+                        if log_batch.len() >= 64 {
+                            exporter.logs(&mut log_batch).await;
+                        }
+                    }
+                    _ = flush_tick.tick() => {
+                        exporter.spans(&mut span_batch).await;
+                        exporter.logs(&mut log_batch).await;
+                    }
+                    _ = metric_tick.tick() => exporter.metrics().await,
                 }
-                let payload = build_otlp_json_payload(&service_name, &batch);
-                batch.clear();
-                let _ = client.post(&traces_url).json(&payload).send().await;
             }
+            while let Ok(log) = logs.try_recv() {
+                log_batch.push(log);
+            }
+            exporter.spans(&mut span_batch).await;
+            exporter.logs(&mut log_batch).await;
+            exporter.metrics().await;
         });
 
         Some(Self {
@@ -216,7 +247,160 @@ impl SpanSink {
     }
 }
 
-fn build_otlp_json_payload(service_name: &str, spans: &[RecordedSpan]) -> serde_json::Value {
+struct OtlpHttpClient {
+    client: reqwest::Client,
+    base_url: String,
+    resource: serde_json::Value,
+}
+
+const SCOPE_NAME: &str = "ModularMonolith.Rust";
+
+impl OtlpHttpClient {
+    async fn post(&self, path: &str, payload: serde_json::Value) {
+        let _ = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .json(&payload)
+            .send()
+            .await;
+    }
+
+    async fn spans(&self, batch: &mut Vec<RecordedSpan>) {
+        if batch.is_empty() {
+            return;
+        }
+        let payload = build_otlp_json_payload(&self.resource, batch);
+        batch.clear();
+        self.post("/v1/traces", payload).await;
+    }
+
+    async fn logs(&self, batch: &mut Vec<serde_json::Value>) {
+        if batch.is_empty() {
+            return;
+        }
+        let records = std::mem::take(batch);
+        self.post(
+            "/v1/logs",
+            serde_json::json!({ "resourceLogs": [{
+                "resource": self.resource,
+                "scopeLogs": [{ "scope": { "name": SCOPE_NAME }, "logRecords": records }]
+            }]}),
+        )
+        .await;
+    }
+
+    async fn metrics(&self) {
+        let collected = crate::metrics::metrics().collect(unix_time_nanos());
+        if collected.is_empty() {
+            return;
+        }
+        self.post(
+            "/v1/metrics",
+            serde_json::json!({ "resourceMetrics": [{
+                "resource": self.resource,
+                "scopeMetrics": [{ "scope": { "name": SCOPE_NAME }, "metrics": collected }]
+            }]}),
+        )
+        .await;
+    }
+}
+
+/// Where [`OtlpLogLayer`] sends records; set by [`SpanSink::otlp_http`].
+static LOG_SENDER: StdMutex<Option<mpsc::Sender<serde_json::Value>>> = StdMutex::new(None);
+
+/// A `tracing` layer that turns every event into an OTLP log record carrying the task's trace and
+/// span ids. It does nothing until an OTLP exporter is configured.
+pub struct OtlpLogLayer;
+
+#[derive(Default)]
+struct LogFields {
+    message: String,
+    attributes: Vec<serde_json::Value>,
+}
+
+impl tracing::field::Visit for LogFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.record(field.name(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record(field.name(), format!("{value:?}"));
+    }
+}
+
+impl LogFields {
+    fn record(&mut self, name: &str, value: String) {
+        if name == "message" {
+            self.message = value;
+        } else {
+            self.attributes
+                .push(serde_json::json!({ "key": name, "value": { "stringValue": value } }));
+        }
+    }
+}
+
+fn otlp_severity(level: tracing::Level) -> (u8, &'static str) {
+    match level {
+        tracing::Level::ERROR => (17, "ERROR"),
+        tracing::Level::WARN => (13, "WARN"),
+        tracing::Level::INFO => (9, "INFO"),
+        tracing::Level::DEBUG => (5, "DEBUG"),
+        tracing::Level::TRACE => (1, "TRACE"),
+    }
+}
+
+/// Builds the OTLP JSON log record for one event (exposed for the layer and its tests).
+fn otlp_log_record(
+    level: tracing::Level,
+    target: &str,
+    fields: LogFields,
+    trace_parent: Option<&str>,
+) -> serde_json::Value {
+    let now = unix_time_nanos().to_string();
+    let (severity_number, severity_text) = otlp_severity(level);
+    let mut attributes = fields.attributes;
+    attributes.push(serde_json::json!({ "key": "log.target", "value": { "stringValue": target } }));
+    let mut record = serde_json::json!({
+        "timeUnixNano": now,
+        "observedTimeUnixNano": now,
+        "severityNumber": severity_number,
+        "severityText": severity_text,
+        "body": { "stringValue": fields.message },
+        "attributes": attributes
+    });
+    if let Some(ctx) = trace_parent.and_then(W3cTraceContext::parse_traceparent) {
+        record["traceId"] = serde_json::Value::String(ctx.trace_id);
+        record["spanId"] = serde_json::Value::String(ctx.span_id);
+    }
+    record
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OtlpLogLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let Some(sender) = LOG_SENDER.lock().ok().and_then(|slot| slot.clone()) else {
+            return;
+        };
+        let mut fields = LogFields::default();
+        event.record(&mut fields);
+        let metadata = event.metadata();
+        let record = otlp_log_record(
+            *metadata.level(),
+            metadata.target(),
+            fields,
+            current_trace_parent().as_deref(),
+        );
+        let _ = sender.try_send(record);
+    }
+}
+
+fn build_otlp_json_payload(
+    resource: &serde_json::Value,
+    spans: &[RecordedSpan],
+) -> serde_json::Value {
     let otlp_spans: Vec<serde_json::Value> = spans
         .iter()
         .map(|s| {
@@ -255,14 +439,9 @@ fn build_otlp_json_payload(service_name: &str, spans: &[RecordedSpan]) -> serde_
 
     serde_json::json!({
         "resourceSpans": [{
-            "resource": {
-                "attributes": [{
-                    "key": "service.name",
-                    "value": { "stringValue": service_name }
-                }]
-            },
+            "resource": resource,
             "scopeSpans": [{
-                "scope": { "name": "ModularMonolith.Rust" },
+                "scope": { "name": SCOPE_NAME },
                 "spans": otlp_spans
             }]
         }]
@@ -368,13 +547,15 @@ mod tests {
         assert!(child.contains(&parent.trace_id));
         assert_eq!(sink.recorded()[0].kind, SpanKind::Producer);
 
-        assert!(SpanSink::otlp_http("svc".into(), "   ").is_none());
-        let exporter = SpanSink::otlp_http("svc".into(), "http://127.0.0.1:9").expect("exporter");
+        assert!(SpanSink::otlp_http("svc".into(), "   ", Duration::from_secs(60)).is_none());
+        let exporter =
+            SpanSink::otlp_http("svc".into(), "http://127.0.0.1:9", Duration::from_secs(60))
+                .expect("exporter");
         exporter.record_span(span("dropped", SpanKind::Internal, None));
         assert!(exporter.recorded().is_empty());
 
         let payload = build_otlp_json_payload(
-            "ModularMonolith.Test",
+            &serde_json::json!({ "attributes": [] }),
             &[
                 span("GET /health", SpanKind::Server, None),
                 span("err", SpanKind::Internal, Some("boom")),
@@ -384,5 +565,115 @@ mod tests {
             .as_array()
             .unwrap();
         assert_eq!(spans.len(), 2);
+    }
+
+    #[test]
+    fn log_records_map_levels_fields_and_trace_context() {
+        let levels = [
+            (tracing::Level::ERROR, 17, "ERROR"),
+            (tracing::Level::WARN, 13, "WARN"),
+            (tracing::Level::INFO, 9, "INFO"),
+            (tracing::Level::DEBUG, 5, "DEBUG"),
+            (tracing::Level::TRACE, 1, "TRACE"),
+        ];
+        for (level, number, text) in levels {
+            assert_eq!(otlp_severity(level), (number, text));
+        }
+        let mut fields = LogFields::default();
+        fields.record("message", "stock is low".into());
+        fields.record("sku", "GPU-1".into());
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let record = otlp_log_record(tracing::Level::WARN, "inventory", fields, Some(tp));
+        assert_eq!(record["severityNumber"], 13);
+        assert_eq!(record["body"]["stringValue"], "stock is low");
+        assert_eq!(record["traceId"], "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(record["spanId"], "00f067aa0ba902b7");
+        assert_eq!(record["attributes"][0]["key"], "sku");
+        assert_eq!(record["attributes"][1]["value"]["stringValue"], "inventory");
+        let untraced = otlp_log_record(tracing::Level::INFO, "t", LogFields::default(), None);
+        assert!(untraced.get("traceId").is_none());
+    }
+
+    #[tokio::test]
+    async fn otlp_exporter_posts_traces_logs_and_metrics() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let received: Arc<StdMutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let store = Arc::clone(&received);
+        let app = axum::Router::new().fallback(
+            move |uri: axum::http::Uri, axum::Json(body): axum::Json<serde_json::Value>| {
+                let store = Arc::clone(&store);
+                async move {
+                    store.lock().unwrap().push((uri.path().to_string(), body));
+                    axum::http::StatusCode::OK
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let sink = SpanSink::otlp_http(
+            "ModularMonolith.Test".into(),
+            &format!("http://{addr}/v1/traces/"),
+            Duration::from_millis(100),
+        )
+        .expect("exporter");
+        crate::metrics::metrics().add(crate::metrics::OUTBOX_FAILED, 1, &[("context", "test")]);
+        sink.record_span(span("GET /health", SpanKind::Server, None));
+
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(OtlpLogLayer));
+        let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string();
+        with_trace_parent(Some(tp), async {
+            tracing::warn!(sku = "GPU-1", count = 3, "stock is low");
+        })
+        .await;
+        for i in 0..64 {
+            tracing::info!("bulk {i}");
+        }
+
+        let has = |path: &str| received.lock().unwrap().iter().any(|(p, _)| p == path);
+        for _ in 0..100 {
+            if has("/v1/traces") && has("/v1/logs") && has("/v1/metrics") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(sink);
+        let bodies = received.lock().unwrap().clone();
+        let logs: Vec<serde_json::Value> = bodies
+            .iter()
+            .filter(|(p, _)| p == "/v1/logs")
+            .flat_map(|(_, b)| {
+                b["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let warn = logs
+            .iter()
+            .find(|l| l["body"]["stringValue"] == "stock is low")
+            .expect("warn record exported");
+        assert_eq!(warn["traceId"], "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(warn["attributes"][0]["value"]["stringValue"], "GPU-1");
+        assert_eq!(warn["attributes"][1]["value"]["stringValue"], "3");
+        assert!(has("/v1/traces"), "spans exported");
+        let metrics = bodies
+            .iter()
+            .find(|(p, _)| p == "/v1/metrics")
+            .map(|(_, b)| b["resourceMetrics"][0]["scopeMetrics"][0]["metrics"].clone())
+            .expect("metrics exported");
+        assert!(metrics
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == crate::metrics::OUTBOX_FAILED));
+        assert_eq!(
+            bodies[0].1.as_object().unwrap().values().next().unwrap()[0]["resource"]["attributes"]
+                [0]["value"]["stringValue"],
+            "ModularMonolith.Test"
+        );
     }
 }

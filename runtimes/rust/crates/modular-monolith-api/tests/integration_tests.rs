@@ -129,6 +129,7 @@ fn default_test_config(database_url: String) -> AppConfig {
         auth_rate_limit_window_seconds: 60,
         otel_service_name: "ModularMonolith.IntegrationTest".into(),
         otlp_endpoint: None,
+        otel_metric_export_interval_ms: 60_000,
         expose_demo_personas: true,
         allowed_origins: vec!["http://localhost:3000".into()],
         is_development: true,

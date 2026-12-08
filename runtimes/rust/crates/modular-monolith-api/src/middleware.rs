@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{header, HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -16,6 +16,8 @@ use modular_monolith_common::auth::ExternalIdentityInfo;
 use modular_monolith_common::auth::InMemoryCache;
 use modular_monolith_common::auth::OidcJwtVerifier;
 use modular_monolith_common::auth::PermissionsResponse;
+use modular_monolith_common::metrics::metrics;
+use modular_monolith_common::metrics::HTTP_SERVER_REQUEST_DURATION;
 use modular_monolith_common::telemetry::unix_time_nanos;
 use modular_monolith_common::telemetry::with_trace_parent;
 use modular_monolith_common::telemetry::RecordedSpan;
@@ -42,6 +44,10 @@ pub(crate) async fn trace_and_auth_middleware(
 ) -> Response {
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string());
 
     let incoming_tp = req
         .headers()
@@ -71,6 +77,14 @@ pub(crate) async fn trace_and_auth_middleware(
             .insert(HeaderName::from_static("traceparent"), hv);
     }
 
+    record_request_duration(
+        &method,
+        route.as_deref(),
+        response.status().as_u16(),
+        start_ns,
+        end_ns,
+    );
+
     if let Some(sink) = &state.span_sink {
         let status = response.status().as_u16();
         let status_error = if status >= 500 {
@@ -96,6 +110,29 @@ pub(crate) async fn trace_and_auth_middleware(
     }
 
     response
+}
+
+/// `http.server.request.duration`, labelled by route template (`/api/orders/{id}`), never by raw path.
+fn record_request_duration(
+    method: &str,
+    route: Option<&str>,
+    status: u16,
+    start_ns: u64,
+    end_ns: u64,
+) {
+    let status = status.to_string();
+    let mut attributes = vec![
+        ("http.request.method", method),
+        ("http.response.status_code", status.as_str()),
+    ];
+    if let Some(route) = route {
+        attributes.push(("http.route", route));
+    }
+    metrics().record(
+        HTTP_SERVER_REQUEST_DURATION,
+        end_ns.saturating_sub(start_ns) as f64 / 1e9,
+        &attributes,
+    );
 }
 
 async fn resolve_auth_outcome(

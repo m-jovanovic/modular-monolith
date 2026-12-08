@@ -359,7 +359,7 @@ impl EventBus for RabbitMqEventBus {
 
     async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
         let inner = &self.inner;
-        inner.dispatcher.record_published();
+        inner.dispatcher.record_published(&event.topic_name);
         let parent = event
             .trace_parent
             .as_deref()

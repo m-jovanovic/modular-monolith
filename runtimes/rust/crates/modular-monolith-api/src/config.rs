@@ -23,6 +23,8 @@ pub struct AppConfig {
     pub auth_rate_limit_window_seconds: u64,
     pub otel_service_name: String,
     pub otlp_endpoint: Option<String>,
+    /// `OTEL_METRIC_EXPORT_INTERVAL` in milliseconds (default 60000).
+    pub otel_metric_export_interval_ms: u64,
     pub expose_demo_personas: bool,
     pub allowed_origins: Vec<String>,
     pub is_development: bool,
@@ -185,6 +187,8 @@ impl AppConfig {
 
         let otel_service_name = read_non_empty(&lookup, &["OTEL_SERVICE_NAME"])
             .unwrap_or_else(|| "ModularMonolith.Api".into());
+        let otel_metric_export_interval_ms =
+            read_parsed(&lookup, &["OTEL_METRIC_EXPORT_INTERVAL"], 60_000u64);
         let otlp_endpoint = read_non_empty(
             &lookup,
             &[
@@ -214,6 +218,7 @@ impl AppConfig {
             auth_rate_limit_window_seconds,
             otel_service_name,
             otlp_endpoint,
+            otel_metric_export_interval_ms,
             expose_demo_personas,
             allowed_origins,
             is_development: is_dev,

@@ -9,6 +9,9 @@ use uuid::Uuid;
 
 use super::{RawIntegrationEvent, Subscription};
 use crate::domain::iso_utc;
+use crate::metrics::{
+    metrics, EVENT_BUS_DEAD_LETTERED, EVENT_BUS_DELIVERED, EVENT_BUS_PUBLISHED, EVENT_BUS_RETRIED,
+};
 use crate::telemetry::{
     unix_time_nanos, with_trace_parent, RecordedSpan, SpanKind, SpanSink, W3cTraceContext,
 };
@@ -75,8 +78,17 @@ impl SubscriptionDispatcher {
         self.span_sink.as_ref()
     }
 
-    pub(crate) fn record_published(&self) {
+    pub(crate) fn record_published(&self, topic: &str) {
         self.published.fetch_add(1, Ordering::SeqCst);
+        metrics().add(EVENT_BUS_PUBLISHED, 1, &[("topic", topic)]);
+    }
+
+    fn count(name: &str, sub: &Subscription) {
+        metrics().add(
+            name,
+            1,
+            &[("topic", &sub.topic_name), ("subscription", &sub.name)],
+        );
     }
 
     pub fn total_published(&self) -> u64 {
@@ -143,6 +155,7 @@ impl SubscriptionDispatcher {
             match result {
                 Ok(()) => {
                     sub.delivered.fetch_add(1, Ordering::SeqCst);
+                    Self::count(EVENT_BUS_DELIVERED, sub);
                     if let Ok(mut letters) = self.dead_letters.lock() {
                         letters.remove(&(sub.name.clone(), event.id));
                     }
@@ -150,6 +163,7 @@ impl SubscriptionDispatcher {
                 }
                 Err(error) if attempt < max_attempts => {
                     sub.retried.fetch_add(1, Ordering::SeqCst);
+                    Self::count(EVENT_BUS_RETRIED, sub);
                     let backoff_ms = self
                         .options
                         .initial_retry_delay_ms
@@ -166,6 +180,7 @@ impl SubscriptionDispatcher {
                 }
                 Err(error) => {
                     sub.dead_lettered.fetch_add(1, Ordering::SeqCst);
+                    Self::count(EVENT_BUS_DEAD_LETTERED, sub);
                     tracing::error!(
                         subscription = %sub.name,
                         event_id = %event.id,
