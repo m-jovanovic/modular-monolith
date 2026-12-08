@@ -1,15 +1,21 @@
 package io.modularmonolith.common.web;
 
 import io.modularmonolith.common.domain.DomainError;
+import io.modularmonolith.common.domain.ErrorType;
+import io.modularmonolith.common.domain.ValidationDomainError;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -19,20 +25,52 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public final class GlobalRestExceptionHandler {
     private static final Logger LOG = LoggerFactory.getLogger(GlobalRestExceptionHandler.class);
 
+    /** Unreadable bodies and parameters: a 400 with a single Request.InvalidJson error (spec 5.1). */
     @ExceptionHandler({
         HttpMessageNotReadableException.class,
-        MethodArgumentTypeMismatchException.class,
         MissingServletRequestParameterException.class,
         IllegalArgumentException.class
     })
     public ResponseEntity<Object> handleBadRequest(Exception ex) {
-        String detail = ex.getMessage() != null ? ex.getMessage() : "Malformed request payload or parameter.";
-        return ApiResults.problem(DomainError.problem("General.BadRequest", detail));
+        return invalidJson();
+    }
+
+    /** A path id that is not a UUID matches no resource (404); a bad query parameter is unreadable input. */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Object> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        if (ex.getParameter().hasParameterAnnotation(PathVariable.class)) {
+            return routingProblem(HttpStatus.NOT_FOUND);
+        }
+        return invalidJson();
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Object> handleNotFound(NoResourceFoundException ex) {
-        return ApiResults.problem(DomainError.notFound("General.NotFound", ex.getMessage()));
+        return routingProblem(HttpStatus.NOT_FOUND);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Object> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex) {
+        return routingProblem(HttpStatus.METHOD_NOT_ALLOWED);
+    }
+
+    private static ResponseEntity<Object> invalidJson() {
+        return ApiResults.problem(new ValidationDomainError(List.of(new DomainError(
+                "Request.InvalidJson", "The request body is not valid JSON for this endpoint.", ErrorType.VALIDATION))));
+    }
+
+    private static ResponseEntity<Object> routingProblem(HttpStatus status) {
+        boolean notAllowed = status == HttpStatus.METHOD_NOT_ALLOWED;
+        Map<String, Object> problem = new LinkedHashMap<>();
+        problem.put("type", notAllowed
+                ? "https://tools.ietf.org/html/rfc9110#section-15.5.6"
+                : "https://tools.ietf.org/html/rfc9110#section-15.5.5");
+        problem.put("title", notAllowed ? "General.MethodNotAllowed" : "General.NotFound");
+        problem.put("status", status.value());
+        problem.put("detail", notAllowed
+                ? "The HTTP method is not allowed for this resource."
+                : "The requested resource was not found.");
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
     }
 
     @ExceptionHandler(Exception.class)

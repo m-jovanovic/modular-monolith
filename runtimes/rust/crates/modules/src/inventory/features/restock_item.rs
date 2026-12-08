@@ -54,6 +54,7 @@ impl RestockItemHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RestockRequest {
+    #[serde(default)]
     quantity: i32,
     reference: Option<String>,
 }

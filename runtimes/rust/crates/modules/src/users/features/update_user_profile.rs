@@ -17,6 +17,7 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -82,9 +83,9 @@ impl UserProfileUpdatedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProfileRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     first_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     last_name: String,
 }
 

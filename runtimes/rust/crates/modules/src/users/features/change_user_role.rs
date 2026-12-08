@@ -13,6 +13,7 @@ use modular_monolith_common::auth::InMemoryCache;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
@@ -60,7 +61,7 @@ impl ChangeUserRoleHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChangeRoleRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     role_name: String,
 }
 

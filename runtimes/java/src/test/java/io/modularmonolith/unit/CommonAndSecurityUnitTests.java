@@ -168,6 +168,7 @@ class CommonAndSecurityUnitTests {
                 .greaterThanZero("Price", new BigDecimal("12.34"))
                 .nonNegative("Stock", 0)
                 .maxValue("Qty", 5, 10)
+                .between("Range", 5, 1, 10)
                 .build();
         assertTrue(empty.isEmpty());
 
@@ -188,11 +189,17 @@ class CommonAndSecurityUnitTests {
                 .greaterThanZero("Price2", (BigDecimal) null)
                 .nonNegative("Stock", -1)
                 .maxValue("Qty", 20, 10)
+                .between("Range", 0, 1, 10)
                 .addError("Custom.Err", "Custom desc")
                 .build()
                 .orElseThrow();
         assertEquals(ErrorType.VALIDATION, fullErr.type());
-        assertEquals(17, fullErr.errors().size());
+        // One error per field (spec 5.1): the second Name and Qty rules are skipped.
+        assertEquals(16, fullErr.errors().size());
+        assertTrue(fullErr.errors().stream().anyMatch(e -> e.code().equals("Range.OutOfRange")));
+        assertEquals("Name.NotEmpty", fullErr.errors().get(0).code());
+        assertTrue(fullErr.errors().stream().anyMatch(e -> e.code().equals("Qty.GreaterThan")));
+        assertTrue(fullErr.errors().stream().noneMatch(e -> e.code().equals("Qty.LessThanOrEqual")));
 
         ResponseEntity<Object> valResp = ApiResults.problem(fullErr);
         assertEquals(HttpStatus.BAD_REQUEST, valResp.getStatusCode());

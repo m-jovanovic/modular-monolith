@@ -209,6 +209,14 @@ pub fn routing_problem(status: StatusCode) -> Response {
         .into_response()
 }
 
+/// Spec 5.1: a JSON `null` for a string field means `""`. Use with `#[serde(default, deserialize_with = ...)]`.
+pub fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
     Uuid::parse_str(raw).map_err(|_| {
         api_problem(AppError::not_found(

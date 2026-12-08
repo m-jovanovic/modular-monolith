@@ -39,11 +39,18 @@ class PagedList(Generic[T]):
 
 
 class Validator:
+    """Checks every field and keeps at most one error per field: the first rule that fails, coded
+    ``<Field>.<Rule>``. Check rules in the order NotEmpty, length, format, numeric (conformance spec 5.1)."""
+
     def __init__(self) -> None:
         self._errors: list[Error] = []
+        self._failed_fields: set[str] = set()
 
     def add(self, code: str, description: str) -> Validator:
-        self._errors.append(Error.validation(code, description))
+        field_name = code.rsplit(".", 1)[0]
+        if field_name not in self._failed_fields:
+            self._failed_fields.add(field_name)
+            self._errors.append(Error.validation(code, description))
         return self
 
     def not_empty(self, field_name: str, value: str | None) -> Validator:
@@ -62,13 +69,13 @@ class Validator:
         return self
 
     def exact_length(self, field_name: str, value: str | None, length: int) -> Validator:
-        if value is None or len(value.strip()) != length:
+        if value is None or len(value) != length:
             self.add(f"{field_name}.Length", f"'{field_name}' must be exactly {length} characters.")
         return self
 
     def email(self, field_name: str, value: str | None) -> Validator:
         if value is not None and value.strip() and not _EMAIL_RE.match(value.strip()):
-            self.add(f"{field_name}.InvalidEmail", f"'{field_name}' is not a valid email address.")
+            self.add(f"{field_name}.InvalidFormat", f"'{field_name}' is not a valid email address.")
         return self
 
     def matches(self, field_name: str, value: str | None, pattern: re.Pattern[str]) -> Validator:
@@ -95,6 +102,17 @@ class Validator:
     ) -> Validator:
         if value > threshold:
             self.add(f"{field_name}.LessThanOrEqual", f"'{field_name}' must be <= {threshold}.")
+        return self
+
+    def between(
+        self,
+        field_name: str,
+        value: int | float | Decimal,
+        minimum: int | float | Decimal,
+        maximum: int | float | Decimal,
+    ) -> Validator:
+        if not minimum <= value <= maximum:
+            self.add(f"{field_name}.OutOfRange", f"'{field_name}' must be between {minimum} and {maximum}.")
         return self
 
     def not_empty_uuid(self, field_name: str, value: UUID | None) -> Validator:

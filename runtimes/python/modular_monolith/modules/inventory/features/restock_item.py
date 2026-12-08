@@ -5,12 +5,12 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_MODIFY
@@ -53,10 +53,10 @@ class RestockItemCommandHandler:
         return Result.success()
 
 
-class RestockRequest(BaseModel):
+class RestockRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    quantity: int = 0
-    reference: str | None = ""
+    quantity: StrictInt = 0
+    reference: StrictStr | None = ""
 
 
 def register_restock_item_endpoint(

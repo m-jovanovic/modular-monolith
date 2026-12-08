@@ -6,13 +6,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import EMPTY_UUID, RequestModel, problem_response, require_permission
 from modular_monolith.modules.catalog.contracts import CatalogPublicApi
 from modular_monolith.modules.orders.contracts import OrderLineItemContract, OrderPlacedIntegrationEvent
 from modular_monolith.modules.orders.database.orders_db import OrdersDb
@@ -167,15 +167,15 @@ class OrderPlacedDomainEventHandler:
         )
 
 
-class OrderLineItemInput(BaseModel):
+class OrderLineItemInput(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    productId: UUID
-    quantity: int = 0
+    productId: UUID = EMPTY_UUID
+    quantity: StrictInt = 0
 
 
-class PlaceOrderRequest(BaseModel):
+class PlaceOrderRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    recipientName: str | None = None
+    recipientName: StrictStr | None = None
     shippingStreet: str = ""
     shippingCity: str = ""
     shippingCountry: str = ""

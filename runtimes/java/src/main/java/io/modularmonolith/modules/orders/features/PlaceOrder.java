@@ -95,13 +95,15 @@ public final class PlaceOrder {
                     .notBlank("ShippingPostalCode", cmd.shippingPostalCode()).maxLength("ShippingPostalCode", cmd.shippingPostalCode(), 30)
                     .notEmptyCollection("Items", cmd.items());
             if (cmd.items() != null) {
-                for (PlaceOrderLineRequest line : cmd.items()) {
+                for (int i = 0; i < cmd.items().size(); i++) {
+                    PlaceOrderLineRequest line = cmd.items().get(i);
+                    String item = "Items[" + i + "].";
                     if (line == null) {
-                        v.addError("Items.Null", "Order item must not be null.");
+                        v.addError(item + "ProductId.NotEmpty", "Order item must not be null.");
                     } else {
-                        v.notEmptyUuid("ProductId", line.productId())
-                                .greaterThanZero("Quantity", line.quantity())
-                                .maxValue("Quantity", line.quantity(), 10_000);
+                        v.notEmptyUuid(item + "ProductId", line.productId())
+                                .greaterThanZero(item + "Quantity", line.quantity())
+                                .maxValue(item + "Quantity", line.quantity(), 10_000);
                     }
                 }
             }

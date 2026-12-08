@@ -154,6 +154,19 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 Json(new { carrier = Chars('c', 81), trackingCode = (string?)null }), HttpStatusCode.BadRequest, Validation,
                 ["Carrier.MaxLength"]),
 
+            // ---- Missing fields take their defaults and null strings mean "": both are then validated
+            new("missing fields", post, "/api/users/register", Anonymous, "{}", HttpStatusCode.BadRequest, Validation,
+                ["Email.NotEmpty", "FirstName.NotEmpty", "LastName.NotEmpty", "Password.NotEmpty"]),
+            new("null strings", post, "/api/users/login", Anonymous, "{\"email\":null,\"password\":null}",
+                HttpStatusCode.BadRequest, Validation, ["Email.NotEmpty", "Password.NotEmpty"]),
+            new("missing number", post, $"/api/inventory/stock/{productId}/restock", "WarehouseOperator", "{}",
+                HttpStatusCode.BadRequest, Validation, ["Quantity.GreaterThan"]),
+            new("missing uuid", post, "/api/inventory/purchase-orders", "WarehouseOperator", "{\"supplier\":\"S\",\"quantity\":1}",
+                HttpStatusCode.BadRequest, Validation, ["ProductId.NotEmpty"]),
+            new("missing item fields", post, "/api/orders", "Customer",
+                Json(new { address.recipientName, address.shippingStreet, address.shippingCity, address.shippingCountry, address.shippingPostalCode, items = new[] { new { } } }),
+                HttpStatusCode.BadRequest, Validation, ["Items[0].ProductId.NotEmpty", "Items[0].Quantity.GreaterThan"]),
+
             // ---- Unreadable bodies
             new("malformed json", post, "/api/users/login", Anonymous, "{not json", HttpStatusCode.BadRequest, Validation, [InvalidJson]),
             new("missing body", post, "/api/users/register", Anonymous, null, HttpStatusCode.BadRequest, Validation, [InvalidJson]),
@@ -163,6 +176,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 Product(categoryId: "not-a-uuid"), HttpStatusCode.BadRequest, Validation, [InvalidJson]),
             new("null for a uuid field", post, "/api/catalog/products", "Admin",
                 Product().Replace($"\"{id}\"", "null", StringComparison.Ordinal), HttpStatusCode.BadRequest, Validation, [InvalidJson]),
+            new("null for a number", post, $"/api/inventory/stock/{productId}/restock", "WarehouseOperator", "{\"quantity\":null}",
+                HttpStatusCode.BadRequest, Validation, [InvalidJson]),
+            new("fraction for an integer", post, $"/api/inventory/stock/{productId}/restock", "WarehouseOperator", "{\"quantity\":1.5}",
+                HttpStatusCode.BadRequest, Validation, [InvalidJson]),
             new("string for a number", put, $"/api/catalog/products/{id}/price", "Admin", "{\"unitPrice\":\"ten\"}",
                 HttpStatusCode.BadRequest, Validation, [InvalidJson]),
             new("bad nested item", post, "/api/orders", "Customer",

@@ -7,12 +7,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import EMPTY_UUID, JsonDecimal, RequestModel, problem_response, require_permission
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Product
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
@@ -94,18 +94,18 @@ class CreateProductCommandHandler:
         return Result.success(product.id)
 
 
-class CreateProductRequest(BaseModel):
+class CreateProductRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
-    categoryId: UUID
+    categoryId: UUID = EMPTY_UUID
     sku: str = ""
     name: str = ""
-    description: str | None = ""
-    unitPrice: Decimal = Decimal("0")
-    currency: str | None = "USD"
-    weightGrams: int = 0
-    initialStockQuantity: int = 0
-    reorderThreshold: int = 5
-    publishImmediately: bool = True
+    description: StrictStr | None = ""
+    unitPrice: JsonDecimal = Decimal("0")
+    currency: StrictStr | None = None
+    weightGrams: StrictInt = 0
+    initialStockQuantity: StrictInt = 0
+    reorderThreshold: StrictInt = 5
+    publishImmediately: StrictBool = True
 
 
 def register_create_product_endpoint(
@@ -123,7 +123,7 @@ def register_create_product_endpoint(
                 name=body.name,
                 description=body.description or "",
                 unit_price=body.unitPrice,
-                currency=body.currency or "USD",
+                currency=body.currency or "",
                 weight_grams=body.weightGrams,
                 initial_stock_quantity=body.initialStockQuantity,
                 reorder_threshold=body.reorderThreshold,

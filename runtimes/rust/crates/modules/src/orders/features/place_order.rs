@@ -24,6 +24,7 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -235,7 +236,9 @@ impl OrderPlacedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrderLineInput {
+    #[serde(default)]
     product_id: Uuid,
+    #[serde(default)]
     quantity: i32,
 }
 
@@ -243,13 +246,13 @@ pub(crate) struct OrderLineInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaceOrderRequest {
     recipient_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_street: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_city: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_country: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     shipping_postal_code: String,
     #[serde(default)]
     items: Vec<OrderLineInput>,

@@ -82,7 +82,7 @@ impl ProductPriceUpdatedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProductPriceRequest {
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(default, with = "rust_decimal::serde::float")]
     unit_price: Decimal,
 }
 

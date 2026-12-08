@@ -485,8 +485,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
             json={"roleName": "Customer"},
         )
-        self.assertEqual(400, r_bad_uuid.status_code)
+        self.assertEqual(404, r_bad_uuid.status_code)
         self.assertEqual("application/problem+json", r_bad_uuid.headers["content-type"])
+        self.assertEqual("General.NotFound", r_bad_uuid.json()["title"])
 
     def test_03_catalog_lifecycle_search_and_inventory_sync(self) -> None:
         r_cats = self.client.get("/api/catalog/categories")

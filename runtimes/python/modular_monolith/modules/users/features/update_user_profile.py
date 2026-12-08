@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import UserErrors, UserProfileUpdatedDomainEvent
@@ -71,7 +71,7 @@ class UserProfileUpdatedDomainEventHandler:
         )
 
 
-class UpdateProfileRequest(BaseModel):
+class UpdateProfileRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     firstName: str = ""
     lastName: str = ""

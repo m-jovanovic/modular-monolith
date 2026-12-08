@@ -21,6 +21,7 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::ApiJson;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -113,13 +114,13 @@ impl UserRegisteredDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RegisterUserRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     email: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     password: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     first_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     last_name: String,
 }
 

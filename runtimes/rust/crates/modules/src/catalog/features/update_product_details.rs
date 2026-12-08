@@ -11,6 +11,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
@@ -65,9 +66,10 @@ impl UpdateProductDetailsHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProductDetailsRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
     description: Option<String>,
+    #[serde(default)]
     weight_grams: i32,
 }
 

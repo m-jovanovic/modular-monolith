@@ -222,11 +222,17 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
             .less_than_or_equal("Qty", 101, 100)
             .not_empty_uuid("Id", UUID(int=0))
             .not_empty_collection("Items", [])
+            .between("Range", 0, 1, 10)
             .build_error()
         )
         self.assertIsNotNone(invalid)
         assert invalid is not None
+        # "Name" fails two rules but reports only the first.
         self.assertEqual(11, len(invalid.errors))
+        self.assertEqual("Name.NotEmpty", invalid.errors[0].code)
+        self.assertNotIn("Name.MaxLength", [e.code for e in invalid.errors])
+        self.assertEqual("Email.InvalidFormat", invalid.errors[3].code)
+        self.assertEqual("Range.OutOfRange", invalid.errors[-1].code)
 
     def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
         self.assertIsNone(parse_traceparent(None))

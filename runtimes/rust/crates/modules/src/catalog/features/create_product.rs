@@ -15,6 +15,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
@@ -129,15 +130,17 @@ fn default_publish_immediately() -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateProductRequest {
+    #[serde(default)]
     category_id: Uuid,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     sku: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
     description: Option<String>,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(default, with = "rust_decimal::serde::float")]
     unit_price: Decimal,
     currency: Option<String>,
+    #[serde(default)]
     weight_grams: i32,
     #[serde(default)]
     initial_stock_quantity: i32,

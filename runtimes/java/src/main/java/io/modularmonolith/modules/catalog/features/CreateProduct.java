@@ -138,7 +138,7 @@ public final class CreateProduct {
                     p.name(),
                     p.description() != null ? p.description() : "",
                     p.unitPrice(),
-                    p.currency() != null ? p.currency() : "USD",
+                    p.currency() != null ? p.currency() : "",
                     p.weightGrams(),
                     p.initialStockQuantity() != null ? p.initialStockQuantity() : 0,
                     p.reorderThreshold() != null ? p.reorderThreshold() : 5,

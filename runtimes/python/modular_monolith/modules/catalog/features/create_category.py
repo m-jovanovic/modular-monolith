@@ -6,12 +6,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import RequestModel, problem_response, require_permission
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Category
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
@@ -57,11 +57,11 @@ class CreateCategoryCommandHandler:
         return Result.success(created.value.id)
 
 
-class CreateCategoryRequest(BaseModel):
+class CreateCategoryRequest(RequestModel):
     model_config = ConfigDict(populate_by_name=True)
     slug: str = ""
     name: str = ""
-    description: str | None = ""
+    description: StrictStr | None = ""
 
 
 def register_create_category_endpoint(
