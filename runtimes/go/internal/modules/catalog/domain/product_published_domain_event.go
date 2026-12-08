@@ -12,7 +12,7 @@ type ProductPublishedDomainEvent struct {
 	ProductID            uuid.UUID `json:"productId"`
 	SKU                  string    `json:"sku"`
 	Name                 string    `json:"name"`
-	UnitPrice            float64   `json:"unitPrice"`
+	UnitPrice            domain.Money   `json:"unitPrice"`
 	Currency             string    `json:"currency"`
 	InitialStockQuantity int       `json:"initialStockQuantity"`
 	ReorderThreshold     int       `json:"reorderThreshold"`

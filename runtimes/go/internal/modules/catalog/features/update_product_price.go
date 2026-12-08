@@ -16,7 +16,7 @@ import (
 
 type UpdateProductPriceCommand struct {
 	ProductID uuid.UUID
-	UnitPrice float64
+	UnitPrice domain.Money
 }
 
 type UpdateProductPriceHandler struct {
@@ -31,7 +31,7 @@ func NewUpdateProductPriceHandler(db *database.DB, clock common.Clock) *UpdatePr
 func (h *UpdateProductPriceHandler) Handle(ctx context.Context, cmd UpdateProductPriceCommand) (domain.Result[struct{}], error) {
 	v := domain.NewValidator()
 	v.NotEmptyUUID("ProductId", cmd.ProductID)
-	v.GreaterThan("UnitPrice", cmd.UnitPrice, 0)
+	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
 	if verr, failed := v.Err(); failed {
 		return domain.FailureUnit(verr), nil
 	}
@@ -75,7 +75,7 @@ func (h *ProductPriceUpdatedDomainEventHandler) Handle(ctx context.Context, evt 
 }
 
 type updateProductPriceRequest struct {
-	UnitPrice float64 `json:"unitPrice"`
+	UnitPrice domain.Money `json:"unitPrice"`
 }
 
 func UpdateProductPriceEndpoint(h *UpdateProductPriceHandler) http.HandlerFunc {

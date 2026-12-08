@@ -22,7 +22,7 @@ type OrdersOverviewResponse struct {
 	ShippedCount             int     `json:"shippedCount"`
 	DeliveredCount           int     `json:"deliveredCount"`
 	RejectedOrCancelledCount int     `json:"rejectedOrCancelledCount"`
-	ConfirmedRevenue         float64 `json:"confirmedRevenue"`
+	ConfirmedRevenue         domain.Money `json:"confirmedRevenue"`
 }
 
 type GetOrdersOverviewHandler struct {

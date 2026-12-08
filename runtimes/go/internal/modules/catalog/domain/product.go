@@ -15,7 +15,7 @@ type Product struct {
 	SKU                  string
 	Name                 string
 	Description          string
-	UnitPrice            float64
+	UnitPrice            domain.Money
 	Currency             string
 	WeightGrams          int
 	InitialStockQuantity int
@@ -28,12 +28,12 @@ type Product struct {
 func CreateDraftProduct(
 	categoryID uuid.UUID,
 	sku, name, description string,
-	unitPrice float64,
+	unitPrice domain.Money,
 	currency string,
 	weightGrams, initialStockQty, reorderThreshold int,
 	now time.Time,
 ) domain.Result[*Product] {
-	if unitPrice <= 0 {
+	if !unitPrice.IsPositive() {
 		return domain.Failure[*Product](ErrNonPositivePrice)
 	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
@@ -74,7 +74,7 @@ func (p *Product) Publish(now time.Time) domain.Result[struct{}] {
 	if p.Status == ProductStatusActive {
 		return domain.FailureUnit(ErrProductAlreadyPublished)
 	}
-	if p.UnitPrice <= 0 {
+	if !p.UnitPrice.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
 	}
 	ts := now.UTC()
@@ -111,15 +111,15 @@ func (p *Product) UpdateDetails(name, description string, weightGrams int, now t
 	return domain.SuccessUnit()
 }
 
-func (p *Product) UpdatePrice(newUnitPrice float64, now time.Time) domain.Result[struct{}] {
+func (p *Product) UpdatePrice(newUnitPrice domain.Money, now time.Time) domain.Result[struct{}] {
 	if p.Status == ProductStatusDiscontinued {
 		return domain.FailureUnit(ErrCannotModifyDiscontinued)
 	}
-	if newUnitPrice <= 0 {
+	if !newUnitPrice.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
 	}
 	rounded := domain.RoundMoney(newUnitPrice)
-	if p.UnitPrice == rounded {
+	if p.UnitPrice.Equal(rounded) {
 		return domain.SuccessUnit()
 	}
 	prev := p.UnitPrice

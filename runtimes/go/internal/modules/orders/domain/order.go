@@ -21,7 +21,7 @@ type Order struct {
 	ShippingCountry    string
 	ShippingPostalCode string
 	Currency           string
-	TotalAmount        float64
+	TotalAmount        domain.Money
 	Status             OrderStatus
 	Carrier            *string
 	TrackingCode       *string
@@ -49,10 +49,10 @@ func CreateOrder(
 	orderNumber := fmt.Sprintf("ORD-%s-%s", ts.Format("20060102"), shortToken)
 
 	items := make([]OrderItem, 0, len(lineSnapshots))
-	var total float64
+	var total domain.Money
 	for _, sn := range lineSnapshots {
 		unitRounded := domain.RoundMoney(sn.UnitPrice)
-		lineTotal := domain.RoundMoney(unitRounded * float64(sn.Quantity))
+		lineTotal := domain.RoundMoney(unitRounded.Mul(sn.Quantity))
 		items = append(items, OrderItem{
 			ID:          uuid.New(),
 			OrderID:     orderID,
@@ -63,7 +63,7 @@ func CreateOrder(
 			UnitPrice:   unitRounded,
 			LineTotal:   lineTotal,
 		})
-		total += lineTotal
+		total = total.Add(lineTotal)
 	}
 
 	cleanCustomerName := strings.TrimSpace(customerName)

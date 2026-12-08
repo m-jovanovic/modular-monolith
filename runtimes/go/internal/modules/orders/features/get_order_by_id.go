@@ -26,8 +26,8 @@ type OrderItemResponse struct {
 	SKU         string  `json:"sku"`
 	ProductName string  `json:"productName"`
 	Quantity    int     `json:"quantity"`
-	UnitPrice   float64 `json:"unitPrice"`
-	LineTotal   float64 `json:"lineTotal"`
+	UnitPrice   domain.Money `json:"unitPrice"`
+	LineTotal   domain.Money `json:"lineTotal"`
 }
 
 type OrderResponse struct {
@@ -41,7 +41,7 @@ type OrderResponse struct {
 	ShippingCountry    string              `json:"shippingCountry"`
 	ShippingPostalCode string              `json:"shippingPostalCode"`
 	Currency           string              `json:"currency"`
-	TotalAmount        float64             `json:"totalAmount"`
+	TotalAmount        domain.Money             `json:"totalAmount"`
 	Status             string              `json:"status"`
 	Carrier            *string             `json:"carrier"`
 	TrackingCode       *string             `json:"trackingCode"`

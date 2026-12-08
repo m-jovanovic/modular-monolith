@@ -18,7 +18,7 @@ type CreateProductCommand struct {
 	SKU                  string
 	Name                 string
 	Description          string
-	UnitPrice            float64
+	UnitPrice            domain.Money
 	Currency             string
 	WeightGrams          int
 	InitialStockQuantity int
@@ -41,7 +41,7 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.NotEmpty("Sku", cmd.SKU).MaxLength("Sku", cmd.SKU, 40).Format("Sku", slugAndSKURegex.MatchString(cmd.SKU))
 	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 200)
 	v.MaxLength("Description", cmd.Description, 2000)
-	v.GreaterThan("UnitPrice", cmd.UnitPrice, 0)
+	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
 	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
 	v.GreaterThanOrEqual("InitialStockQuantity", float64(cmd.InitialStockQuantity), 0)
@@ -103,7 +103,7 @@ type createProductRequest struct {
 	SKU                  string    `json:"sku"`
 	Name                 string    `json:"name"`
 	Description          *string   `json:"description"`
-	UnitPrice            float64   `json:"unitPrice"`
+	UnitPrice            domain.Money   `json:"unitPrice"`
 	Currency             *string   `json:"currency"`
 	WeightGrams          int       `json:"weightGrams"`
 	InitialStockQuantity *int      `json:"initialStockQuantity"`

@@ -97,3 +97,8 @@ func (v *Validator) Err() (Error, bool) {
 	}
 	return NewValidation(v.errs...), true
 }
+
+// GreaterThanZeroMoney checks an exact money amount is above zero.
+func (v *Validator) GreaterThanZeroMoney(field string, value Money) *Validator {
+	return v.Rule(field, RuleGreaterThan, value.IsPositive(), fmt.Sprintf("'%s' must be greater than 0.", field))
+}

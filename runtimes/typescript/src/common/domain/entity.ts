@@ -10,10 +10,6 @@ export function newUuid(): string {
   return randomUUID();
 }
 
-export function roundMoney(amount: number): number {
-  return Math.round((amount + Number.EPSILON) * 100) / 100;
-}
-
 export function formatDateStampUtc(date: Date): string {
   const year = date.getUTCFullYear().toString().padStart(4, "0");
   const month = (date.getUTCMonth() + 1).toString().padStart(2, "0");

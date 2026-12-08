@@ -77,8 +77,10 @@ func TestBaseDomainEventAggregateAndFormatting(t *testing.T) {
 		t.Fatal("expected DomainEvents to be empty after ClearDomainEvents")
 	}
 
-	if got := domain.RoundMoney(12.345); got != 12.35 {
-		t.Fatalf("RoundMoney(12.345) = %v, want 12.35", got)
+	for input, want := range map[string]string{"12.345": "12.34", "12.355": "12.36", "0.125": "0.12", "10": "10.00", "-1.005": "-1.00"} {
+		if got := domain.RoundMoney(domain.MustMoney(input)).String(); got != want {
+			t.Fatalf("RoundMoney(%s) = %s, want %s (half to even)", input, got, want)
+		}
 	}
 
 	ts := time.Date(2026, 12, 3, 15, 4, 5, 123456000, time.FixedZone("UTC+2", 7200))

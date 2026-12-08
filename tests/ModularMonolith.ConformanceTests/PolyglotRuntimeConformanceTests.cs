@@ -181,6 +181,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, baseUri));
         await Phase("3b Error contract (validation codes, bad JSON, 404/405, domain codes)", () => VerifyErrorContractAsync(runtime, baseUri, anonClient));
         await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
+        await Phase("4b Money: exact decimals with banker's rounding", () => VerifyMoneyAsync(runtime, baseUri, anonClient, db));
         await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
         await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
         await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));

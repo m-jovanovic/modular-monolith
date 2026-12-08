@@ -2,7 +2,6 @@ package domain
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -135,11 +134,6 @@ func (a *Aggregate) DomainEvents() []DomainEvent {
 
 func (a *Aggregate) ClearDomainEvents() {
 	a.events = nil
-}
-
-// RoundMoney rounds floating-point monetary amounts to 2 decimal places.
-func RoundMoney(amount float64) float64 {
-	return math.Round(amount*100) / 100
 }
 
 // FormatUTC formats a timestamp as an ISO-8601 UTC string.

@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { createPagedList, isValidEmail, isValidUuid, AppError } from "../src/common/kernel.js";
 import { buildTopicName, type IIntegrationEvent } from "../src/common/event-bus/events.js";
-import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, newUuid, Result, roundMoney } from "../src/common/domain/index.js";
+import { compactUuidPrefixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import { applyModuleSchemaMigration, buildCommonSchemaDdl, ModuleSchemaRegistry } from "../src/common/migration.js";
@@ -475,6 +475,19 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(compactUuidPrefixUpper(id, 8).length, 8);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
     assert.equal(roundMoney(19.996), 20);
+    // Banker's rounding on the decimal digits, never on the binary double.
+    assert.equal(roundMoney(12.345), 12.34);
+    assert.equal(roundMoney(12.355), 12.36);
+    assert.equal(roundMoney(0.125), 0.12);
+    assert.equal(roundMoney(2.675), 2.68);
+    assert.equal(roundMoney(-1.005), -1);
+    assert.equal(roundMoney("1.5e-1"), 0.15);
+    assert.equal(roundMoney(1e21), 1e21);
+    assert.equal(toCents(4250), 425000n);
+    assert.equal(fromCents(-5n), -0.05);
+    assert.equal(multiplyMoney(2.68, 3), 8.04);
+    assert.equal(sumMoney([0.1, 0.2]), 0.3);
+    assert.throws(() => toCents(Number.NaN), RangeError);
 
     const page1 = createPagedList(["a", "b"], 1, 2, 5);
     assert.equal(page1.hasPreviousPage, false);

@@ -1,4 +1,4 @@
-import { compactUuidPrefixUpper, Entity, formatDateStampUtc, newUuid, Result, roundMoney } from "../../../../common/domain/index.js";
+import { compactUuidPrefixUpper, Entity, formatDateStampUtc, multiplyMoney, newUuid, Result, roundMoney, sumMoney } from "../../../../common/domain/index.js";
 import type { OrderCancelledDomainEvent } from "./order-cancelled-domain-event.js";
 import { OrderErrors } from "./order-errors.js";
 import type { OrderLineSnapshot } from "./order-line-snapshot.js";
@@ -126,9 +126,8 @@ export class Order extends Entity {
     const orderNumber = `ORD-${formatDateStampUtc(params.utcNow)}-${shortToken}`;
 
     const items: OrderItem[] = [];
-    let total = 0;
     for (const line of params.lineSnapshots) {
-      const lineTotal = roundMoney(line.unitPrice * line.quantity);
+      const lineTotal = multiplyMoney(roundMoney(line.unitPrice), line.quantity);
       items.push({
         id: newUuid(),
         orderId,
@@ -136,10 +135,9 @@ export class Order extends Entity {
         sku: line.sku,
         productName: line.productName,
         quantity: line.quantity,
-        unitPrice: line.unitPrice,
+        unitPrice: roundMoney(line.unitPrice),
         lineTotal,
       });
-      total += lineTotal;
     }
 
     const cleanCustomerName = params.customerName.trim();
@@ -159,7 +157,7 @@ export class Order extends Entity {
       shippingCountry: params.shippingCountry.trim(),
       shippingPostalCode: params.shippingPostalCode.trim(),
       currency: params.currency.trim().toUpperCase(),
-      totalAmount: roundMoney(total),
+      totalAmount: sumMoney(items.map((item) => item.lineTotal)),
       status: "PendingStock",
       carrier: null,
       trackingCode: null,

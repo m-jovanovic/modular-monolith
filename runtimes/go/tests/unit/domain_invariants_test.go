@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
@@ -102,12 +103,12 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 		t.Fatalf("unexpected category: %+v", goodCat)
 	}
 
-	if bad := catdomain.CreateDraftProduct(catID, "SKU-1", "Test", "", 0, "USD", 100, 5, 2, now); bad.IsSuccess() {
+	if bad := catdomain.CreateDraftProduct(catID, "SKU-1", "Test", "", domain.MustMoney("0"), "USD", 100, 5, 2, now); bad.IsSuccess() {
 		t.Fatal("expected non-positive unit price to fail")
 	}
 
 	// Test clamping defaults (empty currency -> USD, weight<1 -> 1, stock<0 -> 0, reorder<0 -> 0)
-	clampedRes := catdomain.CreateDraftProduct(catID, " sku-clamp ", "Clamp", "Desc", 10.0, " ", 0, -5, -2, now)
+	clampedRes := catdomain.CreateDraftProduct(catID, " sku-clamp ", "Clamp", "Desc", domain.MustMoney("10.0"), " ", 0, -5, -2, now)
 	if clampedRes.IsFailure() {
 		t.Fatalf("CreateDraftProduct clamped failed: %v", clampedRes.Error())
 	}
@@ -119,13 +120,13 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	if r := cp.UpdateDetails("Clamp 2", "D2", 0, now); r.IsFailure() || cp.WeightGrams != 1 {
 		t.Fatalf("UpdateDetails failed: %+v", cp)
 	}
-	if r := cp.UpdatePrice(10.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+	if r := cp.UpdatePrice(domain.MustMoney("10.0"), now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
 		t.Fatal("same price should be a no-op")
 	}
-	if r := cp.UpdatePrice(12.0, now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
+	if r := cp.UpdatePrice(domain.MustMoney("12.0"), now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
 		t.Fatal("draft price update should not raise domain event")
 	}
-	if r := cp.UpdatePrice(-1, now); r.IsSuccess() {
+	if r := cp.UpdatePrice(domain.MustMoney("-1"), now); r.IsSuccess() {
 		t.Fatal("negative price update should fail")
 	}
 	if r := cp.Discontinue(now); r.IsFailure() || len(cp.DomainEvents()) != 0 {
@@ -142,17 +143,17 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	}
 
 	// Zero-price publish guard
-	draftZeroPrice := &catdomain.Product{Status: catdomain.ProductStatusDraft, UnitPrice: 0}
+	draftZeroPrice := &catdomain.Product{Status: catdomain.ProductStatusDraft, UnitPrice: domain.MustMoney("0")}
 	if r := draftZeroPrice.Publish(now); r.IsSuccess() {
 		t.Fatal("publishing zero-price product should fail")
 	}
 
-	draftRes := catdomain.CreateDraftProduct(catID, " sku-blade ", "Blade", "Desc", 4250.556, "usd", 5000, 10, 3, now)
+	draftRes := catdomain.CreateDraftProduct(catID, " sku-blade ", "Blade", "Desc", domain.MustMoney("4250.556"), "usd", 5000, 10, 3, now)
 	if draftRes.IsFailure() {
 		t.Fatalf("CreateDraftProduct failed: %v", draftRes.Error())
 	}
 	p := draftRes.Value()
-	if p.Status != catdomain.ProductStatusDraft || p.UnitPrice != 4250.56 || p.SKU != "SKU-BLADE" {
+	if p.Status != catdomain.ProductStatusDraft || !p.UnitPrice.Equal(domain.MustMoney("4250.56")) || p.SKU != "SKU-BLADE" {
 		t.Fatalf("unexpected draft product fields: %+v", p)
 	}
 
@@ -164,7 +165,7 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	}
 	p.ClearDomainEvents()
 
-	if pr := p.UpdatePrice(4500.00, now); pr.IsFailure() || len(p.DomainEvents()) != 1 {
+	if pr := p.UpdatePrice(domain.MustMoney("4500.00"), now); pr.IsFailure() || len(p.DomainEvents()) != 1 {
 		t.Fatal("expected active product price change to emit ProductPriceUpdatedDomainEvent")
 	}
 	p.ClearDomainEvents()
@@ -172,7 +173,7 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	if disc := p.Discontinue(now); disc.IsFailure() || p.Status != catdomain.ProductStatusDiscontinued || len(p.DomainEvents()) != 1 {
 		t.Fatal("expected discontinuing active product to emit ProductDiscontinuedDomainEvent")
 	}
-	if modErr := p.UpdatePrice(4000, now); modErr.IsSuccess() {
+	if modErr := p.UpdatePrice(domain.MustMoney("4000"), now); modErr.IsSuccess() {
 		t.Fatal("expected modifying discontinued product to fail")
 	}
 }
@@ -318,7 +319,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		"78701",
 		"USD",
 		[]orddomain.OrderLineSnapshot{
-			{ProductID: pid, SKU: "OPT-QSFP-DD", ProductName: "Transceiver", Quantity: 3, UnitPrice: 390.00},
+			{ProductID: pid, SKU: "OPT-QSFP-DD", ProductName: "Transceiver", Quantity: 3, UnitPrice: domain.MustMoney("390.00")},
 		},
 		now,
 	)
@@ -326,7 +327,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatalf("CreateOrder failed: %v", ordRes.Error())
 	}
 	ord := ordRes.Value()
-	if !strings.HasPrefix(ord.OrderNumber, "ORD-20261203-") || ord.TotalAmount != 1170.00 {
+	if !strings.HasPrefix(ord.OrderNumber, "ORD-20261203-") || !ord.TotalAmount.Equal(domain.MustMoney("1170.00")) {
 		t.Fatalf("unexpected order number or total: %+v", ord)
 	}
 
@@ -344,7 +345,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	}
 
 	// Rejection & cancellation on fresh orders
-	rejOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	rejOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, now).Value()
 	rejOrd.RejectNoStock("no stock", now)
 	if rejOrd.Status != orddomain.OrderStatusStockRejected || rejOrd.RejectionReason == nil {
 		t.Fatalf("expected StockRejected, got %+v", rejOrd)
@@ -354,7 +355,7 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatal("expected MarkShipped on rejected order to be no-op")
 	}
 
-	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: 10}}, now).Value()
+	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, now).Value()
 	if r := cancelOrd.Cancel("   ", now); r.IsFailure() || cancelOrd.CancellationReason == nil || *cancelOrd.CancellationReason != "Customer requested cancellation" {
 		t.Fatalf("expected default cancellation reason, got %+v", cancelOrd)
 	}

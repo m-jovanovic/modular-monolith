@@ -553,7 +553,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 		pidUUID := uuid.MustParse(customProductID)
 		snaps, err := app.Catalog.PublicAPI.GetActiveProductsByIDs(ctx, []uuid.UUID{pidUUID})
-		if err != nil || len(snaps) != 1 || snaps[pidUUID].UnitPrice != 575.00 {
+		if err != nil || len(snaps) != 1 || !snaps[pidUUID].UnitPrice.Equal(domain.MustMoney("575.00")) {
 			t.Fatalf("PublicAPI active snapshot mismatch: err=%v snaps=%+v", err, snaps)
 		}
 

@@ -205,7 +205,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         sku_prefix: str,
         initial_stock: int,
         reorder_threshold: int = 2,
-        unit_price: str = "100.00",
+        unit_price: float = 100.00,
         currency: str = "USD",
     ) -> tuple[str, str]:
         cats = self.client.get("/api/catalog/categories").json()
@@ -538,7 +538,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": cat_id,
                     "sku": "bad sku!",
                     "name": "",
-                    "unitPrice": "0",
+                    "unitPrice": 0,
                     "currency": "US",
                     "weightGrams": 0,
                 },
@@ -553,7 +553,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": str(uuid4()),
                     "sku": f"MISS-{uuid4().hex[:5].upper()}",
                     "name": "Missing Cat",
-                    "unitPrice": "10.00",
+                    "unitPrice": 10.00,
                     "currency": "USD",
                     "weightGrams": 100,
                     "initialStockQuantity": 5,
@@ -573,7 +573,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "sku": sku,
                 "name": "Optical Transceiver Draft",
                 "description": "Draft unit",
-                "unitPrice": "250.00",
+                "unitPrice": 250.00,
                 "currency": "USD",
                 "weightGrams": 150,
                 "initialStockQuantity": 8,
@@ -593,7 +593,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "categoryId": cat_id,
                     "sku": sku,
                     "name": "Dup SKU",
-                    "unitPrice": "250.00",
+                    "unitPrice": 250.00,
                     "currency": "USD",
                     "weightGrams": 150,
                     "initialStockQuantity": 1,
@@ -668,7 +668,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "0"},
+                json={"unitPrice": 0},
             ).status_code,
         )
         self.assertEqual(
@@ -676,7 +676,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{uuid4()}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "300.00"},
+                json={"unitPrice": 300.00},
             ).status_code,
         )
         self.assertEqual(
@@ -684,7 +684,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "299.95"},
+                json={"unitPrice": 299.95},
             ).status_code,
         )
         self.assertEqual(299.95, self.client.get(f"/api/catalog/products/{prod_id}").json()["unitPrice"])
@@ -715,7 +715,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             self.client.put(
                 f"/api/catalog/products/{prod_id}/price",
                 headers=self.catalog_headers,
-                json={"unitPrice": "100.00"},
+                json={"unitPrice": 100.00},
             ).status_code,
         )
 
@@ -826,7 +826,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
     def test_05_orders_happy_path_to_shipment_delivery_saga(self) -> None:
         product_id, _sku = self._create_active_product_and_wait_stock(
-            sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price="125.00"
+            sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price=125.00
         )
 
         # Duplicate product lines in request are consolidated (1 + 2 = 3)

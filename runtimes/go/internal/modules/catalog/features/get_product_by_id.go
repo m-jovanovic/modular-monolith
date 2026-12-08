@@ -25,7 +25,7 @@ type ProductResponse struct {
 	SKU                  string  `json:"sku"`
 	Name                 string  `json:"name"`
 	Description          string  `json:"description"`
-	UnitPrice            float64 `json:"unitPrice"`
+	UnitPrice            domain.Money `json:"unitPrice"`
 	Currency             string  `json:"currency"`
 	WeightGrams          int     `json:"weightGrams"`
 	InitialStockQuantity int     `json:"initialStockQuantity"`
