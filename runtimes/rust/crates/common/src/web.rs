@@ -600,4 +600,45 @@ mod tests {
             .expect("bad optional");
         assert_eq!(opt_err.status(), StatusCode::BAD_REQUEST);
     }
+
+    #[tokio::test]
+    async fn routing_problems_and_rate_limited_requests_are_problem_details() {
+        for (status, title) in [
+            (StatusCode::NOT_FOUND, "General.NotFound"),
+            (StatusCode::METHOD_NOT_ALLOWED, "General.MethodNotAllowed"),
+        ] {
+            let response = routing_problem(status);
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response.headers()[axum::http::header::CONTENT_TYPE],
+                "application/problem+json"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["title"], title);
+            assert_eq!(json["status"], status.as_u16());
+        }
+
+        let limiter = Arc::new(FixedWindowRateLimiter::new(1, Duration::from_secs(60)));
+        let app = Router::new()
+            .route("/login", axum::routing::post(|| async { StatusCode::OK }))
+            .route_layer(axum::middleware::from_fn_with_state(limiter, rate_limit));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/login", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        assert_eq!(client.post(&url).send().await.unwrap().status(), 200);
+        let limited = client.post(&url).send().await.unwrap();
+        assert_eq!(limited.status(), 429);
+        let retry_after: u64 = limited.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=60).contains(&retry_after));
+        let json: serde_json::Value = limited.json().await.unwrap();
+        assert_eq!(json["title"], "Too many requests");
+    }
 }

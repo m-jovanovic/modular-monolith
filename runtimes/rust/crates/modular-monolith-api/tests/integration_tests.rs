@@ -1,3 +1,4 @@
+mod fault_injection;
 mod supplier_receiving;
 
 use std::env;

@@ -549,4 +549,106 @@ mod tests {
         assert_ne!(random_hash, hash_password("MySecret!123"));
         assert!(!verify_password("MySecret!123", "no-dash"));
     }
+
+    #[tokio::test]
+    async fn oidc_discovery_and_jwks_failures_are_reported() {
+        use axum::routing::get;
+
+        async fn verifier_error(verifier: &OidcJwtVerifier) -> String {
+            match verifier.fetch_discovery_and_jwks().await {
+                Ok(_) => panic!("expected the OIDC metadata fetch to fail"),
+                Err(e) => e,
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let discovery = |jwks_uri: String| {
+            move || {
+                let jwks_uri = jwks_uri.clone();
+                async move {
+                    axum::Json(
+                        serde_json::json!({"issuer": "https://idp.example", "jwks_uri": jwks_uri}),
+                    )
+                }
+            }
+        };
+        let app = axum::Router::new()
+            .route(
+                "/down/.well-known/openid-configuration",
+                get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/garbage/.well-known/openid-configuration",
+                get(|| async { "not json" }),
+            )
+            .route(
+                "/unreachable/.well-known/openid-configuration",
+                get(discovery("http://127.0.0.1:1/jwks".into())),
+            )
+            .route(
+                "/jwks-down/.well-known/openid-configuration",
+                get(discovery(format!("{base}/down/jwks"))),
+            )
+            .route(
+                "/jwks-garbage/.well-known/openid-configuration",
+                get(discovery(format!("{base}/garbage/jwks"))),
+            )
+            .route(
+                "/empty/.well-known/openid-configuration",
+                get(discovery(format!("{base}/empty/jwks"))),
+            )
+            .route(
+                "/down/jwks",
+                get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route("/garbage/jwks", get(|| async { "not json" }))
+            .route(
+                "/empty/jwks",
+                get(|| async { axum::Json(serde_json::json!({"keys": []})) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let plain = |path: &str| OidcJwtVerifier::new(format!("{base}{path}"), None, false);
+
+        let empty_authority = OidcJwtVerifier::new("  ".into(), None, false);
+        assert!(verifier_error(&empty_authority)
+            .await
+            .contains("not configured"));
+        let http_authority = OidcJwtVerifier::new(base.clone(), None, true);
+        assert!(verifier_error(&http_authority)
+            .await
+            .contains("authority must use HTTPS"));
+        let http_metadata = OidcJwtVerifier::new("https://idp.example".into(), None, true)
+            .with_metadata_address(Some(format!(
+                "{base}/empty/.well-known/openid-configuration"
+            )));
+        assert!(verifier_error(&http_metadata)
+            .await
+            .contains("metadata URL must use HTTPS"));
+
+        let unreachable = OidcJwtVerifier::new("http://127.0.0.1:1".into(), None, false);
+        assert!(verifier_error(&unreachable)
+            .await
+            .contains("discovery request failed"));
+        assert!(verifier_error(&plain("/down"))
+            .await
+            .contains("discovery returned error status"));
+        assert!(verifier_error(&plain("/garbage"))
+            .await
+            .contains("Invalid OIDC discovery JSON"));
+        assert!(verifier_error(&plain("/unreachable"))
+            .await
+            .contains("JWKS request failed"));
+        assert!(verifier_error(&plain("/jwks-down"))
+            .await
+            .contains("JWKS returned error status"));
+        assert!(verifier_error(&plain("/jwks-garbage"))
+            .await
+            .contains("Invalid OIDC JWKS JSON"));
+
+        // An empty key set loads, but no key matches, with or without a key id.
+        let empty = plain("/empty");
+        assert!(empty.resolve_jwk(Some("missing")).await.is_err());
+        assert!(empty.resolve_jwk(None).await.is_err());
+    }
 }
