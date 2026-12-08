@@ -59,7 +59,7 @@ describe('Product catalog', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('creates a category and submits a product with its price, opening stock, and publication setting', async () => {
+  it('creates a category and submits a product with its price and publication setting', async () => {
     const requests = await openWorkspace('catalog');
     clickButton('New category');
     clickButton('Close dialog');
@@ -84,8 +84,6 @@ describe('Product catalog', () => {
     fill('Description', '48-port managed switch');
     fill('Unit price (USD)', '321.50');
     fill('Weight (g)', '1500');
-    fill('Opening stock', '7');
-    fill('Reorder point', '3');
     fireEvent.click(screen.getByLabelText('Publish immediately'));
     clickButton('Create product');
     await screen.findByText('Product created.');
@@ -97,8 +95,6 @@ describe('Product catalog', () => {
       unitPrice: 321.5,
       currency: 'USD',
       weightGrams: 1500,
-      initialStockQuantity: 7,
-      reorderThreshold: 3,
       publishImmediately: true
     });
   });

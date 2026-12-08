@@ -127,7 +127,7 @@ export default function System({
           )}
         </section>
       )}
-      {seeded && can('catalog:modify') && can('orders:create') && data.categories.length > 0 && (
+      {seeded && can('catalog:modify') && can('inventory:modify') && can('orders:create') && data.categories.length > 0 && (
         <details className="panel diagnostic-lab">
           <summary>Concurrent checkout test</summary>
           <ActionForm
@@ -144,16 +144,19 @@ export default function System({
                   unitPrice: 1,
                   currency: 'USD',
                   weightGrams: 1,
-                  initialStockQuantity: 1,
-                  reorderThreshold: 0,
                   publishImmediately: true
                 },
                 token
               );
               for (let attempt = 0; attempt < 20; attempt++) {
-                if ((await api.getStock()).some((s) => s.productId === productId)) break;
+                if (await api.getStockItem(productId).then(() => true, () => false)) break;
                 await delay(200);
               }
+              await api.adjustStock(
+                productId,
+                { quantityDelta: 1, reorderThreshold: 0, reason: 'Opening stock' },
+                token
+              );
               const submitted = await Promise.all(
                 ['A', 'B', 'C', 'D'].map((name) =>
                   api.placeOrder(

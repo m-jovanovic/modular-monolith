@@ -145,8 +145,6 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
                   unitPrice: Number(f.get('price')),
                   currency: 'USD',
                   weightGrams: Number(f.get('weight')),
-                  initialStockQuantity: Number(f.get('stock')),
-                  reorderThreshold: Number(f.get('reorder')),
                   publishImmediately: f.has('publish')
                 },
                 token
@@ -188,16 +186,10 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
                 <input name="weight" type="number" min="1" required />
               </label>
             </div>
-            <div className="form-pair">
-              <label>
-                Opening stock
-                <input name="stock" type="number" min="0" defaultValue="0" required />
-              </label>
-              <label>
-                Reorder point
-                <input name="reorder" type="number" min="0" defaultValue="0" required />
-              </label>
-            </div>
+            <small>
+              Publishing adds the product to Inventory with no stock. The warehouse sets its opening count and reorder
+              point there.
+            </small>
             <label className="check">
               <input name="publish" type="checkbox" />
               Publish immediately
