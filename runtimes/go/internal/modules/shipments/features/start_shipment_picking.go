@@ -7,7 +7,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
@@ -65,4 +67,23 @@ func StartShipmentPickingEndpoint(h *StartShipmentPickingHandler) http.HandlerFu
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// ShipmentFulfilmentStartedDomainEventHandler tells other modules the warehouse has started on a shipment.
+type ShipmentFulfilmentStartedDomainEventHandler struct {
+	eventBus eventbus.Bus
+}
+
+func NewShipmentFulfilmentStartedDomainEventHandler(eventBus eventbus.Bus) *ShipmentFulfilmentStartedDomainEventHandler {
+	return &ShipmentFulfilmentStartedDomainEventHandler{eventBus: eventBus}
+}
+
+func (h *ShipmentFulfilmentStartedDomainEventHandler) Handle(ctx context.Context, evt shpdomain.ShipmentFulfilmentStartedDomainEvent) error {
+	return h.eventBus.Publish(ctx, contracts.ShipmentFulfilmentStartedIntegrationEvent{
+		ID:             evt.ID,
+		OccurredAtUTC:  evt.OccurredAtUTC,
+		ShipmentID:     evt.ShipmentID,
+		ShipmentNumber: evt.ShipmentNumber,
+		OrderID:        evt.OrderID,
+	})
 }

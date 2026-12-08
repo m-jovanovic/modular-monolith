@@ -49,7 +49,7 @@ func NewPurchaseOrder(productID uuid.UUID, supplier string, quantity int, now ti
 	if verr, failed := v.Err(); failed {
 		return domain.Failure[*PurchaseOrder](verr)
 	}
-	return domain.Success(&PurchaseOrder{ID: uuid.New(), ProductID: productID, Supplier: supplier, OrderedQuantity: quantity, Status: PurchaseOrderOpen, CreatedAtUTC: now, UpdatedAtUTC: now})
+	return domain.Success(&PurchaseOrder{ID: uuid.Must(uuid.NewV7()), ProductID: productID, Supplier: supplier, OrderedQuantity: quantity, Status: PurchaseOrderOpen, CreatedAtUTC: now, UpdatedAtUTC: now})
 }
 
 type PurchaseReceipt struct {

@@ -140,13 +140,19 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	shpMod.Outbox.Start(ctx)
 
 	if cfg.SeedDemoData {
+		invMod.EnableDemoOpeningStock()
 		if err := seedDemoWorkspace(ctx, usersMod, catMod, diagnostics); err != nil {
 			return nil, err
 		}
 	}
 
 	router := web.NewRouter()
-	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second)
+	trustedProxies, err := web.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second).
+		WithTrustedProxies(trustedProxies)
 	usersMod.MapEndpoints(router, guard, authLimiter)
 	catMod.MapEndpoints(router, guard)
 	invMod.MapEndpoints(router, guard)

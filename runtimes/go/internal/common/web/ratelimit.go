@@ -2,7 +2,6 @@ package web
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -16,6 +15,7 @@ type RateLimiter struct {
 
 	mu      sync.Mutex
 	windows map[string]*fixedWindow
+	proxies *TrustedProxies
 }
 
 type fixedWindow struct {
@@ -27,10 +27,16 @@ func NewRateLimiter(permits int, window time.Duration) *RateLimiter {
 	return &RateLimiter{permits: max(1, permits), window: max(time.Second, window), windows: map[string]*fixedWindow{}}
 }
 
+// WithTrustedProxies keys the limit on the client behind these proxies instead of the socket peer.
+func (l *RateLimiter) WithTrustedProxies(proxies *TrustedProxies) *RateLimiter {
+	l.proxies = proxies
+	return l
+}
+
 // Limit answers 429 with Retry-After once a client used up the current window.
 func (l *RateLimiter) Limit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if retryAfter, ok := l.allow(clientIP(r), time.Now()); !ok {
+		if retryAfter, ok := l.allow(l.proxies.ClientIP(r), time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds()+0.999)))
 			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -71,12 +77,4 @@ func (l *RateLimiter) evictExpired(now time.Time) {
 			delete(l.windows, key)
 		}
 	}
-}
-
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

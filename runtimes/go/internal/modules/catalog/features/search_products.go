@@ -117,7 +117,7 @@ func searchProducts(
 
 	const itemsSQL = `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
-		       p.currency, p.weight_grams, p.initial_stock_quantity, p.reorder_threshold,
+		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id
@@ -148,8 +148,6 @@ func searchProducts(
 			&r.UnitPrice,
 			&r.Currency,
 			&r.WeightGrams,
-			&r.InitialStockQuantity,
-			&r.ReorderThreshold,
 			&r.Status,
 			&createdAt,
 			&updatedAt,

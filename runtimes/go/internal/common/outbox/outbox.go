@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,19 +25,27 @@ const (
 	maxErrorLength = 1900
 )
 
-// Options bound how often a failing message is retried.
+// Options bound how often a failing message is retried and how long processed messages are kept.
 type Options struct {
 	MaxAttempts int
 	RetryDelay  time.Duration
+	// RetentionDays deletes processed outbox rows and inbox records older than this; zero or less keeps them.
+	RetentionDays int
 }
 
-// OptionsFrom reads Outbox__MaxAttempts and Outbox__RetryDelaySeconds.
+// OptionsFrom reads Outbox__MaxAttempts, Outbox__RetryDelaySeconds and Outbox__RetentionDays.
 func OptionsFrom(cfg common.Config) Options {
 	return Options{
-		MaxAttempts: max(1, cfg.OutboxMaxAttempts),
-		RetryDelay:  time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
+		MaxAttempts:   max(1, cfg.OutboxMaxAttempts),
+		RetryDelay:    time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
+		RetentionDays: cfg.OutboxRetentionDays,
 	}
 }
+
+const (
+	retentionInterval  = time.Hour
+	retentionBatchSize = 1000
+)
 
 // Signal is a capacity-1 wakeup channel pulsed right after an outbox transaction commits.
 type Signal struct {
@@ -99,13 +108,34 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, insertConsumer, markProcessed, markFailed string
+	claim, consumers, insertConsumer, markProcessed, markFailed, purgeOutbox, purgeInbox string
+}
+
+// purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
+func purgeSQL(messages, consumers, foreignKey string) string {
+	return `WITH expired AS (
+			DELETE FROM ` + messages + `
+			WHERE id IN (
+				SELECT id FROM ` + messages + `
+				WHERE processed_on_utc < now() - make_interval(days => $1)
+				ORDER BY processed_on_utc
+				LIMIT ` + strconv.Itoa(retentionBatchSize) + `)
+			RETURNING id
+		), consumers AS (
+			DELETE FROM ` + consumers + ` WHERE ` + foreignKey + ` IN (SELECT id FROM expired)
+		)
+		SELECT COUNT(*)::int FROM expired`
 }
 
 func queriesFor(schema string) queries {
 	messages := common.QualifiedTable(schema, "outbox_messages")
 	consumers := common.QualifiedTable(schema, "outbox_message_consumers")
 	return queries{
+		purgeOutbox: purgeSQL(messages, consumers, "outbox_message_id"),
+		purgeInbox: purgeSQL(
+			common.QualifiedTable(schema, "inbox_messages"),
+			common.QualifiedTable(schema, "inbox_message_consumers"),
+			"inbox_message_id"),
 		// Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
 		claim: `SELECT id, type, content, trace_parent, attempt_count
 			FROM ` + messages + `
@@ -137,6 +167,8 @@ type Processor struct {
 	tracer   *common.Telemetry
 	opts     Options
 	busy     atomic.Int64
+
+	nextPurge time.Time
 }
 
 func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, handlers map[string][]Handler, tracer *common.Telemetry, opts Options) *Processor {
@@ -164,6 +196,14 @@ func (p *Processor) Start(ctx context.Context) {
 			if err := p.ProcessPending(ctx); err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "outbox processing failed", "module", p.module, "error", err)
 			}
+			if now := time.Now(); now.After(p.nextPurge) {
+				p.nextPurge = now.Add(retentionInterval)
+				if purged, err := p.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+					slog.WarnContext(ctx, "purging expired messages failed", "module", p.module, "error", err)
+				} else if purged > 0 {
+					slog.InfoContext(ctx, "purged expired outbox and inbox messages", "module", p.module, "count", purged)
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -172,6 +212,27 @@ func (p *Processor) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// PurgeExpired deletes processed outbox messages and inbox records older than RetentionDays, in batches.
+func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
+	if p.opts.RetentionDays <= 0 {
+		return 0, nil
+	}
+	purged := 0
+	for _, sql := range []string{p.sql.purgeOutbox, p.sql.purgeInbox} {
+		for {
+			var deleted int
+			if err := p.pool.QueryRow(ctx, sql, p.opts.RetentionDays).Scan(&deleted); err != nil {
+				return purged, err
+			}
+			purged += deleted
+			if deleted < retentionBatchSize {
+				break
+			}
+		}
+	}
+	return purged, nil
 }
 
 // ProcessPending dispatches batches until no message is due.

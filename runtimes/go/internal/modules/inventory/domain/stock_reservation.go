@@ -31,12 +31,12 @@ func CreateReservedReservation(
 	now time.Time,
 	customerID *uuid.UUID,
 ) *StockReservation {
-	id := uuid.New()
+	id := uuid.Must(uuid.NewV7())
 	ts := now.UTC()
 	lines := make([]StockReservationLine, 0, len(snapshots))
 	for _, sn := range snapshots {
 		lines = append(lines, StockReservationLine{
-			ID:                 uuid.New(),
+			ID:                 uuid.Must(uuid.NewV7()),
 			StockReservationID: id,
 			ProductID:          sn.ProductID,
 			SKU:                sn.SKU,
@@ -60,7 +60,7 @@ func CreateReservedReservation(
 	}
 	res.Raise(OrderStockReservedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeOrderStockReserved,
 		},
@@ -85,7 +85,7 @@ func CreateRejectedReservation(
 	ts := now.UTC()
 	rcopy := reason
 	res := &StockReservation{
-		ID:                 uuid.New(),
+		ID:                 uuid.Must(uuid.NewV7()),
 		OrderID:            orderID,
 		OrderNumber:        orderNumber,
 		RecipientName:      recipientName,
@@ -100,7 +100,7 @@ func CreateRejectedReservation(
 	}
 	res.Raise(OrderStockRejectedDomainEvent{
 		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.New(),
+			ID:            uuid.Must(uuid.NewV7()),
 			OccurredAtUTC: ts,
 			Type:          EventTypeOrderStockRejected,
 		},
@@ -120,8 +120,10 @@ func (r *StockReservation) MarkReleased(now time.Time) bool {
 	return true
 }
 
+// MarkCommitted records the dispatch. A released reservation can still be committed: the order was
+// cancelled after the warehouse had already shipped it.
 func (r *StockReservation) MarkCommitted(now time.Time) bool {
-	if r.Status != ReservationStatusReserved {
+	if r.Status != ReservationStatusReserved && r.Status != ReservationStatusReleased {
 		return false
 	}
 	r.Status = ReservationStatusCommitted

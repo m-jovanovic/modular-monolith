@@ -26,7 +26,7 @@ func CreateUser(email, firstName, lastName, passwordHash string, initialRole Rol
 	if strings.TrimSpace(email) == "" {
 		return domain.Failure[*User](domain.NewProblem("Users.InvalidEmail", "Email is required."))
 	}
-	id := uuid.New()
+	id := uuid.Must(uuid.NewV7())
 	hashCopy := passwordHash
 	u := &User{
 		ID:           id,
@@ -51,7 +51,7 @@ func CreateUserFromExternalIdentity(identityID, email, firstName, lastName strin
 		return domain.Failure[*User](domain.NewProblem("Users.InvalidEmail", "Email is required."))
 	}
 	u := &User{
-		ID:           uuid.New(),
+		ID:           uuid.Must(uuid.NewV7()),
 		Email:        strings.ToLower(strings.TrimSpace(email)),
 		FirstName:    strings.TrimSpace(firstName),
 		LastName:     strings.TrimSpace(lastName),

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
@@ -20,6 +21,34 @@ type DB struct {
 
 func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
+}
+
+// ExecuteInTx runs fn in one transaction (joining an ambient one), so GetOrder locks the row it reads.
+func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if _, _, ok := common.AmbientTx(ctx); ok {
+		return fn(ctx)
+	}
+	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
+}
+
+// FindOrderByIdempotencyKey returns the order a customer already placed with this key, if any.
+func (s *DB) FindOrderByIdempotencyKey(ctx context.Context, customerID uuid.UUID, key string) (*uuid.UUID, error) {
+	const sql = `SELECT id FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2`
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, sql, customerID, key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+// IsIdempotencyKeyConflict reports whether err is the unique violation of (customer_id, idempotency_key).
+func IsIdempotencyKeyConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ix_orders_customer_id_idempotency_key"
 }
 
 func (s *DB) GetCustomer(ctx context.Context, id uuid.UUID) (*orddomain.Customer, error) {
@@ -57,7 +86,8 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 		SELECT id, order_number, customer_id, customer_name, customer_email,
 		       shipping_street, shipping_city, shipping_country, shipping_postal_code,
 		       currency, total_amount::float8, status, carrier, tracking_code,
-		       rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
+		       rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+		       created_at_utc, updated_at_utc
 		FROM orders.orders
 		WHERE id = $1`
 
@@ -69,14 +99,16 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 			&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
 			&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
 			&o.Currency, &o.TotalAmount, &statusStr, &o.Carrier, &o.TrackingCode,
-			&o.RejectionReason, &o.CancellationReason, &o.CreatedAtUTC, &o.UpdatedAtUTC,
+			&o.RejectionReason, &o.CancellationReason, &o.IdempotencyKey, &o.FulfilmentStartedAtUTC,
+			&o.CreatedAtUTC, &o.UpdatedAtUTC,
 		)
 	} else {
 		err = s.pool.QueryRow(ctx, sql, id).Scan(
 			&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
 			&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
 			&o.Currency, &o.TotalAmount, &statusStr, &o.Carrier, &o.TrackingCode,
-			&o.RejectionReason, &o.CancellationReason, &o.CreatedAtUTC, &o.UpdatedAtUTC,
+			&o.RejectionReason, &o.CancellationReason, &o.IdempotencyKey, &o.FulfilmentStartedAtUTC,
+			&o.CreatedAtUTC, &o.UpdatedAtUTC,
 		)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -106,15 +138,15 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 				id, order_number, customer_id, customer_name, customer_email,
 				shipping_street, shipping_city, shipping_country, shipping_postal_code,
 				currency, total_amount, status, carrier, tracking_code,
-				rejection_reason, cancellation_reason, created_at_utc, updated_at_utc
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`
+				rejection_reason, cancellation_reason, idempotency_key, created_at_utc, updated_at_utc
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`
 		if _, err := tx.Exec(
 			ctx,
 			orderSQL,
 			order.ID, order.OrderNumber, order.CustomerID, order.CustomerName, order.CustomerEmail,
 			order.ShippingStreet, order.ShippingCity, order.ShippingCountry, order.ShippingPostalCode,
 			order.Currency, order.TotalAmount, string(order.Status), order.Carrier, order.TrackingCode,
-			order.RejectionReason, order.CancellationReason, order.CreatedAtUTC, order.UpdatedAtUTC,
+			order.RejectionReason, order.CancellationReason, order.IdempotencyKey, order.CreatedAtUTC, order.UpdatedAtUTC,
 		); err != nil {
 			return err
 		}
@@ -150,7 +182,8 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 			    tracking_code = $4,
 			    rejection_reason = $5,
 			    cancellation_reason = $6,
-			    updated_at_utc = $7
+			    fulfilment_started_at_utc = $7,
+			    updated_at_utc = $8
 			WHERE id = $1`
 		if _, err := tx.Exec(
 			ctx,
@@ -161,6 +194,7 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 			order.TrackingCode,
 			order.RejectionReason,
 			order.CancellationReason,
+			order.FulfilmentStartedAtUTC,
 			order.UpdatedAtUTC,
 		); err != nil {
 			return err

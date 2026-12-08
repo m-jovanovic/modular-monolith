@@ -57,6 +57,9 @@ func New(
 		orderCancelled.Handle)
 
 	domainEventHandlers := map[string][]outbox.Handler{
+		shpdomain.EventTypeShipmentFulfilmentStarted: {
+			outbox.On("ShipmentFulfilmentStartedDomainEventHandler", features.NewShipmentFulfilmentStartedDomainEventHandler(eventBus).Handle),
+		},
 		shpdomain.EventTypeShipmentDispatched: {
 			outbox.On("ShipmentDispatchedDomainEventHandler", features.NewShipmentDispatchedDomainEventHandler(eventBus).Handle),
 		},

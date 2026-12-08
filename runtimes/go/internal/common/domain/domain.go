@@ -107,7 +107,7 @@ type BaseDomainEvent struct {
 
 func NewBaseDomainEvent(eventType string) BaseDomainEvent {
 	return BaseDomainEvent{
-		ID:            uuid.New(),
+		ID:            uuid.Must(uuid.NewV7()),
 		OccurredAtUTC: time.Now().UTC(),
 		Type:          eventType,
 	}

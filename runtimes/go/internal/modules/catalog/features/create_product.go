@@ -14,16 +14,14 @@ import (
 )
 
 type CreateProductCommand struct {
-	CategoryID           uuid.UUID
-	SKU                  string
-	Name                 string
-	Description          string
-	UnitPrice            domain.Money
-	Currency             string
-	WeightGrams          int
-	InitialStockQuantity int
-	ReorderThreshold     int
-	PublishImmediately   bool
+	CategoryID         uuid.UUID
+	SKU                string
+	Name               string
+	Description        string
+	UnitPrice          domain.Money
+	Currency           string
+	WeightGrams        int
+	PublishImmediately bool
 }
 
 type CreateProductHandler struct {
@@ -44,8 +42,6 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
 	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
-	v.GreaterThanOrEqual("InitialStockQuantity", float64(cmd.InitialStockQuantity), 0)
-	v.GreaterThanOrEqual("ReorderThreshold", float64(cmd.ReorderThreshold), 0)
 	if verr, failed := v.Err(); failed {
 		return domain.Failure[uuid.UUID](verr), nil
 	}
@@ -76,8 +72,6 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 		cmd.UnitPrice,
 		strings.TrimSpace(cmd.Currency),
 		cmd.WeightGrams,
-		cmd.InitialStockQuantity,
-		cmd.ReorderThreshold,
 		now,
 	)
 	if draftRes.IsFailure() {
@@ -99,16 +93,14 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 }
 
 type createProductRequest struct {
-	CategoryID           uuid.UUID    `json:"categoryId"`
-	SKU                  string       `json:"sku"`
-	Name                 string       `json:"name"`
-	Description          *string      `json:"description"`
-	UnitPrice            domain.Money `json:"unitPrice"`
-	Currency             *string      `json:"currency"`
-	WeightGrams          int          `json:"weightGrams"`
-	InitialStockQuantity *int         `json:"initialStockQuantity"`
-	ReorderThreshold     *int         `json:"reorderThreshold"`
-	PublishImmediately   *bool        `json:"publishImmediately"`
+	CategoryID         uuid.UUID    `json:"categoryId"`
+	SKU                string       `json:"sku"`
+	Name               string       `json:"name"`
+	Description        *string      `json:"description"`
+	UnitPrice          domain.Money `json:"unitPrice"`
+	Currency           *string      `json:"currency"`
+	WeightGrams        int          `json:"weightGrams"`
+	PublishImmediately *bool        `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
@@ -127,30 +119,20 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 		if req.Currency != nil {
 			currency = *req.Currency
 		}
-		initialStock := 0
-		if req.InitialStockQuantity != nil {
-			initialStock = *req.InitialStockQuantity
-		}
-		reorder := 5
-		if req.ReorderThreshold != nil {
-			reorder = *req.ReorderThreshold
-		}
 		publishImmediately := true
 		if req.PublishImmediately != nil {
 			publishImmediately = *req.PublishImmediately
 		}
 
 		res, err := h.Handle(r.Context(), CreateProductCommand{
-			CategoryID:           req.CategoryID,
-			SKU:                  req.SKU,
-			Name:                 req.Name,
-			Description:          desc,
-			UnitPrice:            req.UnitPrice,
-			Currency:             currency,
-			WeightGrams:          req.WeightGrams,
-			InitialStockQuantity: initialStock,
-			ReorderThreshold:     reorder,
-			PublishImmediately:   publishImmediately,
+			CategoryID:         req.CategoryID,
+			SKU:                req.SKU,
+			Name:               req.Name,
+			Description:        desc,
+			UnitPrice:          req.UnitPrice,
+			Currency:           currency,
+			WeightGrams:        req.WeightGrams,
+			PublishImmediately: publishImmediately,
 		})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

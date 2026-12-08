@@ -238,3 +238,28 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 		t.Fatalf("expected the inbox to record the topic name, got %q (%v)", recordedType, err)
 	}
 }
+
+func TestApplyModuleSchemaReportsFailures(t *testing.T) {
+	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("APP_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := common.NewPgPool(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	if err := common.ApplyModuleSchema(ctx, pool, "SELECT 1"); err != nil {
+		t.Fatalf("a valid schema script must apply: %v", err)
+	}
+	if err := common.ApplyModuleSchema(ctx, pool, "SELECT 1/0"); err == nil {
+		t.Fatal("a failing schema script must report its error")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := common.ApplyModuleSchema(cancelled, pool, "SELECT 1"); err == nil {
+		t.Fatal("a cancelled context must fail")
+	}
+}

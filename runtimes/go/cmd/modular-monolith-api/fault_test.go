@@ -128,6 +128,7 @@ type faultWorkload struct {
 	productID    string
 	strict       bool
 	requestCtx   context.Context
+	headers      map[string]string
 	step         string
 	serverErrors int
 }
@@ -165,7 +166,7 @@ func short() string {
 func (w *faultWorkload) call(method, path, token string, body any) []byte {
 	w.t.Helper()
 	var rec *httptest.ResponseRecorder
-	if w.requestCtx == nil {
+	if w.requestCtx == nil && len(w.headers) == 0 {
 		rec = doJSON(w.t, w.app.Handler, method, path, token, body)
 	} else {
 		var payload io.Reader
@@ -173,7 +174,14 @@ func (w *faultWorkload) call(method, path, token string, body any) []byte {
 			raw, _ := json.Marshal(body)
 			payload = bytes.NewReader(raw)
 		}
-		req := httptest.NewRequestWithContext(w.requestCtx, method, path, payload)
+		requestCtx := w.requestCtx
+		if requestCtx == nil {
+			requestCtx = w.ctx
+		}
+		req := httptest.NewRequestWithContext(requestCtx, method, path, payload)
+		for name, value := range w.headers {
+			req.Header.Set(name, value)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -216,12 +224,19 @@ func (w *faultWorkload) id(body []byte, field string) string {
 	return ""
 }
 
+// createProduct publishes a product and, once Inventory has provisioned it, counts in its opening stock.
 func (w *faultWorkload) createProduct(stock int) string {
-	return w.id(w.call(http.MethodPost, "/api/catalog/products", w.catalog, map[string]any{
+	id := w.id(w.call(http.MethodPost, "/api/catalog/products", w.catalog, map[string]any{
 		"categoryId": w.categoryID, "sku": "FLT-" + short(), "name": "Fault probe", "unitPrice": 12.5,
-		"currency": "USD", "weightGrams": 100, "initialStockQuantity": stock, "reorderThreshold": 1,
-		"publishImmediately": true,
+		"currency": "USD", "weightGrams": 100, "publishImmediately": true,
 	}), "productId")
+	if id != "" && stock > 0 {
+		w.flush()
+		w.call(http.MethodPut, "/api/inventory/stock/"+id+"/adjust", w.warehouse, map[string]any{
+			"quantityDelta": stock, "reorderThreshold": 1, "reason": "Opening stock",
+		})
+	}
+	return id
 }
 
 func (w *faultWorkload) flush() {
@@ -240,6 +255,17 @@ func (w *faultWorkload) placeOrder(productID string) string {
 		"shippingStreet": "1 Main", "shippingCity": "Austin", "shippingCountry": "USA", "shippingPostalCode": "78701",
 		"items": []map[string]any{{"productId": productID, "quantity": 1}},
 	}), "orderId")
+}
+
+// placeOrderTwice places an order with an Idempotency-Key and retries it, as a client would after a timeout.
+func (w *faultWorkload) placeOrderTwice(productID string) string {
+	w.headers = map[string]string{"Idempotency-Key": "fault-" + short()}
+	defer func() { w.headers = nil }()
+	first := w.placeOrder(productID)
+	if retried := w.placeOrder(productID); first != "" && retried != "" && retried != first {
+		w.t.Fatalf("[%s] a retried order with the same Idempotency-Key created %s after %s", w.step, retried, first)
+	}
+	return first
 }
 
 func (w *faultWorkload) run(step string) {
@@ -283,19 +309,21 @@ func (w *faultWorkload) run(step string) {
 	}
 
 	// Orders: one order goes all the way to delivery, another is cancelled.
-	shippedOrderID := w.placeOrder(w.productID)
+	shippedOrderID := w.placeOrderTwice(w.productID)
 	cancelledOrderID := w.placeOrder(w.productID)
 	w.flush()
 	if cancelledOrderID != "" {
 		w.call(http.MethodPost, "/api/orders/"+cancelledOrderID+"/cancel", w.buyer, nil)
 	}
 	if shippedOrderID != "" {
-		var shipments []struct {
-			ID      string `json:"id"`
-			OrderID string `json:"orderId"`
+		var shipments struct {
+			Items []struct {
+				ID      string `json:"id"`
+				OrderID string `json:"orderId"`
+			} `json:"items"`
 		}
-		_ = json.Unmarshal(w.call(http.MethodGet, "/api/shipments", w.warehouse, nil), &shipments)
-		for _, shipment := range shipments {
+		_ = json.Unmarshal(w.call(http.MethodGet, "/api/shipments?pageSize=100", w.warehouse, nil), &shipments)
+		for _, shipment := range shipments.Items {
 			if shipment.OrderID != shippedOrderID {
 				continue
 			}
@@ -318,6 +346,8 @@ func (w *faultWorkload) run(step string) {
 		"/api/catalog/products/" + w.productID, "/api/inventory/stock", "/api/inventory/stock/" + w.productID,
 		"/api/inventory/movements?limit=5", "/api/inventory/purchase-orders", "/api/orders", "/api/orders/overview",
 		"/api/shipments", "/api/system/event-bus/dead-letters", "/ready",
+		"/api/users?page=2&pageSize=1", "/api/inventory/stock?page=2&pageSize=1", "/api/inventory/purchase-orders?page=2&pageSize=1",
+		"/api/shipments?page=2&pageSize=1",
 	} {
 		w.call(http.MethodGet, path, w.admin, nil)
 	}

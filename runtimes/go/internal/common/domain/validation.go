@@ -75,11 +75,6 @@ func (v *Validator) GreaterThan(field string, value, limit float64) *Validator {
 	return v.Rule(field, RuleGreaterThan, value > limit, fmt.Sprintf("'%s' must be greater than %v.", field, limit))
 }
 
-func (v *Validator) GreaterThanOrEqual(field string, value, limit float64) *Validator {
-	return v.Rule(field, RuleGreaterThanOrEqual, value >= limit,
-		fmt.Sprintf("'%s' must be greater than or equal to %v.", field, limit))
-}
-
 func (v *Validator) LessThanOrEqual(field string, value, limit float64) *Validator {
 	return v.Rule(field, RuleLessThanOrEqual, value <= limit,
 		fmt.Sprintf("'%s' must be less than or equal to %v.", field, limit))

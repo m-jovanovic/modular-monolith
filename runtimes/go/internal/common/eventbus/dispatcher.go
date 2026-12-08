@@ -128,7 +128,7 @@ func (d *Dispatcher) recordDeadLetter(key deadLetterKey, sub *Subscription, evt 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// A redelivery that fails again keeps the existing id, so it stays stable for replay.
-	id := uuid.New()
+	id := uuid.Must(uuid.NewV7())
 	if existing, ok := d.deadLetters[key]; ok {
 		id = existing.item.ID
 	}

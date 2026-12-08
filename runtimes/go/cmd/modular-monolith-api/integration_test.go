@@ -85,6 +85,17 @@ func flushAllOutboxesAndBus(t *testing.T, ctx context.Context, app *App) {
 	}
 }
 
+// stockProduct counts opening stock in for a freshly provisioned product (products start empty).
+func stockProduct(t *testing.T, handler http.Handler, token, productID string, quantity, reorderThreshold int) {
+	t.Helper()
+	rec := doJSON(t, handler, http.MethodPut, "/api/inventory/stock/"+productID+"/adjust", token, map[string]any{
+		"quantityDelta": quantity, "reorderThreshold": reorderThreshold, "reason": "Opening stock count",
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("opening stock for %s failed: %d %s", productID, rec.Code, rec.Body.String())
+	}
+}
+
 func doJSON(t *testing.T, handler http.Handler, method, path, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var r io.Reader
@@ -442,16 +453,14 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		draftRec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
-			"categoryId":           customCategoryID,
-			"sku":                  "PDU-30A-01",
-			"name":                 "Managed PDU 30A",
-			"description":          "Metered rack PDU",
-			"unitPrice":            550.00,
-			"currency":             "USD",
-			"weightGrams":          2400,
-			"initialStockQuantity": 10,
-			"reorderThreshold":     3,
-			"publishImmediately":   false,
+			"categoryId":         customCategoryID,
+			"sku":                "PDU-30A-01",
+			"name":               "Managed PDU 30A",
+			"description":        "Metered rack PDU",
+			"unitPrice":          550.00,
+			"currency":           "USD",
+			"weightGrams":        2400,
+			"publishImmediately": false,
 		})
 		if draftRec.Code != http.StatusCreated {
 			t.Fatalf("expected 201 create draft product, got %d: %s", draftRec.Code, draftRec.Body.String())
@@ -469,15 +478,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		// Create an active EUR product for mixed-currency order testing
 		eurRec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
-			"categoryId":           customCategoryID,
-			"sku":                  "PDU-EUR-01",
-			"name":                 "EU Managed PDU",
-			"unitPrice":            490.00,
-			"currency":             "EUR",
-			"weightGrams":          2200,
-			"initialStockQuantity": 5,
-			"reorderThreshold":     1,
-			"publishImmediately":   true,
+			"categoryId":         customCategoryID,
+			"sku":                "PDU-EUR-01",
+			"name":               "EU Managed PDU",
+			"unitPrice":          490.00,
+			"currency":           "EUR",
+			"weightGrams":        2200,
+			"publishImmediately": true,
 		})
 		if eurRec.Code != http.StatusCreated {
 			t.Fatalf("expected 201 EUR product, got %d: %s", eurRec.Code, eurRec.Body.String())
@@ -557,7 +564,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("PublicAPI active snapshot mismatch: err=%v snaps=%+v", err, snaps)
 		}
 
-		// Verify Inventory automatically provisioned stock item via Outbox -> EventBus -> Inbox
+		// Inventory provisioned the stock item via Outbox -> EventBus -> Inbox, empty; the warehouse counts it in.
+		stockProduct(t, app.Handler, warehouseAuth.AccessToken, customProductID, 10, 3)
 		stockRec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/stock/"+customProductID, "", nil)
 		if stockRec.Code != http.StatusOK {
 			t.Fatalf("expected provisioned stock item 200, got %d: %s", stockRec.Code, stockRec.Body.String())
@@ -639,12 +647,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		// Create a throwaway active product to test discontinue -> inventory discontinued -> restock fails
 		discProdRec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
 			"categoryId": customCategoryID, "sku": "DISC-SKU-01", "name": "Discontinue Me",
-			"unitPrice": 100.0, "currency": "USD", "weightGrams": 500, "initialStockQuantity": 2, "publishImmediately": true,
+			"unitPrice": 100.0, "currency": "USD", "weightGrams": 500, "publishImmediately": true,
 		})
 		var discOut map[string]string
 		_ = json.Unmarshal(discProdRec.Body.Bytes(), &discOut)
 		discProdID := discOut["productId"]
 		flushAllOutboxesAndBus(t, ctx, app)
+		stockProduct(t, app.Handler, warehouseAuth.AccessToken, discProdID, 2, 5)
 
 		testSupplierReceiving(t, app.Handler, warehouseAuth.AccessToken, buyerAuth.AccessToken, discProdID)
 
@@ -774,10 +783,10 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if shpListRec.Code != http.StatusOK {
 			t.Fatalf("GET shipments failed: %d", shpListRec.Code)
 		}
-		var shps []shpfeatures.ShipmentResponse
+		var shps domain.PagedList[shpfeatures.ShipmentResponse]
 		_ = json.Unmarshal(shpListRec.Body.Bytes(), &shps)
 		var happyShipmentID string
-		for _, s := range shps {
+		for _, s := range shps.Items {
 			if s.OrderID == happyOrderID {
 				if s.RecipientName != "Ops Dock A" {
 					t.Fatalf("expected separately selected recipient, got %s", s.RecipientName)
@@ -806,7 +815,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodPost, "/api/orders/"+happyOrderID+"/cancel", other.AccessToken, map[string]string{"reason": "Wrong owner"}); rec.Code != http.StatusNotFound {
 			t.Fatalf("foreign cancellation returned %d", rec.Code)
 		}
-		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments", other.AccessToken, nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments", other.AccessToken, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items":[]`) {
 			t.Fatal("unexpected foreign shipment list", rec.Body.String())
 		}
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/shipments/"+happyShipmentID, buyerAuth.AccessToken, nil); rec.Code != http.StatusOK {
@@ -944,9 +953,9 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		// Verify shipment for cancelOrderID transitioned to Cancelled
 		waitUntil(t, 5*time.Second, func() bool {
 			r := doJSON(t, app.Handler, http.MethodGet, "/api/shipments?status=Cancelled", warehouseAuth.AccessToken, nil)
-			var cancelled []shpfeatures.ShipmentResponse
+			var cancelled domain.PagedList[shpfeatures.ShipmentResponse]
 			_ = json.Unmarshal(r.Body.Bytes(), &cancelled)
-			for _, s := range cancelled {
+			for _, s := range cancelled.Items {
 				if s.OrderID == cancelOrderID {
 					return true
 				}
@@ -990,15 +999,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 	t.Run("ConcurrentForUpdateStockContention", func(t *testing.T) {
 		// Provision a scarce product with exact stock = 2
 		scarceRec := doJSON(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
-			"categoryId":           customCategoryID,
-			"sku":                  "SCARCE-LOCK-01",
-			"name":                 "Scarce Lock SKU",
-			"unitPrice":            999.00,
-			"currency":             "USD",
-			"weightGrams":          1000,
-			"initialStockQuantity": 2,
-			"reorderThreshold":     1,
-			"publishImmediately":   true,
+			"categoryId":         customCategoryID,
+			"sku":                "SCARCE-LOCK-01",
+			"name":               "Scarce Lock SKU",
+			"unitPrice":          999.00,
+			"currency":           "USD",
+			"weightGrams":        1000,
+			"publishImmediately": true,
 		})
 		if scarceRec.Code != http.StatusCreated {
 			t.Fatalf("create scarce product failed: %d %s", scarceRec.Code, scarceRec.Body.String())
@@ -1007,6 +1014,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		_ = json.Unmarshal(scarceRec.Body.Bytes(), &scarceOut)
 		scarceID := scarceOut["productId"]
 		flushAllOutboxesAndBus(t, ctx, app)
+		stockProduct(t, app.Handler, warehouseAuth.AccessToken, scarceID, 2, 1)
 
 		// Fire 5 concurrent orders each requesting 1 unit -> exactly 2 Confirmed, 3 StockRejected, 0 oversell!
 		const racers = 5
@@ -1297,13 +1305,15 @@ func testSupplierReceiving(t *testing.T, handler http.Handler, token, buyerToken
 	}
 
 	rec := doJSON(t, handler, http.MethodGet, base, token, nil)
-	var orders []struct {
+	var page domain.PagedList[struct {
 		ID       string `json:"id"`
 		Supplier string `json:"supplier"`
 		Status   string `json:"status"`
 		Received int    `json:"receivedQuantity"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &orders) != nil || len(orders) < 2 ||
+	}]
+	err := json.Unmarshal(rec.Body.Bytes(), &page)
+	orders := page.Items
+	if rec.Code != http.StatusOK || err != nil || page.TotalCount != 2 || len(orders) < 2 ||
 		orders[0].ID != completed || orders[0].Status != "Received" || orders[1].ID != id ||
 		orders[1].Supplier != "Allied Supply" || orders[1].Status != "Cancelled" || orders[1].Received != 2 {
 		t.Fatalf("unexpected purchase orders: %s", rec.Body)

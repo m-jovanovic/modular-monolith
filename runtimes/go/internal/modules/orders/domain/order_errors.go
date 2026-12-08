@@ -24,6 +24,7 @@ func ErrCannotCancelInStatus(status OrderStatus) domain.Error {
 }
 
 var (
-	ErrEmptyOrder      = domain.NewProblem("Orders.EmptyItems", "An order must contain at least one line item.")
-	ErrMixedCurrencies = domain.NewProblem("Orders.MixedCurrencies", "All items in an order must share the same currency.")
+	ErrEmptyOrder        = domain.NewProblem("Orders.EmptyItems", "An order must contain at least one line item.")
+	ErrFulfilmentStarted = domain.NewConflict("Orders.FulfilmentStarted", "The warehouse has started picking this order, so it can no longer be cancelled.")
+	ErrMixedCurrencies   = domain.NewProblem("Orders.MixedCurrencies", "All items in an order must share the same currency.")
 )

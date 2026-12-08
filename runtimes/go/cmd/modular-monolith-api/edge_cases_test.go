@@ -179,13 +179,15 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		publish(placed)
 		placed.ID = uuid.New()
 		publish(placed)
-		var shipments []struct {
-			OrderID       string `json:"orderId"`
-			RecipientName string `json:"recipientName"`
+		var shipments struct {
+			Items []struct {
+				OrderID       string `json:"orderId"`
+				RecipientName string `json:"recipientName"`
+			} `json:"items"`
 		}
-		_ = json.Unmarshal(expect(http.MethodGet, "/api/shipments", w.warehouse, nil, http.StatusOK, ""), &shipments)
+		_ = json.Unmarshal(expect(http.MethodGet, "/api/shipments?pageSize=100", w.warehouse, nil, http.StatusOK, ""), &shipments)
 		found := 0
-		for _, shipment := range shipments {
+		for _, shipment := range shipments.Items {
 			if shipment.OrderID == orderID.String() {
 				found++
 				if shipment.RecipientName != "Edge Customer" {
@@ -210,7 +212,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		// A repeated ProductPublished (a new event for a provisioned product) keeps the existing stock.
 		publish(catcontracts.ProductPublishedIntegrationEvent{
 			ID: uuid.New(), OccurredAtUTC: now, ProductID: uuid.MustParse(first), SKU: "EDGE", Name: "Edge",
-			UnitPrice: domain.MustMoney("12.50"), Currency: "USD", InitialStockQuantity: 999, ReorderThreshold: 1,
+			UnitPrice: domain.MustMoney("12.50"), Currency: "USD",
 		})
 		var item struct {
 			OnHand int `json:"quantityOnHand"`

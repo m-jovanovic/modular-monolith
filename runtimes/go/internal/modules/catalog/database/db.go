@@ -59,7 +59,7 @@ func (s *DB) ProductExistsBySKU(ctx context.Context, sku string) (bool, error) {
 func (s *DB) GetProductByID(ctx context.Context, id uuid.UUID) (*catdomain.Product, error) {
 	const sql = `
 		SELECT id, category_id, sku, name, description, unit_price::float8, currency, weight_grams,
-		       initial_stock_quantity, reorder_threshold, status, created_at_utc, updated_at_utc
+		       status, created_at_utc, updated_at_utc
 		FROM catalog.products
 		WHERE id = $1`
 	var p catdomain.Product
@@ -73,8 +73,6 @@ func (s *DB) GetProductByID(ctx context.Context, id uuid.UUID) (*catdomain.Produ
 		&p.UnitPrice,
 		&p.Currency,
 		&p.WeightGrams,
-		&p.InitialStockQuantity,
-		&p.ReorderThreshold,
 		&statusStr,
 		&p.CreatedAtUTC,
 		&p.UpdatedAtUTC,
@@ -99,9 +97,8 @@ func (s *DB) InsertProduct(ctx context.Context, p *catdomain.Product) error {
 	const sql = `
 		INSERT INTO catalog.products (
 			id, category_id, sku, name, description, unit_price, currency,
-			weight_grams, initial_stock_quantity, reorder_threshold, status,
-			created_at_utc, updated_at_utc
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+			weight_grams, status, created_at_utc, updated_at_utc
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 	if _, err := tx.Exec(
 		ctx,
 		sql,
@@ -113,8 +110,6 @@ func (s *DB) InsertProduct(ctx context.Context, p *catdomain.Product) error {
 		p.UnitPrice,
 		p.Currency,
 		p.WeightGrams,
-		p.InitialStockQuantity,
-		p.ReorderThreshold,
 		string(p.Status),
 		p.CreatedAtUTC,
 		p.UpdatedAtUTC,

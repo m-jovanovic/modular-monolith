@@ -19,20 +19,18 @@ type GetProductByIDQuery struct {
 }
 
 type ProductResponse struct {
-	ID                   string       `json:"id"`
-	CategoryID           string       `json:"categoryId"`
-	CategoryName         string       `json:"categoryName"`
-	SKU                  string       `json:"sku"`
-	Name                 string       `json:"name"`
-	Description          string       `json:"description"`
-	UnitPrice            domain.Money `json:"unitPrice"`
-	Currency             string       `json:"currency"`
-	WeightGrams          int          `json:"weightGrams"`
-	InitialStockQuantity int          `json:"initialStockQuantity"`
-	ReorderThreshold     int          `json:"reorderThreshold"`
-	Status               string       `json:"status"`
-	CreatedAtUTC         string       `json:"createdAtUtc"`
-	UpdatedAtUTC         string       `json:"updatedAtUtc"`
+	ID           string       `json:"id"`
+	CategoryID   string       `json:"categoryId"`
+	CategoryName string       `json:"categoryName"`
+	SKU          string       `json:"sku"`
+	Name         string       `json:"name"`
+	Description  string       `json:"description"`
+	UnitPrice    domain.Money `json:"unitPrice"`
+	Currency     string       `json:"currency"`
+	WeightGrams  int          `json:"weightGrams"`
+	Status       string       `json:"status"`
+	CreatedAtUTC string       `json:"createdAtUtc"`
+	UpdatedAtUTC string       `json:"updatedAtUtc"`
 }
 
 type GetProductByIDHandler struct {
@@ -76,7 +74,7 @@ func GetProductByIDEndpoint(h *GetProductByIDHandler) http.HandlerFunc {
 func queryProductByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*ProductResponse, error) {
 	const sql = `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
-		       p.currency, p.weight_grams, p.initial_stock_quantity, p.reorder_threshold,
+		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id
@@ -95,8 +93,6 @@ func queryProductByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*P
 		&r.UnitPrice,
 		&r.Currency,
 		&r.WeightGrams,
-		&r.InitialStockQuantity,
-		&r.ReorderThreshold,
 		&r.Status,
 		&createdAt,
 		&updatedAt,

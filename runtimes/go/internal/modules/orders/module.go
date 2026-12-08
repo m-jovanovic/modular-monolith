@@ -63,6 +63,9 @@ func New(
 		"orders.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
 		features.NewShipmentDispatchedIntegrationEventHandler(features.NewMarkOrderShippedHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
+		"orders.shipment-fulfilment-started", "ShipmentFulfilmentStartedIntegrationEventHandler",
+		features.NewShipmentFulfilmentStartedIntegrationEventHandler(features.NewMarkOrderFulfilmentStartedHandler(db, clock)).Handle)
+	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-delivered", "ShipmentDeliveredIntegrationEventHandler",
 		features.NewShipmentDeliveredIntegrationEventHandler(features.NewMarkOrderDeliveredHandler(db, clock)).Handle)
 

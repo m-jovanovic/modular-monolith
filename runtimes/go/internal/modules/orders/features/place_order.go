@@ -32,6 +32,7 @@ type PlaceOrderCommand struct {
 	ShippingCountry    string
 	ShippingPostalCode string
 	Items              []PlaceOrderLineRequest
+	IdempotencyKey     string
 }
 
 type PlaceOrderHandler struct {
@@ -47,6 +48,18 @@ func NewPlaceOrderHandler(db *database.DB, catalog catcontracts.CatalogPublicAPI
 func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (domain.Result[uuid.UUID], error) {
 	if verr, failed := validatePlaceOrder(cmd); failed {
 		return domain.Failure[uuid.UUID](verr), nil
+	}
+
+	var idempotencyKey *string
+	if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
+		idempotencyKey = &key
+		existing, err := h.db.FindOrderByIdempotencyKey(ctx, cmd.CustomerID, key)
+		if err != nil {
+			return domain.Result[uuid.UUID]{}, err
+		}
+		if existing != nil {
+			return domain.Success(*existing), nil
+		}
 	}
 
 	now := h.clock.NowUTC()
@@ -118,6 +131,7 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 		cmd.ShippingPostalCode,
 		orderCurrency,
 		snapshots,
+		idempotencyKey,
 		now,
 	)
 	if created.IsFailure() {
@@ -125,7 +139,15 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 	}
 
 	if err := h.db.InsertOrderWithOptionalCustomer(ctx, fallbackCustomer, created.Value()); err != nil {
-		return domain.Result[uuid.UUID]{}, err
+		if idempotencyKey == nil || !database.IsIdempotencyKeyConflict(err) {
+			return domain.Result[uuid.UUID]{}, err
+		}
+		// A concurrent retry with the same key placed the order first.
+		existing, findErr := h.db.FindOrderByIdempotencyKey(ctx, cmd.CustomerID, *idempotencyKey)
+		if findErr != nil || existing == nil {
+			return domain.Result[uuid.UUID]{}, err
+		}
+		return domain.Success(*existing), nil
 	}
 	return domain.Success(created.Value().ID), nil
 }
@@ -138,6 +160,7 @@ func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	v.NotEmpty("ShippingCity", cmd.ShippingCity).MaxLength("ShippingCity", cmd.ShippingCity, 100)
 	v.NotEmpty("ShippingCountry", cmd.ShippingCountry).MaxLength("ShippingCountry", cmd.ShippingCountry, 100)
 	v.NotEmpty("ShippingPostalCode", cmd.ShippingPostalCode).MaxLength("ShippingPostalCode", cmd.ShippingPostalCode, 30)
+	v.MaxLength("IdempotencyKey", strings.TrimSpace(cmd.IdempotencyKey), 100)
 	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.")
 	for i, item := range cmd.Items {
 		prefix := fmt.Sprintf("Items[%d].", i)
@@ -198,6 +221,7 @@ func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 			ShippingCountry:    req.ShippingCountry,
 			ShippingPostalCode: req.ShippingPostalCode,
 			Items:              lines,
+			IdempotencyKey:     r.Header.Get("Idempotency-Key"),
 		})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

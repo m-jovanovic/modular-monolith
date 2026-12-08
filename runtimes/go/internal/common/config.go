@@ -38,6 +38,10 @@ type Config struct {
 
 	OutboxMaxAttempts       int
 	OutboxRetryDelaySeconds int
+	OutboxRetentionDays     int
+
+	// TrustedProxies lists the proxies (IPs or CIDRs) whose X-Forwarded-For is believed.
+	TrustedProxies string
 
 	AuthRateLimitPermits       int
 	AuthRateLimitWindowSeconds int
@@ -139,6 +143,8 @@ func LoadConfigFromEnv() (Config, error) {
 
 		OutboxMaxAttempts:       parseIntEnv([]string{"Outbox__MaxAttempts"}, 10),
 		OutboxRetryDelaySeconds: parseIntEnv([]string{"Outbox__RetryDelaySeconds"}, 30),
+		OutboxRetentionDays:     parseIntEnv([]string{"Outbox__RetentionDays"}, 7),
+		TrustedProxies:          os.Getenv("ForwardedHeaders__TrustedProxies"),
 
 		AuthRateLimitPermits:       parseIntEnv([]string{"RateLimiting__AuthPermitLimit"}, 20),
 		AuthRateLimitWindowSeconds: parseIntEnv([]string{"RateLimiting__AuthWindowSeconds"}, 60),

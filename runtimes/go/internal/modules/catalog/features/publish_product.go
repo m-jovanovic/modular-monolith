@@ -60,15 +60,13 @@ func NewProductPublishedDomainEventHandler(eventBus eventbus.Bus) *ProductPublis
 
 func (h *ProductPublishedDomainEventHandler) Handle(ctx context.Context, evt catdomain.ProductPublishedDomainEvent) error {
 	return h.eventBus.Publish(ctx, contracts.ProductPublishedIntegrationEvent{
-		ID:                   evt.ID,
-		OccurredAtUTC:        evt.OccurredAtUTC,
-		ProductID:            evt.ProductID,
-		SKU:                  evt.SKU,
-		Name:                 evt.Name,
-		UnitPrice:            evt.UnitPrice,
-		Currency:             evt.Currency,
-		InitialStockQuantity: evt.InitialStockQuantity,
-		ReorderThreshold:     evt.ReorderThreshold,
+		ID:            evt.ID,
+		OccurredAtUTC: evt.OccurredAtUTC,
+		ProductID:     evt.ProductID,
+		SKU:           evt.SKU,
+		Name:          evt.Name,
+		UnitPrice:     evt.UnitPrice,
+		Currency:      evt.Currency,
 	})
 }
 
