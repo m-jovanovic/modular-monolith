@@ -1,5 +1,5 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import type { ICatalogPublicApi } from "../../catalog/contracts/index.js";
@@ -26,82 +26,20 @@ export interface PlaceOrderCommand {
 }
 
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (cmd.fallbackCustomerName != null &&
-      (typeof cmd.fallbackCustomerName !== "string" || [...cmd.fallbackCustomerName.trim()].length > 200)) {
-    errors.push(Errors.validationItem("RecipientName.Invalid", "Recipient name must be at most 200 characters."));
-  }
-  if (!isValidUuid(cmd.customerId)) {
-    errors.push(Errors.validationItem("CustomerId.Invalid", "Valid customerId is required."));
-  }
-  if (
-    typeof cmd.shippingStreet !== "string" ||
-    cmd.shippingStreet.trim().length === 0 ||
-    cmd.shippingStreet.length > 250
-  ) {
-    errors.push(
-      Errors.validationItem("ShippingStreet.Invalid", "Shipping street is required (max 250 chars)."),
-    );
-  }
-  if (
-    typeof cmd.shippingCity !== "string" ||
-    cmd.shippingCity.trim().length === 0 ||
-    cmd.shippingCity.length > 100
-  ) {
-    errors.push(
-      Errors.validationItem("ShippingCity.Invalid", "Shipping city is required (max 100 chars)."),
-    );
-  }
-  if (
-    typeof cmd.shippingCountry !== "string" ||
-    cmd.shippingCountry.trim().length === 0 ||
-    cmd.shippingCountry.length > 100
-  ) {
-    errors.push(
-      Errors.validationItem(
-        "ShippingCountry.Invalid",
-        "Shipping country is required (max 100 chars).",
-      ),
-    );
-  }
-  if (
-    typeof cmd.shippingPostalCode !== "string" ||
-    cmd.shippingPostalCode.trim().length === 0 ||
-    cmd.shippingPostalCode.length > 30
-  ) {
-    errors.push(
-      Errors.validationItem(
-        "ShippingPostalCode.Invalid",
-        "Shipping postal code is required (max 30 chars).",
-      ),
-    );
-  }
-  if (!Array.isArray(cmd.items) || cmd.items.length === 0) {
-    errors.push(Errors.validationItem("Items.Empty", "At least one order line item is required."));
-  } else {
-    for (const line of cmd.items) {
-      if (!line || !isValidUuid(line.productId)) {
-        errors.push(
-          Errors.validationItem("Items.ProductId.Invalid", "Each line item requires a valid productId."),
-        );
-      }
-      if (
-        !line ||
-        typeof line.quantity !== "number" ||
-        !Number.isInteger(line.quantity) ||
-        line.quantity <= 0 ||
-        line.quantity > 10_000
-      ) {
-        errors.push(
-          Errors.validationItem(
-            "Items.Quantity.Invalid",
-            "Line item quantity must be an integer between 1 and 10000.",
-          ),
-        );
-      }
-    }
-  }
-  return errors;
+  const v = new Validator();
+  v.notEmptyUuid("CustomerId", cmd.customerId);
+  v.maxLength("RecipientName", (cmd.fallbackCustomerName ?? "").trim(), 200);
+  v.notEmpty("ShippingStreet", cmd.shippingStreet).maxLength("ShippingStreet", cmd.shippingStreet, 250);
+  v.notEmpty("ShippingCity", cmd.shippingCity).maxLength("ShippingCity", cmd.shippingCity, 100);
+  v.notEmpty("ShippingCountry", cmd.shippingCountry).maxLength("ShippingCountry", cmd.shippingCountry, 100);
+  v.notEmpty("ShippingPostalCode", cmd.shippingPostalCode).maxLength("ShippingPostalCode", cmd.shippingPostalCode, 30);
+  const items = cmd.items ?? [];
+  v.rule("Items", "NotEmpty", items.length > 0, "At least one order line item is required.");
+  items.forEach((line, i) => {
+    v.notEmptyUuid(`Items[${i}].ProductId`, line.productId);
+    v.greaterThan(`Items[${i}].Quantity`, line.quantity, 0).lessThanOrEqual(`Items[${i}].Quantity`, line.quantity, 10_000);
+  });
+  return v.errors;
 }
 
 export class PlaceOrderCommandHandler {
@@ -259,7 +197,7 @@ export function registerPlaceOrderEndpoint(
       shippingCountry?: string;
       shippingPostalCode?: string;
       items?: Array<{ productId?: string; quantity?: number }>;
-    }>(c);
+    }>(c, { recipientName: "string", shippingStreet: "string", shippingCity: "string", shippingCountry: "string", shippingPostalCode: "string", items: [{ productId: "uuid", quantity: "integer" }] });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
@@ -268,7 +206,7 @@ export function registerPlaceOrderEndpoint(
     const lines: PlaceOrderLineRequest[] = Array.isArray(b.items)
       ? b.items.map((item) => ({
           productId: item?.productId ?? "",
-          quantity: typeof item?.quantity === "number" ? item.quantity : Number(item?.quantity),
+          quantity: item?.quantity ?? 0,
         }))
       : [];
 

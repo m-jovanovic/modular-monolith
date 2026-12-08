@@ -1,5 +1,5 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors, type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
@@ -13,17 +13,11 @@ export interface UpdateProductPriceCommand {
   readonly unitPrice: number;
 }
 
-export function validateUpdateProductPrice(
-  cmd: UpdateProductPriceCommand,
-): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.productId)) {
-    errs.push(Errors.validationItem("ProductId.Invalid", "Valid productId is required."));
-  }
-  if (typeof cmd.unitPrice !== "number" || !Number.isFinite(cmd.unitPrice) || cmd.unitPrice <= 0) {
-    errs.push(Errors.validationItem("UnitPrice.Invalid", "Unit price must be > 0."));
-  }
-  return errs;
+export function validateUpdateProductPrice(cmd: UpdateProductPriceCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  v.greaterThan("UnitPrice", cmd.unitPrice, 0);
+  return v.errors;
 }
 
 export class UpdateProductPriceCommandHandler {
@@ -94,17 +88,14 @@ export function registerUpdateProductPriceEndpoint(
         return c.body(null, 404);
       }
 
-      const bodyResult = await parseJsonBody<{ unitPrice?: number }>(c);
+      const bodyResult = await parseJsonBody<{ unitPrice?: number }>(c, { unitPrice: "number" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }
 
       const result = await deps.updateProductPriceHandler.handle({
         productId: id,
-        unitPrice:
-          typeof bodyResult.value.unitPrice === "number"
-            ? bodyResult.value.unitPrice
-            : Number(bodyResult.value.unitPrice),
+        unitPrice: bodyResult.value.unitPrice ?? 0,
       });
 
       if (result.isFailure) {

@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS shipments.shipments (
     delivered_at_utc timestamptz NULL
 );
 ALTER TABLE shipments.shipments ADD COLUMN IF NOT EXISTS customer_id uuid;
-CREATE INDEX IF NOT EXISTS ix_shipments_customer_id ON shipments.shipments (customer_id);
+DROP INDEX IF EXISTS shipments.ix_shipments_customer_id;
+CREATE INDEX IF NOT EXISTS ix_shipments_customer_id_created_at_utc ON shipments.shipments (customer_id, created_at_utc);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.shipments (shipment_number);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_order_id ON shipments.shipments (order_id);
 CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);

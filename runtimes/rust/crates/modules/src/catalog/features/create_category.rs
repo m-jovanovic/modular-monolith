@@ -41,7 +41,7 @@ impl CreateCategoryHandler {
         v.not_empty(&cmd.slug, "Slug");
         v.max_len(&cmd.slug, 80, "Slug");
         v.check(
-            is_slug_or_sku_chars(cmd.slug.trim()),
+            is_slug_or_sku_chars(&cmd.slug),
             "Slug.InvalidFormat",
             "'Slug' must match ^[a-zA-Z0-9-]+$.",
         );

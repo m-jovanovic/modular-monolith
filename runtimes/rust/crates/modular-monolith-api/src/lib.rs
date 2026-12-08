@@ -25,6 +25,7 @@ use modular_monolith_common::module::ModuleContext;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::web::openapi_document;
+use modular_monolith_common::web::routing_problem;
 use modular_monolith_common::web::FixedWindowRateLimiter;
 use modular_monolith_modules::catalog::migrate_catalog_schema;
 use modular_monolith_modules::catalog::CatalogModule;
@@ -222,6 +223,8 @@ pub async fn build_app_with_span_sink(
                 async move { (StatusCode::OK, Json(doc.as_ref().clone())).into_response() }
             }),
         )
+        .fallback(|| async { routing_problem(StatusCode::NOT_FOUND) })
+        .method_not_allowed_fallback(|| async { routing_problem(StatusCode::METHOD_NOT_ALLOWED) })
         .layer(axum::middleware::from_fn_with_state(
             mw_state,
             middleware::trace_and_auth_middleware,

@@ -1,4 +1,4 @@
-import { type DomainError, type IDomainEvent } from "./domain/index.js";
+import { type DomainError, Errors, type IDomainEvent } from "./domain/index.js";
 
 /** Returns the current time. Tests pass a fixed function; production uses systemClock. */
 export type Clock = () => Date;
@@ -46,6 +46,68 @@ export function isValidUuid(value: unknown): value is string {
 
 export function isValidEmail(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && EMAIL_REGEX.test(value.trim());
+}
+
+/**
+ * Checks every field and keeps at most one error per field: the first rule that fails, coded `<Field>.<Rule>`.
+ * Check rules in the order NotEmpty, length, format, numeric (conformance spec §5.1).
+ */
+export class Validator {
+  private readonly failures: DomainError[] = [];
+  private readonly failedFields = new Set<string>();
+
+  public rule(field: string, rule: string, ok: boolean, description: string): this {
+    if (!ok && !this.failedFields.has(field)) {
+      this.failedFields.add(field);
+      this.failures.push(Errors.validationItem(`${field}.${rule}`, description));
+    }
+    return this;
+  }
+
+  public notEmpty(field: string, value: string | null | undefined): this {
+    return this.rule(field, "NotEmpty", (value ?? "").trim().length > 0, `'${field}' must not be empty.`);
+  }
+
+  public notEmptyUuid(field: string, value: string | null | undefined): this {
+    const ok = isValidUuid(value) && !/^[0-]+$/.test(value);
+    return this.rule(field, "NotEmpty", ok, `'${field}' must not be empty.`);
+  }
+
+  public minLength(field: string, value: string | null | undefined, minimum: number): this {
+    return this.rule(field, "MinLength", [...(value ?? "")].length >= minimum, `'${field}' must be at least ${minimum} characters.`);
+  }
+
+  public maxLength(field: string, value: string | null | undefined, maximum: number): this {
+    return this.rule(field, "MaxLength", [...(value ?? "")].length <= maximum, `'${field}' must be ${maximum} characters or fewer.`);
+  }
+
+  public length(field: string, value: string | null | undefined, exact: number): this {
+    return this.rule(field, "Length", [...(value ?? "")].length === exact, `'${field}' must be ${exact} characters.`);
+  }
+
+  public format(field: string, ok: boolean): this {
+    return this.rule(field, "InvalidFormat", ok, `'${field}' is not in the correct format.`);
+  }
+
+  public greaterThan(field: string, value: number, limit: number): this {
+    return this.rule(field, "GreaterThan", value > limit, `'${field}' must be greater than ${limit}.`);
+  }
+
+  public greaterThanOrEqual(field: string, value: number, limit: number): this {
+    return this.rule(field, "GreaterThanOrEqual", value >= limit, `'${field}' must be greater than or equal to ${limit}.`);
+  }
+
+  public lessThanOrEqual(field: string, value: number, limit: number): this {
+    return this.rule(field, "LessThanOrEqual", value <= limit, `'${field}' must be less than or equal to ${limit}.`);
+  }
+
+  public between(field: string, value: number, minimum: number, maximum: number): this {
+    return this.rule(field, "OutOfRange", value >= minimum && value <= maximum, `'${field}' must be between ${minimum} and ${maximum}.`);
+  }
+
+  public get errors(): readonly DomainError[] {
+    return this.failures;
+  }
 }
 
 export class AppError extends Error {

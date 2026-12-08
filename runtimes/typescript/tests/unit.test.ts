@@ -700,7 +700,11 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
 
     app.post("/parse", async (c) => {
       const allowEmpty = c.req.query("empty") === "true";
-      const parsed = await parseJsonBody<Record<string, unknown>>(c, allowEmpty);
+      const parsed = await parseJsonBody<Record<string, unknown>>(
+        c,
+        { a: "integer", name: "string", price: "number", note: "number?", flag: "boolean", id: "uuid", items: [{ id: "uuid" }] },
+        allowEmpty,
+      );
       if (parsed.isFailure) {
         return resultProblemResponse(c, parsed);
       }
@@ -726,6 +730,31 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       (await app.request("/parse", { method: "POST", body: '{"a":1}' })).status,
       200,
     );
+    const normalized = await app.request("/parse", {
+      method: "POST",
+      body: `{"A":2,"NAME":null,"note":null,"flag":true,"items":[{"ID":"${crypto.randomUUID()}"}],"extra":5}`,
+    });
+    assert.equal(normalized.status, 200);
+    const normalizedBody = (await normalized.json()) as Record<string, unknown>;
+    assert.equal(normalizedBody["a"], 2);
+    assert.equal(normalizedBody["name"], null);
+    assert.equal(normalizedBody["extra"], undefined);
+    for (const body of [
+      '{"a":1.5}',
+      '{"a":null}',
+      '{"price":"ten"}',
+      '{"name":5}',
+      '{"flag":null}',
+      '{"id":"not-a-uuid"}',
+      '{"items":[null]}',
+      '{"items":{}}',
+      '{"items":[{"id":7}]}',
+    ]) {
+      const res = await app.request("/parse", { method: "POST", body });
+      const problem = (await res.json()) as { errors: { code: string }[] };
+      assert.equal(res.status, 400, body);
+      assert.deepEqual(problem.errors.map((e) => e.code), ["Request.InvalidJson"], body);
+    }
 
     // requirePermission cases
     assert.equal((await app.request("/guarded")).status, 401);

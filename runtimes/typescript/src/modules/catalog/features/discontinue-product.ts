@@ -1,5 +1,5 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { CatalogErrors, type ProductDiscontinuedDomainEvent } from "../domain/index.js";
@@ -12,12 +12,10 @@ export interface DiscontinueProductCommand {
   readonly productId: string;
 }
 
-export function validateDiscontinueProduct(
-  cmd: DiscontinueProductCommand,
-): readonly DomainError[] {
-  return isValidUuid(cmd.productId)
-    ? []
-    : [Errors.validationItem("ProductId.Invalid", "Valid productId is required.")];
+export function validateDiscontinueProduct(cmd: DiscontinueProductCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  return v.errors;
 }
 
 export class DiscontinueProductCommandHandler {

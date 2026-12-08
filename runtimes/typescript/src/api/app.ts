@@ -17,7 +17,7 @@ import { type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/out
 import { ModuleSchemaRegistry } from "../common/migration.js";
 import { type AppConfig } from "../common/config.js";
 import { OtlpHttpSpanExporter } from "../common/otel.js";
-import type { AppHttpEnv } from "../common/web/api-results.js";
+import { type AppHttpEnv, isMappedForAnotherMethod, routingProblemResponse } from "../common/web/api-results.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
 import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
@@ -171,6 +171,17 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       { "Content-Type": "application/problem+json; charset=utf-8" },
     );
   });
+
+  // Unknown routes, unsupported methods and path ids that are not UUIDs answer with a ProblemDetails body.
+  app.use("*", async (c, next) => {
+    await next();
+    if (c.res.status === 404 && !c.res.headers.get("content-type")) {
+      c.res = routingProblemResponse(404);
+    }
+  });
+  app.notFound((c) =>
+    routingProblemResponse(isMappedForAnotherMethod(app.routes, c.req.method, c.req.path) ? 405 : 404),
+  );
 
   app.use(
     "*",

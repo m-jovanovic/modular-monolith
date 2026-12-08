@@ -84,13 +84,12 @@ impl InventoryDb {
         if let Some(quantity) = recorded {
             if quantity != receipt.quantity {
                 return Err(AppError::conflict(
-                    "Inventory.ReceiptReferenceConflict",
-                    "This receipt reference was already used with a different quantity.",
+                    "Inventory.ReceiptConflict",
+                    "This receipt reference was used for a different quantity.",
                 ));
             }
             return Ok(());
         }
-        order.receive(receipt, now)?;
         let row = sqlx::query(
             r#"SELECT *, xmin::text AS xmin_token FROM inventory.stock_items
             WHERE product_id = $1 ORDER BY product_id FOR UPDATE"#,
@@ -102,6 +101,8 @@ impl InventoryDb {
         .ok_or_else(|| InventoryErrors::stock_item_not_found(order.product_id))?;
         let mut stock = map_stock_item(&row);
         PurchaseOrder::ensure_active_stock(stock.is_discontinued)?;
+        PurchaseOrder::ensure_stock_capacity(stock.quantity_on_hand, receipt.quantity)?;
+        order.receive(receipt, now)?;
         let movement = stock.restock(receipt.quantity, &receipt.reference, now)?;
         write_stock_update(&mut tx, &stock).await?;
         write_movement_insert(&mut tx, &movement).await?;

@@ -1,5 +1,5 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, isValidUuid, AppError } from "../../../common/kernel.js";
+import { type Clock, AppError, Validator } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { StockItem } from "../domain/index.js";
@@ -13,26 +13,14 @@ export interface ProvisionStockItemCommand {
   readonly reorderThreshold: number;
 }
 
-export function validateProvisionStockItem(
-  cmd: ProvisionStockItemCommand,
-): readonly DomainError[] {
-  const errs: DomainError[] = [];
-  if (!isValidUuid(cmd.productId)) {
-    errs.push(Errors.validationItem("ProductId.Invalid", "Valid productId is required."));
-  }
-  if (!cmd.sku || cmd.sku.trim().length === 0) {
-    errs.push(Errors.validationItem("Sku.Invalid", "SKU is required."));
-  }
-  if (!cmd.productName || cmd.productName.trim().length === 0) {
-    errs.push(Errors.validationItem("ProductName.Invalid", "ProductName is required."));
-  }
-  if (cmd.initialQuantity < 0) {
-    errs.push(Errors.validationItem("InitialQuantity.Invalid", "InitialQuantity must be >= 0."));
-  }
-  if (cmd.reorderThreshold < 0) {
-    errs.push(Errors.validationItem("ReorderThreshold.Invalid", "ReorderThreshold must be >= 0."));
-  }
-  return errs;
+export function validateProvisionStockItem(cmd: ProvisionStockItemCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ProductId", cmd.productId);
+  v.notEmpty("Sku", cmd.sku);
+  v.notEmpty("ProductName", cmd.productName);
+  v.greaterThanOrEqual("InitialQuantity", cmd.initialQuantity, 0);
+  v.greaterThanOrEqual("ReorderThreshold", cmd.reorderThreshold, 0);
+  return v.errors;
 }
 
 export class ProvisionStockItemCommandHandler {

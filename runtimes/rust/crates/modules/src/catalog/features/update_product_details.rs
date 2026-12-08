@@ -43,7 +43,7 @@ impl UpdateProductDetailsHandler {
         v.max_len(&cmd.description, 2000, "Description");
         v.check(
             cmd.weight_grams > 0,
-            "WeightGrams.GreaterThanZero",
+            "WeightGrams.GreaterThan",
             "'WeightGrams' must be greater than zero.",
         );
         v.finish()?;

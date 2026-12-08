@@ -68,8 +68,15 @@ impl Validator {
         Self { issues: Vec::new() }
     }
 
+    /// Records `code` (`<Field>.<Rule>`) when `condition` is false. A field keeps only its first failing
+    /// rule, so check rules in the order NotEmpty, length, format, numeric (conformance spec §5.1).
     pub fn check(&mut self, condition: bool, code: &str, description: &str) {
-        if !condition {
+        let field = code.rsplit_once('.').map_or(code, |(field, _)| field);
+        let already_failed = self
+            .issues
+            .iter()
+            .any(|issue| issue.code.rsplit_once('.').is_some_and(|(f, _)| f == field));
+        if !condition && !already_failed {
             self.issues.push(ValidationIssue {
                 code: code.to_string(),
                 description: description.to_string(),
@@ -120,7 +127,7 @@ impl Validator {
         };
         self.check(
             valid,
-            &format!("{field}.InvalidEmail"),
+            &format!("{field}.InvalidFormat"),
             &format!("'{field}' is not a valid email address."),
         );
     }
@@ -171,5 +178,18 @@ mod tests {
         let err = bad_v.finish().expect_err("validation fails");
         assert_eq!(err.error_type, ErrorType::Validation);
         assert_eq!(err.validation_errors.len(), 6);
+
+        // Only the first failing rule of a field is reported.
+        let mut first_wins = Validator::new();
+        first_wins.not_empty("", "Email");
+        first_wins.email("", "Email");
+        first_wins.max_len("", 0, "Other");
+        let err = first_wins.finish().expect_err("validation fails");
+        let codes: Vec<_> = err
+            .validation_errors
+            .iter()
+            .map(|e| e.code.as_str())
+            .collect();
+        assert_eq!(codes, ["Email.NotEmpty"]);
     }
 }

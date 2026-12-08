@@ -1,7 +1,7 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { InventoryErrors, openPurchaseOrder, PurchaseOrderErrors, validOrderQuantity, validSupplier } from "../domain/index.js";
+import { InventoryErrors, openPurchaseOrder, PurchaseOrderErrors } from "../domain/index.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
@@ -13,17 +13,12 @@ export interface CreatePurchaseOrderCommand {
 }
 
 export function validateCreatePurchaseOrder(command: CreatePurchaseOrderCommand): readonly DomainError[] {
-  const errors: DomainError[] = [];
-  if (!isValidUuid(command.productId) || command.productId.trim() === "00000000-0000-0000-0000-000000000000") {
-    errors.push(Errors.validationItem("ProductId.Invalid", "A valid productId is required."));
-  }
-  if (!validOrderQuantity(command.quantity)) {
-    errors.push(Errors.validationItem("Quantity.Invalid", "Quantity must be between 1 and 1,000,000."));
-  }
-  if (!validSupplier(command.supplier)) {
-    errors.push(Errors.validationItem("supplier.Invalid", "Supplier must be between 1 and 120 characters."));
-  }
-  return errors;
+  const v = new Validator();
+  const supplier = (command.supplier ?? "").trim();
+  v.notEmptyUuid("ProductId", command.productId);
+  v.notEmpty("Supplier", supplier).maxLength("Supplier", supplier, 120);
+  v.between("Quantity", command.quantity, 1, 1_000_000);
+  return v.errors;
 }
 
 export class CreatePurchaseOrderCommandHandler {
@@ -58,7 +53,7 @@ export function registerCreatePurchaseOrderEndpoint(
   handler: CreatePurchaseOrderCommandHandler,
 ): void {
   router.post("/api/inventory/purchase-orders", requirePermission(INVENTORY_MODIFY_PERMISSION), async (c) => {
-    const body = await parseJsonBody<{ productId: string; supplier: string; quantity: number }>(c);
+    const body = await parseJsonBody<{ productId: string; supplier: string; quantity: number }>(c, { productId: "uuid", supplier: "string", quantity: "integer" });
     if (body.isFailure) return resultProblemResponse(c, body);
     const result = await handler.handle(body.value);
     if (result.isFailure) return resultProblemResponse(c, result);

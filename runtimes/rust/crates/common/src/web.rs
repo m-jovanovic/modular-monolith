@@ -185,10 +185,34 @@ where
     }
 }
 
+/// The 404 `General.NotFound` / 405 `General.MethodNotAllowed` body for an unknown route or method.
+pub fn routing_problem(status: StatusCode) -> Response {
+    let (title, detail, problem_type) = if status == StatusCode::METHOD_NOT_ALLOWED {
+        (
+            "General.MethodNotAllowed",
+            "The HTTP method is not allowed for this resource.",
+            "https://tools.ietf.org/html/rfc9110#section-15.5.6",
+        )
+    } else {
+        (
+            "General.NotFound",
+            "The requested resource was not found.",
+            "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+        )
+    };
+    let body = serde_json::json!({ "type": problem_type, "title": title, "status": status.as_u16(), "detail": detail });
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
 pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
     Uuid::parse_str(raw).map_err(|_| {
         api_problem(AppError::not_found(
-            "Route.InvalidId",
+            "General.NotFound",
             format!("Identifier '{raw}' for '{name}' is not a valid UUID."),
         ))
     })

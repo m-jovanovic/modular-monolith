@@ -1,5 +1,5 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, isValidUuid } from "../../../common/kernel.js";
+import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { ShipmentErrors } from "../domain/index.js";
 import type { Hono } from "hono";
@@ -10,12 +10,10 @@ export interface StartShipmentPickingCommand {
   readonly shipmentId: string;
 }
 
-export function validateStartShipmentPicking(
-  cmd: StartShipmentPickingCommand,
-): readonly DomainError[] {
-  return isValidUuid(cmd.shipmentId)
-    ? []
-    : [Errors.validationItem("ShipmentId.Invalid", "Valid shipmentId is required.")];
+export function validateStartShipmentPicking(cmd: StartShipmentPickingCommand): readonly DomainError[] {
+  const v = new Validator();
+  v.notEmptyUuid("ShipmentId", cmd.shipmentId);
+  return v.errors;
 }
 
 export class StartShipmentPickingCommandHandler {

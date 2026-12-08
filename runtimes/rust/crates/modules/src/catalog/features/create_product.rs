@@ -50,7 +50,7 @@ impl CreateProductHandler {
         v.not_empty(&cmd.sku, "Sku");
         v.max_len(&cmd.sku, 40, "Sku");
         v.check(
-            is_slug_or_sku_chars(cmd.sku.trim()),
+            is_slug_or_sku_chars(&cmd.sku),
             "Sku.InvalidFormat",
             "'Sku' must match ^[a-zA-Z0-9-]+$.",
         );
@@ -59,27 +59,28 @@ impl CreateProductHandler {
         v.max_len(&cmd.description, 2000, "Description");
         v.check(
             cmd.unit_price > Decimal::ZERO,
-            "UnitPrice.GreaterThanZero",
+            "UnitPrice.GreaterThan",
             "'UnitPrice' must be greater than zero.",
         );
+        v.not_empty(&cmd.currency, "Currency");
         v.check(
-            cmd.currency.trim().len() == 3,
+            cmd.currency.chars().count() == 3,
             "Currency.Length",
             "'Currency' must be a 3-letter ISO currency code.",
         );
         v.check(
             cmd.weight_grams > 0,
-            "WeightGrams.GreaterThanZero",
+            "WeightGrams.GreaterThan",
             "'WeightGrams' must be greater than zero.",
         );
         v.check(
             cmd.initial_stock_quantity >= 0,
-            "InitialStockQuantity.NonNegative",
+            "InitialStockQuantity.GreaterThanOrEqual",
             "'InitialStockQuantity' must be non-negative.",
         );
         v.check(
             cmd.reorder_threshold >= 0,
-            "ReorderThreshold.NonNegative",
+            "ReorderThreshold.GreaterThanOrEqual",
             "'ReorderThreshold' must be non-negative.",
         );
         v.finish()?;

@@ -85,9 +85,14 @@ impl PlaceOrderHandler {
                 "Line item ProductId must not be empty.",
             );
             v.check(
-                line.quantity > 0 && line.quantity <= 10_000,
-                &format!("Items[{idx}].Quantity.Range"),
-                "Line item Quantity must be between 1 and 10000.",
+                line.quantity > 0,
+                &format!("Items[{idx}].Quantity.GreaterThan"),
+                "Line item Quantity must be greater than 0.",
+            );
+            v.check(
+                line.quantity <= 10_000,
+                &format!("Items[{idx}].Quantity.LessThanOrEqual"),
+                "Line item Quantity must be less than or equal to 10000.",
             );
         }
         v.finish()?;
