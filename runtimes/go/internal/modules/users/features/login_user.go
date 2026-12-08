@@ -69,14 +69,6 @@ func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (do
 	if !user.IsActive {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrUserDeactivated), nil
 	}
-	if !strings.HasPrefix(*user.PasswordHash, "$argon2id$") {
-		if upgraded, hashErr := h.passwordHasher.Hash(cmd.Password); hashErr == nil {
-			user.PasswordHash = &upgraded
-			if saveErr := h.db.SaveUser(ctx, user); saveErr != nil {
-				return domain.Result[AuthTokenResponse]{}, saveErr
-			}
-		}
-	}
 
 	roles := make([]string, 0, len(user.Roles))
 	for _, r := range user.Roles {

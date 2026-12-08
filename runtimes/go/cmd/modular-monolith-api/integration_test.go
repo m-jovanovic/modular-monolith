@@ -1131,22 +1131,45 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}
 
 		// Brand-new OIDC user JIT provisioned on first call (ES256 signed via mock IdP JWKS)
-		signOidc := func(sub, email string) string {
-			tok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
-				"sub":         sub,
-				"email":       email,
-				"given_name":  "Oidc",
-				"family_name": "Tester",
-				"iss":         oidcCfg.OidcAuthority,
-				"aud":         []string{oidcCfg.OidcAudience},
-				"exp":         time.Now().Add(time.Hour).Unix(),
-			})
+		signClaims := func(claims jwt.MapClaims) string {
+			claims["iss"] = oidcCfg.OidcAuthority
+			claims["aud"] = []string{oidcCfg.OidcAudience}
+			claims["exp"] = time.Now().Add(time.Hour).Unix()
+			tok := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 			tok.Header["kid"] = kid
 			s, err := tok.SignedString(privKey)
 			if err != nil {
 				t.Fatalf("sign oidc token failed: %v", err)
 			}
 			return s
+		}
+		signOidc := func(sub, email string) string {
+			return signClaims(jwt.MapClaims{"sub": sub, "email": email, "given_name": "Oidc", "family_name": "Tester"})
+		}
+		me := func(token string) (int, map[string]any) {
+			rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", token, nil)
+			var body map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			return rec.Code, body
+		}
+
+		// Entra-style tokens carry "oid" and a display name instead of "sub" and given/family names.
+		if code, body := me(signClaims(jwt.MapClaims{"oid": "entra-object-1", "preferred_username": "Ada@Example.com", "name": "Ada King Lovelace"})); code != http.StatusOK ||
+			body["email"] != "ada@example.com" || body["firstName"] != "Ada" || body["lastName"] != "King Lovelace" {
+			t.Fatalf("OIDC oid/name claims: %d %v", code, body)
+		}
+		// Without any name the local part of the email and "User" stand in.
+		if code, body := me(signClaims(jwt.MapClaims{"sub": "auth0|nameless-1", "upn": "grace@example.com"})); code != http.StatusOK ||
+			body["firstName"] != "grace" || body["lastName"] != "User" {
+			t.Fatalf("OIDC nameless claims: %d %v", code, body)
+		}
+		// An identity the users module cannot accept is never provisioned.
+		if code, _ := me(signClaims(jwt.MapClaims{"sub": "auth0|long-email", "email": strings.Repeat("a", 260) + "@example.com"})); code != http.StatusForbidden {
+			t.Fatalf("OIDC token with an over-long email: expected 403, got %d", code)
+		}
+		// A token that names no subject at all is rejected.
+		if code, _ := me(signClaims(jwt.MapClaims{"email": "nobody@example.com"})); code != http.StatusUnauthorized {
+			t.Fatalf("OIDC token without a subject: expected 401, got %d", code)
 		}
 
 		jitTok := signOidc("auth0|brand-new-1", "jit.user@example.com")

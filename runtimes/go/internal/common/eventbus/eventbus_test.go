@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 )
@@ -304,5 +305,205 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	}
 	if dl := diagnostics.DeadLetters(); len(dl) != 1 || dl[0].SubscriptionName != prefix+".fails" {
 		t.Fatalf("expected one dead letter for the failing subscription, got %+v", dl)
+	}
+
+	// A body that is not the event's JSON never reaches a handler: the broker dead-letters it.
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{prefix + ".ok", prefix + ".fails"})
+	if err := ch.PublishWithContext(ctx, prefix+"-events", "order-stock-reserved", false, false,
+		amqp.Publishing{ContentType: "application/json", Body: []byte("{not json")}); err != nil {
+		t.Fatalf("publish raw message: %v", err)
+	}
+	waitForQueueDepth(t, ch, prefix+".ok.dead-letter", 1)
+	if len(delivered) != 0 {
+		t.Fatal("the unreadable message reached the handler")
+	}
+	if err := bus.Publish(ctx, nil); err == nil {
+		t.Fatal("expected a nil event to be rejected")
+	}
+	// An unknown queue reports only what this process holds.
+	if pending := bus.PendingCount(ctx, prefix+".missing"); pending != 0 {
+		t.Fatalf("expected no pending messages for an unknown queue, got %d", pending)
+	}
+}
+
+// The broker refuses a topology that clashes with an existing exchange; the bus keeps retrying and
+// connects as soon as the clash is gone.
+func TestRabbitMQBusRetriesUntilTheTopologyCanBeDeclared(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{prefix + ".ok"})
+	if err := ch.ExchangeDeclare(prefix+"-events", amqp.ExchangeFanout, false, true, false, false, nil); err != nil {
+		t.Fatalf("declare clashing exchange: %v", err)
+	}
+
+	subs := eventbus.NewSubscriptions()
+	delivered := make(chan uuid.UUID, 1)
+	eventbus.Subscribe(subs, prefix+".ok", "OkHandler", func(_ context.Context, evt stockReserved) error {
+		delivered <- evt.ID
+		return nil
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+	time.Sleep(300 * time.Millisecond)
+	if err := ch.ExchangeDelete(prefix+"-events", false, false); err != nil {
+		t.Fatalf("delete clashing exchange: %v", err)
+	}
+
+	evt := newEvent()
+	if err := bus.Publish(ctx, evt); err != nil {
+		t.Fatalf("publish after the clash was removed: %v", err)
+	}
+	select {
+	case id := <-delivered:
+		if id != evt.ID {
+			t.Fatalf("delivered the wrong event: %s", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the event was never delivered")
+	}
+}
+
+func waitForQueueDepth(t *testing.T, ch *amqp.Channel, queue string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		q, err := ch.QueueDeclarePassive(queue, true, false, false, false, nil)
+		if err == nil && q.Messages >= want {
+			return
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("queue %s never reached %d messages (err=%v)", queue, want, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func cleanupRabbitTopology(ch *amqp.Channel, prefix string, subscriptions []string) {
+	for _, name := range subscriptions {
+		_, _ = ch.QueueDelete(name, false, false, false)
+		_, _ = ch.QueueDelete(name+".dead-letter", false, false, false)
+	}
+	_ = ch.ExchangeDelete(prefix+"-events", false, false)
+	_ = ch.ExchangeDelete(prefix+"-events.dead-letter", false, false)
+}
+
+func TestInMemoryBusRejectsNilEventsAndWaitForIdleHonoursItsLimits(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	release := make(chan struct{})
+	eventbus.Subscribe(subs, "slow.consumer", "SlowHandler", func(context.Context, stockReserved) error {
+		<-release
+		return nil
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewInMemoryBus(subs, dispatcher, nil)
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	bus.Start(ctx)
+
+	if err := bus.Publish(ctx, nil); err == nil {
+		t.Fatal("expected a nil event to be rejected")
+	}
+	done := make(chan error, 1)
+	go func() { done <- bus.Publish(ctx, newEvent()) }()
+	time.Sleep(50 * time.Millisecond)
+	if diagnostics.WaitForIdle(ctx, 60*time.Millisecond) {
+		t.Fatal("a running handler is not idle")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	if diagnostics.WaitForIdle(cancelled, time.Second) {
+		t.Fatal("a cancelled wait never reports idle")
+	}
+}
+
+// While another consumer holds a subscription queue exclusively the bus cannot start consuming; it closes
+// the connection, waits and tries again, and delivers once the queue is free.
+func TestRabbitMQBusRetriesWhileASubscriptionQueueIsLocked(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	queue := prefix + ".ok"
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{queue})
+	args := amqp.Table{"x-dead-letter-exchange": prefix + "-events.dead-letter", "x-dead-letter-routing-key": queue}
+	if _, err := ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
+		t.Fatalf("declare queue: %v", err)
+	}
+	if _, err := ch.Consume(queue, "exclusive-holder", false, true, false, false, nil); err != nil {
+		t.Fatalf("exclusive consume: %v", err)
+	}
+
+	subs := eventbus.NewSubscriptions()
+	delivered := make(chan uuid.UUID, 1)
+	eventbus.Subscribe(subs, queue, "OkHandler", func(_ context.Context, evt stockReserved) error {
+		delivered <- evt.ID
+		return nil
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+	time.Sleep(500 * time.Millisecond)
+	if err := ch.Cancel("exclusive-holder", false); err != nil {
+		t.Fatalf("release the queue: %v", err)
+	}
+
+	evt := newEvent()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if err := bus.Publish(ctx, evt); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("publish never succeeded: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	select {
+	case id := <-delivered:
+		if id != evt.ID {
+			t.Fatalf("delivered the wrong event: %s", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the event was never delivered after the queue was released")
 	}
 }

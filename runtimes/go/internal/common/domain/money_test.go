@@ -40,6 +40,10 @@ func TestMoneyJSONReadsNumbersExactlyAndRejectsOtherTypes(t *testing.T) {
 			t.Fatalf("%s should be rejected", bad)
 		}
 	}
+	var direct domain.Money
+	if err := direct.UnmarshalJSON([]byte("-")); err == nil {
+		t.Fatal("a lone minus sign is not a number")
+	}
 	out, err := json.Marshal(struct {
 		Price domain.Money `json:"price"`
 	}{domain.MustMoney("4250.5")})

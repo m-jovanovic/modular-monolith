@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
@@ -185,6 +186,14 @@ func TestCORSAndTraceAndRecoveryMiddleware(t *testing.T) {
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
 		t.Fatalf("unexpected panic recovery: code=%d body=%s", w.Code, w.Body.String())
 	}
+
+	// With telemetry enabled the panic is recorded as a server span and still answered with ProblemDetails.
+	traced := web.TraceAndRecoveryMiddleware(common.NewTelemetry(common.Config{OtelServiceName: "test", OtelHttpEndpoint: "http://127.0.0.1:1"}), inner)
+	w = httptest.NewRecorder()
+	traced.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
+		t.Fatalf("unexpected traced panic recovery: code=%d body=%s", w.Code, w.Body.String())
+	}
 }
 
 func TestDecodeJSONRejectsNullForValueFieldsAndWrongTypes(t *testing.T) {
@@ -256,4 +265,23 @@ func TestRouterAnswersUnknownRoutesAndMethodsWithProblemDetails(t *testing.T) {
 	if w.Header().Get("Allow") == "" {
 		t.Error("expected the 405 to keep the Allow header")
 	}
+}
+
+func TestRouterRejectsMalformedPatternsAndKeepsMuxRedirects(t *testing.T) {
+	router := web.NewRouter()
+	router.Handle("GET /api/things", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+	// The mux cleans "/api/x/../things" with a redirect; the router passes it through untouched.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x/../things", nil))
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/api/things" {
+		t.Fatalf("expected a redirect to the clean path, got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected a panic for a pattern without a method")
+		}
+	}()
+	router.Handle("/api/no-method", func(http.ResponseWriter, *http.Request) {})
 }

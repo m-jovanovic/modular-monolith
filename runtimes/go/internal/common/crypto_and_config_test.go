@@ -264,6 +264,18 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		t.Fatal("expected HS256 token to be rejected in HS512 LocalJwt mode")
 	}
 
+	// Without an identity claim the subject stands in for it.
+	bareTok := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
+		"sub": uid.String(),
+		"iss": "modular-monolith-api",
+		"aud": []string{"modular-monolith-web"},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	bareSigned, _ := bareTok.SignedString([]byte(secret))
+	if bare, err := mgr.VerifyToken(bareSigned); err != nil || bare.IdentityID != uid.String() {
+		t.Fatalf("expected the subject as identity, got %+v (err=%v)", bare, err)
+	}
+
 	// Missing sub claim should fail
 	noSubTok := jwt.NewWithClaims(jwt.SigningMethodHS512, jwt.MapClaims{
 		"iss": "modular-monolith-api",
@@ -340,6 +352,34 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	anonymous, err := oidcMgr.VerifyToken(withoutEmail)
 	if err != nil || anonymous.Email != expectedDigest+"@external.idp.local" {
 		t.Fatalf("unexpected email fallback: %v, %v", anonymous.Email, err)
+	}
+
+	// A separate metadata address: discovery reads it, while tokens must carry the configured issuer.
+	const issuer = "https://issuer.example.com"
+	splitMgr := auth.NewJWTManager(common.Config{
+		AuthMode:            "Oidc",
+		OidcAuthority:       issuer,
+		OidcMetadataAddress: idp.URL + "/.well-known/openid-configuration",
+		OidcAudience:        "modular-monolith-api-oidc",
+	})
+	issuerTok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"sub": "ext-sub-43", "iss": issuer, "aud": []string{"modular-monolith-api-oidc"}, "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	issuerTok.Header["kid"] = kid
+	issuerSigned, err := issuerTok.SignedString(privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims, err := splitMgr.VerifyToken(issuerSigned); err != nil || claims.Subject != "ext-sub-43" {
+		t.Fatalf("metadata address verification failed: %+v, %v", claims, err)
+	}
+
+	// No authority, or one that cannot be reached, never verifies anything.
+	for _, authority := range []string{"", "http://127.0.0.1:1"} {
+		mgr := auth.NewJWTManager(common.Config{AuthMode: "Oidc", OidcAuthority: authority, OidcAudience: "x"})
+		if _, err := mgr.VerifyToken(oidcSigned); err == nil {
+			t.Fatalf("expected verification to fail for authority %q", authority)
+		}
 	}
 }
 

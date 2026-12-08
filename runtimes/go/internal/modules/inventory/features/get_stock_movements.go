@@ -64,7 +64,7 @@ func GetStockMovementsEndpoint(h *GetStockMovementsHandler) http.HandlerFunc {
 			}
 		}
 		limit := 50
-		if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
+		if l, err := strconv.Atoi(q.Get("limit")); err == nil {
 			limit = l
 		}
 		res, err := h.Handle(r.Context(), GetStockMovementsQuery{ProductID: productID, Limit: limit})

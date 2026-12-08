@@ -155,3 +155,43 @@ func TestTelemetryWithoutEndpointIgnoresMetricsAndLogs(t *testing.T) {
 	logger := slog.New(disabled.LogHandler(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	logger.WithGroup("a").WithGroup("b").Debug("not exported without an endpoint", "k", "v")
 }
+
+func TestTelemetryBatchesLogsAndKeepsAttributesAcrossHandlers(t *testing.T) {
+	sink := &otlpSink{bodies: map[string][]map[string]any{}}
+	srv := httptest.NewServer(http.HandlerFunc(sink.handler))
+	defer srv.Close()
+
+	telemetry := common.NewTelemetry(common.Config{
+		OtelServiceName:          "ModularMonolith.Test",
+		OtelHttpEndpoint:         srv.URL,
+		OtelMetricExportInterval: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	telemetry.Start(ctx)
+
+	inner := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})
+	logger := slog.New(telemetry.LogHandler(inner)).With("module", "inventory").With("worker", "outbox")
+	// 64 records fill a batch, which is sent at once instead of waiting for the next tick.
+	for i := range 64 {
+		logger.Debug("poll", "i", i)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(sink.get("/v1/logs")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	bodies := sink.get("/v1/logs")
+	if len(bodies) == 0 {
+		t.Fatal("a full batch of logs was not exported")
+	}
+	first := dig(bodies[0], "resourceLogs", 0, "scopeLogs", 0, "logRecords", 0)
+	attrs := map[string]any{}
+	list, _ := dig(first, "attributes").([]any)
+	for _, a := range list {
+		attrs[dig(a, "key").(string)] = dig(a, "value", "stringValue")
+	}
+	if dig(first, "severityText") != "DEBUG" || dig(first, "severityNumber") != float64(5) ||
+		attrs["module"] != "inventory" || attrs["worker"] != "outbox" {
+		t.Fatalf("unexpected debug record: %v", first)
+	}
+}
