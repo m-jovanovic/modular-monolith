@@ -79,8 +79,9 @@ class OutboxProcessor:
             self._task = None
 
     async def process_pending(self) -> None:
-        """Dispatches batches until no message is due."""
-        while await self.process_batch() > 0:
+        """Dispatches batches until one comes back short: a batch that was not full left nothing due, so
+        claiming again would only cost an empty transaction on every wakeup."""
+        while await self.process_batch() == self.BATCH_SIZE:
             pass
 
     async def process_batch(self) -> int:
@@ -171,9 +172,14 @@ class OutboxProcessor:
                 raise RuntimeError(f"Unsupported outbox event type '{row['type']}'.")
             content = row["content"]
             event = decode(route.event_type, json.loads(content) if isinstance(content, str) else content)
-            async with conn.cursor() as cur:
-                await cur.execute(f"SELECT name FROM {self._consumers} WHERE outbox_message_id = %s", (row["id"],))
-                done = {r["name"] for r in await cur.fetchall()}
+            # Handlers are recorded as they succeed, so only a retried message can have any to skip.
+            done: set[str] = set()
+            if row["attempt_count"] > 0:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        f"SELECT name FROM {self._consumers} WHERE outbox_message_id = %s", (row["id"],)
+                    )
+                    done = {r["name"] for r in await cur.fetchall()}
             for handler_name, handler in route.handlers:
                 if handler_name in done:
                     continue

@@ -58,7 +58,13 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
 _ambient_connection: ContextVar[Any | None] = ContextVar("modular_monolith_ambient_connection", default=None)
 
 
+Query = tuple[str, Sequence[Any]]
+"""A statement and its parameters."""
+
+
 class PostgresQueryExecutor:
+    """The read side. Connections are in autocommit, so a read sends no BEGIN or COMMIT."""
+
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
@@ -70,6 +76,29 @@ class PostgresQueryExecutor:
             return
         async with self._pool.connection() as conn:
             yield conn
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[None]:
+        """Runs every read inside the block on one pooled connection. A query that needs a second round
+        trip (the lines of the page it just read) would otherwise check a connection out again for it."""
+        async with self._connection() as conn:
+            token = _ambient_connection.set(conn)
+            try:
+                yield
+            finally:
+                _ambient_connection.reset(token)
+
+    async def fetch_batch(self, *queries: Query) -> list[list[dict[str, Any]]]:
+        """Sends the statements together in one round trip (libpq pipeline mode) and returns each one's
+        rows. For reads that do not depend on each other: a page and its total, a head and its lines."""
+        async with self._connection() as conn, conn.pipeline():
+            cursors = [await conn.execute(sql, params) for sql, params in queries]
+            return [await cur.fetchall() for cur in cursors]
+
+    async def fetch_page(self, count: Query, page: Query) -> tuple[int, list[dict[str, Any]]]:
+        """A paged list: the total and the page's rows in one round trip."""
+        count_rows, rows = await self.fetch_batch(count, page)
+        return int(next(iter(count_rows[0].values())) or 0), rows
 
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         async with self._connection() as conn, conn.cursor() as cur:
@@ -234,6 +263,17 @@ class ModuleDatabase:
             if scope.wrote_outbox:
                 self.wakeup.set()
 
+    @asynccontextmanager
+    async def read_connection(self) -> AsyncIterator[Any]:
+        """The open scope's connection, or a pooled autocommit one when no transaction is open: a read on
+        its own (an idempotency lookup, the unlocked read before a compare-and-set) needs no BEGIN/COMMIT."""
+        scope = self._scope_var.get()
+        if scope is not None:
+            yield scope.conn
+            return
+        async with self.pool.connection() as conn:
+            yield conn
+
     def transactional(self, fn: Callable[[Any], Awaitable[T]]) -> Callable[[Any], Awaitable[T]]:
         """Wraps a command handler so it runs inside one transaction scope."""
 
@@ -246,28 +286,33 @@ class ModuleDatabase:
     async def save_changes(self) -> int:
         scope = self.require_scope()
         ops_count = len(scope.staged_ops)
-        for op in list(scope.staged_ops):
-            await op(scope.conn)
-        scope.staged_ops.clear()
+        # The staged writes and the outbox rows travel in one round trip (libpq pipeline mode) instead of
+        # one per statement. A staged write that reads its result back (`fetchone`) still gets it at once.
+        async with scope.conn.pipeline():
+            for op in list(scope.staged_ops):
+                await op(scope.conn)
+            scope.staged_ops.clear()
 
-        domain_events: list[DomainEvent] = []
-        for entity in scope.tracked_entities:
-            if entity.domain_events:
-                domain_events.extend(entity.domain_events)
-                entity.clear_domain_events()
+            domain_events: list[DomainEvent] = []
+            for entity in scope.tracked_entities:
+                if entity.domain_events:
+                    domain_events.extend(entity.domain_events)
+                    entity.clear_domain_events()
 
-        if domain_events:
-            trace_parent = current_traceparent()
-            async with scope.conn.cursor() as cur:
-                for ev in domain_events:
-                    wire = outbox_wire_name(type(ev))
-                    if wire not in self._routes:
-                        raise RuntimeError(f"Unregistered domain event '{type(ev).__name__}' in {self.module_name}.")
-                    await cur.execute(
-                        f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
-                        "VALUES (%s, %s, %s::jsonb, %s, %s)",
-                        (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
-                    )
-            scope.wrote_outbox = True
+            if domain_events:
+                trace_parent = current_traceparent()
+                async with scope.conn.cursor() as cur:
+                    for ev in domain_events:
+                        wire = outbox_wire_name(type(ev))
+                        if wire not in self._routes:
+                            raise RuntimeError(
+                                f"Unregistered domain event '{type(ev).__name__}' in {self.module_name}."
+                            )
+                        await cur.execute(
+                            f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
+                            "VALUES (%s, %s, %s::jsonb, %s, %s)",
+                            (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
+                        )
+                scope.wrote_outbox = True
 
         return ops_count + len(domain_events)

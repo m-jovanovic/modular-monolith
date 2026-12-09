@@ -48,8 +48,7 @@ class GetUsersQueryHandler:
 
     async def handle(self, query: GetUsersQuery) -> Result[PagedList[UserResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
-        total = int(await self._db.fetch_val(self._COUNT_SQL) or 0)
-        rows = await self._db.fetch_all(self._SQL, (page_size, offset))
+        total, rows = await self._db.fetch_page((self._COUNT_SQL, ()), (self._SQL, (page_size, offset)))
         ordered_ids: list[UUID] = []
         grouped: dict[UUID, list[dict[str, object]]] = {}
         for row in rows:

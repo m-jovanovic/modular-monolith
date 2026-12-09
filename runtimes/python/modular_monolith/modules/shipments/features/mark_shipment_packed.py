@@ -11,7 +11,6 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.common.web import no_content_response, problem_response, require_permission
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
-from modular_monolith.modules.shipments.domain import ShipmentErrors
 from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MANAGE
 
 
@@ -30,17 +29,7 @@ class MarkShipmentPackedCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        shipment = await self._db.get_shipment(shipment_id)
-        if shipment is None:
-            return Result.failure(ShipmentErrors.not_found(shipment_id))
-
-        res = shipment.mark_packed(self._clock())
-        if res.is_failure:
-            return res
-
-        self._db.update_shipment(shipment)
-        await self._db.save_changes()
-        return Result.success()
+        return await self._db.change(shipment_id, lambda shipment: shipment.mark_packed(self._clock()))
 
 
 def register_mark_shipment_packed_endpoint(

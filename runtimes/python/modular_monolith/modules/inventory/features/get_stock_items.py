@@ -86,8 +86,9 @@ class GetStockItemsQueryHandler:
 
     async def handle(self, query: GetStockItemsQuery) -> Result[PagedList[StockItemResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
-        total = int(await self._db.fetch_val(self._COUNT_SQL, (query.low_stock_only,)) or 0)
-        rows = await self._db.fetch_all(self._SQL, (query.low_stock_only, page_size, offset))
+        total, rows = await self._db.fetch_page(
+            (self._COUNT_SQL, (query.low_stock_only,)), (self._SQL, (query.low_stock_only, page_size, offset))
+        )
         items = [map_stock_row(r) for r in rows]
         return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))
 

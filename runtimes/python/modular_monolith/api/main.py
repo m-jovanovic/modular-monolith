@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import logging
 import platform
 import re
 import time
@@ -16,6 +15,8 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from modular_monolith.common.auth import (
     AuthContext,
@@ -442,26 +443,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    @app.middleware("http")
-    async def _w3c_tracing_middleware(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        incoming_tp = request.headers.get("traceparent")
-        with trace_span(
-            f"{request.method} {request.url.path}",
-            kind=2,
-            parent_traceparent=incoming_tp,
-            attributes={
-                "http.request.method": request.method,
-                "url.path": request.url.path,
-            },
-        ) as span_ctx:
-            started = time.perf_counter()
-            response = await call_next(request)
-            response.headers["traceparent"] = span_ctx.to_traceparent()
-            _record_request_duration(request, response.status_code, started)
-            return response
+    app.add_middleware(W3cTracingMiddleware)
 
     # System Endpoints (6 total including /openapi/v1.json)
     @app.get("/health", tags=["System"])
@@ -588,38 +570,45 @@ def _camel_param(match: re.Match[str]) -> str:
     return "{" + head + "".join(part.title() for part in rest) + "}"
 
 
-def _record_request_duration(request: Request, status_code: int, started: float) -> None:
+def _record_request_duration(scope: Scope, status_code: int, started: float) -> None:
     """http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path."""
-    attributes = {"http.request.method": request.method, "http.response.status_code": str(status_code)}
-    route = request.scope.get("route")
+    attributes = {"http.request.method": scope["method"], "http.response.status_code": str(status_code)}
+    route = scope.get("route")
     path = getattr(route, "path", None)
     if isinstance(path, str):
         attributes["http.route"] = _ROUTE_PARAM.sub(_camel_param, path)
     metrics.record(HTTP_SERVER_REQUEST_DURATION, time.perf_counter() - started, attributes)
 
 
-def run() -> None:
-    import uvicorn
+class W3cTracingMiddleware:
+    """Runs each request in a server span continued from the incoming `traceparent`, returns the span's
+    `traceparent` on the response and records the request duration.
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    cfg = AppSettings.from_env()
-    # Forwarded headers are resolved by TrustedProxies (ForwardedHeaders__TrustedProxies), not by uvicorn.
-    if cfg.workers > 1:
-        # One process per core, as Python services run in production: each worker builds its own app (pool,
-        # event bus, outbox processors) from the environment. Outbox claims use FOR UPDATE SKIP LOCKED and
-        # migrations take an advisory lock, so the workers share the database safely.
-        uvicorn.run(
-            "modular_monolith.api.main:create_app",
-            factory=True,
-            workers=cfg.workers,
-            host="0.0.0.0",
-            port=cfg.port,
-            log_level="info",
-            proxy_headers=False,
-        )
-        return
-    uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.port, log_level="info", proxy_headers=False)
+    Written as a plain ASGI middleware. Starlette's `BaseHTTPMiddleware` (`@app.middleware("http")`) runs
+    the rest of the application in a second task and copies the response through a memory stream for every
+    request, which its own documentation advises against on a hot path."""
 
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
 
-if __name__ == "__main__":
-    run()
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        method, path = scope["method"], scope["path"]
+        with trace_span(
+            f"{method} {path}",
+            kind=2,
+            parent_traceparent=Headers(scope=scope).get("traceparent"),
+            attributes={"http.request.method": method, "url.path": path},
+        ) as span_ctx:
+            started = time.perf_counter()
+
+            async def send_traced(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message)["traceparent"] = span_ctx.to_traceparent()
+                    _record_request_duration(scope, message["status"], started)
+                await send(message)
+
+            await self._app(scope, receive, send_traced)

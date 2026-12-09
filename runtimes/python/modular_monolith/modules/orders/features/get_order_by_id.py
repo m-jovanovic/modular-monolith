@@ -123,10 +123,12 @@ class GetOrderByIdQueryHandler:
         self._db = db
 
     async def handle(self, order_id: UUID, customer_id: UUID | None = None) -> Result[OrderResponse]:
-        head = await self._db.fetch_one(self._HEAD_SQL, (order_id, customer_id, customer_id))
-        if head is None:
+        head_rows, item_rows = await self._db.fetch_batch(
+            (self._HEAD_SQL, (order_id, customer_id, customer_id)), (self._ITEMS_SQL, (order_id,))
+        )
+        if not head_rows:
             return Result.failure(OrderErrors.not_found(order_id))
-        item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_id,))
+        head = head_rows[0]
         items = [
             OrderItemResponse(
                 id=r["id"],

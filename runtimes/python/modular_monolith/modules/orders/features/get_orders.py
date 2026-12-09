@@ -88,13 +88,15 @@ class GetOrdersQueryHandler:
         status = query.status.strip() if query.status and query.status.strip() else None
 
         filter_params = (query.customer_id, query.customer_id, status, status)
-        total = int(await self._db.fetch_val(self._COUNT_SQL, filter_params) or 0)
-        heads = await self._db.fetch_all(self._HEADS_SQL, (*filter_params, page_size, offset))
-        if not heads:
-            return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
+        async with self._db.session():
+            total, heads = await self._db.fetch_page(
+                (self._COUNT_SQL, filter_params), (self._HEADS_SQL, (*filter_params, page_size, offset))
+            )
+            if not heads:
+                return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
 
-        order_ids = [h["id"] for h in heads]
-        item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_ids,))
+            order_ids = [h["id"] for h in heads]
+            item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_ids,))
         items_by_order: dict[UUID, list[OrderItemResponse]] = {}
         for r in item_rows:
             items_by_order.setdefault(r["order_id"], []).append(

@@ -101,6 +101,18 @@ def _order_fulfilment_started(order_id: str) -> bool:
     return bool(row and row[0])
 
 
+def _dispatched_event_count(shipment_id: str) -> int:
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM shipments.outbox_messages "
+            "WHERE type = 'ShipmentDispatchedDomainEvent.v1' AND content->>'shipmentId' = %s",
+            (shipment_id,),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
@@ -1307,6 +1319,24 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         # Customers see their own orders and shipments, not warehouse stock movements.
         self.assertEqual(403, self.client.get("/api/inventory/movements", headers=self.buyer_headers).status_code)
 
+        # Two operators dispatch the same shipment at once: one wins, the other gets a 409, and the
+        # shipment is dispatched (and its stock committed) once.
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            raced = list(
+                workers.map(
+                    lambda _: self.client.post(
+                        f"/api/shipments/{shipment['id']}/dispatch",
+                        headers=self.warehouse_headers,
+                        json={"carrier": "DHL"},
+                    ),
+                    range(2),
+                )
+            )
+        self.assertEqual([204, 409], sorted(r.status_code for r in raced))
+        lost = next(r for r in raced if r.status_code == 409)
+        self.assertIn(lost.json()["title"], ("Shipments.ChangedConcurrently", "Shipments.InvalidTransition"))
+        self.assertEqual(1, _dispatched_event_count(shipment["id"]))
+
     def test_09_oidc_mode_jit_provisioning_and_local_auth_disabled(self) -> None:
         import http.server
         import threading
@@ -1461,12 +1491,13 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             InMemoryCacheService,
         )
         from modular_monolith.common.database import (
+            ModuleDatabase,
             PostgresQueryExecutor,
             check_schemas_readiness,
             create_async_pool,
             verify_zero_public_schema_tables,
         )
-        from modular_monolith.common.domain import DomainEvent, utc_now
+        from modular_monolith.common.domain import DomainEvent, ErrorType, utc_now
         from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
         from modular_monolith.common.inbox import idempotent
         from modular_monolith.common.kernel import system_clock
@@ -1536,6 +1567,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.users import build_users_module
         from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
         from modular_monolith.modules.users.database.migrations import apply_users_migrations
+        from modular_monolith.modules.users.domain import UserProfileUpdatedDomainEvent
         from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
         from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
         from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
@@ -1672,6 +1704,38 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             )
             async with pool.connection() as conn:
                 await conn.execute("DELETE FROM users.outbox_messages WHERE id = %s", (unversioned_id,))
+
+            # A retried message skips the handlers that already ran, and a cycle ends with the first
+            # batch that is not full instead of claiming again.
+            ran: list[str] = []
+
+            async def _first(_ev: Any) -> None:
+                ran.append("first")
+
+            async def _second(_ev: Any) -> None:
+                ran.append("second")
+                if ran.count("second") == 1:
+                    raise RuntimeError("transient")
+
+            retry_db = ModuleDatabase(pool, "Users", "users", "UsersDbContext")
+            retry_db.on(UserProfileUpdatedDomainEvent, "First", _first)
+            retry_db.on(UserProfileUpdatedDomainEvent, "Second", _second)
+            retry_outbox = OutboxProcessor(retry_db, OutboxOptions(max_attempts=3, retry_delay_seconds=0))
+            retried = UserProfileUpdatedDomainEvent(user_id=uuid4(), first_name="A", last_name="B")
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) "
+                    "VALUES (%s, 'UserProfileUpdatedDomainEvent.v1', %s::jsonb, now())",
+                    (retried.id, json.dumps(encode(retried))),
+                )
+            with self.assertLogs("modular_monolith.outbox", level="WARNING"):
+                await retry_outbox.process_pending()
+            self.assertEqual(["first", "second"], ran)
+            await retry_outbox.process_pending()
+            self.assertEqual(["first", "second", "second"], ran)
+            self.assertIsNotNone(
+                await qe.fetch_val("SELECT processed_on_utc FROM users.outbox_messages WHERE id = %s", (retried.id,))
+            )
 
             # A committed cancellation must survive a late stock reservation event.
             order_id = uuid4()
@@ -1974,6 +2038,30 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 await ship_db.save_changes()
                 # Cancel after dispatch is a graceful no-op
                 self.assertTrue((await cancel_ship_h.handle(so_id)).is_success)
+
+            # A status change that loses a race is refused: the write only lands on the status it read.
+            def _deliver_after_a_competing_change(shipment: Any) -> Any:
+                import psycopg
+
+                with psycopg.connect(TEST_DB_URL, autocommit=True) as other:
+                    other.execute("UPDATE shipments.shipments SET status = 'Delivered' WHERE id = %s", (shipment.id,))
+                return shipment.confirm_delivery(utc_now())
+
+            lost_race = await ship_db.change(s1.value, _deliver_after_a_competing_change)
+            self.assertEqual("Shipments.ChangedConcurrently", lost_race.error.code)
+            self.assertEqual(ErrorType.CONFLICT, lost_race.error.error_type)
+            self.assertEqual(
+                0,
+                await qe.fetch_val(
+                    "SELECT COUNT(*) FROM shipments.outbox_messages "
+                    "WHERE type = 'ShipmentDeliveredDomainEvent.v1' AND content->>'shipmentId' = %s",
+                    (str(s1.value),),
+                ),
+            )
+            # Inside an open transaction the read runs on that transaction's connection.
+            async with ship_db.transaction_scope():
+                missing = await ship_db.change(uuid4(), lambda shipment: shipment.confirm_delivery(utc_now()))
+            self.assertEqual("Shipments.NotFound", missing.error.code)
         finally:
             await pool.close()
 

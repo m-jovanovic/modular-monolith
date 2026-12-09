@@ -78,13 +78,15 @@ class GetShipmentsQueryHandler:
         status = query.status
         clean_status = status.strip() if status and status.strip() else None
         filters = (clean_status, clean_status, query.customer_id, query.customer_id)
-        total = int(await self._db.fetch_val(self._COUNT_SQL, filters) or 0)
-        heads = await self._db.fetch_all(self._HEADS_SQL, (*filters, page_size, offset))
-        if not heads:
-            return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
+        async with self._db.session():
+            total, heads = await self._db.fetch_page(
+                (self._COUNT_SQL, filters), (self._HEADS_SQL, (*filters, page_size, offset))
+            )
+            if not heads:
+                return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
 
-        shipment_ids = [h["id"] for h in heads]
-        item_rows = await self._db.fetch_all(self._ITEMS_SQL, (shipment_ids,))
+            shipment_ids = [h["id"] for h in heads]
+            item_rows = await self._db.fetch_all(self._ITEMS_SQL, (shipment_ids,))
         items_by_shipment: dict[UUID, list[ShipmentItemResponse]] = {}
         for r in item_rows:
             items_by_shipment.setdefault(r["shipment_id"], []).append(

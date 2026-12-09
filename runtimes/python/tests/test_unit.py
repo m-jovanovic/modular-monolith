@@ -527,6 +527,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             self.assertEqual(9095, cfg.port)
             self.assertEqual(6, cfg.workers)
             self.assertEqual(10, cfg.pool_size_per_worker)
+            self.assertFalse(cfg.access_log)
             self.assertFalse(cfg.apply_migrations_on_startup)
             self.assertFalse(cfg.seed_demo_data)
             self.assertFalse(cfg.is_oidc_mode)
@@ -555,24 +556,27 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             self.assertEqual(64, dev_cfg.pool_size_per_worker)
 
         from modular_monolith.api import main as api_main
+        from modular_monolith.api import server as api_server
 
         dev_env = {"ASPNETCORE_ENVIRONMENT": "Development"}
         with (
             patch.dict(os.environ, {**dev_env, "Server__Workers": "4"}, clear=True),
             patch("uvicorn.run") as uvicorn_run,
         ):
-            api_main.run()
+            api_server.run()
             self.assertEqual("modular_monolith.api.main:create_app", uvicorn_run.call_args.args[0])
             self.assertEqual(4, uvicorn_run.call_args.kwargs["workers"])
             self.assertTrue(uvicorn_run.call_args.kwargs["factory"])
+            self.assertFalse(uvicorn_run.call_args.kwargs["access_log"])
         with (
-            patch.dict(os.environ, dev_env, clear=True),
+            patch.dict(os.environ, {**dev_env, "Server__AccessLog": "true"}, clear=True),
             patch("uvicorn.run") as uvicorn_run,
             patch.object(api_main, "create_app", return_value="app") as create_app,
         ):
-            api_main.run()
+            api_server.run()
             create_app.assert_called_once()
             self.assertEqual("app", uvicorn_run.call_args.args[0])
+            self.assertTrue(uvicorn_run.call_args.kwargs["access_log"])
 
         with patch.dict(os.environ, {"Jwt__SecretKey": "too-short"}, clear=True), self.assertRaises(ValueError):
             AppSettings.from_env()

@@ -113,10 +113,11 @@ def build_shipments_module(
     router = APIRouter(tags=["Shipments"])
     register_get_shipments_endpoint(router, get_shipments_q.handle)
     register_get_shipment_by_id_endpoint(router, get_by_id_q.handle)
-    register_start_shipment_picking_endpoint(router, db.transactional(start_picking_h.handle))
-    register_mark_shipment_packed_endpoint(router, db.transactional(mark_packed_h.handle))
-    register_dispatch_shipment_endpoint(router, db.transactional(dispatch_h.handle))
-    register_confirm_shipment_delivery_endpoint(router, db.transactional(deliver_h.handle))
+    # The status changes open their own transaction, and only once the transition is accepted.
+    register_start_shipment_picking_endpoint(router, start_picking_h.handle)
+    register_mark_shipment_packed_endpoint(router, mark_packed_h.handle)
+    register_dispatch_shipment_endpoint(router, dispatch_h.handle)
+    register_confirm_shipment_delivery_endpoint(router, deliver_h.handle)
 
     return ShipmentsModule(
         router=router,
