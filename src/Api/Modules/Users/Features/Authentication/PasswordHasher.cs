@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using NSec.Cryptography;
 using Org.BouncyCastle.Crypto.Generators;
-using Org.BouncyCastle.Crypto.Parameters;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
@@ -130,13 +130,39 @@ internal static class PasswordHasher
         int parallelism,
         int hashSize)
     {
-        Argon2Parameters parameters = new Argon2Parameters.Builder(Argon2Parameters.Argon2id)
-            .WithVersion(Argon2Parameters.Version13)
-            .WithMemoryAsKB(memoryKiB)
-            .WithIterations(iterations)
-            .WithParallelism(parallelism)
-            .WithSalt(salt)
-            .Build();
+        // libsodium (through NSec) computes Argon2id natively: several times faster than a managed implementation,
+        // and its 19 MiB working memory never touches the GC heap. It supports one lane and 16-byte salts, which is
+        // what Hash produces; any other PHC hash (imported from elsewhere) falls back to BouncyCastle.
+        if (parallelism == 1 && salt.Length == SaltSize && hashSize >= 16)
+        {
+            PasswordBasedKeyDerivationAlgorithm argon2id = PasswordBasedKeyDerivationAlgorithm.Argon2id(new NSec.Cryptography.Argon2Parameters
+            {
+                DegreeOfParallelism = 1,
+                MemorySize = memoryKiB,
+                NumberOfPasses = iterations
+            });
+            return argon2id.DeriveBytes(Encoding.UTF8.GetBytes(password), salt, hashSize);
+        }
+
+        return DeriveArgon2idManaged(password, salt, memoryKiB, iterations, parallelism, hashSize);
+    }
+
+    private static byte[] DeriveArgon2idManaged(
+        string password,
+        byte[] salt,
+        int memoryKiB,
+        int iterations,
+        int parallelism,
+        int hashSize)
+    {
+        Org.BouncyCastle.Crypto.Parameters.Argon2Parameters parameters =
+            new Org.BouncyCastle.Crypto.Parameters.Argon2Parameters.Builder(Org.BouncyCastle.Crypto.Parameters.Argon2Parameters.Argon2id)
+                .WithVersion(Org.BouncyCastle.Crypto.Parameters.Argon2Parameters.Version13)
+                .WithMemoryAsKB(memoryKiB)
+                .WithIterations(iterations)
+                .WithParallelism(parallelism)
+                .WithSalt(salt)
+                .Build();
 
         Argon2BytesGenerator generator = new();
         generator.Init(parameters);
@@ -145,4 +171,12 @@ internal static class PasswordHasher
         generator.GenerateBytes(Encoding.UTF8.GetBytes(password), output);
         return output;
     }
+
+    /// <summary>Test hook: the managed path, to check both implementations agree.</summary>
+    internal static byte[] DeriveArgon2idWithBouncyCastle(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>
+        DeriveArgon2idManaged(password, salt, memoryKiB, iterations, 1, hashSize);
+
+    /// <summary>Test hook: the native path.</summary>
+    internal static byte[] DeriveArgon2idNative(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>
+        DeriveArgon2id(password, salt, memoryKiB, iterations, 1, hashSize);
 }

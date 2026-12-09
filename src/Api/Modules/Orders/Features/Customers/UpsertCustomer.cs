@@ -20,23 +20,23 @@ internal sealed class UpsertCustomerCommandHandler(
 {
     public async Task<Result> Handle(UpsertCustomerCommand command, CancellationToken cancellationToken = default)
     {
-        Customer? existing = await dbContext.Customers.SingleOrDefaultAsync(c => c.Id == command.CustomerId, cancellationToken);
-        if (existing is null)
-        {
-            Customer created = Customer.Create(
-                command.CustomerId,
-                command.Email,
-                command.FirstName,
-                command.LastName,
-                timeProvider.GetUtcNow().UtcDateTime);
-            dbContext.Customers.Add(created);
-        }
-        else
-        {
-            existing.UpdateName(command.FirstName, command.LastName);
-        }
+        // One statement, so a registration event and a first order for the same customer can't race into a
+        // duplicate key: whichever lands second updates the name (or, for the order path, leaves the row alone).
+        Customer customer = Customer.Create(
+            command.CustomerId,
+            command.Email,
+            command.FirstName,
+            command.LastName,
+            timeProvider.GetUtcNow().UtcDateTime);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await dbContext.Database.ExecuteSqlAsync(
+            $"""
+            INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+            VALUES ({customer.Id}, {customer.Email}, {customer.FirstName}, {customer.LastName}, {customer.CreatedAtUtc})
+            ON CONFLICT (id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name
+            """,
+            cancellationToken);
+
         return Result.Success();
     }
 }

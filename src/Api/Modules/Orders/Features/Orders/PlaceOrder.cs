@@ -64,14 +64,24 @@ internal sealed class PlaceOrderCommandHandler(
                 ? command.FallbackEmail.Split('@')[0]
                 : command.FallbackCustomerName;
 
-            customer = Customer.Create(
+            Customer fallback = Customer.Create(
                 command.CustomerId,
                 command.FallbackEmail,
                 fallbackName,
                 string.Empty,
                 utcNow);
 
-            dbContext.Customers.Add(customer);
+            // The user-registered event may create the same customer at the same moment, so insert idempotently
+            // instead of tracking a new entity that would fail on the primary key.
+            await dbContext.Database.ExecuteSqlAsync(
+                $"""
+                INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+                VALUES ({fallback.Id}, {fallback.Email}, {fallback.FirstName}, {fallback.LastName}, {fallback.CreatedAtUtc})
+                ON CONFLICT (id) DO NOTHING
+                """,
+                cancellationToken);
+
+            customer = await dbContext.Customers.SingleAsync(c => c.Id == command.CustomerId, cancellationToken);
         }
 
         // Consolidate duplicate product lines if present

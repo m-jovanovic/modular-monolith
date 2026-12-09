@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -247,20 +248,25 @@ public sealed class OutboxSerializerRegistry
     }
 }
 
+/// <summary>
+/// Stateless, so one instance serves every (pooled) DbContext of the module. Whether a save wrote outbox rows is
+/// remembered per context until the save completes, then the module's outbox processor is woken up.
+/// </summary>
 public sealed class InsertOutboxMessagesInterceptor<TDbContext>(OutboxWakeupSignal<TDbContext> signal)
     : SaveChangesInterceptor
     where TDbContext : DbContext
 {
-    private bool _wroteOutboxMessages;
+    private readonly object _marker = new();
+    private readonly ConditionalWeakTable<DbContext, object> _pendingPulse = [];
 
     public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
         DbContextEventData eventData,
         InterceptionResult<int> result,
         CancellationToken cancellationToken = default)
     {
-        if (eventData.Context is TDbContext context)
+        if (eventData.Context is TDbContext context && InsertOutboxMessages(context))
         {
-            _wroteOutboxMessages = InsertOutboxMessages(context);
+            _pendingPulse.AddOrUpdate(context, _marker);
         }
 
         return base.SavingChangesAsync(eventData, result, cancellationToken);
@@ -271,13 +277,22 @@ public sealed class InsertOutboxMessagesInterceptor<TDbContext>(OutboxWakeupSign
         int result,
         CancellationToken cancellationToken = default)
     {
-        if (_wroteOutboxMessages && eventData.Context is TDbContext)
+        if (eventData.Context is TDbContext context && _pendingPulse.Remove(context))
         {
-            _wroteOutboxMessages = false;
             signal.Pulse();
         }
 
         return base.SavedChangesAsync(eventData, result, cancellationToken);
+    }
+
+    public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null)
+        {
+            _pendingPulse.Remove(eventData.Context);
+        }
+
+        return base.SaveChangesFailedAsync(eventData, cancellationToken);
     }
 
     private static bool InsertOutboxMessages(DbContext context)

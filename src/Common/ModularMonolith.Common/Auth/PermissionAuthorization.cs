@@ -54,6 +54,10 @@ internal sealed class PermissionAuthorizationPolicyProvider(IOptions<Authorizati
     private readonly AuthorizationOptions _authorizationOptions = options.Value;
     private readonly Lock _sync = new();
 
+    // Policies are pure functions of their name, so the authorization middleware may cache the combined policy
+    // per endpoint. The base class only allows that for itself, which rebuilt the policy on every request.
+    public override bool AllowsCachingPolicies => true;
+
     public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
     {
         AuthorizationPolicy? policy = await base.GetPolicyAsync(policyName);

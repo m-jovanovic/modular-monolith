@@ -368,11 +368,13 @@ trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/
 SAMPLER_PID=""
 
 log "run $STAMP on $LABEL: runtimes=$RUNTIMES rate=$RATE vus=$VUS duration=$DURATION"
-docker pull -q postgres:18-alpine >/dev/null
+# A failed pull (rate limit, offline) is fine when the image is already there.
+pull() { docker pull -q "$1" >/dev/null 2>&1 || docker image inspect "$1" >/dev/null; }
+pull postgres:18-alpine
 if [ -z "$K6_HOST" ]; then
-  docker pull -q "grafana/k6:$BENCH_K6_VERSION" >/dev/null
+  pull "grafana/k6:$BENCH_K6_VERSION"
 else
-  ssh "$K6_HOST" "docker pull -q grafana/k6:$BENCH_K6_VERSION" >/dev/null
+  ssh "$K6_HOST" "docker pull -q grafana/k6:$BENCH_K6_VERSION >/dev/null 2>&1 || docker image inspect grafana/k6:$BENCH_K6_VERSION >/dev/null"
   log "load generator: $K6_HOST -> http://$API_ADDRESS:8080"
 fi
 
