@@ -24,4 +24,9 @@ public static class OrderErrors
 
     public static Error CannotCancelInStatus(OrderStatus status) =>
         Error.Conflict("Orders.CannotCancel", $"Order in status '{status}' cannot be cancelled.");
+
+    public static Error ChangedConcurrently(Guid orderId) =>
+        Error.Conflict(
+            "Orders.ChangedConcurrently",
+            $"Order '{orderId}' was changed by another request. Reload it and try again.");
 }

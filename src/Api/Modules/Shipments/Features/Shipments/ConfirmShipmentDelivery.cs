@@ -29,24 +29,9 @@ internal sealed class ConfirmShipmentDeliveryCommandHandler(
             return validationError;
         }
 
-        return await db.Session.InTransactionAsync(
-            async () =>
-            {
-                Shipment? shipment = await db.GetForUpdateAsync(command.ShipmentId, cancellationToken);
-                if (shipment is null)
-                {
-                    return Result.Failure(ShipmentErrors.NotFound(command.ShipmentId));
-                }
-
-                Result result = shipment.ConfirmDelivery(timeProvider.GetUtcNow().UtcDateTime);
-                if (result.IsFailure)
-                {
-                    return result;
-                }
-
-                await db.UpdateAsync(shipment, cancellationToken);
-                return Result.Success();
-            },
+        return await db.ChangeAsync(
+            command.ShipmentId,
+            shipment => shipment.ConfirmDelivery(timeProvider.GetUtcNow().UtcDateTime),
             cancellationToken);
     }
 }

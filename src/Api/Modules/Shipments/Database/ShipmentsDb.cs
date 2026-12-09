@@ -1,4 +1,5 @@
 using ModularMonolith.Common.Database;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
 
@@ -13,18 +14,67 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 {
     public DbSession Session => session;
 
-    public Task<Shipment?> GetForUpdateAsync(Guid shipmentId, CancellationToken cancellationToken) =>
-        session.QuerySingleOrDefaultAsync<Shipment>(
+    /// <summary>
+    /// Reads the shipment without a lock, applies <paramref name="change"/>, and writes it back only if no other
+    /// request moved its status in the meantime (a compare-and-set on <c>status</c>). The losing request gets a 409
+    /// straight away instead of queueing on a row lock, and a refused transition never opens a transaction.
+    /// </summary>
+    public async Task<Result> ChangeAsync(Guid shipmentId, Func<Shipment, Result> change, CancellationToken cancellationToken)
+    {
+        Shipment? shipment = await session.QuerySingleOrDefaultAsync<Shipment>(
             """
             SELECT id, shipment_number, order_id, customer_id, order_number, recipient_name, shipping_street,
                    shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code,
                    created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc
             FROM shipments.shipments
             WHERE id = @shipmentId
-            FOR UPDATE
             """,
             new { shipmentId },
             cancellationToken);
+        if (shipment is null)
+        {
+            return Result.Failure(ShipmentErrors.NotFound(shipmentId));
+        }
+
+        string readStatus = shipment.Status.ToString();
+        Result result = change(shipment);
+        if (result.IsFailure)
+        {
+            return result;
+        }
+
+        return await session.InTransactionAsync(
+            async () =>
+            {
+                int updated = await session.ExecuteAsync(
+                    """
+                    UPDATE shipments.shipments
+                    SET status = @Status, carrier = @Carrier, tracking_code = @TrackingCode, updated_at_utc = @UpdatedAtUtc,
+                        dispatched_at_utc = @DispatchedAtUtc, delivered_at_utc = @DeliveredAtUtc
+                    WHERE id = @Id AND status = @ReadStatus
+                    """,
+                    new
+                    {
+                        shipment.Id,
+                        Status = shipment.Status.ToString(),
+                        shipment.Carrier,
+                        shipment.TrackingCode,
+                        shipment.UpdatedAtUtc,
+                        shipment.DispatchedAtUtc,
+                        shipment.DeliveredAtUtc,
+                        ReadStatus = readStatus
+                    },
+                    cancellationToken);
+                if (updated == 0)
+                {
+                    return Result.Failure(ShipmentErrors.ChangedConcurrently(shipmentId));
+                }
+
+                await outbox.AddAsync(session, cancellationToken, shipment);
+                return Result.Success();
+            },
+            cancellationToken);
+    }
 
     public Task<Shipment?> GetByOrderForUpdateAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.QuerySingleOrDefaultAsync<Shipment>(

@@ -11,4 +11,9 @@ public static class ShipmentErrors
         Error.Conflict(
             "Shipments.InvalidTransition",
             $"Cannot perform '{action}' when shipment is in status '{current}'.");
+
+    public static Error ChangedConcurrently(Guid shipmentId) =>
+        Error.Conflict(
+            "Shipments.ChangedConcurrently",
+            $"Shipment '{shipmentId}' was changed by another request. Reload it and try again.");
 }

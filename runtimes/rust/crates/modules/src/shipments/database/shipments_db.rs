@@ -246,22 +246,24 @@ async fn write_shipment_insert(
     .map_err(|e| AppError::failure("Shipments.InsertFailed", e.to_string()))?;
 
     if inserted.rows_affected() > 0 {
-        for item in &shipment.items {
-            sqlx::query(
-                r#"INSERT INTO shipments.shipment_items (
-                    id, shipment_id, product_id, sku, product_name, quantity
-                ) VALUES ($1, $2, $3, $4, $5, $6)"#,
+        // All items in one statement: one round trip whatever the size of the shipment.
+        let items = &shipment.items;
+        sqlx::query(
+            r#"INSERT INTO shipments.shipment_items (
+                id, shipment_id, product_id, sku, product_name, quantity
             )
-            .bind(item.id)
-            .bind(item.shipment_id)
-            .bind(item.product_id)
-            .bind(&item.sku)
-            .bind(&item.product_name)
-            .bind(item.quantity)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| AppError::failure("Shipments.ItemInsertFailed", e.to_string()))?;
-        }
+            SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]),
+                   unnest($4::text[]), unnest($5::text[]), unnest($6::int4[])"#,
+        )
+        .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
+        .bind(items.iter().map(|i| i.shipment_id).collect::<Vec<_>>())
+        .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
+        .bind(items.iter().map(|i| i.sku.clone()).collect::<Vec<_>>())
+        .bind(items.iter().map(|i| i.product_name.clone()).collect::<Vec<_>>())
+        .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Shipments.ItemInsertFailed", e.to_string()))?;
     }
     Ok(())
 }

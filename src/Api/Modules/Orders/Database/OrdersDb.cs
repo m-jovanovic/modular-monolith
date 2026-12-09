@@ -58,6 +58,69 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
             new { orderId },
             cancellationToken);
 
+    /// <summary>
+    /// Reads the order without a lock, cancels it, and writes it back only if no saga event moved it in the
+    /// meantime (a compare-and-set on status and fulfilment start). A refused cancellation never opens a transaction.
+    /// </summary>
+    public async Task<Result> CancelAsync(
+        Guid orderId,
+        Guid? customerId,
+        string reason,
+        DateTime utcNow,
+        CancellationToken cancellationToken)
+    {
+        Order? order = await session.QuerySingleOrDefaultAsync<Order>(
+            """
+            SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
+                   shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code,
+                   rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                   created_at_utc, updated_at_utc
+            FROM orders.orders
+            WHERE id = @orderId
+            """,
+            new { orderId },
+            cancellationToken);
+        if (order is null || (customerId.HasValue && order.CustomerId != customerId))
+        {
+            return Result.Failure(OrderErrors.NotFound(orderId));
+        }
+
+        string readStatus = order.Status.ToString();
+        Result result = order.Cancel(reason, utcNow);
+        if (result.IsFailure)
+        {
+            return result;
+        }
+
+        return await session.InTransactionAsync(
+            async () =>
+            {
+                int updated = await session.ExecuteAsync(
+                    """
+                    UPDATE orders.orders
+                    SET status = @Status, cancellation_reason = @CancellationReason, updated_at_utc = @UpdatedAtUtc
+                    WHERE id = @Id AND status = @ReadStatus AND fulfilment_started_at_utc IS NULL
+                    """,
+                    new
+                    {
+                        order.Id,
+                        Status = order.Status.ToString(),
+                        order.CancellationReason,
+                        order.UpdatedAtUtc,
+                        ReadStatus = readStatus
+                    },
+                    cancellationToken);
+                if (updated == 0)
+                {
+                    return Result.Failure(OrderErrors.ChangedConcurrently(orderId));
+                }
+
+                await outbox.AddAsync(session, cancellationToken, order);
+                return Result.Success();
+            },
+            cancellationToken);
+    }
+
     public async Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
         await session.QuerySingleOrDefaultAsync<Guid?>(
             "SELECT id FROM orders.orders WHERE customer_id = @customerId AND idempotency_key = @idempotencyKey",

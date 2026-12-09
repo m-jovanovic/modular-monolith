@@ -222,12 +222,8 @@ impl InventoryDb {
             let tx = guard
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            for item in updated_items {
-                write_stock_update(tx, item).await?;
-            }
-            for mov in movements {
-                write_movement_insert(tx, mov).await?;
-            }
+            write_stock_updates(tx, updated_items).await?;
+            write_movements_insert(tx, movements).await?;
             write_reservation_insert(tx, reservation).await?;
             if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
@@ -240,12 +236,8 @@ impl InventoryDb {
             .begin()
             .await
             .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        for item in updated_items {
-            write_stock_update(&mut tx, item).await?;
-        }
-        for mov in movements {
-            write_movement_insert(&mut tx, mov).await?;
-        }
+        write_stock_updates(&mut tx, updated_items).await?;
+        write_movements_insert(&mut tx, movements).await?;
         write_reservation_insert(&mut tx, reservation).await?;
         let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
@@ -269,12 +261,8 @@ impl InventoryDb {
             let tx = guard
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            for item in updated_items {
-                write_stock_update(tx, item).await?;
-            }
-            for mov in movements {
-                write_movement_insert(tx, mov).await?;
-            }
+            write_stock_updates(tx, updated_items).await?;
+            write_movements_insert(tx, movements).await?;
             write_reservation_status_update(tx, reservation).await?;
             if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
@@ -287,12 +275,8 @@ impl InventoryDb {
             .begin()
             .await
             .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        for item in updated_items {
-            write_stock_update(&mut tx, item).await?;
-        }
-        for mov in movements {
-            write_movement_insert(&mut tx, mov).await?;
-        }
+        write_stock_updates(&mut tx, updated_items).await?;
+        write_movements_insert(&mut tx, movements).await?;
         write_reservation_status_update(&mut tx, reservation).await?;
         let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
         tx.commit()
@@ -442,6 +426,77 @@ pub(super) async fn write_movement_insert(
     Ok(())
 }
 
+/// Writes back every changed stock item in one statement. Each row must still carry the `xmin` it was read
+/// with; if any moved, nothing is written and the caller gets the same conflict as a single update.
+async fn write_stock_updates(
+    tx: &mut Transaction<'_, Postgres>,
+    items: &[StockItem],
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let result = sqlx::query(
+        r#"UPDATE inventory.stock_items AS s
+           SET quantity_on_hand = v.quantity_on_hand,
+               quantity_reserved = v.quantity_reserved,
+               reorder_threshold = v.reorder_threshold,
+               is_discontinued = v.is_discontinued,
+               updated_at_utc = v.updated_at_utc
+           FROM (
+               SELECT unnest($1::uuid[]) AS id, unnest($2::int4[]) AS quantity_on_hand,
+                      unnest($3::int4[]) AS quantity_reserved, unnest($4::int4[]) AS reorder_threshold,
+                      unnest($5::bool[]) AS is_discontinued, unnest($6::timestamptz[]) AS updated_at_utc,
+                      unnest($7::text[]) AS version
+           ) AS v
+           WHERE s.id = v.id AND s.xmin::text = v.version"#,
+    )
+    .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.quantity_on_hand).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.quantity_reserved).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.reorder_threshold).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.is_discontinued).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.updated_at_utc).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.version.clone()).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| AppError::failure("Inventory.StockUpdateFailed", e.to_string()))?;
+    if result.rows_affected() != items.len() as u64 {
+        return Err(AppError::conflict(
+            "Inventory.StockChanged",
+            "Stock changed during this operation. Retry the request.",
+        ));
+    }
+    Ok(())
+}
+
+async fn write_movements_insert(
+    tx: &mut Transaction<'_, Postgres>,
+    movements: &[StockMovement],
+) -> AppResult<()> {
+    if movements.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"INSERT INTO inventory.stock_movements (
+            id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
+        )
+        SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::text[]),
+               unnest($5::text[]), unnest($6::int4[]), unnest($7::text[]), unnest($8::timestamptz[])"#,
+    )
+    .bind(movements.iter().map(|m| m.id).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.stock_item_id).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.product_id).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.sku.clone()).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.movement_type.as_str().to_string()).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.quantity_delta).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.reference.clone()).collect::<Vec<_>>())
+    .bind(movements.iter().map(|m| m.occurred_at_utc).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| AppError::failure("Inventory.MovementInsertFailed", e.to_string()))?;
+    Ok(())
+}
+
 async fn write_reservation_insert(
     tx: &mut Transaction<'_, Postgres>,
     reservation: &StockReservation,
@@ -469,18 +524,21 @@ async fn write_reservation_insert(
     .await
     .map_err(|e| AppError::failure("Inventory.ReservationInsertFailed", e.to_string()))?;
 
-    for line in &reservation.lines {
+    if !reservation.lines.is_empty() {
+        let lines = &reservation.lines;
         sqlx::query(
             r#"INSERT INTO inventory.stock_reservation_lines (
                 id, stock_reservation_id, product_id, sku, product_name, quantity
-            ) VALUES ($1, $2, $3, $4, $5, $6)"#,
+            )
+            SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]),
+                   unnest($4::text[]), unnest($5::text[]), unnest($6::int4[])"#,
         )
-        .bind(line.id)
-        .bind(line.stock_reservation_id)
-        .bind(line.product_id)
-        .bind(&line.sku)
-        .bind(&line.product_name)
-        .bind(line.quantity)
+        .bind(lines.iter().map(|l| l.id).collect::<Vec<_>>())
+        .bind(lines.iter().map(|l| l.stock_reservation_id).collect::<Vec<_>>())
+        .bind(lines.iter().map(|l| l.product_id).collect::<Vec<_>>())
+        .bind(lines.iter().map(|l| l.sku.clone()).collect::<Vec<_>>())
+        .bind(lines.iter().map(|l| l.product_name.clone()).collect::<Vec<_>>())
+        .bind(lines.iter().map(|l| l.quantity).collect::<Vec<_>>())
         .execute(&mut **tx)
         .await
         .map_err(|e| AppError::failure("Inventory.ReservationLineInsertFailed", e.to_string()))?;
