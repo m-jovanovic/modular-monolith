@@ -26,24 +26,9 @@ internal sealed class MarkShipmentPackedCommandHandler(
             return validationError;
         }
 
-        return await db.Session.InTransactionAsync(
-            async () =>
-            {
-                Shipment? shipment = await db.GetForUpdateAsync(command.ShipmentId, cancellationToken);
-                if (shipment is null)
-                {
-                    return Result.Failure(ShipmentErrors.NotFound(command.ShipmentId));
-                }
-
-                Result result = shipment.MarkPacked(timeProvider.GetUtcNow().UtcDateTime);
-                if (result.IsFailure)
-                {
-                    return result;
-                }
-
-                await db.UpdateAsync(shipment, cancellationToken);
-                return Result.Success();
-            },
+        return await db.ChangeAsync(
+            command.ShipmentId,
+            shipment => shipment.MarkPacked(timeProvider.GetUtcNow().UtcDateTime),
             cancellationToken);
     }
 }
