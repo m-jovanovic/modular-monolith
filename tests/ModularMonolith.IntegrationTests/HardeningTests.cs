@@ -131,9 +131,9 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
             new { expiredOutbox, freshOutbox, pendingOutbox, expiredInbox, freshInbox, old });
 
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        CatalogDbContext dbContext = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
-        Assert.Equal(0, await MessageRetention.PurgeAsync(dbContext, "catalog", 0, CancellationToken.None));
-        Assert.True(await MessageRetention.PurgeAsync(dbContext, "catalog", 7, CancellationToken.None) >= 2);
+        NpgsqlDataSource dataSource = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        Assert.Equal(0, await MessageRetention.PurgeAsync(dataSource, "catalog", 0, CancellationToken.None));
+        Assert.True(await MessageRetention.PurgeAsync(dataSource, "catalog", 7, CancellationToken.None) >= 2);
 
         Guid[] remaining = (await connection.QueryAsync<Guid>(
             """

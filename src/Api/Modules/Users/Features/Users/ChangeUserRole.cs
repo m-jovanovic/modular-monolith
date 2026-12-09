@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
@@ -18,7 +17,7 @@ public sealed record ChangeUserRoleCommand(Guid UserId, string RoleName);
 internal sealed class ChangeUserRoleCommandHandler(
     IMemoryCache memoryCache,
     IValidator<ChangeUserRoleCommand> validator,
-    UsersDbContext dbContext)
+    UsersDb db)
 {
     public async Task<Result> Handle(ChangeUserRoleCommand command, CancellationToken cancellationToken = default)
     {
@@ -33,17 +32,21 @@ internal sealed class ChangeUserRoleCommandHandler(
             return Result.Failure(UserErrors.InvalidRole(command.RoleName));
         }
 
-        User? user = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Id == command.UserId, cancellationToken);
-        if (user is null)
-        {
-            return Result.Failure(UserErrors.NotFound(command.UserId));
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                User? user = await db.GetForUpdateAsync(command.UserId, cancellationToken);
+                if (user is null)
+                {
+                    return Result.Failure(UserErrors.NotFound(command.UserId));
+                }
 
-        user.SetSingleRole(role);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        PermissionCache.Evict(memoryCache, user.IdentityId);
-
-        return Result.Success();
+                user.SetSingleRole(role);
+                await db.ReplaceRolesAsync(user, cancellationToken);
+                db.Session.AfterCommit(() => PermissionCache.Evict(memoryCache, user.IdentityId));
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

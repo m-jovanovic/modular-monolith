@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -17,7 +16,7 @@ public sealed record ReceivePurchaseOrderCommand(Guid Id, int Quantity, string R
 internal sealed class ReceivePurchaseOrderCommandHandler(
     TimeProvider clock,
     IValidator<ReceivePurchaseOrderCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result> Handle(ReceivePurchaseOrderCommand command, CancellationToken cancellationToken = default)
     {
@@ -26,29 +25,26 @@ internal sealed class ReceivePurchaseOrderCommandHandler(
             return validationError;
         }
 
-        return await dbContext.RunInTransactionAsync(() => ReceiveAsync(command, cancellationToken), cancellationToken);
+        return await db.Session.InTransactionAsync(() => ReceiveAsync(command, cancellationToken), cancellationToken);
     }
 
     private async Task<Result> ReceiveAsync(ReceivePurchaseOrderCommand command, CancellationToken cancellationToken)
     {
-        PurchaseOrder? order = await dbContext.GetPurchaseOrderForUpdateAsync(command.Id, cancellationToken);
+        PurchaseOrder? order = await db.GetPurchaseOrderForUpdateAsync(command.Id, cancellationToken);
         if (order is null)
         {
             return PurchaseOrderErrors.NotFound;
         }
 
         string reference = command.ReceiptReference.Trim();
-        PurchaseOrderReceipt? previous = await dbContext.PurchaseOrderReceipts.SingleOrDefaultAsync(
-            r => r.PurchaseOrderId == order.Id && r.ReceiptReference == reference,
-            cancellationToken);
-        if (previous is not null)
+        if (await db.GetReceiptQuantityAsync(order.Id, reference, cancellationToken) is int previousQuantity)
         {
-            return previous.Quantity == command.Quantity ? Result.Success() : PurchaseOrderErrors.DuplicateReference;
+            return previousQuantity == command.Quantity ? Result.Success() : PurchaseOrderErrors.DuplicateReference;
         }
 
         DateTime now = clock.GetUtcNow().UtcDateTime;
-        var locked = await dbContext.GetStockItemsForUpdateAsync([order.ProductId], cancellationToken);
-        StockItem item = locked[order.ProductId];
+        StockItem item = await db.GetStockItemForUpdateAsync(order.ProductId, cancellationToken)
+            ?? throw new InvalidOperationException($"Purchase order {order.Id} has no stock item.");
         if (item.IsDiscontinued)
         {
             return PurchaseOrderErrors.Discontinued;
@@ -71,9 +67,9 @@ internal sealed class ReceivePurchaseOrderCommandHandler(
             return movement.Error;
         }
 
-        dbContext.PurchaseOrderReceipts.Add(newReceipt);
-        dbContext.StockMovements.Add(restock);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await db.UpdatePurchaseOrderAsync(order, cancellationToken);
+        await db.InsertReceiptAsync(newReceipt, cancellationToken);
+        await db.SaveStockAsync([item], [restock], cancellationToken);
         return Result.Success();
     }
 }

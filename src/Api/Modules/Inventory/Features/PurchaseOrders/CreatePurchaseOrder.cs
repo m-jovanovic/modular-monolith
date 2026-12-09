@@ -16,7 +16,7 @@ public sealed record CreatePurchaseOrderCommand(Guid ProductId, string Supplier,
 internal sealed class CreatePurchaseOrderCommandHandler(
     TimeProvider clock,
     IValidator<CreatePurchaseOrderCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result<Guid>> Handle(CreatePurchaseOrderCommand command, CancellationToken cancellationToken = default)
     {
@@ -25,31 +25,30 @@ internal sealed class CreatePurchaseOrderCommandHandler(
             return validationError;
         }
 
-        return await dbContext.RunInTransactionAsync(() => CreateAsync(command, cancellationToken), cancellationToken);
-    }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
+                if (item is null)
+                {
+                    return InventoryErrors.StockItemNotFound(command.ProductId);
+                }
 
-    private async Task<Result<Guid>> CreateAsync(CreatePurchaseOrderCommand command, CancellationToken cancellationToken)
-    {
-        var locked = await dbContext.GetStockItemsForUpdateAsync([command.ProductId], cancellationToken);
-        if (!locked.TryGetValue(command.ProductId, out StockItem? item))
-        {
-            return InventoryErrors.StockItemNotFound(command.ProductId);
-        }
+                if (item.IsDiscontinued)
+                {
+                    return PurchaseOrderErrors.Discontinued;
+                }
 
-        if (item.IsDiscontinued)
-        {
-            return PurchaseOrderErrors.Discontinued;
-        }
+                Result<PurchaseOrder> result = PurchaseOrder.Open(item.ProductId, command.Supplier, command.Quantity, clock.GetUtcNow().UtcDateTime);
+                if (result is not PurchaseOrder order)
+                {
+                    return result.Error;
+                }
 
-        Result<PurchaseOrder> result = PurchaseOrder.Open(item.ProductId, command.Supplier, command.Quantity, clock.GetUtcNow().UtcDateTime);
-        if (result is not PurchaseOrder order)
-        {
-            return result.Error;
-        }
-
-        dbContext.PurchaseOrders.Add(order);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return order.Id;
+                await db.InsertPurchaseOrderAsync(order, cancellationToken);
+                return Result.Success(order.Id);
+            },
+            cancellationToken);
     }
 }
 

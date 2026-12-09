@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -16,7 +15,7 @@ public sealed record RestockItemCommand(Guid ProductId, int Quantity, string Ref
 internal sealed class RestockItemCommandHandler(
     TimeProvider timeProvider,
     IValidator<RestockItemCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result> Handle(RestockItemCommand command, CancellationToken cancellationToken = default)
     {
@@ -25,21 +24,25 @@ internal sealed class RestockItemCommandHandler(
             return validationError;
         }
 
-        StockItem? item = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
-        if (item is null)
-        {
-            return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
+                if (item is null)
+                {
+                    return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
+                }
 
-        Result<StockMovement> result = item.Restock(command.Quantity, command.Reference, timeProvider.GetUtcNow().UtcDateTime);
-        if (result is not StockMovement restockMovement)
-        {
-            return result.Error;
-        }
+                Result<StockMovement> result = item.Restock(command.Quantity, command.Reference, timeProvider.GetUtcNow().UtcDateTime);
+                if (result is not StockMovement movement)
+                {
+                    return result.Error;
+                }
 
-        dbContext.StockMovements.Add(restockMovement);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                await db.SaveStockAsync([item], [movement], cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

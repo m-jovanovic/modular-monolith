@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -12,20 +11,10 @@ public sealed record RejectOrderStockCommand(Guid OrderId, string Reason);
 
 internal sealed class RejectOrderStockCommandHandler(
     TimeProvider timeProvider,
-    OrdersDbContext dbContext)
+    OrdersDb db)
 {
-    public async Task<Result> Handle(RejectOrderStockCommand command, CancellationToken cancellationToken = default)
-    {
-        Order? order = await dbContext.Orders.Include(o => o.Items).SingleOrDefaultAsync(o => o.Id == command.OrderId, cancellationToken);
-        if (order is null)
-        {
-            return Result.Success();
-        }
-
-        order.RejectNoStock(command.Reason, timeProvider.GetUtcNow().UtcDateTime);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
-    }
+    public Task<Result> Handle(RejectOrderStockCommand command, CancellationToken cancellationToken = default) =>
+        db.ApplySagaChangeAsync(command.OrderId, order => order.RejectNoStock(command.Reason, timeProvider.GetUtcNow().UtcDateTime), cancellationToken);
 }
 
 internal sealed class OrderStockRejectedIntegrationEventHandler(

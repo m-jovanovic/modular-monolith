@@ -2,13 +2,13 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Domain.Categories;
 using ModularMonolith.Modules.Catalog.Domain.Products;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Categories;
 
@@ -17,7 +17,7 @@ public sealed record CreateCategoryCommand(string Slug, string Name, string Desc
 internal sealed class CreateCategoryCommandHandler(
     TimeProvider timeProvider,
     IValidator<CreateCategoryCommand> validator,
-    CatalogDbContext dbContext)
+    CatalogDb db)
 {
     public async Task<Result<Guid>> Handle(CreateCategoryCommand command, CancellationToken cancellationToken = default)
     {
@@ -27,7 +27,7 @@ internal sealed class CreateCategoryCommandHandler(
         }
 
         string slug = command.Slug.Trim().ToLowerInvariant();
-        if (await dbContext.Categories.AnyAsync(c => c.Slug == slug, cancellationToken))
+        if (await db.CategorySlugExistsAsync(slug, cancellationToken))
         {
             return Result.Failure<Guid>(CatalogErrors.CategorySlugAlreadyExists);
         }
@@ -43,8 +43,14 @@ internal sealed class CreateCategoryCommandHandler(
             return categoryResult.Error;
         }
 
-        dbContext.Categories.Add(category);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.InsertCategoryAsync(category, cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Result.Failure<Guid>(CatalogErrors.CategorySlugAlreadyExists);
+        }
 
         return category.Id;
     }

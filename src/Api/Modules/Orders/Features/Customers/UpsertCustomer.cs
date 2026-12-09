@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -16,12 +15,12 @@ public sealed record UpsertCustomerCommand(
 
 internal sealed class UpsertCustomerCommandHandler(
     TimeProvider timeProvider,
-    OrdersDbContext dbContext)
+    OrdersDb db)
 {
     public async Task<Result> Handle(UpsertCustomerCommand command, CancellationToken cancellationToken = default)
     {
         // One statement, so a registration event and a first order for the same customer can't race into a
-        // duplicate key: whichever lands second updates the name (or, for the order path, leaves the row alone).
+        // duplicate key: whichever lands second updates the name.
         Customer customer = Customer.Create(
             command.CustomerId,
             command.Email,
@@ -29,14 +28,7 @@ internal sealed class UpsertCustomerCommandHandler(
             command.LastName,
             timeProvider.GetUtcNow().UtcDateTime);
 
-        await dbContext.Database.ExecuteSqlAsync(
-            $"""
-            INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-            VALUES ({customer.Id}, {customer.Email}, {customer.FirstName}, {customer.LastName}, {customer.CreatedAtUtc})
-            ON CONFLICT (id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name
-            """,
-            cancellationToken);
-
+        await db.UpsertCustomerAsync(customer, updateName: true, cancellationToken);
         return Result.Success();
     }
 }

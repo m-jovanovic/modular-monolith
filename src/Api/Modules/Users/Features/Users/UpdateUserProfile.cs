@@ -3,7 +3,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
@@ -20,7 +19,7 @@ public sealed record UpdateUserProfileCommand(Guid UserId, string FirstName, str
 
 internal sealed class UpdateUserProfileCommandHandler(
     IValidator<UpdateUserProfileCommand> validator,
-    UsersDbContext dbContext)
+    UsersDb db)
 {
     public async Task<Result> Handle(UpdateUserProfileCommand command, CancellationToken cancellationToken = default)
     {
@@ -29,20 +28,25 @@ internal sealed class UpdateUserProfileCommandHandler(
             return validationError;
         }
 
-        User? user = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Id == command.UserId, cancellationToken);
-        if (user is null)
-        {
-            return Result.Failure(UserErrors.NotFound(command.UserId));
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                User? user = await db.GetForUpdateAsync(command.UserId, cancellationToken);
+                if (user is null)
+                {
+                    return Result.Failure(UserErrors.NotFound(command.UserId));
+                }
 
-        Result result = user.UpdateProfile(command.FirstName, command.LastName);
-        if (result.IsFailure)
-        {
-            return result;
-        }
+                Result result = user.UpdateProfile(command.FirstName, command.LastName);
+                if (result.IsFailure || user.DomainEvents.Count == 0)
+                {
+                    return result;
+                }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                await db.UpdateProfileAsync(user, cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

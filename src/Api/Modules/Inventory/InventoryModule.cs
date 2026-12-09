@@ -23,6 +23,7 @@ public static class InventoryModule
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddScoped<InventoryDb>();
         services.AddScoped<AdjustStockCommandHandler>();
         services.AddScoped<CancelPurchaseOrderCommandHandler>();
         services.AddScoped<CommitDispatchedStockCommandHandler>();

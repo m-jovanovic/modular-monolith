@@ -1,5 +1,4 @@
 using FluentValidation;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Users.Database;
@@ -16,7 +15,7 @@ public sealed record ProvisionExternalUserCommand(
 internal sealed class ProvisionExternalUserCommandHandler(
     TimeProvider timeProvider,
     IValidator<ProvisionExternalUserCommand> validator,
-    UsersDbContext dbContext)
+    UsersDb db)
 {
     public async Task<Result<Guid>> Handle(
         ProvisionExternalUserCommand command,
@@ -27,15 +26,14 @@ internal sealed class ProvisionExternalUserCommandHandler(
             return validationError;
         }
 
-        User? byIdentity = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.IdentityId == command.IdentityId.Trim(), cancellationToken);
+        User? byIdentity = await db.GetByIdentityIdAsync(command.IdentityId.Trim(), cancellationToken);
         if (byIdentity is not null)
         {
             return byIdentity.Id;
         }
 
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        User? byEmail = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
-        if (byEmail is not null)
+        if (await db.EmailExistsAsync(normalizedEmail, cancellationToken))
         {
             return UserErrors.EmailAlreadyInUse;
         }
@@ -53,8 +51,7 @@ internal sealed class ProvisionExternalUserCommandHandler(
             return created.Error;
         }
 
-        dbContext.AddUser(provisionedUser);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await db.Session.InTransactionAsync(() => db.InsertAsync(provisionedUser, cancellationToken), cancellationToken);
 
         return provisionedUser.Id;
     }

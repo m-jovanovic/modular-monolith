@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -12,20 +11,10 @@ public sealed record MarkOrderShippedCommand(Guid OrderId, string Carrier, strin
 
 internal sealed class MarkOrderShippedCommandHandler(
     TimeProvider timeProvider,
-    OrdersDbContext dbContext)
+    OrdersDb db)
 {
-    public async Task<Result> Handle(MarkOrderShippedCommand command, CancellationToken cancellationToken = default)
-    {
-        Order? order = await dbContext.Orders.Include(o => o.Items).SingleOrDefaultAsync(o => o.Id == command.OrderId, cancellationToken);
-        if (order is null)
-        {
-            return Result.Success();
-        }
-
-        order.MarkShipped(command.Carrier, command.TrackingCode, timeProvider.GetUtcNow().UtcDateTime);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
-    }
+    public Task<Result> Handle(MarkOrderShippedCommand command, CancellationToken cancellationToken = default) =>
+        db.ApplySagaChangeAsync(command.OrderId, order => order.MarkShipped(command.Carrier, command.TrackingCode, timeProvider.GetUtcNow().UtcDateTime), cancellationToken);
 }
 
 internal sealed class ShipmentDispatchedIntegrationEventHandler(

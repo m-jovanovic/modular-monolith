@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -26,20 +25,22 @@ public sealed record ReserveOrderStockLine(Guid ProductId, string Sku, string Pr
 
 internal sealed class ReserveOrderStockCommandHandler(
     TimeProvider timeProvider,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
-    public async Task<Result> Handle(
+    public Task<Result> Handle(
         ReserveOrderStockCommand command,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        db.Session.InTransactionAsync(() => ReserveAsync(command, cancellationToken), cancellationToken);
+
+    private async Task<Result> ReserveAsync(ReserveOrderStockCommand command, CancellationToken cancellationToken)
     {
-        await dbContext.LockOrderAsync(command.OrderId, cancellationToken);
-        if (await dbContext.WasOrderCancelledAsync(command.OrderId, cancellationToken))
+        await db.LockOrderAsync(command.OrderId, cancellationToken);
+        if (await db.WasOrderCancelledAsync(command.OrderId, cancellationToken))
         {
             return Result.Success();
         }
 
-        StockReservation? existing = await dbContext.StockReservations.Include(r => r.Lines).SingleOrDefaultAsync(r => r.OrderId == command.OrderId, cancellationToken);
-        if (existing is not null)
+        if (await db.ReservationExistsAsync(command.OrderId, cancellationToken))
         {
             return Result.Success();
         }
@@ -52,7 +53,7 @@ internal sealed class ReserveOrderStockCommandHandler(
             .ToArray();
 
         IReadOnlyDictionary<Guid, StockItem> lockedItems =
-            await dbContext.GetStockItemsForUpdateAsync(distinctProductIds, cancellationToken);
+            await db.GetStockItemsForUpdateAsync(distinctProductIds, cancellationToken);
 
         // First verify availability across all lines before mutating
         List<string> shortages = [];
@@ -80,12 +81,12 @@ internal sealed class ReserveOrderStockCommandHandler(
                 string.Join(" ", shortages),
                 utcNow);
 
-            dbContext.StockReservations.Add(rejected);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await db.InsertReservationAsync(rejected, cancellationToken);
             return Result.Success();
         }
 
         List<ReservedLineSnapshot> reservedSnapshots = [];
+        List<StockMovement> movements = [];
         foreach (ReserveOrderStockLine line in command.Lines)
         {
             StockItem stockItem = lockedItems[line.ProductId];
@@ -95,7 +96,7 @@ internal sealed class ReserveOrderStockCommandHandler(
                 return reserveResult.Error;
             }
 
-            dbContext.StockMovements.Add(reserveMovement);
+            movements.Add(reserveMovement);
             reservedSnapshots.Add(new ReservedLineSnapshot(
                 line.ProductId,
                 stockItem.Sku,
@@ -115,8 +116,8 @@ internal sealed class ReserveOrderStockCommandHandler(
             utcNow,
             command.CustomerId);
 
-        dbContext.StockReservations.Add(reservation);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await db.SaveStockAsync([.. lockedItems.Values], movements, cancellationToken);
+        await db.InsertReservationAsync(reservation, cancellationToken);
 
         return Result.Success();
     }

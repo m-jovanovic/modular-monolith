@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
@@ -14,6 +13,7 @@ using ModularMonolith.Modules.Users.Contracts;
 using ModularMonolith.Modules.Users.Database;
 using ModularMonolith.Modules.Users.Domain.Users;
 using ModularMonolith.Modules.Users.Features.Users;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
@@ -26,7 +26,7 @@ public sealed record RegisterUserCommand(
 internal sealed class RegisterUserCommandHandler(
     TimeProvider timeProvider,
     IValidator<RegisterUserCommand> validator,
-    UsersDbContext dbContext)
+    UsersDb db)
 {
     public Task<Result<Guid>> Handle(RegisterUserCommand command, CancellationToken cancellationToken = default) =>
         Handle(command, Role.Customer, cancellationToken);
@@ -40,7 +40,7 @@ internal sealed class RegisterUserCommandHandler(
         }
 
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        if (await dbContext.Users.AnyAsync(u => u.Email == normalizedEmail, cancellationToken))
+        if (await db.EmailExistsAsync(normalizedEmail, cancellationToken))
         {
             return Result.Failure<Guid>(UserErrors.EmailAlreadyInUse);
         }
@@ -59,8 +59,15 @@ internal sealed class RegisterUserCommandHandler(
             return createResult.Error;
         }
 
-        dbContext.AddUser(newUser);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.Session.InTransactionAsync(() => db.InsertAsync(newUser, cancellationToken), cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            // A concurrent registration took the email between the check above and this insert.
+            return Result.Failure<Guid>(UserErrors.EmailAlreadyInUse);
+        }
 
         return newUser.Id;
     }
