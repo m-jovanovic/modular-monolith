@@ -131,7 +131,13 @@ public static class InfrastructureConfiguration
             IConfiguration resolvedConfig = sp.GetRequiredService<IConfiguration>();
             string databaseConnectionString = resolvedConfig.GetConnectionString("Database")
                 ?? throw new InvalidOperationException("Connection string 'Database' is not configured.");
-            return new NpgsqlDataSourceBuilder(databaseConnectionString).Build();
+            NpgsqlDataSourceBuilder dataSourceBuilder = new(databaseConnectionString);
+
+            // Every connection is returned to the pool in a clean state (transactions end, advisory locks are
+            // transaction-scoped and nothing uses SET), so the DISCARD ALL that Npgsql would otherwise prepend to
+            // the next command on every pooled open is pure overhead: about 1.5 extra statements per request.
+            dataSourceBuilder.ConnectionStringBuilder.NoResetOnClose = true;
+            return dataSourceBuilder.Build();
         });
 
         services.TryAddSingleton<ModuleSchemaRegistry>();
@@ -310,16 +316,16 @@ public static class InfrastructureConfiguration
     {
         services.AddSingleton(new RegisteredModuleSchema(moduleName, schemaName, typeof(TDbContext)));
         services.AddSingleton<OutboxWakeupSignal<TDbContext>>();
-        services.AddScoped<InsertOutboxMessagesInterceptor<TDbContext>>();
+        services.AddSingleton<InsertOutboxMessagesInterceptor<TDbContext>>();
 
-        services.AddDbContext<TDbContext>((sp, options) =>
+        // Pooled: a request reuses a reset DbContext instead of building its options and services from scratch.
+        services.AddDbContextPool<TDbContext>((sp, options) =>
         {
-            string connectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("Database")
-                ?? throw new InvalidOperationException("Connection string 'Database' is not configured.");
-
+            // All modules share the one NpgsqlDataSource (and so one connection pool) with the Dapper read side,
+            // instead of each DbContext type building its own pool from the connection string.
             options
                 .UseNpgsql(
-                    connectionString,
+                    sp.GetRequiredService<NpgsqlDataSource>(),
                     npgsqlOptions => npgsqlOptions.MigrationsHistoryTable(
                         HistoryRepository.DefaultTableName,
                         schemaName))
