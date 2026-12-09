@@ -2,6 +2,7 @@ import { InventoryDb } from "../database/inventory-db.js";
 import { type Clock, AppError } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
+import type { StockItem, StockMovement } from "../domain/index.js";
 import type { OrderCancelledIntegrationEvent } from "../../orders/contracts/index.js";
 
 export interface ReleaseOrderStockCommand {
@@ -36,18 +37,16 @@ export class ReleaseOrderStockCommandHandler {
         return Result.ok();
       }
 
+      const changedItems = new Set<StockItem>();
+      const movements: StockMovement[] = [];
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
         if (stockItem) {
-          const movement = stockItem.releaseReservation(
-            line.quantity,
-            command.orderNumber,
-            utcNow,
-          );
-          await tx.updateStockItem(stockItem);
-          await tx.insertMovement(movement);
+          movements.push(stockItem.releaseReservation(line.quantity, command.orderNumber, utcNow));
+          changedItems.add(stockItem);
         }
       }
+      await tx.saveStock([...changedItems], movements);
 
       await tx.updateReservation(reservation);
       return Result.ok();

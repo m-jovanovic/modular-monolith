@@ -373,6 +373,33 @@ describe(
       assert.equal(health.data.status, "Healthy");
       assert.match(health.headers.get("traceparent") ?? "", /^00-abcdef0123456789abcdef0123456789-/);
 
+      // CORS: every response varies on Origin; only an allowed origin is echoed back, and preflights are answered.
+      const allowedOrigin = "http://localhost:5173";
+      assert.equal(health.headers.get("vary"), "Origin");
+      assert.equal(health.headers.get("access-control-allow-origin"), null);
+      const corsHealth = await reqJson(runtime, "GET", "/health", { headers: { Origin: allowedOrigin } });
+      assert.equal(corsHealth.headers.get("vary"), "Origin");
+      assert.equal(corsHealth.headers.get("access-control-allow-origin"), allowedOrigin);
+      const foreignHealth = await reqJson(runtime, "GET", "/health", { headers: { Origin: "https://elsewhere.example" } });
+      assert.equal(foreignHealth.headers.get("vary"), "Origin");
+      assert.equal(foreignHealth.headers.get("access-control-allow-origin"), null);
+      const unknownRoute = await reqJson<{ status: number }>(runtime, "GET", "/api/no-such-route");
+      assert.equal(unknownRoute.status, 404);
+      assert.equal(unknownRoute.headers.get("vary"), "Origin");
+      assert.match(unknownRoute.headers.get("content-type") ?? "", /^application\/problem\+json/);
+      const unauthorized = await reqJson(runtime, "GET", "/api/orders");
+      assert.equal(unauthorized.status, 401);
+      assert.equal(unauthorized.headers.get("vary"), "Origin");
+      const preflight = await reqJson(runtime, "OPTIONS", "/api/orders", {
+        headers: { Origin: allowedOrigin, "Access-Control-Request-Method": "POST" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), allowedOrigin);
+      assert.equal(preflight.headers.get("access-control-allow-methods"), "GET,POST,PUT,DELETE,OPTIONS");
+      const bareOptions = await reqJson(runtime, "OPTIONS", "/api/orders");
+      assert.equal(bareOptions.status, 204);
+      assert.equal(bareOptions.headers.get("vary"), "Origin");
+
       const ready = await reqJson<{ status: string; checks: Array<{ name: string; status: string }> }>(
         runtime,
         "GET",

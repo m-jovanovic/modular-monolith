@@ -1,10 +1,9 @@
-import type { OrderItemResponse } from "./order-row.js";
 import type { OrderResponse } from "./order-row.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { OrderErrors } from "../domain/index.js";
-import { mapOrderHead, type OrderHeadSqlRow, type OrderItemSqlRow } from "./order-row.js";
+import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
 export type { OrderItemResponse, OrderResponse } from "./order-row.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
@@ -23,7 +22,8 @@ export class GetOrderByIdQueryHandler {
   ) {}
 
   public async handle(query: GetOrderByIdQuery): Promise<Result<OrderResponse>> {
-    const headSql = `
+    // The order and its lines in one statement: one round trip and one snapshot.
+    const sql = `
       SELECT
         o.id,
         o.order_number,
@@ -42,42 +42,18 @@ export class GetOrderByIdQueryHandler {
         o.rejection_reason,
         o.cancellation_reason,
         o.created_at_utc,
-        o.updated_at_utc
+        o.updated_at_utc,
+        ${orderItemsJson("o.id")} AS items
       FROM orders.orders o
       WHERE o.id = $1::uuid AND ($2::uuid IS NULL OR o.customer_id = $2::uuid)
     `;
-    const headRows = await this.db.query<OrderHeadSqlRow>(headSql, [query.orderId, query.customerId ?? null]);
-    const head = headRows[0];
-    if (!head) {
+    const rows = await this.db.query<OrderSqlRow>(sql, [query.orderId, query.customerId ?? null]);
+    const row = rows[0];
+    if (!row) {
       return Result.fail<OrderResponse>(OrderErrors.notFound(query.orderId));
     }
 
-    const itemsSql = `
-      SELECT
-        oi.order_id,
-        oi.id,
-        oi.product_id,
-        oi.sku,
-        oi.product_name,
-        oi.quantity,
-        oi.unit_price,
-        oi.line_total
-      FROM orders.order_items oi
-      WHERE oi.order_id = $1::uuid
-      ORDER BY oi.sku ASC
-    `;
-    const itemRows = await this.db.query<OrderItemSqlRow>(itemsSql, [query.orderId]);
-    const items: OrderItemResponse[] = itemRows.map((r) => ({
-      id: r.id,
-      productId: r.product_id,
-      sku: r.sku,
-      productName: r.product_name,
-      quantity: Number(r.quantity),
-      unitPrice: Number(r.unit_price),
-      lineTotal: Number(r.line_total),
-    }));
-
-    return Result.ok(mapOrderHead(head, items));
+    return Result.ok(mapOrderRow(row));
   }
 }
 

@@ -40,53 +40,52 @@ export class SearchProductsQueryHandler {
         ? `%${query.searchTerm.trim()}%`
         : null;
 
-    const countSql = `
-      SELECT COUNT(*)::int AS total_count
-      FROM catalog.products p
-      WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
-        AND ($2::varchar IS NULL OR p.status = $2::varchar)
-        AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
-    `;
-    const countRows = await this.db.query<{ total_count: number | string }>(countSql, [
-      categoryId,
-      status,
-      searchPattern,
-    ]);
-    const totalCount = Number(countRows[0]?.total_count ?? 0);
-
-    const itemsSql = `
-      SELECT
-        p.id,
-        p.category_id,
-        c.name AS category_name,
-        p.sku,
-        p.name,
-        p.description,
-        p.unit_price,
-        p.currency,
-        p.weight_grams,
-        p.status,
-        p.created_at_utc,
-        p.updated_at_utc
-      FROM catalog.products p
-      JOIN catalog.categories c ON c.id = p.category_id
-      WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
-        AND ($2::varchar IS NULL OR p.status = $2::varchar)
-        AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+    // The count and the page in one statement: one round trip and one snapshot. A page past the end still
+    // returns the count row, with NULL product columns.
+    const sql = `
+      SELECT t.total_count, p.*
+      FROM (
+        SELECT COUNT(*)::int AS total_count
+        FROM catalog.products p
+        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
+          AND ($2::varchar IS NULL OR p.status = $2::varchar)
+          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+      ) t
+      LEFT JOIN (
+        SELECT
+          p.id,
+          p.category_id,
+          c.name AS category_name,
+          p.sku,
+          p.name,
+          p.description,
+          p.unit_price,
+          p.currency,
+          p.weight_grams,
+          p.status,
+          p.created_at_utc,
+          p.updated_at_utc
+        FROM catalog.products p
+        JOIN catalog.categories c ON c.id = p.category_id
+        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
+          AND ($2::varchar IS NULL OR p.status = $2::varchar)
+          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+        ORDER BY p.created_at_utc DESC
+        LIMIT $4 OFFSET $5
+      ) p ON true
       ORDER BY p.created_at_utc DESC
-      LIMIT $4 OFFSET $5
     `;
-    const itemRows = await this.db.query<ProductSqlRow>(itemsSql, [
+    const rows = await this.db.query<ProductSqlRow & { total_count: number }>(sql, [
       categoryId,
       status,
       searchPattern,
       pageSize,
       offset,
     ]);
+    const totalCount = Number(rows[0]?.total_count ?? 0);
+    const items = rows.filter((r) => r.id !== null).map(mapProductRow);
 
-    return Result.ok(
-      createPagedList(itemRows.map(mapProductRow), page, pageSize, totalCount),
-    );
+    return Result.ok(createPagedList(items, page, pageSize, totalCount));
   }
 }
 

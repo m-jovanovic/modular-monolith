@@ -154,14 +154,21 @@ export class ShipmentsTransaction {
       ],
     );
 
-    for (const item of shipment.items) {
-      await this.tx.client.query(
-        `INSERT INTO shipments.shipment_items (
-           id, shipment_id, product_id, sku, product_name, quantity
-         ) VALUES ($1, $2, $3, $4, $5, $6)`,
-        [item.id, item.shipmentId, item.productId, item.sku, item.productName, item.quantity],
-      );
-    }
+    // All lines in one statement: one round trip whatever the size of the shipment.
+    const items = shipment.items;
+    await this.tx.client.query(
+      `INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity)
+       SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]),
+              unnest($4::varchar[]), unnest($5::varchar[]), unnest($6::int[])`,
+      [
+        items.map((i) => i.id),
+        items.map((i) => i.shipmentId),
+        items.map((i) => i.productId),
+        items.map((i) => i.sku),
+        items.map((i) => i.productName),
+        items.map((i) => i.quantity),
+      ],
+    );
 
     await insertOutboxMessages(this.tx, this.schemaName, [shipment], this.wakeupSignal);
   }

@@ -62,7 +62,7 @@ export class PlaceOrderCommandHandler {
     // A retried request with the same key gets the order the first attempt placed.
     const idempotencyKey = command.idempotencyKey?.trim() || null;
     if (idempotencyKey !== null) {
-      const existing = await this.findByIdempotencyKey(command.customerId, idempotencyKey);
+      const existing = await this.deps.db.findOrderIdByIdempotencyKey(command.customerId, idempotencyKey);
       if (existing !== null) {
         return Result.ok(existing);
       }
@@ -118,16 +118,12 @@ export class PlaceOrderCommandHandler {
         throw error;
       }
       // A concurrent retry with the same key placed the order first.
-      const existing = await this.findByIdempotencyKey(command.customerId, idempotencyKey);
+      const existing = await this.deps.db.findOrderIdByIdempotencyKey(command.customerId, idempotencyKey);
       if (existing === null) {
         throw error;
       }
       return Result.ok(existing);
     }
-  }
-
-  private findByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
-    return this.deps.db.runInTransaction((tx) => tx.findOrderIdByIdempotencyKey(customerId, key));
   }
 
   private placeInTransaction(

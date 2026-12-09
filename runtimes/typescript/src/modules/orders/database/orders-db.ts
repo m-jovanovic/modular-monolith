@@ -23,6 +23,15 @@ export class OrdersDb {
   public async runInTransaction<T>(work: (tx: OrdersTransaction) => Promise<T>): Promise<T> {
     return runInSchemaTransaction(this.pool, ORDERS_SCHEMA, (tx) => work(new OrdersTransaction(tx, this.wakeupSignal)));
   }
+
+  /** The order this customer already placed with `key`, if any. One read, so it runs without a transaction. */
+  public async findOrderIdByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
+    const res = await this.pool.query<{ id: string }>(
+      "SELECT id FROM orders.orders WHERE customer_id = $1::uuid AND idempotency_key = $2",
+      [customerId, key],
+    );
+    return res.rows[0]?.id ?? null;
+  }
 }
 
 /** Reads and writes for one open `orders` schema transaction. */
@@ -78,15 +87,6 @@ export class OrdersTransaction {
        WHERE id = $1::uuid`,
       [customer.id, customer.email, customer.firstName, customer.lastName],
     );
-  }
-
-  /** The order this customer already placed with `key`, if any. */
-  public async findOrderIdByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
-    const res = await this.tx.client.query<{ id: string }>(
-      "SELECT id FROM orders.orders WHERE customer_id = $1::uuid AND idempotency_key = $2",
-      [customerId, key],
-    );
-    return res.rows[0]?.id ?? null;
   }
 
   public async getOrder(id: string): Promise<Order | null> {
@@ -213,23 +213,23 @@ export class OrdersTransaction {
       ],
     );
 
-    for (const item of order.items) {
-      await this.tx.client.query(
-        `INSERT INTO orders.order_items (
-           id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          item.id,
-          item.orderId,
-          item.productId,
-          item.sku,
-          item.productName,
-          item.quantity,
-          item.unitPrice,
-          item.lineTotal,
-        ],
-      );
-    }
+    // All lines in one statement: one round trip whatever the size of the order.
+    const items = order.items;
+    await this.tx.client.query(
+      `INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
+       SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::varchar[]),
+              unnest($5::varchar[]), unnest($6::int[]), unnest($7::numeric[]), unnest($8::numeric[])`,
+      [
+        items.map((i) => i.id),
+        items.map((i) => i.orderId),
+        items.map((i) => i.productId),
+        items.map((i) => i.sku),
+        items.map((i) => i.productName),
+        items.map((i) => i.quantity),
+        items.map((i) => i.unitPrice),
+        items.map((i) => i.lineTotal),
+      ],
+    );
 
     await insertOutboxMessages(this.tx, this.schemaName, [order], this.wakeupSignal);
   }

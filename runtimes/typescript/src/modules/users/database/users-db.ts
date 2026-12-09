@@ -42,6 +42,11 @@ function hydrateUserFromRows(rows: readonly UserDbRow[]): User | null {
   });
 }
 
+const USER_BY_EMAIL_SQL = `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
+       FROM users.users u
+       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+       WHERE u.email = $1`;
+
 /** The users module database: runs a unit of work inside one `users` schema transaction. */
 export class UsersDb {
   public constructor(
@@ -51,6 +56,12 @@ export class UsersDb {
 
   public async runInTransaction<T>(work: (tx: UsersTransaction) => Promise<T>): Promise<T> {
     return runInSchemaTransaction(this.pool, USERS_SCHEMA, (tx) => work(new UsersTransaction(tx, this.wakeupSignal)));
+  }
+
+  /** The account signing in. One read, so it runs without a transaction. */
+  public async findUserByEmail(email: string): Promise<User | null> {
+    const res = await this.pool.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
+    return hydrateUserFromRows(res.rows);
   }
 }
 
@@ -86,13 +97,7 @@ export class UsersTransaction {
   }
 
   public async getUserByEmail(email: string): Promise<User | null> {
-    const res = await this.tx.client.query<UserDbRow>(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
-       FROM users.users u
-       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-       WHERE u.email = $1`,
-      [email],
-    );
+    const res = await this.tx.client.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
     return hydrateUserFromRows(res.rows);
   }
 

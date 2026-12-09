@@ -205,13 +205,25 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     routingProblemResponse(isMappedForAnotherMethod(app.routes, c.req.method, c.req.path) ? 405 : 404),
   );
 
-  app.use(
-    "*",
-    cors({
-      origin: [...config.corsAllowedOrigins],
-      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    }),
-  );
+  const corsMiddleware = cors({
+    origin: [...config.corsAllowedOrigins],
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  });
+  // cors() appends `Vary: Origin` after the handler ran. Changing a header on a finished response makes Hono
+  // rebuild it as a stream, which takes it off @hono/node-server's direct write. Requests that are not CORS
+  // (no Origin header, not a preflight) get the same header set before the handler runs instead.
+  app.use("*", async (c, next) => {
+    if (c.req.method === "OPTIONS" || c.req.header("origin")) {
+      return corsMiddleware(c, next);
+    }
+    c.header("Vary", "Origin");
+    await next();
+    // The routing 404/405 is built without the context, so it did not pick the header up.
+    if (!c.res.headers.has("Vary")) {
+      c.header("Vary", "Origin");
+    }
+    return;
+  });
 
   // Distributed W3C traceparent + OpenTelemetry SERVER span middleware
   app.use("*", async (c, next) => {
