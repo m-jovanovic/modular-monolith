@@ -534,10 +534,20 @@ async fn write_reservation_insert(
                    unnest($4::text[]), unnest($5::text[]), unnest($6::int4[])"#,
         )
         .bind(lines.iter().map(|l| l.id).collect::<Vec<_>>())
-        .bind(lines.iter().map(|l| l.stock_reservation_id).collect::<Vec<_>>())
+        .bind(
+            lines
+                .iter()
+                .map(|l| l.stock_reservation_id)
+                .collect::<Vec<_>>(),
+        )
         .bind(lines.iter().map(|l| l.product_id).collect::<Vec<_>>())
         .bind(lines.iter().map(|l| l.sku.clone()).collect::<Vec<_>>())
-        .bind(lines.iter().map(|l| l.product_name.clone()).collect::<Vec<_>>())
+        .bind(
+            lines
+                .iter()
+                .map(|l| l.product_name.clone())
+                .collect::<Vec<_>>(),
+        )
         .bind(lines.iter().map(|l| l.quantity).collect::<Vec<_>>())
         .execute(&mut **tx)
         .await

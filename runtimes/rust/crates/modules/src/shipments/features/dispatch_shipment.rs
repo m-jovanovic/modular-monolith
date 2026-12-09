@@ -1,7 +1,6 @@
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use crate::shipments::database::ShipmentsDb;
 use crate::shipments::domain::ShipmentDispatchedDomainEvent;
-use crate::shipments::domain::ShipmentErrors;
 use crate::shipments::features::permissions::PERM_MANAGE_SHIPMENTS;
 use crate::shipments::ShipmentsModule;
 use axum::extract::Extension;
@@ -51,12 +50,10 @@ impl DispatchShipmentHandler {
         }
         v.finish()?;
 
-        let Some(mut shipment) = db.get_shipment(cmd.shipment_id).await? else {
-            return Err(ShipmentErrors::not_found(cmd.shipment_id));
-        };
-        shipment.dispatch(&cmd.carrier, cmd.tracking_code.as_deref(), clock.utc_now())?;
-        let events = shipment.take_domain_events();
-        db.update(&shipment, &events).await
+        db.change(cmd.shipment_id, |shipment| {
+            shipment.dispatch(&cmd.carrier, cmd.tracking_code.as_deref(), clock.utc_now())
+        })
+        .await
     }
 }
 

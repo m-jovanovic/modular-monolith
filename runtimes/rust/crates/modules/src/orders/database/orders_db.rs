@@ -112,14 +112,33 @@ impl OrdersDb {
         Ok(())
     }
 
-    pub async fn get_order_by_id(&self, id: Uuid) -> AppResult<Option<Order>> {
-        self.load_order(id, false).await
+    /// Loads the order with a row lock, so a cancellation and a warehouse start cannot both win.
+    /// Only meaningful inside a module transaction (see [`OrdersDb::in_tx`]). The lines are not
+    /// loaded: they are fixed at placement and no status change reads them.
+    pub async fn get_order_by_id_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
+        self.load_order_for_update(id).await
     }
 
-    /// Loads the order with a row lock, so a cancellation and a warehouse start cannot both win.
-    /// Only meaningful inside a module transaction (see [`OrdersDb::in_tx`]).
-    pub async fn get_order_by_id_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
-        self.load_order(id, true).await
+    /// Applies an event-driven status change under the order's row lock, writing only when the
+    /// order changed (a redelivered or out-of-order event is a no-op).
+    pub async fn apply_saga_change(
+        &self,
+        order_id: Uuid,
+        change: impl FnOnce(&mut Order),
+    ) -> AppResult<()> {
+        self.in_tx(async {
+            let Some(mut order) = self.get_order_by_id_for_update(order_id).await? else {
+                return Ok(());
+            };
+            let updated_before = order.updated_at_utc;
+            change(&mut order);
+            let events = order.take_domain_events();
+            if order.updated_at_utc == updated_before && events.is_empty() {
+                return Ok(());
+            }
+            self.update_order(&order, &events).await
+        })
+        .await
     }
 
     /// Runs `fut` inside one orders transaction, joining the ambient one when there is one.
@@ -146,65 +165,33 @@ impl OrdersDb {
         .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))
     }
 
-    async fn load_order(&self, id: Uuid, for_update: bool) -> AppResult<Option<Order>> {
-        let head_sql = if for_update {
-            r#"SELECT id, order_number, customer_id, customer_name, customer_email,
+    async fn load_order_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
+        let head_sql = r#"SELECT id, order_number, customer_id, customer_name, customer_email,
                       shipping_street, shipping_city, shipping_country, shipping_postal_code,
                       currency, total_amount, status, carrier, tracking_code,
                       rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
                       created_at_utc, updated_at_utc
                FROM orders.orders
                WHERE id = $1
-               FOR UPDATE"#
-        } else {
-            r#"SELECT id, order_number, customer_id, customer_name, customer_email,
-                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                      currency, total_amount, status, carrier, tracking_code,
-                      rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
-                      created_at_utc, updated_at_utc
-               FROM orders.orders
-               WHERE id = $1"#
-        };
-        let items_sql = r#"SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-                           FROM orders.order_items
-                           WHERE order_id = $1
-                           ORDER BY sku ASC"#;
+               FOR UPDATE"#;
 
-        if let Some(shared) = try_active_module_tx("orders") {
+        let head = if let Some(shared) = try_active_module_tx("orders") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            let Some(head) = sqlx::query(head_sql)
+            sqlx::query(head_sql)
                 .bind(id)
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?
-            else {
-                return Ok(None);
-            };
-            let item_rows = sqlx::query(items_sql)
+        } else {
+            sqlx::query(head_sql)
                 .bind(id)
-                .fetch_all(&mut **tx)
+                .fetch_optional(&self.pool)
                 .await
-                .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
-            return Ok(Some(map_order(&head, item_rows)));
         }
-
-        let Some(head) = sqlx::query(head_sql)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?
-        else {
-            return Ok(None);
-        };
-        let item_rows = sqlx::query(items_sql)
-            .bind(id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
-        Ok(Some(map_order(&head, item_rows)))
+        .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
+        Ok(head.map(|head| map_order(&head, Vec::new())))
     }
 
     pub async fn insert_order(

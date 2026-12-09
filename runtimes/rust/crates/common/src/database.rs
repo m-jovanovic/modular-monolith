@@ -162,6 +162,9 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
     PgPoolOptions::new()
         // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
         .max_connections(64)
+        // Like Npgsql and pgx, hand out pooled connections without a round-trip ping first;
+        // a broken connection surfaces as an error on the first query instead.
+        .test_before_acquire(false)
         .acquire_timeout(Duration::from_secs(15))
         .connect_with(options)
         .await
