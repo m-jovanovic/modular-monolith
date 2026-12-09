@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -13,45 +12,47 @@ public sealed record CommitDispatchedStockCommand(Guid OrderId, string ShipmentN
 
 internal sealed class CommitDispatchedStockCommandHandler(
     TimeProvider timeProvider,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
-    public async Task<Result> Handle(
+    public Task<Result> Handle(
         CommitDispatchedStockCommand command,
-        CancellationToken cancellationToken = default)
-    {
-        // Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
-        await dbContext.LockOrderAsync(command.OrderId, cancellationToken);
-
-        StockReservation? reservation =
-            await dbContext.StockReservations.Include(r => r.Lines).SingleOrDefaultAsync(r => r.OrderId == command.OrderId, cancellationToken);
-
-        if (reservation is null || reservation.Status is not (ReservationStatus.Reserved or ReservationStatus.Released))
-        {
-            return Result.Success();
-        }
-
-        bool wasReleased = reservation.Status == ReservationStatus.Released;
-        DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
-        Guid[] productIds = reservation.Lines.Select(l => l.ProductId).Distinct().OrderBy(id => id).ToArray();
-        IReadOnlyDictionary<Guid, StockItem> lockedItems =
-            await dbContext.GetStockItemsForUpdateAsync(productIds, cancellationToken);
-
-        reservation.MarkCommitted(utcNow);
-
-        foreach (StockReservationLine line in reservation.Lines)
-        {
-            if (lockedItems.TryGetValue(line.ProductId, out StockItem? stockItem))
+        CancellationToken cancellationToken = default) =>
+        db.Session.InTransactionAsync(
+            async () =>
             {
-                StockMovement movement = wasReleased
-                    ? stockItem.DispatchReleased(line.Quantity, command.ShipmentNumber, utcNow)
-                    : stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow);
-                dbContext.StockMovements.Add(movement);
-            }
-        }
+                // Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+                await db.LockOrderAsync(command.OrderId, cancellationToken);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
-    }
+                StockReservation? reservation = await db.GetReservationByOrderAsync(command.OrderId, cancellationToken);
+                if (reservation is null || reservation.Status is not (ReservationStatus.Reserved or ReservationStatus.Released))
+                {
+                    return Result.Success();
+                }
+
+                bool wasReleased = reservation.Status == ReservationStatus.Released;
+                DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
+                IReadOnlyDictionary<Guid, StockItem> lockedItems = await db.GetStockItemsForUpdateAsync(
+                    [.. reservation.Lines.Select(l => l.ProductId)],
+                    cancellationToken);
+
+                reservation.MarkCommitted(utcNow);
+
+                List<StockMovement> movements = [];
+                foreach (StockReservationLine line in reservation.Lines)
+                {
+                    if (lockedItems.TryGetValue(line.ProductId, out StockItem? stockItem))
+                    {
+                        movements.Add(wasReleased
+                            ? stockItem.DispatchReleased(line.Quantity, command.ShipmentNumber, utcNow)
+                            : stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow));
+                    }
+                }
+
+                await db.UpdateReservationStatusAsync(reservation, cancellationToken);
+                await db.SaveStockAsync([.. lockedItems.Values], movements, cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
 }
 
 internal sealed class ShipmentDispatchedIntegrationEventHandler(

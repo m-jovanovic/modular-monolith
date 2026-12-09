@@ -7,21 +7,9 @@ namespace ModularMonolith.Modules.Shipments.Database;
 
 public sealed class ShipmentsDbContext(DbContextOptions<ShipmentsDbContext> options) : DbContext(options)
 {
+    // The aggregates the cumulative InitialCreate migration is built from. Reads and writes are hand-written SQL
+    // (see ShipmentsDb and the query handlers); the DbContext only owns the schema and the readiness check.
     internal DbSet<Shipment> Shipments => Set<Shipment>();
-
-    internal Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
-        Database.ExecuteSqlAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({orderId}::text, 0))",
-            cancellationToken);
-
-    internal Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
-        Database.SqlQuery<bool>($"SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = {orderId}) AS \"Value\"")
-            .SingleAsync(cancellationToken);
-
-    internal Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
-        Database.ExecuteSqlAsync(
-            $"INSERT INTO shipments.cancelled_orders (order_id) VALUES ({orderId}) ON CONFLICT (order_id) DO NOTHING",
-            cancellationToken);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

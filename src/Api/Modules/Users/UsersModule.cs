@@ -19,6 +19,7 @@ public static class UsersModule
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddScoped<UsersDb>();
         services.AddScoped<ChangeUserRoleCommandHandler>();
         services.AddScoped<GetUserPermissionsQueryHandler>();
         services.AddScoped<GetUserQueryHandler>();

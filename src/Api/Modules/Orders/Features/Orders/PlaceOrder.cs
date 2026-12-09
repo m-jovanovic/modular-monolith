@@ -3,7 +3,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
@@ -35,7 +35,7 @@ internal sealed class PlaceOrderCommandHandler(
     ICatalogPublicApi catalogPublicApi,
     TimeProvider timeProvider,
     IValidator<PlaceOrderCommand> validator,
-    OrdersDbContext dbContext)
+    OrdersDb db)
 {
     public async Task<Result<Guid>> Handle(PlaceOrderCommand command, CancellationToken cancellationToken = default)
     {
@@ -45,14 +45,14 @@ internal sealed class PlaceOrderCommandHandler(
         }
 
         string? idempotencyKey = string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim();
-        if (idempotencyKey is not null && await FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken) is Guid replayedOrderId)
+        if (idempotencyKey is not null && await db.FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken) is Guid replayedOrderId)
         {
             return replayedOrderId;
         }
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
 
-        Customer? customer = await dbContext.Customers.SingleOrDefaultAsync(c => c.Id == command.CustomerId, cancellationToken);
+        Customer? customer = await db.GetCustomerAsync(command.CustomerId, cancellationToken);
         if (customer is null)
         {
             if (string.IsNullOrWhiteSpace(command.FallbackEmail))
@@ -72,16 +72,10 @@ internal sealed class PlaceOrderCommandHandler(
                 utcNow);
 
             // The user-registered event may create the same customer at the same moment, so insert idempotently
-            // instead of tracking a new entity that would fail on the primary key.
-            await dbContext.Database.ExecuteSqlAsync(
-                $"""
-                INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-                VALUES ({fallback.Id}, {fallback.Email}, {fallback.FirstName}, {fallback.LastName}, {fallback.CreatedAtUtc})
-                ON CONFLICT (id) DO NOTHING
-                """,
-                cancellationToken);
-
-            customer = await dbContext.Customers.SingleAsync(c => c.Id == command.CustomerId, cancellationToken);
+            // and read back whichever row won.
+            await db.UpsertCustomerAsync(fallback, updateName: false, cancellationToken);
+            customer = await db.GetCustomerAsync(command.CustomerId, cancellationToken)
+                ?? throw new InvalidOperationException($"Customer {command.CustomerId} vanished after it was inserted.");
         }
 
         // Consolidate duplicate product lines if present
@@ -137,28 +131,19 @@ internal sealed class PlaceOrderCommandHandler(
             return createResult.Error;
         }
 
-        dbContext.Orders.Add(order);
         try
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await db.Session.InTransactionAsync(() => db.InsertAsync(order, cancellationToken), cancellationToken);
         }
-        catch (DbUpdateException) when (idempotencyKey is not null)
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && idempotencyKey is not null)
         {
             // A concurrent retry with the same key placed the order first; anything else is a real failure.
-            dbContext.ChangeTracker.Clear();
-            return await FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken)
-                ?? throw new InvalidOperationException("Placing the order failed and no order exists for its idempotency key.");
+            return await db.FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken)
+                ?? throw new InvalidOperationException("Placing the order failed and no order exists for its idempotency key.", ex);
         }
 
         return order.Id;
     }
-
-    private Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
-        dbContext.Orders
-            .AsNoTracking()
-            .Where(o => o.CustomerId == customerId && o.IdempotencyKey == idempotencyKey)
-            .Select(o => (Guid?)o.Id)
-            .SingleOrDefaultAsync(cancellationToken);
 }
 
 internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderCommand>

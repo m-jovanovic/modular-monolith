@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -23,7 +22,7 @@ public sealed record AdjustStockCommand(
 internal sealed class AdjustStockCommandHandler(
     TimeProvider timeProvider,
     IValidator<AdjustStockCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result> Handle(AdjustStockCommand command, CancellationToken cancellationToken = default)
     {
@@ -32,26 +31,29 @@ internal sealed class AdjustStockCommandHandler(
             return validationError;
         }
 
-        StockItem? item = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
-        if (item is null)
-        {
-            return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
+                if (item is null)
+                {
+                    return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
+                }
 
-        Result<StockMovement> result = item.Adjust(
-            command.QuantityDelta,
-            command.ReorderThreshold,
-            command.Reason,
-            timeProvider.GetUtcNow().UtcDateTime);
+                Result<StockMovement> result = item.Adjust(
+                    command.QuantityDelta,
+                    command.ReorderThreshold,
+                    command.Reason,
+                    timeProvider.GetUtcNow().UtcDateTime);
+                if (result is not StockMovement movement)
+                {
+                    return result.Error;
+                }
 
-        if (result is not StockMovement adjustMovement)
-        {
-            return result.Error;
-        }
-
-        dbContext.StockMovements.Add(adjustMovement);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                await db.SaveStockAsync([item], [movement], cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

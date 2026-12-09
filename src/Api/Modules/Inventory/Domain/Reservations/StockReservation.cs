@@ -117,6 +117,13 @@ public sealed class StockReservation : Entity
         return reservation;
     }
 
+    /// <summary>Puts back the lines stored for a reservation loaded from the database.</summary>
+    internal void RestoreLines(IEnumerable<StockReservationLine> lines)
+    {
+        _lines.Clear();
+        _lines.AddRange(lines);
+    }
+
     public bool MarkReleased(DateTime utcNow)
     {
         if (Status != ReservationStatus.Reserved)

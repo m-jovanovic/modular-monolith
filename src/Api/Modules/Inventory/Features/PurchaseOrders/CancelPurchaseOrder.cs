@@ -15,7 +15,7 @@ public sealed record CancelPurchaseOrderCommand(Guid Id);
 internal sealed class CancelPurchaseOrderCommandHandler(
     TimeProvider clock,
     IValidator<CancelPurchaseOrderCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result> Handle(CancelPurchaseOrderCommand command, CancellationToken cancellationToken = default)
     {
@@ -24,24 +24,24 @@ internal sealed class CancelPurchaseOrderCommandHandler(
             return validationError;
         }
 
-        return await dbContext.RunInTransactionAsync(() => CancelAsync(command, cancellationToken), cancellationToken);
-    }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                PurchaseOrder? order = await db.GetPurchaseOrderForUpdateAsync(command.Id, cancellationToken);
+                if (order is null)
+                {
+                    return PurchaseOrderErrors.NotFound;
+                }
 
-    private async Task<Result> CancelAsync(CancelPurchaseOrderCommand command, CancellationToken cancellationToken)
-    {
-        PurchaseOrder? order = await dbContext.GetPurchaseOrderForUpdateAsync(command.Id, cancellationToken);
-        if (order is null)
-        {
-            return PurchaseOrderErrors.NotFound;
-        }
+                Result result = order.Cancel(clock.GetUtcNow().UtcDateTime);
+                if (result.IsSuccess)
+                {
+                    await db.UpdatePurchaseOrderAsync(order, cancellationToken);
+                }
 
-        Result result = order.Cancel(clock.GetUtcNow().UtcDateTime);
-        if (result.IsSuccess)
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        return result;
+                return result;
+            },
+            cancellationToken);
     }
 }
 

@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -12,30 +11,29 @@ public sealed record CancelShipmentByOrderCommand(Guid OrderId);
 
 internal sealed class CancelShipmentByOrderCommandHandler(
     TimeProvider timeProvider,
-    ShipmentsDbContext dbContext)
+    ShipmentsDb db)
 {
     public async Task<Result> Handle(
         CancelShipmentByOrderCommand command,
         CancellationToken cancellationToken = default)
     {
-        await dbContext.LockOrderAsync(command.OrderId, cancellationToken);
-        await dbContext.RecordCancellationAsync(command.OrderId, cancellationToken);
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                await db.LockOrderAsync(command.OrderId, cancellationToken);
+                await db.RecordCancellationAsync(command.OrderId, cancellationToken);
 
-        Shipment? shipment = await dbContext.Shipments.Include(s => s.Items).SingleOrDefaultAsync(s => s.OrderId == command.OrderId, cancellationToken);
-        if (shipment is null)
-        {
-            return Result.Success();
-        }
+                Shipment? shipment = await db.GetByOrderForUpdateAsync(command.OrderId, cancellationToken);
 
-        Result result = shipment.CancelBeforeDispatch(timeProvider.GetUtcNow().UtcDateTime);
-        if (result.IsFailure)
-        {
-            // If already dispatched, keep shipment active and preserve warehouse integrity.
-            return Result.Success();
-        }
+                // A shipment that is already dispatched stays active, which preserves warehouse integrity.
+                if (shipment is not null && shipment.CancelBeforeDispatch(timeProvider.GetUtcNow().UtcDateTime).IsSuccess)
+                {
+                    await db.UpdateAsync(shipment, cancellationToken);
+                }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

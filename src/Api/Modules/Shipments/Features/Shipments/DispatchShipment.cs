@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -22,7 +21,7 @@ public sealed record DispatchShipmentCommand(
 internal sealed class DispatchShipmentCommandHandler(
     TimeProvider timeProvider,
     IValidator<DispatchShipmentCommand> validator,
-    ShipmentsDbContext dbContext)
+    ShipmentsDb db)
 {
     public async Task<Result> Handle(
         DispatchShipmentCommand command,
@@ -33,20 +32,25 @@ internal sealed class DispatchShipmentCommandHandler(
             return validationError;
         }
 
-        Shipment? shipment = await dbContext.Shipments.Include(s => s.Items).SingleOrDefaultAsync(s => s.Id == command.ShipmentId, cancellationToken);
-        if (shipment is null)
-        {
-            return Result.Failure(ShipmentErrors.NotFound(command.ShipmentId));
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                Shipment? shipment = await db.GetForUpdateAsync(command.ShipmentId, cancellationToken);
+                if (shipment is null)
+                {
+                    return Result.Failure(ShipmentErrors.NotFound(command.ShipmentId));
+                }
 
-        Result result = shipment.Dispatch(command.Carrier, command.TrackingCode, timeProvider.GetUtcNow().UtcDateTime);
-        if (result.IsFailure)
-        {
-            return result;
-        }
+                Result result = shipment.Dispatch(command.Carrier, command.TrackingCode, timeProvider.GetUtcNow().UtcDateTime);
+                if (result.IsFailure)
+                {
+                    return result;
+                }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                await db.UpdateAsync(shipment, cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 

@@ -20,6 +20,7 @@ public static class OrdersModule
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddScoped<OrdersDb>();
         services.AddScoped<CancelOrderCommandHandler>();
         services.AddScoped<ConfirmOrderStockCommandHandler>();
         services.AddScoped<GetOrderByIdQueryHandler>();

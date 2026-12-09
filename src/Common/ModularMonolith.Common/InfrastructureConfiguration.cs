@@ -19,6 +19,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
@@ -43,10 +44,11 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
             return true;
         }
 
-        if (exception is DbUpdateConcurrencyException)
+        if (exception is DbUpdateConcurrencyException
+            or PostgresException { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
         {
-            // Two requests changed the same aggregate at once (its xmin moved under us). The other runtimes
-            // serialize these with FOR UPDATE and answer the loser with a 409, so this is a conflict, not a fault.
+            // Two requests changed the same rows at once and PostgreSQL picked a loser. The write side serializes
+            // most of these with FOR UPDATE, as the other runtimes do, and answers the rest with a 409.
             logger.LogInformation(
                 "Concurrency conflict on {Method} {Path}",
                 httpContext.Request.Method,
@@ -331,22 +333,16 @@ public static class InfrastructureConfiguration
     {
         services.AddSingleton(new RegisteredModuleSchema(moduleName, schemaName, typeof(TDbContext)));
         services.AddSingleton<OutboxWakeupSignal<TDbContext>>();
-        services.AddSingleton<InsertOutboxMessagesInterceptor<TDbContext>>();
+        services.AddSingleton<ModuleOutbox<TDbContext>>();
+        services.TryAddScoped<DbSession>();
 
-        // Pooled: a request reuses a reset DbContext instead of building its options and services from scratch.
-        services.AddDbContextPool<TDbContext>((sp, options) =>
-        {
-            // All modules share the one NpgsqlDataSource (and so one connection pool) with the Dapper read side,
-            // instead of each DbContext type building its own pool from the connection string.
-            options
-                .UseNpgsql(
-                    sp.GetRequiredService<NpgsqlDataSource>(),
-                    npgsqlOptions => npgsqlOptions.MigrationsHistoryTable(
-                        HistoryRepository.DefaultTableName,
-                        schemaName))
-                .UseSnakeCaseNamingConvention()
-                .AddInterceptors(sp.GetRequiredService<InsertOutboxMessagesInterceptor<TDbContext>>());
-        });
+        // The DbContext only describes the schema: it owns the cumulative InitialCreate migration and the readiness
+        // check. Reads and writes are hand-written SQL on the shared NpgsqlDataSource through Dapper and DbSession.
+        services.AddDbContext<TDbContext>((sp, options) => options
+            .UseNpgsql(
+                sp.GetRequiredService<NpgsqlDataSource>(),
+                npgsqlOptions => npgsqlOptions.MigrationsHistoryTable(HistoryRepository.DefaultTableName, schemaName))
+            .UseSnakeCaseNamingConvention());
 
         services.AddHostedService<ModuleOutboxProcessor<TDbContext>>();
 
@@ -368,7 +364,10 @@ public static class InfrastructureConfiguration
     {
         services.AddScoped<THandler>();
         services.AddScoped(sp => new IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>(
-            sp.GetRequiredService<THandler>(), sp.GetRequiredService<TDbContext>(), subscriptionName));
+            sp.GetRequiredService<THandler>(),
+            sp.GetRequiredService<DbSession>(),
+            sp.GetServices<RegisteredModuleSchema>().First(m => m.DbContextType == typeof(TDbContext)).SchemaName,
+            subscriptionName));
         services.AddSingleton(EventBusSubscription.Create<
             TIntegrationEvent,
             IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName));

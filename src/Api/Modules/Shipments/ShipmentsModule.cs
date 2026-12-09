@@ -18,6 +18,7 @@ public static class ShipmentsModule
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddScoped<ShipmentsDb>();
         services.AddScoped<CancelShipmentByOrderCommandHandler>();
         services.AddScoped<ConfirmShipmentDeliveryCommandHandler>();
         services.AddScoped<CreateShipmentForOrderCommandHandler>();

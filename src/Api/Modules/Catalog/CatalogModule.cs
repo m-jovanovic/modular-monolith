@@ -20,6 +20,7 @@ public static class CatalogModule
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddScoped<CatalogDb>();
         services.AddScoped<CreateCategoryCommandHandler>();
         services.AddScoped<CreateProductCommandHandler>();
         services.AddScoped<DiscontinueProductCommandHandler>();
