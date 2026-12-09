@@ -111,6 +111,9 @@ pub(crate) async fn query_search_products(
 
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL product columns.
+    // Unnamed (not cached) statement, as Npgsql sends it: the optional filters ("$1 IS NULL OR ...")
+    // need a plan per call. A cached generic plan cannot drop them, so it scans and sorts the whole
+    // table instead of walking the index to the page.
     let rows = sqlx::query(
         r#"SELECT t.total_count, p.*
         FROM (
@@ -144,6 +147,7 @@ pub(crate) async fn query_search_products(
         ) p ON true
         ORDER BY p.created_at_utc DESC"#,
     )
+    .persistent(false)
     .bind(category_id)
     .bind(status)
     .bind(pattern.as_deref())
