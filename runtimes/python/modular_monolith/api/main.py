@@ -331,7 +331,7 @@ def _build_auth_resolver(
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
     cfg = settings or AppSettings.from_env()
-    pool = create_async_pool(cfg.database_dsn)
+    pool = create_async_pool(cfg.database_dsn, cfg.pool_size_per_worker)
     query_executor = PostgresQueryExecutor(pool)
     clock = system_clock
     cache = InMemoryCacheService()
@@ -604,6 +604,20 @@ def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = AppSettings.from_env()
     # Forwarded headers are resolved by TrustedProxies (ForwardedHeaders__TrustedProxies), not by uvicorn.
+    if cfg.workers > 1:
+        # One process per core, as Python services run in production: each worker builds its own app (pool,
+        # event bus, outbox processors) from the environment. Outbox claims use FOR UPDATE SKIP LOCKED and
+        # migrations take an advisory lock, so the workers share the database safely.
+        uvicorn.run(
+            "modular_monolith.api.main:create_app",
+            factory=True,
+            workers=cfg.workers,
+            host="0.0.0.0",
+            port=cfg.port,
+            log_level="info",
+            proxy_headers=False,
+        )
+        return
     uvicorn.run(create_app(cfg), host="0.0.0.0", port=cfg.port, log_level="info", proxy_headers=False)
 
 

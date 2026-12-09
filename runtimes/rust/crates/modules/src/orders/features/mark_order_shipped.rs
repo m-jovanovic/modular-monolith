@@ -14,12 +14,10 @@ impl MarkOrderShippedHandler {
         carrier: &str,
         tracking_code: &str,
     ) -> AppResult<()> {
-        let Some(mut order) = db.get_order_by_id(order_id).await? else {
-            return Ok(());
-        };
-        order.mark_shipped(carrier, tracking_code, clock.utc_now());
-        let events = order.take_domain_events();
-        db.update_order(&order, &events).await
+        db.apply_saga_change(order_id, |order| {
+            order.mark_shipped(carrier, tracking_code, clock.utc_now());
+        })
+        .await
     }
 }
 

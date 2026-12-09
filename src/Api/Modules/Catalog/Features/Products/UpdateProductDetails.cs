@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -20,7 +19,7 @@ public sealed record UpdateProductDetailsCommand(
 internal sealed class UpdateProductDetailsCommandHandler(
     TimeProvider timeProvider,
     IValidator<UpdateProductDetailsCommand> validator,
-    CatalogDbContext dbContext)
+    CatalogDb db)
 {
     public async Task<Result> Handle(
         UpdateProductDetailsCommand command,
@@ -31,25 +30,14 @@ internal sealed class UpdateProductDetailsCommandHandler(
             return validationError;
         }
 
-        Product? product = await dbContext.Products.SingleOrDefaultAsync(p => p.Id == command.ProductId, cancellationToken);
-        if (product is null)
-        {
-            return Result.Failure(CatalogErrors.ProductNotFound(command.ProductId));
-        }
-
-        Result result = product.UpdateDetails(
-            command.Name,
-            command.Description,
-            command.WeightGrams,
-            timeProvider.GetUtcNow().UtcDateTime);
-
-        if (result.IsFailure)
-        {
-            return result;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+        return await db.ChangeProductAsync(
+            command.ProductId,
+            product => product.UpdateDetails(
+                command.Name,
+                command.Description,
+                command.WeightGrams,
+                timeProvider.GetUtcNow().UtcDateTime),
+            cancellationToken);
     }
 }
 

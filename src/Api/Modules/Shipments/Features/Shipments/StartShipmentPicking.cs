@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -19,7 +18,7 @@ public sealed record StartShipmentPickingCommand(Guid ShipmentId);
 internal sealed class StartShipmentPickingCommandHandler(
     TimeProvider timeProvider,
     IValidator<StartShipmentPickingCommand> validator,
-    ShipmentsDbContext dbContext)
+    ShipmentsDb db)
 {
     public async Task<Result> Handle(
         StartShipmentPickingCommand command,
@@ -30,20 +29,10 @@ internal sealed class StartShipmentPickingCommandHandler(
             return validationError;
         }
 
-        Shipment? shipment = await dbContext.Shipments.Include(s => s.Items).SingleOrDefaultAsync(s => s.Id == command.ShipmentId, cancellationToken);
-        if (shipment is null)
-        {
-            return Result.Failure(ShipmentErrors.NotFound(command.ShipmentId));
-        }
-
-        Result result = shipment.StartPicking(timeProvider.GetUtcNow().UtcDateTime);
-        if (result.IsFailure)
-        {
-            return result;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+        return await db.ChangeAsync(
+            command.ShipmentId,
+            shipment => shipment.StartPicking(timeProvider.GetUtcNow().UtcDateTime),
+            cancellationToken);
     }
 }
 

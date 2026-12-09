@@ -1,0 +1,85 @@
+# Runtime benchmarks
+
+One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
+
+```sh
+benchmarks/run.sh --publish                      # all runtimes, default profile (about 4 minutes each plus image builds)
+benchmarks/run.sh --runtimes rust,go             # a subset
+benchmarks/run.sh --help                         # every option
+```
+
+It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. Use a quiet machine: close other workloads, plug in laptops and keep the same machine across runs you want to compare.
+
+## What one run does
+
+For each runtime the script:
+
+1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it).
+2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
+3. Records the startup time to the first `200` from `/ready`, the image size and idle memory.
+4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
+5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
+6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
+7. **Capacity phase**: virtual users with no think time for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime sustains.
+8. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
+
+## Load from a second machine
+
+The most realistic setup puts the load generator on its own machine, so requests cross a real network and k6 never competes with the runtime for CPU, memory bandwidth or caches:
+
+```sh
+# On the machine that runs the runtime and PostgreSQL (a quiet Linux box is best):
+benchmarks/run.sh --k6-host me@load-box.local --api-address 192.168.1.20 \
+  --api-cpuset 0-1 --db-cpuset 2-3
+```
+
+The published run uses a Beelink SER (Ryzen 7 255, 8 cores and 16 threads, 14 GiB) for the runtime and PostgreSQL, and a Mac mini on the same wired network for k6. Every runtime is database-bound at an even split, so the database gets more of the machine: 6 threads (3 cores) for the runtime and 10 threads (5 cores) for PostgreSQL, keeping each core's two threads together:
+
+```sh
+benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 \
+  --api-cpuset 0-2,8-10 --api-cpus 6 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
+```
+
+k6 on the Mac stays under 2 of its 10 cores, so the load generator is never the limit.
+
+`--k6-host` is an SSH target with Docker installed (key-based login, no password prompt). The script copies the k6 scripts there, runs each phase in the `grafana/k6` container against `http://<api-address>:8080` and copies the summaries back. The runtime's port 8080 is published on the stack machine only for this mode. `host.loadGenerator` in the results records which mode, machine and network were used. Use a wired connection: Wi-Fi adds latency and jitter that would hide the differences between runtimes.
+
+## The workload
+
+`k6/workload.js` replays a B2B storefront. Each iteration is one user action, picked by weight (shares are approximate):
+
+| Share | Action | Endpoints |
+| ---: | --- | --- |
+| 48% | Browse, filter and search the catalog, open a product | `GET /api/catalog/products`, `/products/{id}`, `/categories` |
+| 10% | Check stock | `GET /api/inventory/stock`, `/stock/{productId}` |
+| 25% | Signed-in buyer: profile, order history, order detail, overview, shipments | `GET /api/users/me`, `/api/orders`, `/api/orders/{id}`, `/api/orders/overview`, `/api/shipments` |
+| 10% | Place an order with 1–3 lines and an `Idempotency-Key`; one in ten is retried with the same key and must return the same order | `POST /api/orders` |
+| 3.5% | Warehouse: dispatch and deliver pending shipments, restock | `GET /api/shipments`, `POST .../dispatch`, `.../deliver`, `.../restock` |
+| 2% | Cancel an order, update a profile | `POST /api/orders/{id}/cancel`, `PUT /api/users/me/profile` |
+| 0.7% | Sign in and register (Argon2id hashing) | `POST /api/users/login`, `/register` |
+
+Every order fans out through the outbox, the event bus and the inbox: Inventory reserves stock under `FOR UPDATE` row locks, Orders confirms, Shipments creates a shipment, and dispatching commits the stock. A `409` from a cancel, dispatch or delivery that lost a race is counted as expected; any other unexpected status is an error.
+
+## What is reported
+
+`results/runs/<timestamp>-<label>/results.json` (and `results/latest.json` with `--publish`), per runtime and phase:
+
+| Field | Meaning |
+| --- | --- |
+| `rps`, `requests`, `failedRate` | Throughput and the share of requests with an unexpected status |
+| `latencyMs` | `avg`, `p50`, `p90`, `p95`, `p99`, `max` over all requests; `endpoints` has the same per endpoint with its request count |
+| `api.cpuCoresAvg`, `api.cpuCoresPeak`, `cpuMsPerRequest` | Runtime CPU from the container's cumulative CPU counter |
+| `api.memoryMiBAvg`, `api.memoryMiBPeak` | Runtime working set (usage minus inactive file cache, as `docker stats` reports it) |
+| `db.*` | PostgreSQL CPU and memory, transactions and statements per second, statements, rows read, rows written and database time per HTTP request, buffer cache hit ratio |
+| `backlogDrainSeconds` | Time for the asynchronous saga to catch up after the phase |
+| `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
+
+## Fairness notes
+
+- No runtime records telemetry during the run: without `OTEL_EXPORTER_OTLP_ENDPOINT` the .NET runtime does not register the OpenTelemetry SDK (earlier it created and dropped a span for every request and SQL command), and the other runtimes only propagate `traceparent`.
+- Every runtime runs its production image with its shipped defaults and its own logging. All six cap their database connections at 64, so they offer PostgreSQL the same concurrency (earlier their pools ranged from 20 to 100).
+- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would use one or two of the six cores. The other four runtimes are multi-threaded in one process.
+- Every runtime writes with hand-written SQL on its driver (Npgsql with Dapper, SQLx, pgx, JdbcTemplate, pg, psycopg) inside explicit transactions, with the same row locks and the same outbox and inbox writes.
+- CPU limits use CFS quotas. On a Linux host you can also pin cores so the runtime, PostgreSQL and k6 never share one: `--api-cpuset 0-1 --db-cpuset 2-3 --k6-cpuset 4-7`.
+- The per-IP sign-in rate limit is raised, because every virtual user shares the k6 container's address.
+- On macOS, Docker runs inside a Linux VM, so absolute numbers are lower than on Linux on the same hardware. Compare runs from the same machine only.

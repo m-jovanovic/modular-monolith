@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -12,22 +11,24 @@ public sealed record MarkStockDiscontinuedCommand(Guid ProductId);
 
 internal sealed class MarkStockDiscontinuedCommandHandler(
     TimeProvider timeProvider,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
-    public async Task<Result> Handle(
+    public Task<Result> Handle(
         MarkStockDiscontinuedCommand command,
-        CancellationToken cancellationToken = default)
-    {
-        StockItem? item = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
-        if (item is null)
-        {
-            return Result.Success();
-        }
+        CancellationToken cancellationToken = default) =>
+        db.Session.InTransactionAsync(
+            async () =>
+            {
+                StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
+                if (item is not null)
+                {
+                    item.MarkDiscontinued(timeProvider.GetUtcNow().UtcDateTime);
+                    await db.SaveStockAsync([item], [], cancellationToken);
+                }
 
-        item.MarkDiscontinued(timeProvider.GetUtcNow().UtcDateTime);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
-    }
+                return Result.Success();
+            },
+            cancellationToken);
 }
 
 internal sealed class ProductDiscontinuedIntegrationEventHandler(

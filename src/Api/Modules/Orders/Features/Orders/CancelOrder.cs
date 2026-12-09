@@ -3,7 +3,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -20,7 +19,7 @@ public sealed record CancelOrderCommand(Guid OrderId, string Reason, Guid? Custo
 internal sealed class CancelOrderCommandHandler(
     TimeProvider timeProvider,
     IValidator<CancelOrderCommand> validator,
-    OrdersDbContext dbContext)
+    OrdersDb db)
 {
     public async Task<Result> Handle(CancelOrderCommand command, CancellationToken cancellationToken = default)
     {
@@ -29,20 +28,12 @@ internal sealed class CancelOrderCommandHandler(
             return validationError;
         }
 
-        Order? order = await dbContext.Orders.Include(o => o.Items).SingleOrDefaultAsync(o => o.Id == command.OrderId, cancellationToken);
-        if (order is null || (command.CustomerId.HasValue && order.CustomerId != command.CustomerId))
-        {
-            return Result.Failure(OrderErrors.NotFound(command.OrderId));
-        }
-
-        Result result = order.Cancel(command.Reason, timeProvider.GetUtcNow().UtcDateTime);
-        if (result.IsFailure)
-        {
-            return result;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+        return await db.CancelAsync(
+            command.OrderId,
+            command.CustomerId,
+            command.Reason,
+            timeProvider.GetUtcNow().UtcDateTime,
+            cancellationToken);
     }
 }
 

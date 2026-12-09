@@ -154,9 +154,17 @@ pub async fn apply_module_schema(pool: &PgPool, ddl: &str) -> Result<(), sqlx::E
 }
 
 pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
-    let options = parse_pg_connect_options(connection_string)?;
+    // sqlx prepares and caches every statement, so after five runs PostgreSQL switches to a generic plan. For the
+    // optional-filter queries (`$1 IS NULL OR column = $1`) that plan can't drop the unused filters or use an index,
+    // and the catalog search cost three times as much database time. Custom plans keep the per-call plan.
+    let options = parse_pg_connect_options(connection_string)?
+        .options([("plan_cache_mode", "force_custom_plan")]);
     PgPoolOptions::new()
-        .max_connections(32)
+        // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+        .max_connections(64)
+        // Like Npgsql and pgx, hand out pooled connections without a round-trip ping first;
+        // a broken connection surfaces as an error on the first query instead.
+        .test_before_acquire(false)
         .acquire_timeout(Duration::from_secs(15))
         .connect_with(options)
         .await

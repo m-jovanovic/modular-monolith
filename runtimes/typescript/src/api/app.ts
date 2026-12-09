@@ -9,7 +9,7 @@ import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
-import { createPgPool, type PgPool, DbQueryExecutor, verifyZeroPublicSchemaTables } from "../common/database.js";
+import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, verifyZeroPublicSchemaTables } from "../common/database.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
 import { InMemoryCacheService } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
@@ -58,7 +58,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     );
   }
 
-  const pool = createPgPool(config.database);
+  const pool = createPgPool(config.database, Math.max(1, Math.floor(DATABASE_POOL_SIZE / config.workers)));
   const dbQuery = new DbQueryExecutor(pool);
   const cacheService = new InMemoryCacheService();
   const clock = systemClock;

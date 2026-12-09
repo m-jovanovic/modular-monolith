@@ -19,6 +19,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
@@ -40,6 +41,29 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
             await ApiResults.Problem(new ValidationError(
                 [new Error("Request.InvalidJson", "The request body is missing or is not valid JSON for this endpoint.", ErrorType.Validation)]))
                 .ExecuteAsync(httpContext);
+            return true;
+        }
+
+        if (exception is DbUpdateConcurrencyException
+            or PostgresException { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
+        {
+            // Two requests changed the same rows at once and PostgreSQL picked a loser. The write side serializes
+            // most of these with FOR UPDATE, as the other runtimes do, and answers the rest with a 409.
+            logger.LogInformation(
+                "Concurrency conflict on {Method} {Path}",
+                httpContext.Request.Method,
+                httpContext.Request.Path);
+
+            ProblemDetails conflict = new()
+            {
+                Status = StatusCodes.Status409Conflict,
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+                Title = "General.ConcurrencyConflict",
+                Detail = "The resource was changed by another request. Reload it and try again."
+            };
+
+            httpContext.Response.StatusCode = StatusCodes.Status409Conflict;
+            await httpContext.Response.WriteAsJsonAsync(conflict, cancellationToken);
             return true;
         }
 
@@ -70,18 +94,20 @@ public static class InfrastructureConfiguration
         IConfiguration configuration,
         string serviceName)
     {
+        // Without an OTLP endpoint nothing would be exported, so the provider is not registered at all.
+        string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+        if (string.IsNullOrWhiteSpace(otlpEndpoint))
+        {
+            return logging;
+        }
+
         logging.AddOpenTelemetry(options =>
         {
             options.SetResourceBuilder(ResourceBuilder.CreateDefault().AddService(serviceName));
             options.IncludeFormattedMessage = true;
             options.IncludeScopes = true;
             options.ParseStateValues = true;
-
-            string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
-            if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-            {
-                options.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-            }
+            options.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
         });
 
         return logging;
@@ -107,7 +133,35 @@ public static class InfrastructureConfiguration
             IConfiguration resolvedConfig = sp.GetRequiredService<IConfiguration>();
             string databaseConnectionString = resolvedConfig.GetConnectionString("Database")
                 ?? throw new InvalidOperationException("Connection string 'Database' is not configured.");
-            return new NpgsqlDataSourceBuilder(databaseConnectionString).Build();
+            NpgsqlDataSourceBuilder dataSourceBuilder = new(databaseConnectionString);
+
+            // Every connection is returned to the pool in a clean state (transactions end, advisory locks are
+            // transaction-scoped and nothing uses SET), so the DISCARD ALL that Npgsql would otherwise prepend to
+            // the next command on every pooled open is pure overhead: about 1.5 extra statements per request.
+            dataSourceBuilder.ConnectionStringBuilder.NoResetOnClose = true;
+
+            // Prepare frequently used statements on each connection, like pgx, sqlx and pgjdbc do, so PostgreSQL
+            // skips parsing and analysis on every call. Plans stay custom: a generic plan can't prune the optional
+            // filters (`@p IS NULL OR column = @p`) that the list queries use.
+            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+            {
+                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 64;
+            }
+
+            // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
+            // (Npgsql would otherwise allow 100). A connection string that sets its own pool size wins.
+            if (!databaseConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase))
+            {
+                dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
+            }
+
+            string? options = dataSourceBuilder.ConnectionStringBuilder.Options;
+            if (options?.Contains("plan_cache_mode", StringComparison.Ordinal) != true)
+            {
+                dataSourceBuilder.ConnectionStringBuilder.Options =
+                    string.IsNullOrWhiteSpace(options) ? "-c plan_cache_mode=force_custom_plan" : $"{options} -c plan_cache_mode=force_custom_plan";
+            }
+            return dataSourceBuilder.Build();
         });
 
         services.TryAddSingleton<ModuleSchemaRegistry>();
@@ -243,7 +297,13 @@ public static class InfrastructureConfiguration
         IConfiguration configuration,
         string serviceName)
     {
+        // Spans and metrics are only recorded when they can be exported. Without an OTLP endpoint the SDK would
+        // still create an activity for every request and SQL command and then drop it, which is pure overhead.
         string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+        if (string.IsNullOrWhiteSpace(otlpEndpoint))
+        {
+            return;
+        }
 
         services
             .AddOpenTelemetry()
@@ -256,12 +316,8 @@ public static class InfrastructureConfiguration
                     .AddSource("Npgsql")
                     .AddSource(OutboxTelemetry.ActivitySourceName)
                     .AddSource(EventBusTelemetry.ActivitySourceName)
-                    .AddSource(InboxTelemetry.ActivitySourceName);
-
-                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-                {
-                    tracing.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-                }
+                    .AddSource(InboxTelemetry.ActivitySourceName)
+                    .AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
             })
             .WithMetrics(metrics =>
             {
@@ -271,12 +327,8 @@ public static class InfrastructureConfiguration
                     .AddRuntimeInstrumentation()
                     .AddMeter("Npgsql")
                     .AddMeter(OutboxTelemetry.MeterName)
-                    .AddMeter(EventBusTelemetry.MeterName);
-
-                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-                {
-                    metrics.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-                }
+                    .AddMeter(EventBusTelemetry.MeterName)
+                    .AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
             });
     }
 
@@ -288,22 +340,16 @@ public static class InfrastructureConfiguration
     {
         services.AddSingleton(new RegisteredModuleSchema(moduleName, schemaName, typeof(TDbContext)));
         services.AddSingleton<OutboxWakeupSignal<TDbContext>>();
-        services.AddScoped<InsertOutboxMessagesInterceptor<TDbContext>>();
+        services.AddSingleton<ModuleOutbox<TDbContext>>();
+        services.TryAddScoped<DbSession>();
 
-        services.AddDbContext<TDbContext>((sp, options) =>
-        {
-            string connectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("Database")
-                ?? throw new InvalidOperationException("Connection string 'Database' is not configured.");
-
-            options
-                .UseNpgsql(
-                    connectionString,
-                    npgsqlOptions => npgsqlOptions.MigrationsHistoryTable(
-                        HistoryRepository.DefaultTableName,
-                        schemaName))
-                .UseSnakeCaseNamingConvention()
-                .AddInterceptors(sp.GetRequiredService<InsertOutboxMessagesInterceptor<TDbContext>>());
-        });
+        // The DbContext only describes the schema: it owns the cumulative InitialCreate migration and the readiness
+        // check. Reads and writes are hand-written SQL on the shared NpgsqlDataSource through Dapper and DbSession.
+        services.AddDbContext<TDbContext>((sp, options) => options
+            .UseNpgsql(
+                sp.GetRequiredService<NpgsqlDataSource>(),
+                npgsqlOptions => npgsqlOptions.MigrationsHistoryTable(HistoryRepository.DefaultTableName, schemaName))
+            .UseSnakeCaseNamingConvention());
 
         services.AddHostedService<ModuleOutboxProcessor<TDbContext>>();
 
@@ -325,7 +371,10 @@ public static class InfrastructureConfiguration
     {
         services.AddScoped<THandler>();
         services.AddScoped(sp => new IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>(
-            sp.GetRequiredService<THandler>(), sp.GetRequiredService<TDbContext>(), subscriptionName));
+            sp.GetRequiredService<THandler>(),
+            sp.GetRequiredService<DbSession>(),
+            sp.GetServices<RegisteredModuleSchema>().First(m => m.DbContextType == typeof(TDbContext)).SchemaName,
+            subscriptionName));
         services.AddSingleton(EventBusSubscription.Create<
             TIntegrationEvent,
             IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName));

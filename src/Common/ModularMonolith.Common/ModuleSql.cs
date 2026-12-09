@@ -12,24 +12,54 @@ internal static partial class ModuleSql
         $$"""
         SELECT * FROM {{Schema(schema)}}.outbox_messages
         WHERE processed_on_utc IS NULL
-          AND attempt_count < {0}
+          AND attempt_count < @MaxAttempts
           AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now())
         ORDER BY occurred_on_utc
         LIMIT {{batchSize}}
         FOR UPDATE SKIP LOCKED
         """;
 
+    public static string InsertOutboxMessage(string schema) =>
+        $"""
+        INSERT INTO {Schema(schema)}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+        VALUES (@Id, @Type, CAST(@Content AS jsonb), @TraceParent, @OccurredOnUtc)
+        """;
+
+    public static string RecordOutboxConsumer(string schema) =>
+        $"""
+        INSERT INTO {Schema(schema)}.outbox_message_consumers (outbox_message_id, name)
+        VALUES (@OutboxMessageId, @Name)
+        ON CONFLICT DO NOTHING
+        """;
+
+    public static string OutboxConsumersOf(string schema) =>
+        $"SELECT name FROM {Schema(schema)}.outbox_message_consumers WHERE outbox_message_id = @OutboxMessageId";
+
+    public static string MarkOutboxProcessed(string schema) =>
+        $"""
+        UPDATE {Schema(schema)}.outbox_messages
+        SET processed_on_utc = @ProcessedOnUtc, error = NULL, next_attempt_on_utc = NULL
+        WHERE id = @Id
+        """;
+
+    public static string MarkOutboxFailed(string schema) =>
+        $"""
+        UPDATE {Schema(schema)}.outbox_messages
+        SET attempt_count = @AttemptCount, error = @Error, next_attempt_on_utc = @NextAttemptOnUtc
+        WHERE id = @Id
+        """;
+
     public static string ClaimInboxConsumer(string schema) =>
         $$"""
         INSERT INTO {{Schema(schema)}}.inbox_message_consumers (inbox_message_id, name)
-        VALUES ({0}, {1})
+        VALUES (@InboxMessageId, @Name)
         ON CONFLICT DO NOTHING
         """;
 
     public static string RecordInboxMessage(string schema) =>
         $$"""
         INSERT INTO {{Schema(schema)}}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
-        VALUES ({0}, {1}, CAST({2} AS jsonb), {3}, now())
+        VALUES (@Id, @Type, CAST(@Content AS jsonb), @OccurredOnUtc, now())
         ON CONFLICT (id) DO NOTHING
         """;
 

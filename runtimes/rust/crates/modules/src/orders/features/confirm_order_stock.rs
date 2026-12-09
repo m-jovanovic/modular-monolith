@@ -8,12 +8,8 @@ pub struct ConfirmOrderStockHandler;
 
 impl ConfirmOrderStockHandler {
     pub async fn handle(db: &OrdersDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
-        let Some(mut order) = db.get_order_by_id(order_id).await? else {
-            return Ok(());
-        };
-        order.confirm_stock(clock.utc_now());
-        let events = order.take_domain_events();
-        db.update_order(&order, &events).await
+        db.apply_saga_change(order_id, |order| order.confirm_stock(clock.utc_now()))
+            .await
     }
 }
 

@@ -1,5 +1,4 @@
 using FluentValidation;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -18,7 +17,7 @@ internal sealed class ProvisionStockItemCommandHandler(
     TimeProvider timeProvider,
     DemoOpeningStock demoOpeningStock,
     IValidator<ProvisionStockItemCommand> validator,
-    InventoryDbContext dbContext)
+    InventoryDb db)
 {
     public async Task<Result> Handle(
         ProvisionStockItemCommand command,
@@ -29,8 +28,7 @@ internal sealed class ProvisionStockItemCommandHandler(
             return validationError;
         }
 
-        StockItem? existing = await dbContext.StockItems.SingleOrDefaultAsync(s => s.ProductId == command.ProductId, cancellationToken);
-        if (existing is not null)
+        if (await db.StockItemExistsAsync(command.ProductId, cancellationToken))
         {
             return Result.Success();
         }
@@ -44,13 +42,17 @@ internal sealed class ProvisionStockItemCommandHandler(
             reorderThreshold,
             timeProvider.GetUtcNow().UtcDateTime);
 
-        dbContext.StockItems.Add(item);
-        if (initialMovement is not null)
-        {
-            dbContext.StockMovements.Add(initialMovement);
-        }
+        await db.Session.InTransactionAsync(
+            async () =>
+            {
+                // A concurrent provisioning of the same product wins the insert; then there is nothing to record.
+                if (await db.TryInsertStockItemAsync(item, cancellationToken) && initialMovement is not null)
+                {
+                    await db.InsertMovementsAsync([initialMovement], cancellationToken);
+                }
+            },
+            cancellationToken);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
         return Result.Success();
     }
 }

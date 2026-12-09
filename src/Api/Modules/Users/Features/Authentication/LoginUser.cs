@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
@@ -29,7 +28,7 @@ internal sealed class LoginUserCommandHandler(
     JwtProvider jwtProvider,
     GetUserPermissionsQueryHandler permissionsQueryHandler,
     IValidator<LoginUserCommand> validator,
-    UsersDbContext dbContext)
+    UsersDb db)
 {
     private const string DummyArgon2idHash =
         "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
@@ -44,7 +43,7 @@ internal sealed class LoginUserCommandHandler(
         }
 
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        User? user = await dbContext.Users.Include(u => u.Roles).SingleOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+        User? user = await db.GetByEmailAsync(normalizedEmail, cancellationToken);
 
         if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash))
         {

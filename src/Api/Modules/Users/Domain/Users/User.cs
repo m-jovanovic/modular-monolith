@@ -118,6 +118,13 @@ public sealed class User : Entity
         return Result.Success();
     }
 
+    /// <summary>Puts back the roles stored for a user loaded from the database.</summary>
+    internal void RestoreRoles(IEnumerable<Role> roles)
+    {
+        _roles.Clear();
+        _roles.AddRange(roles);
+    }
+
     public void SetSingleRole(Role role)
     {
         _roles.Clear();

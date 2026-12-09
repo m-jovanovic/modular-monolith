@@ -8,13 +8,8 @@ pub struct MarkOrderFulfilmentStartedHandler;
 
 impl MarkOrderFulfilmentStartedHandler {
     pub async fn handle(db: &OrdersDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
-        db.in_tx(async {
-            let Some(mut order) = db.get_order_by_id_for_update(order_id).await? else {
-                return Ok(());
-            };
+        db.apply_saga_change(order_id, |order| {
             order.mark_fulfilment_started(clock.utc_now());
-            let events = order.take_domain_events();
-            db.update_order(&order, &events).await
         })
         .await
     }

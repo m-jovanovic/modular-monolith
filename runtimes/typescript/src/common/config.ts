@@ -33,6 +33,8 @@ import type { EventBusConfig, EventBusTransport } from "./event-bus/create-event
 
 export interface AppConfig {
   readonly port: number;
+  /** Server__Workers: Node processes (cluster workers). One process runs on one core; production runs one per core. */
+  readonly workers: number;
   readonly database: PgConnectionOptions;
   readonly applyMigrationsOnStartup: boolean;
   readonly seedDemoData: boolean;
@@ -269,6 +271,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   return {
     port,
+    workers: Math.max(1, parseIntOrDefault(env["Server__Workers"], 1)),
     database,
     applyMigrationsOnStartup,
     seedDemoData,

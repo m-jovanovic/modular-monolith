@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -21,40 +20,43 @@ public sealed record CreateShipmentForOrderCommand(
 
 internal sealed class CreateShipmentForOrderCommandHandler(
     TimeProvider timeProvider,
-    ShipmentsDbContext dbContext)
+    ShipmentsDb db)
 {
     public async Task<Result<Guid>> Handle(
         CreateShipmentForOrderCommand command,
         CancellationToken cancellationToken = default)
     {
-        await dbContext.LockOrderAsync(command.OrderId, cancellationToken);
-        if (await dbContext.WasOrderCancelledAsync(command.OrderId, cancellationToken))
-        {
-            return Guid.Empty;
-        }
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                await db.LockOrderAsync(command.OrderId, cancellationToken);
+                if (await db.WasOrderCancelledAsync(command.OrderId, cancellationToken))
+                {
+                    return Result.Success(Guid.Empty);
+                }
 
-        Shipment? existing = await dbContext.Shipments.Include(s => s.Items).SingleOrDefaultAsync(s => s.OrderId == command.OrderId, cancellationToken);
-        if (existing is not null)
-        {
-            return existing.Id;
-        }
+                Shipment? existing = await db.GetByOrderForUpdateAsync(command.OrderId, cancellationToken);
+                if (existing is not null)
+                {
+                    return Result.Success(existing.Id);
+                }
 
-        Shipment shipment = Shipment.Create(
-            command.OrderId,
-            command.OrderNumber,
-            command.RecipientName,
-            command.ShippingStreet,
-            command.ShippingCity,
-            command.ShippingCountry,
-            command.ShippingPostalCode,
-            command.Items,
-            timeProvider.GetUtcNow().UtcDateTime,
-            command.CustomerId);
+                Shipment shipment = Shipment.Create(
+                    command.OrderId,
+                    command.OrderNumber,
+                    command.RecipientName,
+                    command.ShippingStreet,
+                    command.ShippingCity,
+                    command.ShippingCountry,
+                    command.ShippingPostalCode,
+                    command.Items,
+                    timeProvider.GetUtcNow().UtcDateTime,
+                    command.CustomerId);
 
-        dbContext.Shipments.Add(shipment);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return shipment.Id;
+                await db.InsertAsync(shipment, cancellationToken);
+                return Result.Success(shipment.Id);
+            },
+            cancellationToken);
     }
 }
 

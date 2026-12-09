@@ -1,20 +1,20 @@
 using System.Collections.Concurrent;
-using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using Dapper;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
+using Npgsql;
 
 namespace ModularMonolith.Common.Outbox;
 
@@ -77,49 +77,28 @@ public static class MessageRetention
 
     private const int BatchSize = 1000;
 
-    public static async Task<int> PurgeAsync(DbContext dbContext, string schema, int retentionDays, CancellationToken cancellationToken)
+    public static async Task<int> PurgeAsync(NpgsqlDataSource dataSource, string schema, int retentionDays, CancellationToken cancellationToken)
     {
         if (retentionDays <= 0)
         {
             return 0;
         }
 
-        DbConnection connection = dbContext.Database.GetDbConnection();
-        bool opened = connection.State != System.Data.ConnectionState.Open;
-        if (opened)
+        await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        int purged = 0;
+        foreach (string sql in new[] { ModuleSql.PurgeOutbox(schema, BatchSize), ModuleSql.PurgeInbox(schema, BatchSize) })
         {
-            await connection.OpenAsync(cancellationToken);
+            int deleted;
+            do
+            {
+                deleted = await connection.ExecuteScalarAsync<int>(
+                    new CommandDefinition(sql, new { retention_days = retentionDays }, cancellationToken: cancellationToken));
+                purged += deleted;
+            }
+            while (deleted == BatchSize);
         }
 
-        try
-        {
-            int purged = 0;
-            foreach (string sql in new[] { ModuleSql.PurgeOutbox(schema, BatchSize), ModuleSql.PurgeInbox(schema, BatchSize) })
-            {
-                int deleted;
-                do
-                {
-                    await using DbCommand command = connection.CreateCommand();
-                    command.CommandText = sql;
-                    DbParameter days = command.CreateParameter();
-                    days.ParameterName = "retention_days";
-                    days.Value = retentionDays;
-                    command.Parameters.Add(days);
-                    deleted = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
-                    purged += deleted;
-                }
-                while (deleted == BatchSize);
-            }
-
-            return purged;
-        }
-        finally
-        {
-            if (opened)
-            {
-                await connection.CloseAsync();
-            }
-        }
+        return purged;
     }
 }
 
@@ -247,73 +226,51 @@ public sealed class OutboxSerializerRegistry
     }
 }
 
-public sealed class InsertOutboxMessagesInterceptor<TDbContext>(OutboxWakeupSignal<TDbContext> signal)
-    : SaveChangesInterceptor
+/// <summary>
+/// Writes a module's domain events to its <c>outbox_messages</c> table inside the use case's transaction, and wakes
+/// the module's outbox processor once that transaction commits.
+/// </summary>
+public sealed class ModuleOutbox<TDbContext>(
+    IEnumerable<RegisteredModuleSchema> modules,
+    OutboxWakeupSignal<TDbContext> signal)
     where TDbContext : DbContext
 {
-    private bool _wroteOutboxMessages;
+    private readonly string _insertSql = ModuleSql.InsertOutboxMessage(
+        modules.FirstOrDefault(m => m.DbContextType == typeof(TDbContext))?.SchemaName
+        ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} is not a registered module."));
 
-    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-        DbContextEventData eventData,
-        InterceptionResult<int> result,
-        CancellationToken cancellationToken = default)
-    {
-        if (eventData.Context is TDbContext context)
-        {
-            _wroteOutboxMessages = InsertOutboxMessages(context);
-        }
-
-        return base.SavingChangesAsync(eventData, result, cancellationToken);
-    }
-
-    public override ValueTask<int> SavedChangesAsync(
-        SaveChangesCompletedEventData eventData,
-        int result,
-        CancellationToken cancellationToken = default)
-    {
-        if (_wroteOutboxMessages && eventData.Context is TDbContext)
-        {
-            _wroteOutboxMessages = false;
-            signal.Pulse();
-        }
-
-        return base.SavedChangesAsync(eventData, result, cancellationToken);
-    }
-
-    private static bool InsertOutboxMessages(DbContext context)
+    /// <summary>Moves the domain events raised on <paramref name="entities"/> into the outbox.</summary>
+    public async Task AddAsync(DbSession session, CancellationToken cancellationToken, params IEnumerable<Entity> entities)
     {
         string? traceParent = Activity.Current?.Id;
+        bool wrote = false;
 
-        OutboxMessage[] outboxMessages = context
-            .ChangeTracker
-            .Entries<Entity>()
-            .Select(entry => entry.Entity)
-            .SelectMany(entity =>
-            {
-                IReadOnlyCollection<IDomainEvent> domainEvents = entity.DomainEvents.ToArray();
-                entity.ClearDomainEvents();
-                return domainEvents;
-            })
-            .Select(domainEvent => new OutboxMessage
-            {
-                Id = domainEvent.Id,
-                Type = OutboxSerializerRegistry.WireName(domainEvent.GetType()),
-                Content = JsonSerializer.Serialize(
-                    domainEvent,
-                    domainEvent.GetType(),
-                    OutboxSerializerRegistry.JsonOptions),
-                TraceParent = traceParent,
-                OccurredOnUtc = domainEvent.OccurredOnUtc
-            })
-            .ToArray();
-
-        if (outboxMessages.Length == 0)
+        foreach (Entity entity in entities)
         {
-            return false;
+            IDomainEvent[] domainEvents = [.. entity.DomainEvents];
+            entity.ClearDomainEvents();
+
+            foreach (IDomainEvent domainEvent in domainEvents)
+            {
+                await session.ExecuteAsync(
+                    _insertSql,
+                    new
+                    {
+                        domainEvent.Id,
+                        Type = OutboxSerializerRegistry.WireName(domainEvent.GetType()),
+                        Content = JsonSerializer.Serialize(domainEvent, domainEvent.GetType(), OutboxSerializerRegistry.JsonOptions),
+                        TraceParent = traceParent,
+                        domainEvent.OccurredOnUtc
+                    },
+                    cancellationToken);
+                wrote = true;
+            }
         }
 
-        context.Set<OutboxMessage>().AddRange(outboxMessages);
-        return true;
+        if (wrote)
+        {
+            session.AfterCommit(signal.Pulse);
+        }
     }
 }
 
@@ -335,6 +292,8 @@ public sealed class OutboxActivityTracker
 /// </summary>
 internal sealed class ModuleOutboxProcessor<TDbContext>(
     IServiceScopeFactory scopeFactory,
+    NpgsqlDataSource dataSource,
+    IEnumerable<RegisteredModuleSchema> modules,
     OutboxWakeupSignal<TDbContext> signal,
     OutboxSerializerRegistry serializerRegistry,
     OutboxActivityTracker activityTracker,
@@ -345,7 +304,19 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
     private readonly OutboxOptions _options = options.Value;
+    private readonly string _schema = modules.FirstOrDefault(m => m.DbContextType == typeof(TDbContext))?.SchemaName
+        ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} is not a registered module.");
     private DateTime _nextPurgeUtc = DateTime.MinValue;
+
+    private string ClaimSql => field ??= ModuleSql.ClaimOutboxBatch(_schema, BatchSize);
+
+    private string ConsumersSql => field ??= ModuleSql.OutboxConsumersOf(_schema);
+
+    private string RecordConsumerSql => field ??= ModuleSql.RecordOutboxConsumer(_schema);
+
+    private string ProcessedSql => field ??= ModuleSql.MarkOutboxProcessed(_schema);
+
+    private string FailedSql => field ??= ModuleSql.MarkOutboxFailed(_schema);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -389,14 +360,10 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         _nextPurgeUtc = DateTime.UtcNow.Add(MessageRetention.Interval);
         try
         {
-            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
-            TDbContext dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
-            string schema = dbContext.Model.FindEntityType(typeof(OutboxMessage))?.GetSchema()
-                ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map outbox_messages to a schema.");
-            int purged = await MessageRetention.PurgeAsync(dbContext, schema, _options.RetentionDays, cancellationToken);
+            int purged = await MessageRetention.PurgeAsync(dataSource, _schema, _options.RetentionDays, cancellationToken);
             if (purged > 0)
             {
-                logger.LogInformation("Purged {Count} expired outbox and inbox messages from {Schema}.", purged, schema);
+                logger.LogInformation("Purged {Count} expired outbox and inbox messages from {Schema}.", purged, _schema);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -411,32 +378,28 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         try
         {
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
-            TDbContext dbContext = scope.ServiceProvider.GetRequiredService<TDbContext>();
-            string schema = dbContext.Model.FindEntityType(typeof(OutboxMessage))?.GetSchema()
-                ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map outbox_messages to a schema.");
+            DbSession session = scope.ServiceProvider.GetRequiredService<DbSession>();
+            int count = 0;
 
-            await using IDbContextTransaction transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            // Domain event handlers that write run on the same session, so they join this transaction.
+            await session.InTransactionAsync(
+                async () =>
+                {
+                    List<OutboxMessage> messages = await session.QueryAsync<OutboxMessage>(
+                        ClaimSql,
+                        new { _options.MaxAttempts },
+                        cancellationToken);
 
-            List<OutboxMessage> messages = await dbContext
-                .Set<OutboxMessage>()
-                .FromSqlRaw(
-                    ModuleSql.ClaimOutboxBatch(schema, BatchSize),
-                    _options.MaxAttempts)
-                .ToListAsync(cancellationToken);
+                    foreach (OutboxMessage message in messages)
+                    {
+                        await DispatchAsync(scope.ServiceProvider, session, message, cancellationToken);
+                    }
 
-            if (messages.Count == 0)
-            {
-                return 0;
-            }
+                    count = messages.Count;
+                },
+                cancellationToken);
 
-            foreach (OutboxMessage message in messages)
-            {
-                await DispatchAsync(scope.ServiceProvider, dbContext, message, cancellationToken);
-            }
-
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return messages.Count;
+            return count;
         }
         finally
         {
@@ -446,7 +409,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
 
     private async Task DispatchAsync(
         IServiceProvider services,
-        TDbContext dbContext,
+        DbSession session,
         OutboxMessage message,
         CancellationToken cancellationToken)
     {
@@ -475,31 +438,37 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
             }
 
+            // A retried message skips the handlers that already ran (each is recorded once it succeeds).
+            HashSet<string> alreadyHandled = message.AttemptCount == 0
+                ? []
+                : [.. await session.QueryAsync<string>(ConsumersSql, new { OutboxMessageId = message.Id }, cancellationToken)];
+
             foreach (IDomainEventHandler handler in handlers)
             {
                 string handlerName = handler.GetType().Name;
-                bool alreadyHandled = await dbContext
-                    .Set<OutboxMessageConsumer>()
-                    .AnyAsync(c => c.OutboxMessageId == message.Id && c.Name == handlerName, cancellationToken);
-                if (alreadyHandled)
+                if (alreadyHandled.Contains(handlerName))
                 {
                     continue;
                 }
 
                 await handler.Handle(domainEvent, cancellationToken);
-                dbContext.Set<OutboxMessageConsumer>().Add(new OutboxMessageConsumer(message.Id, handlerName));
+                await session.ExecuteAsync(
+                    RecordConsumerSql,
+                    new { OutboxMessageId = message.Id, Name = handlerName },
+                    cancellationToken);
             }
 
-            message.ProcessedOnUtc = DateTime.UtcNow;
-            message.Error = null;
-            message.NextAttemptOnUtc = null;
+            await session.ExecuteAsync(ProcessedSql, new { message.Id, ProcessedOnUtc = DateTime.UtcNow }, cancellationToken);
             OutboxTelemetry.DispatchedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            message.AttemptCount++;
-            message.Error = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
-            message.NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds);
+            int attempt = message.AttemptCount + 1;
+            string error = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
+            await session.ExecuteAsync(
+                FailedSql,
+                new { message.Id, AttemptCount = attempt, Error = error, NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds) },
+                cancellationToken);
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
 
@@ -509,7 +478,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 message.Id,
                 message.Type,
                 contextName,
-                message.AttemptCount,
+                attempt,
                 _options.MaxAttempts);
         }
     }

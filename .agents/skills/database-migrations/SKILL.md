@@ -21,10 +21,9 @@ description: >-
 2. **EF Core Mapping & Concurrency Conventions**:
    - Configure explicit lowercase `snake_case` table names (`builder.ToTable("stock_items")`), string max lengths, `decimal` `HasPrecision(18, 2)`, and enum `.HasConversion<string>().HasMaxLength(30)`.
    - Backing-field collections (`private readonly List<OrderItem> _items = [];`) require `builder.Navigation(o => o.Items).UsePropertyAccessMode(PropertyAccessMode.Field);`.
-   - Add PostgreSQL `xmin` optimistic concurrency on contended aggregates: `builder.Property<uint>("xmin").IsRowVersion();`.
-   - **Critical PostgreSQL `FromSql` + `xmin` Rule**: Whenever locking rows with `FromSql` on an entity configured with `xmin`, include `xmin` explicitly in the `SELECT` projection:
-     `SELECT *, xmin FROM inventory.stock_items WHERE product_id = ANY({orderedIds}) ORDER BY product_id FOR UPDATE`
-     (PostgreSQL omits system column `xmin` from `SELECT *`).
+   - The EF model is the schema definition only: runtime reads and writes are hand-written SQL (Dapper on the shared `NpgsqlDataSource`, writes through the scoped `DbSession` and the module's `<Module>Db`).
+   - Serialize writers with row locks inside the use case's transaction, not with `xmin` checks: `SELECT ... FROM <schema>.<table> WHERE id = @id FOR UPDATE`, and for several contended rows lock them in one sorted statement: `SELECT ... FROM inventory.stock_items WHERE product_id = ANY(@productIds) ORDER BY product_id FOR UPDATE`.
+   - Write child rows in one statement with parallel arrays: `INSERT INTO <schema>.<table> (...) SELECT unnest(@Ids), unnest(@Names), ...` (multi-argument `FROM unnest(...)` would trip the SQL schema scanner).
 
 3. **Dapper Read SQL Rules**:
    - Every `FROM`, `JOIN`, `INTO`, or `UPDATE` clause inside a module MUST explicitly prefix the owning schema (`FROM orders.orders o`).

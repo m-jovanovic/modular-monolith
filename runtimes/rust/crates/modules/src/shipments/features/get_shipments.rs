@@ -59,6 +59,54 @@ pub struct ShipmentResponse {
     pub items: Vec<ShipmentItemResponse>,
 }
 
+/// Joined after a shipment row source: its lines as one array per column, in SKU order, so a read
+/// returns the shipment and its lines in one statement. No lines (or no page row) yields NULLs.
+macro_rules! shipment_items_lateral {
+    ($shipment_id:literal) => {
+        concat!(
+            "LEFT JOIN LATERAL (
+                SELECT array_agg(si.id ORDER BY si.sku) AS item_ids,
+                       array_agg(si.product_id ORDER BY si.sku) AS item_product_ids,
+                       array_agg(si.sku ORDER BY si.sku) AS item_skus,
+                       array_agg(si.product_name ORDER BY si.sku) AS item_product_names,
+                       array_agg(si.quantity ORDER BY si.sku) AS item_quantities
+                FROM shipments.shipment_items si
+                WHERE si.shipment_id = ",
+            $shipment_id,
+            "
+            ) i ON true"
+        )
+    };
+}
+pub(crate) use shipment_items_lateral;
+
+/// The lines `shipment_items_lateral!` aggregated onto `row`.
+pub(crate) fn shipment_items_from_row(row: &sqlx::postgres::PgRow) -> Vec<ShipmentItemResponse> {
+    let ids: Option<Vec<Uuid>> = row.get("item_ids");
+    let Some(ids) = ids else {
+        return Vec::new();
+    };
+    let product_ids: Vec<Uuid> = row.get("item_product_ids");
+    let skus: Vec<String> = row.get("item_skus");
+    let product_names: Vec<String> = row.get("item_product_names");
+    let quantities: Vec<i32> = row.get("item_quantities");
+    ids.into_iter()
+        .zip(product_ids)
+        .zip(skus)
+        .zip(product_names)
+        .zip(quantities)
+        .map(
+            |((((id, product_id), sku), product_name), quantity)| ShipmentItemResponse {
+                id,
+                product_id,
+                sku,
+                product_name,
+                quantity,
+            },
+        )
+        .collect()
+}
+
 pub struct GetShipmentsHandler;
 
 impl GetShipmentsHandler {

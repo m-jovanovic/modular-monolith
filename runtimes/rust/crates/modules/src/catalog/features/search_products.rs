@@ -12,7 +12,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -109,41 +109,40 @@ pub(crate) async fn query_search_products(
     let pattern = search_term.map(|s| format!("%{s}%"));
     let offset = (page - 1) * page_size;
 
-    let total_count: i32 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::int
-           FROM catalog.products p
-           WHERE ($1::uuid IS NULL OR p.category_id = $1)
-             AND ($2::text IS NULL OR p.status = $2)
-             AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)"#,
-    )
-    .bind(category_id)
-    .bind(status)
-    .bind(pattern.as_deref())
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
-
+    // The count and the page in one statement: one round trip, one snapshot. A page past the end
+    // still returns the single count row, with NULL product columns.
     let rows = sqlx::query(
-        r#"SELECT
-            p.id,
-            p.category_id,
-            c.name AS category_name,
-            p.sku,
-            p.name,
-            p.description,
-            p.unit_price,
-            p.currency,
-            p.weight_grams,
-            p.status,
-            p.created_at_utc,
-            p.updated_at_utc
-        FROM catalog.products p
-        JOIN catalog.categories c ON c.id = p.category_id
-        WHERE ($1::uuid IS NULL OR p.category_id = $1)
-          AND ($2::text IS NULL OR p.status = $2)
-          AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
-        ORDER BY p.created_at_utc DESC
-        LIMIT $4 OFFSET $5"#,
+        r#"SELECT t.total_count, p.*
+        FROM (
+            SELECT COUNT(*)::int AS total_count
+            FROM catalog.products p
+            WHERE ($1::uuid IS NULL OR p.category_id = $1)
+              AND ($2::text IS NULL OR p.status = $2)
+              AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+        ) t
+        LEFT JOIN (
+            SELECT
+                p.id,
+                p.category_id,
+                c.name AS category_name,
+                p.sku,
+                p.name,
+                p.description,
+                p.unit_price,
+                p.currency,
+                p.weight_grams,
+                p.status,
+                p.created_at_utc,
+                p.updated_at_utc
+            FROM catalog.products p
+            JOIN catalog.categories c ON c.id = p.category_id
+            WHERE ($1::uuid IS NULL OR p.category_id = $1)
+              AND ($2::text IS NULL OR p.status = $2)
+              AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+            ORDER BY p.created_at_utc DESC
+            LIMIT $4 OFFSET $5
+        ) p ON true
+        ORDER BY p.created_at_utc DESC"#,
     )
     .bind(category_id)
     .bind(status)
@@ -154,6 +153,11 @@ pub(crate) async fn query_search_products(
     .await
     .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
 
-    let items = rows.iter().map(map_product_row).collect();
+    let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
+    let items = rows
+        .iter()
+        .filter(|r| r.get::<Option<Uuid>, _>("id").is_some())
+        .map(map_product_row)
+        .collect();
     Ok(PagedList::new(items, page, page_size, total_count))
 }

@@ -2,13 +2,13 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Domain.Categories;
 using ModularMonolith.Modules.Catalog.Domain.Products;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Products;
 
@@ -25,7 +25,7 @@ public sealed record CreateProductCommand(
 internal sealed class CreateProductCommandHandler(
     TimeProvider timeProvider,
     IValidator<CreateProductCommand> validator,
-    CatalogDbContext dbContext)
+    CatalogDb db)
 {
     public async Task<Result<Guid>> Handle(CreateProductCommand command, CancellationToken cancellationToken = default)
     {
@@ -34,14 +34,13 @@ internal sealed class CreateProductCommandHandler(
             return validationError;
         }
 
-        Category? category = await dbContext.Categories.SingleOrDefaultAsync(c => c.Id == command.CategoryId, cancellationToken);
-        if (category is null)
+        if (!await db.CategoryExistsAsync(command.CategoryId, cancellationToken))
         {
             return Result.Failure<Guid>(CatalogErrors.CategoryNotFound(command.CategoryId));
         }
 
         string normalizedSku = command.Sku.Trim().ToUpperInvariant();
-        if (await dbContext.Products.AnyAsync(p => p.Sku == normalizedSku, cancellationToken))
+        if (await db.SkuExistsAsync(normalizedSku, cancellationToken))
         {
             return Result.Failure<Guid>(CatalogErrors.DuplicateSku(normalizedSku));
         }
@@ -71,8 +70,14 @@ internal sealed class CreateProductCommandHandler(
             }
         }
 
-        dbContext.Products.Add(product);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.Session.InTransactionAsync(() => db.InsertProductAsync(product, cancellationToken), cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Result.Failure<Guid>(CatalogErrors.DuplicateSku(normalizedSku));
+        }
 
         return product.Id;
     }

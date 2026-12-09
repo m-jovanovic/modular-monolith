@@ -2,7 +2,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -19,7 +18,7 @@ public sealed record DiscontinueProductCommand(Guid ProductId);
 internal sealed class DiscontinueProductCommandHandler(
     TimeProvider timeProvider,
     IValidator<DiscontinueProductCommand> validator,
-    CatalogDbContext dbContext)
+    CatalogDb db)
 {
     public async Task<Result> Handle(DiscontinueProductCommand command, CancellationToken cancellationToken = default)
     {
@@ -28,20 +27,10 @@ internal sealed class DiscontinueProductCommandHandler(
             return validationError;
         }
 
-        Product? product = await dbContext.Products.SingleOrDefaultAsync(p => p.Id == command.ProductId, cancellationToken);
-        if (product is null)
-        {
-            return Result.Failure(CatalogErrors.ProductNotFound(command.ProductId));
-        }
-
-        Result result = product.Discontinue(timeProvider.GetUtcNow().UtcDateTime);
-        if (result.IsFailure)
-        {
-            return result;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+        return await db.ChangeProductAsync(
+            command.ProductId,
+            product => product.Discontinue(timeProvider.GetUtcNow().UtcDateTime),
+            cancellationToken);
     }
 }
 
