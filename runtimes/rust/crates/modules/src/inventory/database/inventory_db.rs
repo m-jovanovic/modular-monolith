@@ -5,6 +5,7 @@ use crate::inventory::domain::{
     ReservationStatus, StockItem, StockMovement, StockReservation, StockReservationLine,
 };
 use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
@@ -47,6 +48,26 @@ impl InventoryDb {
         };
 
         Ok(row_opt.map(|r| map_stock_item(&r)))
+    }
+
+    /// Runs `fut` inside one inventory transaction, joining the ambient one when there is one.
+    pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
+    where
+        F: std::future::Future<Output = AppResult<T>>,
+    {
+        run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
+    }
+
+    /// The stock item under a row lock, so a concurrent restock or adjustment waits instead of failing
+    /// its version check. Only meaningful inside [`InventoryDb::in_tx`].
+    pub async fn get_by_product_id_for_update(
+        &self,
+        product_id: Uuid,
+    ) -> AppResult<Option<StockItem>> {
+        Ok(self
+            .get_by_product_ids_for_update(&[product_id])
+            .await?
+            .remove(&product_id))
     }
 
     pub async fn get_by_product_ids_for_update(

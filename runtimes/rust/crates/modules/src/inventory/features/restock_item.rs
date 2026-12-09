@@ -41,13 +41,16 @@ impl RestockItemHandler {
         v.max_len(&cmd.reference, 250, "Reference");
         v.finish()?;
 
-        let Some(mut item) = db.get_by_product_id(cmd.product_id).await? else {
-            return Err(InventoryErrors::stock_item_not_found(cmd.product_id));
-        };
-        let movement = item.restock(cmd.quantity, &cmd.reference, clock.utc_now())?;
-        let events = item.take_domain_events();
-        db.update_stock_with_movement(&item, Some(&movement), &events)
-            .await
+        db.in_tx(async {
+            let Some(mut item) = db.get_by_product_id_for_update(cmd.product_id).await? else {
+                return Err(InventoryErrors::stock_item_not_found(cmd.product_id));
+            };
+            let movement = item.restock(cmd.quantity, &cmd.reference, clock.utc_now())?;
+            let events = item.take_domain_events();
+            db.update_stock_with_movement(&item, Some(&movement), &events)
+                .await
+        })
+        .await
     }
 }
 
