@@ -83,6 +83,9 @@ pub(crate) async fn query_get_stock_items(
     let (page, page_size, offset) = normalize_paging(page, page_size);
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL stock columns.
+    // Unnamed (not cached) statement, as Npgsql sends it: the optional filters ("$1 IS NULL OR ...")
+    // need a plan per call. A cached generic plan cannot drop them, so it scans and sorts the whole
+    // table instead of walking the index to the page.
     let rows = sqlx::query(
         r#"SELECT t.total_count, p.*
         FROM (
@@ -110,6 +113,7 @@ pub(crate) async fn query_get_stock_items(
         ) p ON true
         ORDER BY p.sku ASC"#,
     )
+    .persistent(false)
     .bind(low_stock_only)
     .bind(i64::from(page_size))
     .bind(offset)
