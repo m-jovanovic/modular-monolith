@@ -39,10 +39,27 @@ public final class TraceContext {
 
     public interface Exporter {
         void export(RecordedSpan span);
+
+        /** False when finished spans would be dropped, so they are not timed or built at all. */
+        default boolean isRecording() {
+            return true;
+        }
     }
 
+    private static final Exporter NOT_RECORDING = new Exporter() {
+        @Override
+        public void export(RecordedSpan span) {
+            // No collector is configured.
+        }
+
+        @Override
+        public boolean isRecording() {
+            return false;
+        }
+    };
+
     private static final ThreadLocal<TraceContext> CURRENT = new ThreadLocal<>();
-    private static volatile Exporter globalExporter = span -> { };
+    private static volatile Exporter globalExporter = NOT_RECORDING;
 
     private final String traceId;
     private final String spanId;
@@ -53,7 +70,12 @@ public final class TraceContext {
     }
 
     public static void setGlobalExporter(Exporter exporter) {
-        globalExporter = exporter != null ? exporter : span -> { };
+        globalExporter = exporter != null ? exporter : NOT_RECORDING;
+    }
+
+    /** True when spans are exported. Without a collector a span only carries the trace context. */
+    public static boolean isRecording() {
+        return globalExporter.isRecording();
     }
 
     /** Wall-clock time in Unix nanoseconds, as OTLP timestamps expect. */
@@ -171,6 +193,7 @@ public final class TraceContext {
         private final String name;
         private final SpanKind kind;
         private final Map<String, String> attributes;
+        private final boolean recording;
         private final long startTimeUnixNano;
         private boolean error;
         private String errorMessage;
@@ -187,8 +210,9 @@ public final class TraceContext {
             this.parentSpanId = parentSpanId;
             this.name = name;
             this.kind = kind;
-            this.attributes = attributes != null ? Map.copyOf(attributes) : Map.of();
-            this.startTimeUnixNano = nowUnixNano();
+            this.recording = isRecording();
+            this.attributes = recording && attributes != null ? Map.copyOf(attributes) : Map.of();
+            this.startTimeUnixNano = recording ? nowUnixNano() : 0L;
         }
 
         public TraceContext context() {
@@ -206,6 +230,9 @@ public final class TraceContext {
                 CURRENT.set(previous);
             } else {
                 CURRENT.remove();
+            }
+            if (!recording) {
+                return;
             }
             long endNano = Math.max(startTimeUnixNano + 1_000L, nowUnixNano());
             globalExporter.export(new RecordedSpan(

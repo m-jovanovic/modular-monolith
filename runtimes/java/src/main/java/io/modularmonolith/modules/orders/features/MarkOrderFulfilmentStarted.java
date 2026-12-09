@@ -29,7 +29,7 @@ public final class MarkOrderFulfilmentStarted {
 
         public Result<Void> handle(MarkOrderFulfilmentStartedCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
                     o.markFulfilmentStarted(clock.utcNow());
                     uow.update(o);
                 });

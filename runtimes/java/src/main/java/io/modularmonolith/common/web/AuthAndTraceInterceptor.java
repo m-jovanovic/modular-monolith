@@ -26,15 +26,19 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        request.setAttribute(ATTR_STARTED, System.nanoTime());
+        if (Metrics.global().isRecording()) {
+            request.setAttribute(ATTR_STARTED, System.nanoTime());
+        }
+        // Without a collector the span only propagates the trace context (response header, outbox rows).
+        boolean recording = TraceContext.isRecording();
         String incomingTraceParent = request.getHeader("traceparent");
         TraceContext.SpanScope span = TraceContext.startSpan(
-                request.getMethod() + " " + request.getRequestURI(),
+                recording ? request.getMethod() + " " + request.getRequestURI() : "",
                 TraceContext.SpanKind.SERVER,
                 incomingTraceParent,
-                Map.of(
-                        "http.request.method", request.getMethod(),
-                        "url.path", request.getRequestURI()));
+                recording
+                        ? Map.of("http.request.method", request.getMethod(), "url.path", request.getRequestURI())
+                        : Map.of());
         request.setAttribute(ATTR_SPAN, span);
         response.setHeader("traceparent", span.context().toTraceParent());
 

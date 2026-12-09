@@ -60,6 +60,8 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
     }
 
     public synchronized void start() {
+        // Without a collector nothing reads the registry, so it stops recording too.
+        metrics.setRecording(baseUrl != null);
         if (baseUrl == null || !running.compareAndSet(false, true)) {
             return;
         }
@@ -77,6 +79,11 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
         if (running.get()) {
             spans.offer(span);
         }
+    }
+
+    @Override
+    public boolean isRecording() {
+        return running.get();
     }
 
     private void exportLoop() {

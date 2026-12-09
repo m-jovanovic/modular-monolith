@@ -31,7 +31,7 @@ public final class CancelShipmentByOrder {
             return uow.inTransaction(() -> {
                 uow.lockOrder(cmd.orderId());
                 uow.recordCancellation(cmd.orderId());
-                Optional<Shipment> opt = uow.getByOrderId(cmd.orderId());
+                Optional<Shipment> opt = uow.getByOrderForUpdate(cmd.orderId());
                 if (opt.isEmpty()) {
                     return Result.success();
                 }

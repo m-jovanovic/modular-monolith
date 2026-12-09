@@ -97,7 +97,7 @@ public class CommonInfrastructureConfiguration {
         return new InMemoryCache();
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     public Argon2idPasswordHasher passwordHasher() {
         return new Argon2idPasswordHasher();
     }

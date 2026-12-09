@@ -659,6 +659,64 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void withoutACollectorSpansAndMetricsAreNotRecordedButTheTraceContextStillFlows() throws Exception {
+        OutboxSerializer serializer = new OutboxSerializer();
+        Metrics registry = new Metrics();
+        assertTrue(registry.isRecording());
+        try (OtlpHttpExporter unset = new OtlpHttpExporter("ModularMonolith.Unset", " ", serializer.objectMapper(), registry, 100)) {
+            unset.start();
+            assertFalse(unset.isRecording());
+            assertFalse(registry.isRecording());
+            registry.add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", "orders"));
+            registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of());
+            assertTrue(registry.collect(1).isEmpty());
+        }
+
+        RequestAuthenticator authenticator = mock(RequestAuthenticator.class);
+        AuthAndTraceInterceptor interceptor = new AuthAndTraceInterceptor(authenticator);
+        List<TraceContext.RecordedSpan> exported = new CopyOnWriteArrayList<>();
+        boolean metricsWereRecording = Metrics.global().isRecording();
+        try {
+            TraceContext.setGlobalExporter(null);
+            Metrics.global().setRecording(false);
+            assertFalse(TraceContext.isRecording());
+            String incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            MockHttpServletRequest quietReq = new MockHttpServletRequest("GET", "/health");
+            quietReq.addHeader("traceparent", incoming);
+            MockHttpServletResponse quietRes = new MockHttpServletResponse();
+            assertTrue(interceptor.preHandle(quietReq, quietRes, new Object()));
+            assertTrue(quietRes.getHeader("traceparent").contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+            assertTrue(TraceContext.currentTraceParent().contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+            interceptor.afterCompletion(quietReq, quietRes, new Object(), null);
+            assertNull(TraceContext.current());
+
+            TraceContext.setGlobalExporter(exported::add);
+            Metrics.global().setRecording(true);
+            assertTrue(TraceContext.isRecording());
+            MockHttpServletRequest tracedReq = new MockHttpServletRequest("GET", "/health");
+            MockHttpServletResponse tracedRes = new MockHttpServletResponse();
+            assertTrue(interceptor.preHandle(tracedReq, tracedRes, new Object()));
+            interceptor.afterCompletion(tracedReq, tracedRes, new Object(), null);
+            assertEquals(1, exported.size());
+            assertEquals("GET /health", exported.get(0).name());
+            assertEquals("/health", exported.get(0).attributes().get("url.path"));
+            assertTrue(exported.get(0).endTimeUnixNano() > exported.get(0).startTimeUnixNano());
+        } finally {
+            TraceContext.setGlobalExporter(null);
+            Metrics.global().setRecording(metricsWereRecording);
+        }
+    }
+
+    @Test
+    void passwordHasherStopsItsHashingThreadsWhenClosed() {
+        Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
+        String hashed = hasher.hash("SuperSecret!99");
+        assertTrue(hasher.verify("SuperSecret!99", hashed));
+        hasher.close();
+        assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> hasher.hash("SuperSecret!99"));
+    }
+
+    @Test
     void otlpExporterSendsMetricsAndTraceCorrelatedLogs() throws Exception {
         OutboxSerializer serializer = new OutboxSerializer();
         List<String[]> received = new CopyOnWriteArrayList<>();

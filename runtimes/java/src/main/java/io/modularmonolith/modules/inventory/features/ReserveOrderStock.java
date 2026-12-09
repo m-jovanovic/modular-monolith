@@ -152,16 +152,17 @@ public final class ReserveOrderStock {
                 }
 
                 List<ReservedLineSnapshot> snapshots = new ArrayList<>(cmd.lines().size());
+                List<StockMovement> movements = new ArrayList<>(cmd.lines().size());
                 for (ReserveOrderStockLine line : cmd.lines()) {
                     StockItem item = locked.get(line.productId());
                     Result<StockMovement> mov = item.reserve(line.quantity(), cmd.orderNumber(), now);
                     if (mov.isFailure()) {
                         return Result.failure(mov.error());
                     }
-                    uow.updateStockItem(item);
-                    uow.insertMovement(mov.value());
+                    movements.add(mov.value());
                     snapshots.add(new ReservedLineSnapshot(line.productId(), item.sku(), item.productName(), line.quantity()));
                 }
+                uow.saveStock(locked.values(), movements);
 
                 StockReservation reserved = StockReservation.createReserved(
                         cmd.orderId(), cmd.customerId(), cmd.orderNumber(), cmd.recipientName(),

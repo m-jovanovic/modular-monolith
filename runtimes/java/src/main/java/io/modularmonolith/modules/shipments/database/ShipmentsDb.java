@@ -1,7 +1,9 @@
 package io.modularmonolith.modules.shipments.database;
 
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
+import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentStatus;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -10,6 +12,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -31,25 +34,13 @@ public final class ShipmentsDb {
     }
 
     // ---- Shipment ----
-    private record HeadRow(
-            UUID id,
-            String shipmentNumber,
-            UUID orderId,
-            String orderNumber,
-            String recipientName,
-            String street,
-            String city,
-            String country,
-            String postal,
-            String status,
-            String carrier,
-            String trackingCode,
-            Instant createdAtUtc,
-            Instant updatedAtUtc,
-            Instant dispatchedAtUtc,
-            Instant deliveredAtUtc) {
-    }
 
+    private static final String SELECT_SHIPMENT =
+            "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
+                    + "FROM shipments.shipments";
+
+    private static final String UPDATE_SHIPMENT =
+            "UPDATE shipments.shipments SET status = ?, carrier = ?, tracking_code = ?, updated_at_utc = ?, dispatched_at_utc = ?, delivered_at_utc = ? WHERE id = ?";
 
     public void lockOrder(UUID orderId) {
         jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
@@ -62,45 +53,53 @@ public final class ShipmentsDb {
     public void recordCancellation(UUID orderId) {
         jdbc.update("INSERT INTO shipments.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING", orderId);
     }
-    public Optional<Shipment> getById(UUID id) {
-        List<HeadRow> heads = jdbc.query(
-                "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments WHERE id = ?",
-                (rs, n) -> mapHead(rs),
-                id);
-        return loadDomainShipment(heads);
-    }
-    public Optional<Shipment> getByOrderId(UUID orderId) {
-        List<HeadRow> heads = jdbc.query(
-                "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments WHERE order_id = ?",
-                (rs, n) -> mapHead(rs),
-                orderId);
-        return loadDomainShipment(heads);
+
+    /**
+     * Applies a warehouse transition with compare-and-set on the status that was read: the shipment is read without
+     * a lock, and the write only lands if no other request moved it in the meantime. The losing request gets
+     * {@code Shipments.ChangedConcurrently} (409) instead of waiting on the row lock and writing a second set of
+     * events, and a transition the domain refuses opens no transaction. The lines are not loaded: no transition
+     * reads them.
+     */
+    public Result<Void> change(UUID shipmentId, Function<Shipment, Result<Void>> transition) {
+        Optional<Shipment> found = jdbc.query(
+                SELECT_SHIPMENT + " WHERE id = ?", (rs, n) -> mapShipment(rs), shipmentId).stream().findFirst();
+        if (found.isEmpty()) {
+            return Result.failure(ShipmentErrors.notFound(shipmentId));
+        }
+        Shipment s = found.get();
+        ShipmentStatus readStatus = s.status();
+        Result<Void> changed = transition.apply(s);
+        if (changed.isFailure()) {
+            return changed;
+        }
+        return inTransaction(() -> {
+            int updated = jdbc.update(
+                    UPDATE_SHIPMENT + " AND status = ?",
+                    s.status().name(), s.carrier(), s.trackingCode(), Timestamp.from(s.updatedAtUtc()),
+                    timestampOrNull(s.dispatchedAtUtc()), timestampOrNull(s.deliveredAtUtc()),
+                    s.id(), readStatus.name());
+            if (updated == 0) {
+                return Result.failure(ShipmentErrors.changedConcurrently(shipmentId));
+            }
+            outbox.persistDomainEvents(List.of(s));
+            return Result.success();
+        });
     }
 
-    private Optional<Shipment> loadDomainShipment(List<HeadRow> heads) {
-        if (heads.isEmpty()) {
-            return Optional.empty();
-        }
-        HeadRow h = heads.get(0);
-        List<Shipment.ShipmentItem> items = jdbc.query(
-                "SELECT id, shipment_id, product_id, sku, product_name, quantity "
-                        + "FROM shipments.shipment_items WHERE shipment_id = ? ORDER BY sku ASC",
-                (rs, n) -> new Shipment.ShipmentItem(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("shipment_id", UUID.class),
-                        rs.getObject("product_id", UUID.class),
-                        rs.getString("sku"),
-                        rs.getString("product_name"),
-                        rs.getInt("quantity")),
-                h.id());
-        return Optional.of(Shipment.rehydrate(
-                h.id(), h.shipmentNumber(), h.orderId(), h.orderNumber(), h.recipientName(),
-                h.street(), h.city(), h.country(), h.postal(),
-                ShipmentStatus.valueOf(h.status()), h.carrier(), h.trackingCode(),
-                h.createdAtUtc(), h.updatedAtUtc(), h.dispatchedAtUtc(), h.deliveredAtUtc(), items));
+    /** Locks the order's shipment row, so an order cancellation and a warehouse transition never both win. */
+    public Optional<Shipment> getByOrderForUpdate(UUID orderId) {
+        return jdbc.query(
+                SELECT_SHIPMENT + " WHERE order_id = ? FOR UPDATE", (rs, n) -> mapShipment(rs), orderId)
+                .stream().findFirst();
     }
+
+    public Optional<UUID> findIdByOrder(UUID orderId) {
+        return jdbc.query(
+                "SELECT id FROM shipments.shipments WHERE order_id = ?",
+                (rs, n) -> rs.getObject("id", UUID.class), orderId).stream().findFirst();
+    }
+
     public void insert(Shipment s, UUID customerId) {
         jdbc.update(
                 "INSERT INTO shipments.shipments (customer_id, id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, updated_at_utc, dispatched_at_utc, delivered_at_utc) "
@@ -109,32 +108,32 @@ public final class ShipmentsDb {
                 s.shippingStreet(), s.shippingCity(), s.shippingCountry(), s.shippingPostalCode(),
                 s.status().name(), s.carrier(), s.trackingCode(),
                 Timestamp.from(s.createdAtUtc()), Timestamp.from(s.updatedAtUtc()),
-                s.dispatchedAtUtc() != null ? Timestamp.from(s.dispatchedAtUtc()) : null,
-                s.deliveredAtUtc() != null ? Timestamp.from(s.deliveredAtUtc()) : null);
-        for (Shipment.ShipmentItem i : s.items()) {
-            jdbc.update(
-                    "INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity) VALUES (?, ?, ?, ?, ?, ?)",
-                    i.id(), i.shipmentId(), i.productId(), i.sku(), i.productName(), i.quantity());
-        }
+                timestampOrNull(s.dispatchedAtUtc()), timestampOrNull(s.deliveredAtUtc()));
+        // All lines in one JDBC batch: one round trip whatever the size of the shipment.
+        jdbc.batchUpdate(
+                "INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity) VALUES (?, ?, ?, ?, ?, ?)",
+                s.items().stream()
+                        .map(i -> new Object[] {
+                            i.id(), i.shipmentId(), i.productId(), i.sku(), i.productName(), i.quantity()})
+                        .toList());
         outbox.persistDomainEvents(List.of(s));
     }
     public void update(Shipment s) {
         jdbc.update(
-                "UPDATE shipments.shipments SET status = ?, carrier = ?, tracking_code = ?, updated_at_utc = ?, dispatched_at_utc = ?, delivered_at_utc = ? WHERE id = ?",
-                s.status().name(),
-                s.carrier(),
-                s.trackingCode(),
-                Timestamp.from(s.updatedAtUtc()),
-                s.dispatchedAtUtc() != null ? Timestamp.from(s.dispatchedAtUtc()) : null,
-                s.deliveredAtUtc() != null ? Timestamp.from(s.deliveredAtUtc()) : null,
-                s.id());
+                UPDATE_SHIPMENT,
+                s.status().name(), s.carrier(), s.trackingCode(), Timestamp.from(s.updatedAtUtc()),
+                timestampOrNull(s.dispatchedAtUtc()), timestampOrNull(s.deliveredAtUtc()), s.id());
         outbox.persistDomainEvents(List.of(s));
     }
 
-    private static HeadRow mapHead(ResultSet rs) throws SQLException {
+    private static Timestamp timestampOrNull(Instant instant) {
+        return instant != null ? Timestamp.from(instant) : null;
+    }
+
+    private static Shipment mapShipment(ResultSet rs) throws SQLException {
         Timestamp disp = rs.getTimestamp("dispatched_at_utc");
         Timestamp deliv = rs.getTimestamp("delivered_at_utc");
-        return new HeadRow(
+        return Shipment.rehydrate(
                 rs.getObject("id", UUID.class),
                 rs.getString("shipment_number"),
                 rs.getObject("order_id", UUID.class),
@@ -144,12 +143,13 @@ public final class ShipmentsDb {
                 rs.getString("shipping_city"),
                 rs.getString("shipping_country"),
                 rs.getString("shipping_postal_code"),
-                rs.getString("status"),
+                ShipmentStatus.valueOf(rs.getString("status")),
                 rs.getString("carrier"),
                 rs.getString("tracking_code"),
                 rs.getTimestamp("created_at_utc").toInstant(),
                 rs.getTimestamp("updated_at_utc").toInstant(),
                 disp != null ? disp.toInstant() : null,
-                deliv != null ? deliv.toInstant() : null);
+                deliv != null ? deliv.toInstant() : null,
+                List.of());
     }
 }

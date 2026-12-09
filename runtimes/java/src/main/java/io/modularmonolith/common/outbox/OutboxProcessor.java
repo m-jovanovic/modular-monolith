@@ -208,7 +208,8 @@ public final class OutboxProcessor implements AutoCloseable {
             try {
                 IDomainEvent domainEvent = serializer.deserializeDomainEvent(
                         row.type(), row.content(), row.id(), row.occurredOnUtc());
-                List<String> done = jdbcTemplate.queryForList(
+                // Handlers are recorded in this transaction, so only a retried row can have some already.
+                List<String> done = row.attemptCount() == 0 ? List.of() : jdbcTemplate.queryForList(
                         "SELECT name FROM " + consumersTable + " WHERE outbox_message_id = ?", String.class, row.id());
                 for (IDomainEventHandler<?> handler : handlers) {
                     String handlerName = handler.getClass().getName();

@@ -11,6 +11,7 @@ import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,16 +51,16 @@ public final class CommitDispatchedStock {
                 if (!resv.markCommitted(now)) {
                     return Result.success();
                 }
+                List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());
                     if (item != null) {
-                        StockMovement mov = wasReleased
+                        movements.add(wasReleased
                                 ? item.dispatchReleased(line.quantity(), cmd.shipmentNumber(), now)
-                                : item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now);
-                        uow.updateStockItem(item);
-                        uow.insertMovement(mov);
+                                : item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now));
                     }
                 }
+                uow.saveStock(locked.values(), movements);
                 uow.updateReservation(resv);
                 return Result.success();
             });

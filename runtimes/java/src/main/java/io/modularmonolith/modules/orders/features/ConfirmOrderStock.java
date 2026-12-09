@@ -27,7 +27,7 @@ public final class ConfirmOrderStock {
         }
         public Result<Void> handle(ConfirmOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
                     o.confirmStock(clock.utcNow());
                     uow.update(o);
                 });

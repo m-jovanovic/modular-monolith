@@ -5,11 +5,13 @@ import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
 import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
+import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
@@ -31,6 +33,7 @@ import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
 import io.modularmonolith.modules.shipments.ShipmentsModule;
+import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
@@ -1127,6 +1130,73 @@ class FullStackIntegrationTests {
                 transactionTemplate, new OutboxWakeupSignal(), outboxSerializer, outboxTracker,
                 new OutboxOptions(2, 0, 0), List.of()).purgeExpired());
         jdbcTemplate.update("DELETE FROM orders.outbox_messages WHERE id = ?", freshOut);
+    }
+
+    @Test
+    @Order(11)
+    void shipmentTransitionsAreCompareAndSetSoALostRaceIsAConflict() throws Exception {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "CAS-" + UUID.randomUUID().toString().substring(0, 8),
+                "Compare-and-set part", BigDecimal.TEN, "USD", 10, 1);
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
+                authEntity(buyer, Map.of(
+                        "shippingStreet", "1 Race Rd",
+                        "shippingCity", "Austin",
+                        "shippingCountry", "USA",
+                        "shippingPostalCode", "78701",
+                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
+                JsonNode.class);
+        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
+        String orderId = placed.getBody().get("orderId").asString();
+        awaitAllMessagingIdle();
+        UUID shipmentId = findShipmentIdForOrder(warehouse, UUID.fromString(orderId));
+        assertNotNull(shipmentId);
+        // A redelivered reservation event finds the shipment and creates no second one.
+        assertEquals(shipmentId, shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(
+                UUID.fromString(orderId), UUID.randomUUID(), "ORD-CAS", "Recipient", "Street", "City", "US", "10000",
+                List.of())).value());
+
+        // Another request moves the shipment between this one's read and its write: the write must not land.
+        ShipmentsDb db = new ShipmentsDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "shipments"));
+        Result<Void> lost = db.change(shipmentId, shipment -> {
+            assertTrue(shipmentsFacade.startPicking(shipmentId).isSuccess());
+            return shipment.startPicking(Instant.now());
+        });
+        assertTrue(lost.isFailure());
+        assertEquals("Shipments.ChangedConcurrently", lost.error().code());
+        assertEquals(ErrorType.CONFLICT, lost.error().type());
+        assertEquals("Shipments.NotFound", db.change(UUID.randomUUID(), shipment -> Result.success()).error().code());
+        awaitAllMessagingIdle();
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM shipments.outbox_messages WHERE type LIKE '%FulfilmentStarted%' AND content::text LIKE ?",
+                Integer.class, "%" + shipmentId + "%"), "The losing request must not write a second event.");
+
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/pack",
+                HttpMethod.POST, authEntity(warehouse, null), Void.class).getStatusCode());
+
+        // Two dispatches of the same shipment at once: exactly one wins, the other is told about the conflict.
+        List<HttpStatus> statuses = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<ResponseEntity<String>> dispatch = () -> exchange(
+                    "/api/shipments/" + shipmentId + "/dispatch", HttpMethod.POST,
+                    authEntity(warehouse, Map.of("carrier", "DHL Express", "trackingCode", "DHL-CAS")), String.class);
+            for (var result : executor.invokeAll(java.util.Collections.nCopies(2, dispatch))) {
+                statuses.add(HttpStatus.valueOf(result.get().getStatusCode().value()));
+            }
+        }
+        statuses.sort(null);
+        assertEquals(List.of(HttpStatus.NO_CONTENT, HttpStatus.CONFLICT), statuses);
+        awaitAllMessagingIdle();
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM shipments.outbox_messages WHERE type LIKE '%ShipmentDispatched%' AND content::text LIKE ?",
+                Integer.class, "%" + shipmentId + "%"));
+        assertEquals("Shipped", exchange("/api/orders/" + orderId, HttpMethod.GET, authEntity(buyer, null),
+                JsonNode.class).getBody().get("status").asString());
     }
 
     private static ReserveOrderStockCommand reserve(UUID orderId, UUID productId, int quantity) {
