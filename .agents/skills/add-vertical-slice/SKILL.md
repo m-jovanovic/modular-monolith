@@ -1,7 +1,7 @@
 ---
 name: add-vertical-slice
 description: >-
-  Implements a complete feature vertical slice (DDD aggregate behavior, an EF Core command
+  Implements a complete feature vertical slice (DDD aggregate behavior, a raw SQL command
   handler with FluentValidation, a Dapper query scoped to the module schema, and a Minimal API
   endpoint) in one Features file. Use this skill when adding or modifying business features,
   commands, queries, or HTTP endpoints inside an existing module.
@@ -22,7 +22,7 @@ All modules live in the `ModularMonolith.Api` project under `src/Api/Modules/`; 
 
 2. **Use case file (`src/Api/Modules/<Module>/Features/<Area>/<UseCase>.cs`)**: one file per use case, in this order:
    - `public sealed record <UseCase>Command(...)` or `Get<Resource>Query(...)` plus any response records. Plain records, no marker interfaces.
-   - `internal sealed class <UseCase>CommandHandler(...)` / `Get<Resource>QueryHandler(...)` with `public async Task<Result>` / `Task<Result<T>> Handle(...)`. Commands take the module `DbContext` directly and call `dbContext.SaveChangesAsync`. Queries take `NpgsqlDataSource` and run Dapper SQL prefixed with `<module_schema>.<table>`; **never** omit the schema prefix, reference `public.`, or another module's schema. Use `TimeProvider` for the current time.
+   - `internal sealed class <UseCase>CommandHandler(...)` / `Get<Resource>QueryHandler(...)` with `public async Task<Result>` / `Task<Result<T>> Handle(...)`. Commands take the module's `<Module>Db` class (hand-written SQL on the scoped `DbSession`), run inside `db.Session.InTransactionAsync(...)`, load aggregates with `SELECT ... FOR UPDATE`, and write explicit `INSERT`/`UPDATE` statements; `<Module>Db` hands raised domain events to `ModuleOutbox<TDbContext>`. EF Core is never used at runtime. Queries take `NpgsqlDataSource` and run Dapper SQL prefixed with `<module_schema>.<table>`; **never** omit the schema prefix, reference `public.`, or another module's schema. Use `TimeProvider` for the current time.
    - `internal sealed class <UseCase>CommandValidator : AbstractValidator<<UseCase>Command>` when input needs validation. Inject `IValidator<<UseCase>Command>` into the handler and call `ValidateToErrorAsync` first (see template).
    - `internal static class <UseCase>Endpoint` with `public static void MapEndpoint(IEndpointRouteBuilder app)`. Inject the handler class itself into the route delegate, apply `.RequirePermission(Permissions.<Code>)` (or `.AllowAnonymous()`) and `.WithTags(Tags.<Module>)`, and map results with `result.Match(Results.Ok, ApiResults.Problem)` or `Results.NoContent`.
    - Any `<Fact>DomainEventHandler : DomainEventHandler<T>` or inbound `<Fact>IntegrationEventHandler : IntegrationEventHandler<T>` that belongs to this use case.
@@ -33,7 +33,7 @@ All modules live in the `ModularMonolith.Api` project under `src/Api/Modules/`; 
    - `services.AddScoped<IDomainEventHandler<<Fact>DomainEvent>, <Fact>DomainEventHandler>();`
    - `<UseCase>Endpoint.MapEndpoint(app);` inside `Map<Module>Endpoints`.
 
-4. **Database (`src/Api/Modules/<Module>/Database/`)**: if entities or properties changed, update `IEntityTypeConfiguration<T>` (`snake_case` is automatic; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, and `builder.Property<uint>("xmin").IsRowVersion()` on contended aggregates), add a `DbSet` on the `DbContext` if needed, and run `../database-migrations/SKILL.md`. Put reusable lock SQL (`FOR UPDATE`, advisory locks) on the `DbContext` as `internal` methods.
+4. **Database (`src/Api/Modules/<Module>/Database/`)**: if entities or properties changed, update `IEntityTypeConfiguration<T>` (`snake_case` is automatic; configure string `HasMaxLength`, `decimal` `HasPrecision(18, 2)`, enums `.HasConversion<string>()`, ), add a `DbSet` on the `DbContext` if needed (it only describes the schema), and run `../database-migrations/SKILL.md`. Put the load/insert/update SQL and reusable lock SQL (`FOR UPDATE`, advisory locks) on the module's `<Module>Db` class. Dapper maps `snake_case` columns onto private setters and non-public constructors, so aggregates need no persistence-only members beyond an `internal` method to restore child collections.
 
 ## Validation
 

@@ -41,7 +41,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -53,7 +52,7 @@ namespace ModularMonolith.Modules.Catalog.Features.Products;
 public sealed record ActivateProductCommand(Guid ProductId);
 
 internal sealed class ActivateProductCommandHandler(
-    CatalogDbContext dbContext,
+    CatalogDb db,
     IValidator<ActivateProductCommand> validator)
 {
     public async Task<Result> Handle(ActivateProductCommand command, CancellationToken cancellationToken = default)
@@ -63,20 +62,26 @@ internal sealed class ActivateProductCommandHandler(
             return validationError;
         }
 
-        Product? product = await dbContext.Products.SingleOrDefaultAsync(p => p.Id == command.ProductId, cancellationToken);
-        if (product is null)
-        {
-            return Result.Failure(Error.NotFound("Catalog.NotFound", $"Product '{command.ProductId}' not found."));
-        }
+        // One transaction: load with FOR UPDATE, run the domain behavior, write back the row and its outbox events.
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                Product? product = await db.GetProductForUpdateAsync(command.ProductId, cancellationToken);
+                if (product is null)
+                {
+                    return Result.Failure(Error.NotFound("Catalog.NotFound", $"Product '{command.ProductId}' not found."));
+                }
 
-        Result result = product.Activate();
-        if (result.IsFailure)
-        {
-            return result;
-        }
+                Result result = product.Activate();
+                if (result.IsFailure)
+                {
+                    return result;
+                }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+                await db.UpdateProductAsync(product, cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
     }
 }
 
