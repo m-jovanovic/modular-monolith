@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -78,13 +79,15 @@ func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockIt
 		if err != nil {
 			return err
 		}
+		batch := &pgx.Batch{}
 		if tag.RowsAffected() > 0 && mv != nil {
-			if err := insertMovementTx(ctx, tx, *mv); err != nil {
-				return err
-			}
+			queueMovement(batch, *mv)
 		}
 		events := item.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
 		item.ClearDomainEvents()
@@ -95,18 +98,19 @@ func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockIt
 	})
 }
 
+// SaveStockMutation writes the stock item, its movement and its outbox events as one batch (one round trip).
 func (s *DB) SaveStockMutation(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
-		if err := updateStockItemTx(ctx, tx, item); err != nil {
-			return err
-		}
+		batch := &pgx.Batch{}
+		queueStockItemUpdate(batch, item)
 		if mv != nil {
-			if err := insertMovementTx(ctx, tx, *mv); err != nil {
-				return err
-			}
+			queueMovement(batch, *mv)
 		}
 		events := item.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
 		item.ClearDomainEvents()
@@ -203,6 +207,9 @@ func (s *DB) GetStockItemsForUpdate(ctx context.Context, productIDs []uuid.UUID)
 	return result, rows.Err()
 }
 
+// SaveReservationBatch writes the stock updates, their movements, the reservation with its lines and the
+// outbox events as one batch: one round trip whatever the number of lines. The statements run in the order
+// they are queued, and the first failure aborts the rest with the transaction.
 func (s *DB) SaveReservationBatch(
 	ctx context.Context,
 	mutatedItems []*invdomain.StockItem,
@@ -212,19 +219,16 @@ func (s *DB) SaveReservationBatch(
 ) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		var allEvents []domain.DomainEvent
+		batch := &pgx.Batch{}
 
 		for _, item := range mutatedItems {
-			if err := updateStockItemTx(ctx, tx, item); err != nil {
-				return err
-			}
+			queueStockItemUpdate(batch, item)
 			allEvents = append(allEvents, item.DomainEvents()...)
 			item.ClearDomainEvents()
 		}
 
 		for _, mv := range movements {
-			if err := insertMovementTx(ctx, tx, mv); err != nil {
-				return err
-			}
+			queueMovement(batch, mv)
 		}
 
 		if isNewReservation {
@@ -233,43 +237,38 @@ func (s *DB) SaveReservationBatch(
 					id, order_id, order_number, recipient_name, shipping_street, shipping_city,
 					shipping_country, shipping_postal_code, status, rejection_reason, created_at_utc, updated_at_utc
 				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
-			if _, err := tx.Exec(
-				ctx,
+			batch.Queue(
 				insertResSQL,
 				reservation.ID, reservation.OrderID, reservation.OrderNumber, reservation.RecipientName,
 				reservation.ShippingStreet, reservation.ShippingCity, reservation.ShippingCountry, reservation.ShippingPostalCode,
 				string(reservation.Status), reservation.RejectionReason, reservation.CreatedAtUTC, reservation.UpdatedAtUTC,
-			); err != nil {
-				return err
-			}
+			)
 
 			const insertLineSQL = `
 				INSERT INTO inventory.stock_reservation_lines (
 					id, stock_reservation_id, product_id, sku, product_name, quantity
 				) VALUES ($1, $2, $3, $4, $5, $6)`
 			for _, line := range reservation.Lines {
-				if _, err := tx.Exec(
-					ctx,
+				batch.Queue(
 					insertLineSQL,
 					line.ID, line.StockReservationID, line.ProductID, line.SKU, line.ProductName, line.Quantity,
-				); err != nil {
-					return err
-				}
+				)
 			}
 		} else {
 			const updateResSQL = `
 				UPDATE inventory.stock_reservations
 				SET status = $2, updated_at_utc = $3
 				WHERE id = $1`
-			if _, err := tx.Exec(ctx, updateResSQL, reservation.ID, string(reservation.Status), reservation.UpdatedAtUTC); err != nil {
-				return err
-			}
+			batch.Queue(updateResSQL, reservation.ID, string(reservation.Status), reservation.UpdatedAtUTC)
 		}
 
 		allEvents = append(allEvents, reservation.DomainEvents()...)
 		reservation.ClearDomainEvents()
 
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, allEvents); err != nil {
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, allEvents); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
 		if len(allEvents) > 0 {
@@ -279,7 +278,8 @@ func (s *DB) SaveReservationBatch(
 	})
 }
 
-func updateStockItemTx(ctx context.Context, tx pgx.Tx, item *invdomain.StockItem) error {
+// queueStockItemUpdate queues the stock item update; it fails the batch if the row changed since it was read.
+func queueStockItemUpdate(batch *pgx.Batch, item *invdomain.StockItem) {
 	const sql = `
 		UPDATE inventory.stock_items
 		SET quantity_on_hand = $2,
@@ -288,8 +288,7 @@ func updateStockItemTx(ctx context.Context, tx pgx.Tx, item *invdomain.StockItem
 		    is_discontinued = $5,
 		    updated_at_utc = $6
 		WHERE id = $1 AND xmin::text = $7`
-	tag, err := tx.Exec(
-		ctx,
+	batch.Queue(
 		sql,
 		item.ID,
 		item.QuantityOnHand,
@@ -298,28 +297,24 @@ func updateStockItemTx(ctx context.Context, tx pgx.Tx, item *invdomain.StockItem
 		item.IsDiscontinued,
 		item.UpdatedAtUTC,
 		item.Xmin,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("optimistic concurrency conflict updating inventory.stock_items id=%s", item.ID)
-	}
-	return nil
+	).Exec(func(tag pgconn.CommandTag) error {
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("optimistic concurrency conflict updating inventory.stock_items id=%s", item.ID)
+		}
+		return nil
+	})
 }
 
-func insertMovementTx(ctx context.Context, tx pgx.Tx, mv invdomain.StockMovement) error {
+func queueMovement(batch *pgx.Batch, mv invdomain.StockMovement) {
 	const sql = `
 		INSERT INTO inventory.stock_movements (
 			id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-	_, err := tx.Exec(
-		ctx,
+	batch.Queue(
 		sql,
 		mv.ID, mv.StockItemID, mv.ProductID, mv.SKU,
 		string(mv.MovementType), mv.QuantityDelta, mv.Reference, mv.OccurredAtUTC,
 	)
-	return err
 }
 
 func distinctSortedUUIDs(ids []uuid.UUID) []uuid.UUID {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -110,11 +111,6 @@ func searchProducts(
 		WHERE ($1::uuid IS NULL OR p.category_id = $1)
 		  AND ($2::text IS NULL OR p.status = $2)
 		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)`
-	var totalCount int
-	if err := pool.QueryRow(ctx, countSQL, categoryID, statusPtr, searchPtr).Scan(&totalCount); err != nil {
-		return domain.PagedList[ProductResponse]{}, err
-	}
-
 	const itemsSQL = `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
 		       p.currency, p.weight_grams, 
@@ -127,41 +123,45 @@ func searchProducts(
 		ORDER BY p.created_at_utc DESC
 		LIMIT $4 OFFSET $5`
 
-	rows, err := pool.Query(ctx, itemsSQL, categoryID, statusPtr, searchPtr, pageSize, offset)
-	if err != nil {
-		return domain.PagedList[ProductResponse]{}, err
-	}
-	defer rows.Close()
-
+	var totalCount int
 	items := make([]ProductResponse, 0)
-	for rows.Next() {
-		var pid, cid uuid.UUID
-		var r ProductResponse
-		var createdAt, updatedAt time.Time
-		if err := rows.Scan(
-			&pid,
-			&cid,
-			&r.CategoryName,
-			&r.SKU,
-			&r.Name,
-			&r.Description,
-			&r.UnitPrice,
-			&r.Currency,
-			&r.WeightGrams,
-			&r.Status,
-			&createdAt,
-			&updatedAt,
-		); err != nil {
-			return domain.PagedList[ProductResponse]{}, err
+
+	// The count and the page go in one batch: one pooled connection and one round trip.
+	batch := &pgx.Batch{}
+	batch.Queue(countSQL, categoryID, statusPtr, searchPtr).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&totalCount)
+	})
+	batch.Queue(itemsSQL, categoryID, statusPtr, searchPtr, pageSize, offset).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var pid, cid uuid.UUID
+			var r ProductResponse
+			var createdAt, updatedAt time.Time
+			if err := rows.Scan(
+				&pid,
+				&cid,
+				&r.CategoryName,
+				&r.SKU,
+				&r.Name,
+				&r.Description,
+				&r.UnitPrice,
+				&r.Currency,
+				&r.WeightGrams,
+				&r.Status,
+				&createdAt,
+				&updatedAt,
+			); err != nil {
+				return err
+			}
+			r.ID = pid.String()
+			r.CategoryID = cid.String()
+			r.UnitPrice = domain.RoundMoney(r.UnitPrice)
+			r.CreatedAtUTC = domain.FormatUTC(createdAt)
+			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
+			items = append(items, r)
 		}
-		r.ID = pid.String()
-		r.CategoryID = cid.String()
-		r.UnitPrice = domain.RoundMoney(r.UnitPrice)
-		r.CreatedAtUTC = domain.FormatUTC(createdAt)
-		r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-		items = append(items, r)
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.PagedList[ProductResponse]{}, err
 	}
 	return domain.NewPagedList(items, page, pageSize, totalCount), nil

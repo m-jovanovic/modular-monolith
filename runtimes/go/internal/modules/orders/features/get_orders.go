@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -46,13 +47,6 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		FROM orders.orders o
 		WHERE ($1::uuid IS NULL OR o.customer_id = $1)
 		  AND ($2::text IS NULL OR o.status = $2)`
-	var totalCount int
-	if err := h.pool.QueryRow(ctx, countSQL, customerID, statusPtr).Scan(&totalCount); err != nil {
-		return domain.Result[domain.PagedList[OrderResponse]]{}, err
-	}
-	if totalCount == 0 {
-		return domain.Success(domain.NewPagedList(make([]OrderResponse, 0), page, pageSize, 0)), nil
-	}
 
 	const headsSQL = `
 		SELECT o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email,
@@ -65,40 +59,50 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		ORDER BY o.created_at_utc DESC
 		LIMIT $3 OFFSET $4`
 
-	rows, err := h.pool.Query(ctx, headsSQL, customerID, statusPtr, pageSize, offset)
+	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
+	// then the lines of that page.
+	conn, err := h.pool.Acquire(ctx)
 	if err != nil {
 		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
-	defer rows.Close()
+	defer conn.Release()
 
+	var totalCount int
 	heads := make([]OrderResponse, 0)
 	orderIDs := make([]uuid.UUID, 0)
 	idxByID := make(map[uuid.UUID]int)
 
-	for rows.Next() {
-		var oid, cid uuid.UUID
-		var r OrderResponse
-		var createdAt, updatedAt time.Time
-		if err := rows.Scan(
-			&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
-			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-			&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
-			&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
-		); err != nil {
-			return domain.Result[domain.PagedList[OrderResponse]]{}, err
-		}
-		r.ID = oid.String()
-		r.CustomerID = cid.String()
-		r.TotalAmount = domain.RoundMoney(r.TotalAmount)
-		r.CreatedAtUTC = domain.FormatUTC(createdAt)
-		r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-		r.Items = make([]OrderItemResponse, 0)
+	batch := &pgx.Batch{}
+	batch.Queue(countSQL, customerID, statusPtr).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&totalCount)
+	})
+	batch.Queue(headsSQL, customerID, statusPtr, pageSize, offset).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var oid, cid uuid.UUID
+			var r OrderResponse
+			var createdAt, updatedAt time.Time
+			if err := rows.Scan(
+				&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
+				&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+				&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
+				&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
+			); err != nil {
+				return err
+			}
+			r.ID = oid.String()
+			r.CustomerID = cid.String()
+			r.TotalAmount = domain.RoundMoney(r.TotalAmount)
+			r.CreatedAtUTC = domain.FormatUTC(createdAt)
+			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
+			r.Items = make([]OrderItemResponse, 0)
 
-		idxByID[oid] = len(heads)
-		orderIDs = append(orderIDs, oid)
-		heads = append(heads, r)
-	}
-	if err := rows.Err(); err != nil {
+			idxByID[oid] = len(heads)
+			orderIDs = append(orderIDs, oid)
+			heads = append(heads, r)
+		}
+		return nil
+	})
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}
 	if len(heads) == 0 {
@@ -111,7 +115,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		WHERE oi.order_id = ANY($1)
 		ORDER BY oi.sku ASC`
 
-	iRows, err := h.pool.Query(ctx, itemsSQL, orderIDs)
+	iRows, err := conn.Query(ctx, itemsSQL, orderIDs)
 	if err != nil {
 		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}

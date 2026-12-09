@@ -53,20 +53,16 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 	var idempotencyKey *string
 	if key := strings.TrimSpace(cmd.IdempotencyKey); key != "" {
 		idempotencyKey = &key
-		existing, err := h.db.FindOrderByIdempotencyKey(ctx, cmd.CustomerID, key)
-		if err != nil {
-			return domain.Result[uuid.UUID]{}, err
-		}
-		if existing != nil {
-			return domain.Success(*existing), nil
-		}
 	}
-
-	now := h.clock.NowUTC()
-	customer, err := h.db.GetCustomer(ctx, cmd.CustomerID)
+	customer, replayed, err := h.db.GetCustomerAndReplayedOrder(ctx, cmd.CustomerID, idempotencyKey)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}
+	if replayed != nil {
+		return domain.Success(*replayed), nil
+	}
+
+	now := h.clock.NowUTC()
 
 	var fallbackCustomer *orddomain.Customer
 	if customer == nil {

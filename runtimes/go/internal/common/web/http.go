@@ -265,6 +265,9 @@ type routeKey struct{}
 
 // recordRequestDuration records http.server.request.duration with the semantic-convention attributes.
 func recordRequestDuration(telemetry *common.Telemetry, method, route string, status int, start time.Time) {
+	if !telemetry.Exporting() {
+		return
+	}
 	attrs := map[string]string{
 		"http.request.method":       method,
 		"http.response.status_code": strconv.Itoa(status),
@@ -311,7 +314,7 @@ func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) htt
 
 		next.ServeHTTP(rec, r.WithContext(ctx))
 
-		if tracer != nil {
+		if tracer.Exporting() {
 			errMsg := ""
 			if rec.status >= 500 {
 				errMsg = fmt.Sprintf("HTTP %d", rec.status)

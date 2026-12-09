@@ -17,3 +17,10 @@ func ErrInvalidShipmentTransition(current ShipmentStatus, action string) domain.
 		fmt.Sprintf("Cannot perform '%s' when shipment is in status '%s'.", action, current),
 	)
 }
+
+func ErrShipmentChangedConcurrently(id uuid.UUID) domain.Error {
+	return domain.NewConflict(
+		"Shipments.ChangedConcurrently",
+		fmt.Sprintf("Shipment '%s' was changed by another request. Reload it and try again.", id),
+	)
+}

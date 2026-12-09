@@ -52,9 +52,16 @@ func (s *DB) GetByIdentityID(ctx context.Context, identityID string) (*usersdoma
 	return s.loadUser(ctx, sql, identityID)
 }
 
+// loadUser reads the user and then its roles on one pooled connection.
 func (s *DB) loadUser(ctx context.Context, query string, arg any) (*usersdomain.User, error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Release()
+
 	var u usersdomain.User
-	err := s.pool.QueryRow(ctx, query, arg).Scan(
+	err = conn.QueryRow(ctx, query, arg).Scan(
 		&u.ID,
 		&u.Email,
 		&u.FirstName,
@@ -72,7 +79,7 @@ func (s *DB) loadUser(ctx context.Context, query string, arg any) (*usersdomain.
 	}
 
 	const rolesSQL = `SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC`
-	rows, err := s.pool.Query(ctx, rolesSQL, u.ID)
+	rows, err := conn.Query(ctx, rolesSQL, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,11 +104,12 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The user, its roles and its outbox events go in one batch: one round trip.
+	batch := &pgx.Batch{}
 	const insertUserSQL = `
 		INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-	if _, err := tx.Exec(
-		ctx,
+	batch.Queue(
 		insertUserSQL,
 		user.ID,
 		user.Email,
@@ -111,19 +119,18 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 		user.IdentityID,
 		user.IsActive,
 		user.CreatedAtUTC,
-	); err != nil {
-		return err
-	}
+	)
 
 	const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2) ON CONFLICT DO NOTHING`
 	for _, r := range user.Roles {
-		if _, err := tx.Exec(ctx, insertRoleSQL, user.ID, string(r)); err != nil {
-			return err
-		}
+		batch.Queue(insertRoleSQL, user.ID, string(r))
 	}
 
 	events := user.DomainEvents()
-	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+	if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+		return err
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 
@@ -144,12 +151,13 @@ func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The user, its roles and its outbox events go in one batch: one round trip.
+	batch := &pgx.Batch{}
 	const updateSQL = `
 		UPDATE users.users
 		SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
 		WHERE id = $1`
-	if _, err := tx.Exec(
-		ctx,
+	batch.Queue(
 		updateSQL,
 		user.ID,
 		user.Email,
@@ -158,24 +166,21 @@ func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
 		user.PasswordHash,
 		user.IdentityID,
 		user.IsActive,
-	); err != nil {
-		return err
-	}
+	)
 
 	const deleteRolesSQL = `DELETE FROM users.user_roles WHERE user_id = $1`
-	if _, err := tx.Exec(ctx, deleteRolesSQL, user.ID); err != nil {
-		return err
-	}
+	batch.Queue(deleteRolesSQL, user.ID)
 
 	const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`
 	for _, r := range user.Roles {
-		if _, err := tx.Exec(ctx, insertRoleSQL, user.ID, string(r)); err != nil {
-			return err
-		}
+		batch.Queue(insertRoleSQL, user.ID, string(r))
 	}
 
 	events := user.DomainEvents()
-	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+	if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+		return err
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 

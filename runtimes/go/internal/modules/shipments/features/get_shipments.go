@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -65,11 +66,6 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 	const countSQL = `
 		SELECT COUNT(*)::int FROM shipments.shipments s
 		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)`
-	var totalCount int
-	if err := h.pool.QueryRow(ctx, countSQL, statusPtr, query.CustomerID).Scan(&totalCount); err != nil {
-		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
-	}
-
 	const headsSQL = `
 		SELECT s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name,
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
@@ -79,38 +75,49 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		ORDER BY s.created_at_utc DESC, s.id DESC
 		LIMIT $3 OFFSET $4`
 
-	rows, err := h.pool.Query(ctx, headsSQL, statusPtr, query.CustomerID, pageSize, offset)
+	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
+	// then the lines of that page.
+	conn, err := h.pool.Acquire(ctx)
 	if err != nil {
 		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
-	defer rows.Close()
+	defer conn.Release()
 
+	var totalCount int
 	heads := make([]ShipmentResponse, 0)
 	shipmentIDs := make([]uuid.UUID, 0)
 	idxByID := make(map[uuid.UUID]int)
-	for rows.Next() {
-		var sid, oid uuid.UUID
-		var r ShipmentResponse
-		var createdAt time.Time
-		var dispatchedAt, deliveredAt *time.Time
-		if err := rows.Scan(
-			&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
-			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-			&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
-		); err != nil {
-			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
+
+	batch := &pgx.Batch{}
+	batch.Queue(countSQL, statusPtr, query.CustomerID).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&totalCount)
+	})
+	batch.Queue(headsSQL, statusPtr, query.CustomerID, pageSize, offset).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var sid, oid uuid.UUID
+			var r ShipmentResponse
+			var createdAt time.Time
+			var dispatchedAt, deliveredAt *time.Time
+			if err := rows.Scan(
+				&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
+				&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+				&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
+			); err != nil {
+				return err
+			}
+			r.ID = sid.String()
+			r.OrderID = oid.String()
+			r.CreatedAtUTC = domain.FormatUTC(createdAt)
+			r.DispatchedAtUTC = formatOptionalUTC(dispatchedAt)
+			r.DeliveredAtUTC = formatOptionalUTC(deliveredAt)
+			r.Items = make([]ShipmentItemResponse, 0)
+			idxByID[sid] = len(heads)
+			shipmentIDs = append(shipmentIDs, sid)
+			heads = append(heads, r)
 		}
-		r.ID = sid.String()
-		r.OrderID = oid.String()
-		r.CreatedAtUTC = domain.FormatUTC(createdAt)
-		r.DispatchedAtUTC = formatOptionalUTC(dispatchedAt)
-		r.DeliveredAtUTC = formatOptionalUTC(deliveredAt)
-		r.Items = make([]ShipmentItemResponse, 0)
-		idxByID[sid] = len(heads)
-		shipmentIDs = append(shipmentIDs, sid)
-		heads = append(heads, r)
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}
 	if len(heads) == 0 {
@@ -123,7 +130,7 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		WHERE si.shipment_id = ANY($1)
 		ORDER BY si.sku ASC`
 
-	iRows, err := h.pool.Query(ctx, itemsSQL, shipmentIDs)
+	iRows, err := conn.Query(ctx, itemsSQL, shipmentIDs)
 	if err != nil {
 		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
 	}

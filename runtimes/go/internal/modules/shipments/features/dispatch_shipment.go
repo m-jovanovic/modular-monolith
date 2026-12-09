@@ -33,20 +33,9 @@ func (h *DispatchShipmentHandler) Handle(ctx context.Context, cmd DispatchShipme
 	if verr, failed := validateDispatchShipment(cmd); failed {
 		return domain.FailureUnit(verr), nil
 	}
-	sh, err := h.db.GetShipment(ctx, cmd.ShipmentID)
-	if err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	if sh == nil {
-		return domain.FailureUnit(shpdomain.ErrShipmentNotFound(cmd.ShipmentID)), nil
-	}
-	if res := sh.Dispatch(cmd.Carrier, cmd.TrackingCode, h.clock.NowUTC()); res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveShipment(ctx, sh); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return h.db.ChangeShipment(ctx, cmd.ShipmentID, func(sh *shpdomain.Shipment) domain.Result[struct{}] {
+		return sh.Dispatch(cmd.Carrier, cmd.TrackingCode, h.clock.NowUTC())
+	})
 }
 
 func validateDispatchShipment(cmd DispatchShipmentCommand) (domain.Error, bool) {
