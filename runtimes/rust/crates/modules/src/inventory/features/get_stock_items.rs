@@ -15,7 +15,7 @@ use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -81,32 +81,34 @@ pub(crate) async fn query_get_stock_items(
     page_size: Option<i32>,
 ) -> AppResult<PagedList<StockItemResponse>> {
     let (page, page_size, offset) = normalize_paging(page, page_size);
-    let total_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM inventory.stock_items s
-           WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))"#,
-    )
-    .bind(low_stock_only)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+    // The count and the page in one statement: one round trip, one snapshot. A page past the end
+    // still returns the single count row, with NULL stock columns.
     let rows = sqlx::query(
-        r#"SELECT
-            s.id,
-            s.product_id,
-            s.sku,
-            s.product_name,
-            s.quantity_on_hand,
-            s.quantity_reserved,
-            (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
-            s.reorder_threshold,
-            ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
-            s.is_discontinued,
-            s.updated_at_utc
-        FROM inventory.stock_items s
-        WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-        ORDER BY s.sku ASC
-        LIMIT $2 OFFSET $3"#,
+        r#"SELECT t.total_count, p.*
+        FROM (
+            SELECT COUNT(*)::int AS total_count
+            FROM inventory.stock_items s
+            WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+        ) t
+        LEFT JOIN (
+            SELECT
+                s.id,
+                s.product_id,
+                s.sku,
+                s.product_name,
+                s.quantity_on_hand,
+                s.quantity_reserved,
+                (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
+                s.reorder_threshold,
+                ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
+                s.is_discontinued,
+                s.updated_at_utc
+            FROM inventory.stock_items s
+            WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+            ORDER BY s.sku ASC
+            LIMIT $2 OFFSET $3
+        ) p ON true
+        ORDER BY p.sku ASC"#,
     )
     .bind(low_stock_only)
     .bind(i64::from(page_size))
@@ -115,10 +117,14 @@ pub(crate) async fn query_get_stock_items(
     .await
     .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
+    let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     Ok(PagedList::new(
-        rows.iter().map(map_stock_response).collect(),
+        rows.iter()
+            .filter(|r| r.get::<Option<uuid::Uuid>, _>("id").is_some())
+            .map(map_stock_response)
+            .collect(),
         page,
         page_size,
-        i32::try_from(total_count).unwrap_or(i32::MAX),
+        total_count,
     ))
 }
