@@ -18,7 +18,8 @@ export function createPgPool(options: PgConnectionOptions): PgPool {
   if (options.connectionString) {
     return new Pool({
       connectionString: options.connectionString,
-      max: 25,
+      // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+      max: 64,
       idleTimeoutMillis: 30_000,
     });
   }
@@ -30,7 +31,8 @@ export function createPgPool(options: PgConnectionOptions): PgPool {
     user: options.user ?? "modular_monolith",
     password: options.password ?? "",
     ssl: options.ssl ? { rejectUnauthorized: false } : false,
-    max: 25,
+    // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+    max: 64,
     idleTimeoutMillis: 30_000,
   });
 }
