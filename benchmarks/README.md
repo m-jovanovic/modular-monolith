@@ -20,7 +20,7 @@ For each runtime the script:
 4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
 6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
-7. **Capacity phase**: 64 virtual users with no think time for 60 seconds, a closed model that finds the most throughput the runtime sustains.
+7. **Capacity phase**: virtual users with no think time for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime sustains.
 8. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 
 ## Load from a second machine
@@ -32,6 +32,15 @@ The most realistic setup puts the load generator on its own machine, so requests
 benchmarks/run.sh --k6-host me@load-box.local --api-address 192.168.1.20 \
   --api-cpuset 0-1 --db-cpuset 2-3
 ```
+
+The published run uses a Beelink SER (Ryzen 7 255, 8 cores and 16 threads, 14 GiB) for the runtime and PostgreSQL, and a Mac mini on the same wired network for k6. Every runtime is database-bound at an even split, so the database gets more of the machine: 6 threads (3 cores) for the runtime and 10 threads (5 cores) for PostgreSQL, keeping each core's two threads together:
+
+```sh
+benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 \
+  --api-cpuset 0-2,8-10 --api-cpus 6 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
+```
+
+k6 on the Mac stays under 2 of its 10 cores, so the load generator is never the limit.
 
 `--k6-host` is an SSH target with Docker installed (key-based login, no password prompt). The script copies the k6 scripts there, runs each phase in the `grafana/k6` container against `http://<api-address>:8080` and copies the summaries back. The runtime's port 8080 is published on the stack machine only for this mode. `host.loadGenerator` in the results records which mode, machine and network were used. Use a wired connection: Wi-Fi adds latency and jitter that would hide the differences between runtimes.
 
@@ -49,7 +58,7 @@ benchmarks/run.sh --k6-host me@load-box.local --api-address 192.168.1.20 \
 | 2% | Cancel an order, update a profile | `POST /api/orders/{id}/cancel`, `PUT /api/users/me/profile` |
 | 0.7% | Sign in and register (Argon2id hashing) | `POST /api/users/login`, `/register` |
 
-Every order fans out through the outbox, the event bus and the inbox: Inventory reserves stock under `FOR UPDATE` row locks, Orders confirms, Shipments creates a shipment, and dispatching commits the stock. A `409` from a cancel or dispatch that lost a race is counted as expected; any other unexpected status is an error.
+Every order fans out through the outbox, the event bus and the inbox: Inventory reserves stock under `FOR UPDATE` row locks, Orders confirms, Shipments creates a shipment, and dispatching commits the stock. A `409` from a cancel, dispatch or delivery that lost a race is counted as expected; any other unexpected status is an error.
 
 ## What is reported
 
@@ -68,7 +77,9 @@ Every order fans out through the outbox, the event bus and the inbox: Inventory 
 ## Fairness notes
 
 - No runtime records telemetry during the run: without `OTEL_EXPORTER_OTLP_ENDPOINT` the .NET runtime does not register the OpenTelemetry SDK (earlier it created and dropped a span for every request and SQL command), and the other runtimes only propagate `traceparent`.
-- Every runtime runs its production image with its shipped defaults, including its own connection pool size (Go 30, Rust 32, Java 32, TypeScript 25, Python 20, .NET Npgsql's default of 100) and its own logging. The benchmark measures the template as you would deploy it.
+- Every runtime runs its production image with its shipped defaults and its own logging. All six cap their database connections at 64, so they offer PostgreSQL the same concurrency (earlier their pools ranged from 20 to 100).
+- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would use one or two of the six cores. The other four runtimes are multi-threaded in one process.
+- Every runtime writes with hand-written SQL on its driver (Npgsql with Dapper, SQLx, pgx, JdbcTemplate, pg, psycopg) inside explicit transactions, with the same row locks and the same outbox and inbox writes.
 - CPU limits use CFS quotas. On a Linux host you can also pin cores so the runtime, PostgreSQL and k6 never share one: `--api-cpuset 0-1 --db-cpuset 2-3 --k6-cpuset 4-7`.
 - The per-IP sign-in rate limit is raised, because every virtual user shares the k6 container's address.
 - On macOS, Docker runs inside a Linux VM, so absolute numbers are lower than on Linux on the same hardware. Compare runs from the same machine only.
