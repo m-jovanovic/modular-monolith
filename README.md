@@ -2,5 +2,5 @@
 
 This orphan branch stores Shields.io endpoint JSON files automatically updated by `.github/workflows/ci.yml` on `main`.
 
-- **Line coverage (.NET 11):** 97%
-- **Branch coverage (.NET 11):** 82.9%
+- **Line coverage (.NET 11):** 96.2%
+- **Branch coverage (.NET 11):** 81.1%
