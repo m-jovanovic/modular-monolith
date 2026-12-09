@@ -52,18 +52,33 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
     )
 
 
+# The connection of the transaction scope this task is in, whichever module opened it. A read issued inside
+# a command (a module's public API during order placement) runs on it instead of taking a second pooled
+# connection: requests that each hold one connection and wait for another can drain a small pool and stall.
+_ambient_connection: ContextVar[Any | None] = ContextVar("modular_monolith_ambient_connection", default=None)
+
+
 class PostgresQueryExecutor:
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
+    @asynccontextmanager
+    async def _connection(self) -> AsyncIterator[Any]:
+        ambient = _ambient_connection.get()
+        if ambient is not None:
+            yield ambient
+            return
+        async with self._pool.connection() as conn:
+            yield conn
+
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        async with self._pool.connection() as conn, conn.cursor() as cur:
+        async with self._connection() as conn, conn.cursor() as cur:
             await cur.execute(sql, params)
             rows = await cur.fetchall()
             return list(rows)
 
     async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
-        async with self._pool.connection() as conn, conn.cursor() as cur:
+        async with self._connection() as conn, conn.cursor() as cur:
             await cur.execute(sql, params)
             return await cur.fetchone()
 
@@ -208,10 +223,12 @@ class ModuleDatabase:
         async with self.pool.connection() as conn:
             scope = ActiveUnitOfWorkScope(conn=conn)
             token = self._scope_var.set(scope)
+            ambient_token = _ambient_connection.set(conn)
             try:
                 async with conn.transaction():
                     yield scope
             finally:
+                _ambient_connection.reset(ambient_token)
                 self._scope_var.reset(token)
 
             if scope.wrote_outbox:
