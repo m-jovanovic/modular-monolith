@@ -15,6 +15,9 @@ func NewPgPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database config: %w", err)
 	}
+	// pgx caches prepared statements, so PostgreSQL would switch to generic plans that can't prune the
+	// optional filters (`$1 IS NULL OR column = $1`). Custom plans keep each call's plan specific.
+	poolCfg.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
 	poolCfg.MaxConns = 30
 	poolCfg.MinConns = 2
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)

@@ -44,7 +44,9 @@ def create_async_pool(dsn: str) -> Any:
         min_size=2,
         max_size=20,
         open=False,
-        kwargs={"autocommit": True, "row_factory": dict_row},
+        # psycopg prepares a query after five runs, and PostgreSQL then switches to a generic plan that can't
+        # prune the optional filters (`%s IS NULL OR column = %s`). Custom plans keep each call's plan specific.
+        kwargs={"autocommit": True, "row_factory": dict_row, "options": "-c plan_cache_mode=force_custom_plan"},
     )
 
 
