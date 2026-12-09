@@ -90,6 +90,11 @@ for tool in docker curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
+# Runtimes that run one process per core (TypeScript, Python) start one worker per API core, as they would in
+# production. The others are multi-threaded and ignore it. The 64 database connections are split across workers.
+API_WORKERS="${BENCH_API_CPUS%%.*}"
+export BENCH_API_WORKERS="${BENCH_API_WORKERS:-$(( API_WORKERS > 0 ? API_WORKERS : 1 ))}"
+
 if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
   echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
 fi

@@ -84,6 +84,10 @@ def is_known_insecure_jwt_secret(secret: str) -> bool:
     )
 
 
+# All six runtimes cap their database connections at 64, so they offer PostgreSQL the same concurrency.
+DATABASE_POOL_SIZE = 64
+
+
 @dataclass(frozen=True)
 class AppSettings:
     port: int
@@ -118,6 +122,13 @@ class AppSettings:
     auth_rate_limit_window_seconds: int = 60
     otel_metric_export_interval_ms: int = 60_000
     trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
+    # Server__Workers: uvicorn worker processes. One process runs on one core; production runs one per core.
+    workers: int = 1
+
+    @property
+    def pool_size_per_worker(self) -> int:
+        """The 64-connection budget every runtime gets, split across the worker processes."""
+        return max(1, DATABASE_POOL_SIZE // self.workers)
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -220,6 +231,7 @@ class AppSettings:
         return AppSettings(
             port=port,
             database_dsn=dsn,
+            workers=max(1, _parse_int(_env("Server__Workers") or "1", 1)),
             apply_migrations_on_startup=apply_migrations,
             seed_demo_data=is_dev and auth_mode.lower() == "localjwt" and seed_demo,
             auth_mode=auth_mode,

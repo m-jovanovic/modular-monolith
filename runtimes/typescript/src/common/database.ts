@@ -14,12 +14,15 @@ export interface SchemaTransactionContext {
 
 const txStorage = new AsyncLocalStorage<ReadonlyMap<string, SchemaTransactionContext>>();
 
-export function createPgPool(options: PgConnectionOptions): PgPool {
+/** All six runtimes cap their database connections at 64, so they offer PostgreSQL the same concurrency. */
+export const DATABASE_POOL_SIZE = 64;
+
+/** `max` is this process's share of the 64 connections when the runtime runs several worker processes. */
+export function createPgPool(options: PgConnectionOptions, max: number = DATABASE_POOL_SIZE): PgPool {
   if (options.connectionString) {
     return new Pool({
       connectionString: options.connectionString,
-      // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
-      max: 64,
+      max,
       idleTimeoutMillis: 30_000,
     });
   }
@@ -31,8 +34,7 @@ export function createPgPool(options: PgConnectionOptions): PgPool {
     user: options.user ?? "modular_monolith",
     password: options.password ?? "",
     ssl: options.ssl ? { rejectUnauthorized: false } : false,
-    // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
-    max: 64,
+    max,
     idleTimeoutMillis: 30_000,
   });
 }
