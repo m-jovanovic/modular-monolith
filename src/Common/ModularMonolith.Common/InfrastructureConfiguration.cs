@@ -92,18 +92,20 @@ public static class InfrastructureConfiguration
         IConfiguration configuration,
         string serviceName)
     {
+        // Without an OTLP endpoint nothing would be exported, so the provider is not registered at all.
+        string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+        if (string.IsNullOrWhiteSpace(otlpEndpoint))
+        {
+            return logging;
+        }
+
         logging.AddOpenTelemetry(options =>
         {
             options.SetResourceBuilder(ResourceBuilder.CreateDefault().AddService(serviceName));
             options.IncludeFormattedMessage = true;
             options.IncludeScopes = true;
             options.ParseStateValues = true;
-
-            string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
-            if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-            {
-                options.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-            }
+            options.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
         });
 
         return logging;
@@ -265,7 +267,13 @@ public static class InfrastructureConfiguration
         IConfiguration configuration,
         string serviceName)
     {
+        // Spans and metrics are only recorded when they can be exported. Without an OTLP endpoint the SDK would
+        // still create an activity for every request and SQL command and then drop it, which is pure overhead.
         string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+        if (string.IsNullOrWhiteSpace(otlpEndpoint))
+        {
+            return;
+        }
 
         services
             .AddOpenTelemetry()
@@ -278,12 +286,8 @@ public static class InfrastructureConfiguration
                     .AddSource("Npgsql")
                     .AddSource(OutboxTelemetry.ActivitySourceName)
                     .AddSource(EventBusTelemetry.ActivitySourceName)
-                    .AddSource(InboxTelemetry.ActivitySourceName);
-
-                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-                {
-                    tracing.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-                }
+                    .AddSource(InboxTelemetry.ActivitySourceName)
+                    .AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
             })
             .WithMetrics(metrics =>
             {
@@ -293,12 +297,8 @@ public static class InfrastructureConfiguration
                     .AddRuntimeInstrumentation()
                     .AddMeter("Npgsql")
                     .AddMeter(OutboxTelemetry.MeterName)
-                    .AddMeter(EventBusTelemetry.MeterName);
-
-                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
-                {
-                    metrics.AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
-                }
+                    .AddMeter(EventBusTelemetry.MeterName)
+                    .AddOtlpExporter(exporter => exporter.Endpoint = new Uri(otlpEndpoint));
             });
     }
 

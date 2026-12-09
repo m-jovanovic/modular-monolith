@@ -7,6 +7,7 @@
 #   benchmarks/run.sh                                  # all six runtimes, default profile
 #   benchmarks/run.sh --runtimes rust,go --duration 30s
 #   benchmarks/run.sh --api-cpuset 0-1 --db-cpuset 2-3 --k6-cpuset 4-7   # pin cores on a quiet Linux box
+#   benchmarks/run.sh --k6-host me@mac-mini.local --api-address 192.168.1.20  # load from a second machine
 #
 # Results go to benchmarks/results/runs/<timestamp>-<label>/ (one folder per runtime plus results.json),
 # and --publish also copies results.json to benchmarks/results/latest.json, which modularmonolith.com reads.
@@ -25,6 +26,8 @@ SKIP_BUILD=0
 PUBLISH=0
 COOLDOWN=10
 WEIGHTS=""
+K6_HOST=""
+API_ADDRESS=""
 export BENCH_API_CPUS="${BENCH_API_CPUS:-2}"
 export BENCH_DB_CPUS="${BENCH_DB_CPUS:-2}"
 export BENCH_API_MEMORY="${BENCH_API_MEMORY:-2g}"
@@ -50,6 +53,9 @@ Options:
   --api-cpuset SET    pin the runtime to these cores (Linux), e.g. 0-1
   --db-cpuset SET     pin PostgreSQL to these cores
   --k6-cpuset SET     pin the load generator to these cores
+  --k6-host SSH       run k6 on another machine over SSH (needs Docker there); the runtime's port 8080 is
+                      published on this machine and requests cross the real network
+  --api-address ADDR  address the k6 machine uses to reach this one (required with --k6-host)
   --skip-build        reuse existing mm-bench/<runtime>:local images
   --weights JSON      override action weights for an experiment, e.g. '{"login":0,"register":0}'
   --publish           copy the run's results.json to benchmarks/results/latest.json
@@ -73,6 +79,8 @@ while [ $# -gt 0 ]; do
     --publish) PUBLISH=1; shift ;;
     --cooldown) COOLDOWN="$2"; shift 2 ;;
     --weights) WEIGHTS="$2"; shift 2 ;;
+    --k6-host) K6_HOST="$2"; shift 2 ;;
+    --api-address) API_ADDRESS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -82,6 +90,10 @@ for tool in docker curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
+if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
+  echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
+fi
+
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$BENCH_DIR/results/runs/$STAMP-$LABEL"
 SCRATCH="$BENCH_DIR/results/.scratch"
@@ -90,6 +102,9 @@ export BENCH_OUT_DIR="$SCRATCH"
 export BENCH_UID="$(id -u)"
 
 COMPOSE="docker compose --progress quiet -f $BENCH_DIR/compose.yaml"
+# With a remote load generator the runtime is published on the host so the k6 machine can reach it.
+[ -z "$K6_HOST" ] || COMPOSE="$COMPOSE -f $BENCH_DIR/compose.remote-load.yaml"
+REMOTE_DIR=".mm-bench"
 DOCKER_SOCK="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null | sed 's#^unix://##')"
 [ -S "$DOCKER_SOCK" ] || DOCKER_SOCK=/var/run/docker.sock
 
@@ -185,9 +200,24 @@ wait_for_drain() {
   jq -n --argjson ms "$(( $(now_ms) - start ))" '$ms / 1000'
 }
 
+# Runs a k6 script. Arguments after the script are k6 options (-e NAME=value).
+# With --k6-host the scripts are copied to the k6 machine, run there in Docker, and the outputs copied back.
 run_k6() {
   local script="$1"; shift
-  $COMPOSE --profile load run --rm --no-deps "$@" k6 run --quiet "k6/$script"
+  if [ -z "$K6_HOST" ]; then
+    $COMPOSE --profile load run --rm --no-deps "$@" k6 run --quiet "k6/$script"
+    return
+  fi
+  local args="" a
+  for a in "$@"; do args="$args $(printf '%q' "$a")"; done
+  # seed.json goes over so the workload can read it; k6 writes its summaries next to it.
+  ssh "$K6_HOST" "mkdir -p $REMOTE_DIR/k6 $REMOTE_DIR/out && rm -f $REMOTE_DIR/out/*.json"
+  scp -q "$BENCH_DIR"/k6/*.js "$K6_HOST:$REMOTE_DIR/k6/"
+  [ ! -s "$SCRATCH/seed.json" ] || scp -q "$SCRATCH/seed.json" "$K6_HOST:$REMOTE_DIR/out/seed.json"
+  # shellcheck disable=SC2029  # expanded locally on purpose
+  ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/out:/bench/out\" -w /bench \
+    -e BASE_URL=http://$API_ADDRESS:8080 -e K6_NO_USAGE_REPORT=true grafana/k6:$BENCH_K6_VERSION run --quiet$args k6/$script"
+  scp -q "$K6_HOST:$REMOTE_DIR/out/*.json" "$SCRATCH/" 2>/dev/null || true
 }
 
 measure_phase() {
@@ -310,8 +340,23 @@ host_json() {
     mem="$(( $(grep MemTotal /proc/meminfo | awk '{print $2}') / 1048576 ))"
   fi
   jq -n --arg label "$LABEL" --arg os "$os" --arg cpu "$cpu" --argjson cores "$cores" --argjson mem "$mem" \
-    --arg docker "$(docker version --format '{{.Server.Version}}')" \
-    '{label: $label, os: $os, cpu: $cpu, logicalCores: $cores, memoryGiB: $mem, docker: $docker}'
+    --arg docker "$(docker version --format '{{.Server.Version}}')" --argjson load "$(load_host_json)" \
+    '{label: $label, os: $os, cpu: $cpu, logicalCores: $cores, memoryGiB: $mem, docker: $docker, loadGenerator: $load}'
+}
+
+# Where k6 ran: this machine over the Docker network, or another machine over the real network.
+load_host_json() {
+  if [ -z "$K6_HOST" ]; then
+    jq -n --arg cpuset "$BENCH_K6_CPUSET" '{machine: "same", network: "docker bridge", cpuset: (if $cpuset == "" then null else $cpuset end)}'
+    return
+  fi
+  ssh "$K6_HOST" 'os="$(uname -sm)"; if [ "$(uname -s)" = Darwin ]; then cpu="$(sysctl -n machdep.cpu.brand_string)"; cores="$(sysctl -n hw.ncpu)";
+    else cpu="$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2- | sed "s/^ *//")"; cores="$(nproc)"; fi
+    printf "%s\n%s\n%s\n%s\n" "$(hostname -s 2>/dev/null || hostname)" "$os" "$cpu" "$cores"' | {
+    read -r name; read -r os; read -r cpu; read -r cores
+    jq -n --arg name "$name" --arg os "$os" --arg cpu "$cpu" --argjson cores "${cores:-0}" \
+      '{machine: "separate", network: "LAN", label: $name, os: $os, cpu: $cpu, logicalCores: $cores}'
+  }
 }
 
 trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
@@ -319,7 +364,12 @@ SAMPLER_PID=""
 
 log "run $STAMP on $LABEL: runtimes=$RUNTIMES rate=$RATE vus=$VUS duration=$DURATION"
 docker pull -q postgres:18-alpine >/dev/null
-docker pull -q "grafana/k6:$BENCH_K6_VERSION" >/dev/null
+if [ -z "$K6_HOST" ]; then
+  docker pull -q "grafana/k6:$BENCH_K6_VERSION" >/dev/null
+else
+  ssh "$K6_HOST" "docker pull -q grafana/k6:$BENCH_K6_VERSION" >/dev/null
+  log "load generator: $K6_HOST -> http://$API_ADDRESS:8080"
+fi
 
 COMPLETED=""
 for runtime in $(echo "$RUNTIMES" | tr ',' ' '); do
