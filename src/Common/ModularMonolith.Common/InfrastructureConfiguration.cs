@@ -137,6 +137,21 @@ public static class InfrastructureConfiguration
             // transaction-scoped and nothing uses SET), so the DISCARD ALL that Npgsql would otherwise prepend to
             // the next command on every pooled open is pure overhead: about 1.5 extra statements per request.
             dataSourceBuilder.ConnectionStringBuilder.NoResetOnClose = true;
+
+            // Prepare frequently used statements on each connection, like pgx, sqlx and pgjdbc do, so PostgreSQL
+            // skips parsing and analysis on every call. Plans stay custom: a generic plan can't prune the optional
+            // filters (`@p IS NULL OR column = @p`) that the list queries use.
+            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+            {
+                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 64;
+            }
+
+            string? options = dataSourceBuilder.ConnectionStringBuilder.Options;
+            if (options?.Contains("plan_cache_mode", StringComparison.Ordinal) != true)
+            {
+                dataSourceBuilder.ConnectionStringBuilder.Options =
+                    string.IsNullOrWhiteSpace(options) ? "-c plan_cache_mode=force_custom_plan" : $"{options} -c plan_cache_mode=force_custom_plan";
+            }
             return dataSourceBuilder.Build();
         });
 
