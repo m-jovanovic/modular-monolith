@@ -24,6 +24,7 @@ LABEL="$(hostname -s 2>/dev/null || hostname)"
 SKIP_BUILD=0
 PUBLISH=0
 COOLDOWN=10
+WEIGHTS=""
 export BENCH_API_CPUS="${BENCH_API_CPUS:-2}"
 export BENCH_DB_CPUS="${BENCH_DB_CPUS:-2}"
 export BENCH_API_MEMORY="${BENCH_API_MEMORY:-2g}"
@@ -50,6 +51,7 @@ Options:
   --db-cpuset SET     pin PostgreSQL to these cores
   --k6-cpuset SET     pin the load generator to these cores
   --skip-build        reuse existing mm-bench/<runtime>:local images
+  --weights JSON      override action weights for an experiment, e.g. '{"login":0,"register":0}'
   --publish           copy the run's results.json to benchmarks/results/latest.json
 EOF
 }
@@ -70,6 +72,7 @@ while [ $# -gt 0 ]; do
     --skip-build) SKIP_BUILD=1; shift ;;
     --publish) PUBLISH=1; shift ;;
     --cooldown) COOLDOWN="$2"; shift 2 ;;
+    --weights) WEIGHTS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -195,7 +198,7 @@ measure_phase() {
   before="$(psql_q "$DB_STATS_SQL")"
   phase_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   start_sampler "$samples"
-  run_k6 workload.js -e PHASE="$phase" -e RATE="$RATE" -e VUS="$VUS" -e DURATION="$DURATION"
+  run_k6 workload.js -e PHASE="$phase" -e RATE="$RATE" -e VUS="$VUS" -e DURATION="$DURATION" -e WEIGHTS="$WEIGHTS"
   stop_sampler
   after="$(psql_q "$DB_STATS_SQL")"
   cp "$SCRATCH/k6-$phase.json" "$out/k6-$phase.json"
@@ -279,7 +282,7 @@ bench_runtime() {
   [ -s "$SCRATCH/seed.json" ] || { log "$runtime: seeding failed"; return 1; }
 
   log "$runtime: warm-up ($WARMUP)"
-  run_k6 workload.js -e PHASE=warmup -e WARMUP_DURATION="$WARMUP" >/dev/null
+  run_k6 workload.js -e PHASE=warmup -e WARMUP_DURATION="$WARMUP" -e WEIGHTS="$WEIGHTS" >/dev/null
   wait_for_drain >/dev/null
 
   log "$runtime: steady phase ($RATE req/s for $DURATION)"
@@ -340,14 +343,14 @@ jq -s \
   --argjson host "$(host_json)" \
   --arg rate "$RATE" --arg vus "$VUS" --arg duration "$DURATION" --arg warmup "$WARMUP" \
   --arg apiCpus "$BENCH_API_CPUS" --arg dbCpus "$BENCH_DB_CPUS" --arg apiMem "$BENCH_API_MEMORY" --arg dbMem "$BENCH_DB_MEMORY" \
-  --arg k6 "$BENCH_K6_VERSION" '
+  --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" '
   { schemaVersion: 1,
     runAt: ($stamp | strptime("%Y%m%dT%H%M%SZ") | todate),
     commit: $commit,
     host: $host,
     profile: { steadyRate: ($rate | tonumber), capacityVus: ($vus | tonumber), phaseDuration: $duration, warmup: $warmup,
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
-               k6: $k6, postgres: "18" },
+               k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end) },
     runtimes: (. | sort_by(-.capacity.rps)) }' $result_files > "$RUN_DIR/results.json"
 
 log "results: $RUN_DIR/results.json"

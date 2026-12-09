@@ -50,6 +50,9 @@ const ACTIONS = [
   ['deliverShipment', 1],
   ['restock', 0.5],
 ];
+// WEIGHTS='{"login":0}' overrides weights for experiments; published runs use the defaults above.
+const OVERRIDES = __ENV.WEIGHTS ? JSON.parse(__ENV.WEIGHTS) : {};
+ACTIONS.forEach((a) => { if (OVERRIDES[a[0]] !== undefined) a[1] = Number(OVERRIDES[a[0]]); });
 const TOTAL_WEIGHT = ACTIONS.reduce((s, a) => s + a[1], 0);
 
 const ENDPOINTS = [
