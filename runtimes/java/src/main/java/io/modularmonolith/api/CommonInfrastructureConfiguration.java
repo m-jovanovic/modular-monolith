@@ -65,7 +65,8 @@ public class CommonInfrastructureConfiguration {
         // pgjdbc server-prepares a statement after five runs, and PostgreSQL then switches to a generic plan that
         // can't prune the optional filters (`? IS NULL OR column = ?`). Custom plans keep each call's plan specific.
         hc.addDataSourceProperty("options", "-c plan_cache_mode=force_custom_plan");
-        hc.setMaximumPoolSize(32);
+        // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+        hc.setMaximumPoolSize(64);
         hc.setMinimumIdle(4);
         hc.setPoolName("AppHikariPool");
         return new HikariDataSource(hc);

@@ -42,7 +42,8 @@ def create_async_pool(dsn: str) -> Any:
     return AsyncConnectionPool(
         conninfo=dsn,
         min_size=2,
-        max_size=20,
+        # All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+        max_size=64,
         open=False,
         # psycopg prepares a query after five runs, and PostgreSQL then switches to a generic plan that can't
         # prune the optional filters (`%s IS NULL OR column = %s`). Custom plans keep each call's plan specific.

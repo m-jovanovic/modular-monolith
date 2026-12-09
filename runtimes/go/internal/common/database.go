@@ -18,7 +18,8 @@ func NewPgPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	// pgx caches prepared statements, so PostgreSQL would switch to generic plans that can't prune the
 	// optional filters (`$1 IS NULL OR column = $1`). Custom plans keep each call's plan specific.
 	poolCfg.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
-	poolCfg.MaxConns = 30
+	// All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+	poolCfg.MaxConns = 64
 	poolCfg.MinConns = 2
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {

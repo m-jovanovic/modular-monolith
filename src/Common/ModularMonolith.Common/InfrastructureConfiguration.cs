@@ -148,6 +148,13 @@ public static class InfrastructureConfiguration
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 64;
             }
 
+            // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
+            // (Npgsql would otherwise allow 100). A connection string that sets its own pool size wins.
+            if (!databaseConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase))
+            {
+                dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
+            }
+
             string? options = dataSourceBuilder.ConnectionStringBuilder.Options;
             if (options?.Contains("plan_cache_mode", StringComparison.Ordinal) != true)
             {

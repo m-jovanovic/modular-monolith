@@ -310,14 +310,20 @@ impl OutboxProcessor {
                 .routes
                 .get(event_type)
                 .ok_or_else(|| format!("Unsupported outbox event type '{event_type}'."))?;
-            let done: Vec<String> = sqlx::query_scalar(&format!(
-                "SELECT name FROM {} WHERE outbox_message_id = $1",
-                self.consumers_table
-            ))
-            .bind(id)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|e| e.to_string())?;
+            // A retried message skips the handlers that already ran; a first attempt has none to skip.
+            let attempt_count: i32 = row.get("attempt_count");
+            let done: Vec<String> = if attempt_count == 0 {
+                Vec::new()
+            } else {
+                sqlx::query_scalar(&format!(
+                    "SELECT name FROM {} WHERE outbox_message_id = $1",
+                    self.consumers_table
+                ))
+                .bind(id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?
+            };
             for (handler_name, handler) in handlers {
                 if done.iter().any(|d| d == handler_name) {
                     continue;

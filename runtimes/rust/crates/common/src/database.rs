@@ -160,7 +160,8 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
     let options = parse_pg_connect_options(connection_string)?
         .options([("plan_cache_mode", "force_custom_plan")]);
     PgPoolOptions::new()
-        .max_connections(32)
+        // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
+        .max_connections(64)
         .acquire_timeout(Duration::from_secs(15))
         .connect_with(options)
         .await
