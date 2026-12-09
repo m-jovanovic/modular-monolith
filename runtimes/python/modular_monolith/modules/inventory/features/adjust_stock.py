@@ -42,7 +42,7 @@ class AdjustStockCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        item = await self._db.get_by_product_id(command.product_id)
+        item = await self._db.get_by_product_id_for_update(command.product_id)
         if item is None:
             return Result.failure(InventoryErrors.stock_item_not_found(command.product_id))
 

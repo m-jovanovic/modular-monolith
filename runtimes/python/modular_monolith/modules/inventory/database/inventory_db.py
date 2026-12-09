@@ -151,6 +151,10 @@ class InventoryDb(ModuleDatabase):
             row = await cur.fetchone()
         return self._hydrate_stock(row) if row is not None else None
 
+    async def get_by_product_id_for_update(self, product_id: UUID) -> StockItem | None:
+        """The stock item under a row lock, so a concurrent restock or adjustment waits instead of conflicting."""
+        return (await self.get_by_product_ids_for_update([product_id])).get(product_id)
+
     async def get_by_product_ids_for_update(self, product_ids: Sequence[UUID]) -> dict[UUID, StockItem]:
         if not product_ids:
             return {}
