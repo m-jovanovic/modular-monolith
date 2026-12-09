@@ -430,6 +430,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
             string schema = dbContext.Model.FindEntityType(typeof(OutboxMessage))?.GetSchema()
                 ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map outbox_messages to a schema.");
 
+            dbContext.Database.AutoSavepointsEnabled = false;
             await using IDbContextTransaction transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
             List<OutboxMessage> messages = await dbContext
