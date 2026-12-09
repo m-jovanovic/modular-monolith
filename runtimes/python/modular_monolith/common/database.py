@@ -35,15 +35,16 @@ async def apply_module_schema(pool: Any, ddl: str) -> None:
         await cur.execute(ddl)
 
 
-def create_async_pool(dsn: str) -> Any:
+def create_async_pool(dsn: str, max_size: int = 64) -> Any:
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
     return AsyncConnectionPool(
         conninfo=dsn,
-        min_size=2,
-        # All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
-        max_size=64,
+        # All six runtimes cap their connections at 64 (split across worker processes), so they offer
+        # PostgreSQL the same concurrency.
+        min_size=min(2, max_size),
+        max_size=max_size,
         open=False,
         # psycopg prepares a query after five runs, and PostgreSQL then switches to a generic plan that can't
         # prune the optional filters (`%s IS NULL OR column = %s`). Custom plans keep each call's plan specific.

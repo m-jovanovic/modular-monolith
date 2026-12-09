@@ -418,6 +418,8 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.throws(() => loadAppConfig({ AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test" }), /Audience/);
     const defaults = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
     assert.equal(defaults.port, 8080);
+    assert.equal(defaults.workers, 1);
+    assert.equal(loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Server__Workers: "6" }).workers, 6);
     assert.equal(defaults.authMode, "LocalJwt");
     assert.equal(defaults.isOidcMode, false);
     assert.equal(defaults.applyMigrationsOnStartup, true);

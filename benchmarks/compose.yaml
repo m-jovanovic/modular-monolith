@@ -61,6 +61,8 @@ services:
       RateLimiting__AuthPermitLimit: "1000000"
       RateLimiting__AuthWindowSeconds: "60"
       EventBus__Transport: InMemory
+      # Worker processes for the TypeScript and Python runtimes (one per API core); the others ignore it.
+      Server__Workers: "${BENCH_API_WORKERS:-1}"
       OTEL_SERVICE_NAME: ModularMonolith.Api
     expose:
       - "8080"
