@@ -15,6 +15,8 @@ git worktree add -b feat/<task-name> .worktrees/<task-name> origin/main
 
 # 2. Do ALL edits, builds, verification gates, and small commits inside .worktrees/<task-name>
 cd .worktrees/<task-name>
+git config user.name "Milan Jovanović"
+git config user.email "milannis.995@gmail.com"
 
 # 3. Push the branch, open a PR to main, and follow CI checks until green
 git push -u origin feat/<task-name>
@@ -27,6 +29,7 @@ git branch -d feat/<task-name>
 git worktree prune
 ```
 
+- **Commit authorship & zero AI attribution (Mandatory)**: Every commit MUST be authored and committed as `Milan Jovanović <milannis.995@gmail.com>` (`git config user.name "Milan Jovanović"` and `git config user.email "milannis.995@gmail.com"`). **Never** commit under an AI agent identity (`Claude`, `noreply@anthropic.com`, `Codex`, `Copilot`, etc.), and **never** add `Co-Authored-By`, `Claude-Session`, `Generated with`, or other AI attribution trailers/footers to commit messages or pull requests.
 - **Never** edit, commit, or run destructive git operations directly in the primary repo root unless explicitly instructed by the user.
 - **Never** track or commit anything under `.worktrees/` (kept ignored in `.gitignore` and `.dockerignore`).
 - Give every concurrent task a unique branch name and `.worktrees/<task-name>` folder.
