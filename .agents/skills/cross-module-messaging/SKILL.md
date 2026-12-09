@@ -23,7 +23,7 @@ description: >-
    - Include sufficient immutable snapshot data (Event-Carried State Transfer) so consumers do not need synchronous callbacks.
 
 2. **Publish from Producer's Outbox (`src/Api/Modules/<Producer>/Features/<Area>/<UseCase>.cs`)**:
-   - Raise `<Fact>DomainEvent` inside the producer aggregate before `SaveChangesAsync`. (`InsertOutboxMessagesInterceptor` atomically writes `<producer_schema>.outbox_messages` and pulses `OutboxWakeupSignal`.)
+   - Raise `<Fact>DomainEvent` inside the producer aggregate, then persist it through the module's `<Module>Db` inside `db.Session.InTransactionAsync(...)`. (`ModuleOutbox<TDbContext>.AddAsync` writes `<producer_schema>.outbox_messages` in the same transaction and pulses `OutboxWakeupSignal` after commit.)
    - Implement `internal sealed class <Fact>DomainEventHandler(IEventBus eventBus) : DomainEventHandler<<Fact>DomainEvent>` calling `await eventBus.PublishAsync(new <Fact>IntegrationEvent(domainEvent.Id, domainEvent.OccurredOnUtc, ...), cancellationToken);`, and register it in `<Producer>Module.cs` with `services.AddScoped<IDomainEventHandler<<Fact>DomainEvent>, <Fact>DomainEventHandler>();`.
 
 3. **Subscribe in Consumer Module(s)**:

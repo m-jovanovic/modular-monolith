@@ -39,8 +39,8 @@ flowchart LR
 ```
 
 - **`Domain`** has zero framework dependencies (only `ModularMonolith.Common.Domain`).
-- **`Features`** holds one file per use case: the command/query record, its handler class, validator, Minimal API endpoint, and event handlers. Handlers use the module `DbContext` (writes) or `NpgsqlDataSource` + Dapper (reads) directly; there are no handler, repository, or unit-of-work interfaces.
-- **`Database`** holds the `DbContext`, EF configurations, migrations, and lock helpers; it never depends on `Features`.
+- **`Features`** holds one file per use case: the command/query record, its handler class, validator, Minimal API endpoint, and event handlers. Handlers use the module's `<Module>Db` (hand-written write SQL on the scoped `DbSession`) or `NpgsqlDataSource` + Dapper (reads) directly; there are no handler, repository, or unit-of-work interfaces.
+- **`Database`** holds the `DbContext` (schema and migration only), EF configurations, migrations, and the `<Module>Db` write SQL with its lock helpers; it never depends on `Features`.
 - **`Contracts`** is the only namespace another module may use. All of this is enforced by `ModularMonolith.ArchitectureTests` over namespaces, since every module compiles into the same assembly.
 
 ## 3. Four-Layer Schema-per-Module Enforcement
