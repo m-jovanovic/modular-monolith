@@ -42,6 +42,12 @@ modular-monolith-common = { path = "crates/common" }
 modular-monolith-modules = { path = "crates/modules" }
 
 
+# The production image: whole-program inlining across crates (the handlers, sqlx, hyper and serde are
+# all generic code instantiated in different crates) at the cost of a slower release build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # Keep Argon2id hashing fast in debug/test & CI conformance builds without weakening parameters.
 [profile.dev.package.argon2]
 opt-level = 3

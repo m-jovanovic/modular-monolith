@@ -8,6 +8,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
@@ -81,14 +82,20 @@ pub(crate) async fn query_get_stock_items(
     page_size: Option<i32>,
 ) -> AppResult<PagedList<StockItemResponse>> {
     let (page, page_size, offset) = normalize_paging(page, page_size);
+    let filters: &[&str] = if low_stock_only {
+        &["(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued"]
+    } else {
+        &[]
+    };
+    let filter = where_clause(filters);
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL stock columns.
-    let rows = sqlx::query(
+    let sql = format!(
         r#"SELECT t.total_count, p.*
         FROM (
             SELECT COUNT(*)::int AS total_count
             FROM inventory.stock_items s
-            WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+            {filter}
         ) t
         LEFT JOIN (
             SELECT
@@ -104,18 +111,18 @@ pub(crate) async fn query_get_stock_items(
                 s.is_discontinued,
                 s.updated_at_utc
             FROM inventory.stock_items s
-            WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+            {filter}
             ORDER BY s.sku ASC
-            LIMIT $2 OFFSET $3
+            LIMIT $1 OFFSET $2
         ) p ON true
-        ORDER BY p.sku ASC"#,
-    )
-    .bind(low_stock_only)
-    .bind(i64::from(page_size))
-    .bind(offset)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+        ORDER BY p.sku ASC"#
+    );
+    let rows = sqlx::query(&sql)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
     let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     Ok(PagedList::new(

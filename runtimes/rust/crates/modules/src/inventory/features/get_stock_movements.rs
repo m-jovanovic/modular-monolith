@@ -9,6 +9,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
@@ -94,7 +95,13 @@ pub(crate) async fn query_get_stock_movements(
     product_id: Option<Uuid>,
     limit: i32,
 ) -> AppResult<Vec<StockMovementResponse>> {
-    let rows = sqlx::query(
+    let filters: &[&str] = if product_id.is_some() {
+        &["m.product_id = $1"]
+    } else {
+        &[]
+    };
+    let filter = where_clause(filters);
+    let sql = format!(
         r#"SELECT
             m.id,
             m.product_id,
@@ -104,15 +111,16 @@ pub(crate) async fn query_get_stock_movements(
             m.reference,
             m.occurred_at_utc
         FROM inventory.stock_movements m
-        WHERE ($1::uuid IS NULL OR m.product_id = $1)
+        {filter}
         ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
-        LIMIT $2"#,
-    )
-    .bind(product_id)
-    .bind(limit as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+        LIMIT $2"#
+    );
+    let rows = sqlx::query(&sql)
+        .bind(product_id)
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
     Ok(rows
         .into_iter()

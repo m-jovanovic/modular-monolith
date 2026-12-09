@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::PagedList;
@@ -99,15 +100,22 @@ pub(crate) async fn query_get_orders(
     page_size: i32,
 ) -> AppResult<PagedList<OrderResponse>> {
     let offset = (page - 1) * page_size;
+    let mut filters = Vec::new();
+    if customer_id.is_some() {
+        filters.push("o.customer_id = $1");
+    }
+    if status.is_some() {
+        filters.push("o.status = $2");
+    }
     // The count, the page and each order's lines in one statement: one round trip, one snapshot.
     // A page past the end still returns the single count row, with NULL order columns.
-    let rows = sqlx::query(concat!(
-        r#"SELECT t.total_count, p.*, i.*
+    let sql = format!(
+        concat!(
+            r#"SELECT t.total_count, p.*, i.*
         FROM (
             SELECT COUNT(*)::int AS total_count
             FROM orders.orders o
-            WHERE ($1::uuid IS NULL OR o.customer_id = $1)
-              AND ($2::text IS NULL OR o.status = $2)
+            {filter}
         ) t
         LEFT JOIN (
             SELECT
@@ -130,23 +138,25 @@ pub(crate) async fn query_get_orders(
                 o.created_at_utc,
                 o.updated_at_utc
             FROM orders.orders o
-            WHERE ($1::uuid IS NULL OR o.customer_id = $1)
-              AND ($2::text IS NULL OR o.status = $2)
+            {filter}
             ORDER BY o.created_at_utc DESC
             LIMIT $3 OFFSET $4
         ) p ON true
         "#,
-        order_items_lateral!("p.id"),
-        r#"
+            order_items_lateral!("p.id"),
+            r#"
         ORDER BY p.created_at_utc DESC"#
-    ))
-    .bind(customer_id)
-    .bind(status)
-    .bind(page_size as i64)
-    .bind(offset as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
+        ),
+        filter = where_clause(&filters)
+    );
+    let rows = sqlx::query(&sql)
+        .bind(customer_id)
+        .bind(status)
+        .bind(page_size as i64)
+        .bind(offset as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
 
     let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     let responses = rows

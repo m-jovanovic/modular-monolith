@@ -14,7 +14,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common::auth::hash_password;
+use modular_monolith_common::auth::hash_password_async;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBus;
@@ -70,7 +70,7 @@ impl RegisterUserHandler {
             return Err(UserErrors::email_already_in_use());
         }
 
-        let password_hash = hash_password(&cmd.password);
+        let password_hash = hash_password_async(cmd.password).await;
         let mut user = User::create(
             &normalized_email,
             &cmd.first_name,

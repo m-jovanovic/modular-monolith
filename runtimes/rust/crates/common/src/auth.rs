@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
 use argon2::{
@@ -17,6 +17,7 @@ use jsonwebtoken::{
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::domain::{AppError, AppResult};
@@ -150,6 +151,35 @@ pub fn verify_password(password: &str, encoded_hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+/// One Argon2id run per core at a time: each needs 19 MiB and a core for tens of milliseconds, so a
+/// burst of sign-ins queues here instead of allocating all at once.
+static PASSWORD_WORK: LazyLock<Semaphore> = LazyLock::new(|| {
+    Semaphore::new(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+});
+
+/// Runs Argon2id on the blocking pool. On an async worker thread it would stall every request that
+/// worker serves, and the whole runtime while that worker is the one polling the sockets.
+async fn run_password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let _permit = PASSWORD_WORK
+        .acquire()
+        .await
+        .expect("the password semaphore is never closed");
+    match tokio::task::spawn_blocking(work).await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// [`hash_password`] for async callers.
+pub async fn hash_password_async(password: String) -> String {
+    run_password_work(move || hash_password(&password)).await
+}
+
+/// [`verify_password`] for async callers.
+pub async fn verify_password_async(password: String, encoded_hash: String) -> bool {
+    run_password_work(move || verify_password(&password, &encoded_hash)).await
 }
 
 pub fn is_known_insecure_jwt_secret(secret: &str) -> bool {
@@ -548,6 +578,10 @@ mod tests {
         assert!(verify_password("MySecret!123", &random_hash));
         assert_ne!(random_hash, hash_password("MySecret!123"));
         assert!(!verify_password("MySecret!123", "no-dash"));
+
+        let async_hash = hash_password_async("MySecret!123".to_string()).await;
+        assert!(verify_password_async("MySecret!123".to_string(), async_hash.clone()).await);
+        assert!(!verify_password_async("Wrong!123".to_string(), async_hash).await);
     }
 
     #[tokio::test]

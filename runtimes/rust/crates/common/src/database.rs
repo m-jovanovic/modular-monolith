@@ -154,11 +154,17 @@ pub async fn apply_module_schema(pool: &PgPool, ddl: &str) -> Result<(), sqlx::E
 }
 
 pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
-    // sqlx prepares and caches every statement, so after five runs PostgreSQL switches to a generic plan. For the
-    // optional-filter queries (`$1 IS NULL OR column = $1`) that plan can't drop the unused filters or use an index,
-    // and the catalog search cost three times as much database time. Custom plans keep the per-call plan.
+    // Plans are left to PostgreSQL's default (`plan_cache_mode = auto`): after five runs a prepared
+    // statement keeps one cached plan, unless plans made for each call's values are estimated to run
+    // cheaper. Planning a point read costs several times its execution, so asking for a fresh plan on
+    // every call spends most of the database's CPU on planning. The list queries put only the filters
+    // the caller set into their SQL (see `where_clause`), so no statement relies on a per-call plan to
+    // drop an unused `$1 IS NULL OR column = $1` filter.
     let options = parse_pg_connect_options(connection_string)?
-        .options([("plan_cache_mode", "force_custom_plan")]);
+        // sqlx prepares each distinct statement once per connection and closes the least recently used
+        // one beyond this capacity (100 by default). The modules issue more statements than that, and a
+        // closed statement costs a parse and an extra round trip the next time it runs.
+        .statement_cache_capacity(256);
     PgPoolOptions::new()
         // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
         .max_connections(64)
@@ -169,6 +175,20 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
         .connect_with(options)
         .await
         .map_err(|e| format!("Failed to connect to PostgreSQL: {e}"))
+}
+
+/// `WHERE a AND b` for the filters a list query applies, or nothing when it applies none.
+///
+/// A filter the caller did not set stays out of the statement. Written as `$1 IS NULL OR column = $1`
+/// it would need a plan made for each call's values to use an index; a statement that holds only its
+/// real filters gets a plan PostgreSQL can cache. The parameters keep their positions either way:
+/// one that no filter mentions is still bound, and ignored.
+pub fn where_clause(filters: &[&str]) -> String {
+    if filters.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", filters.join(" AND "))
+    }
 }
 
 pub async fn verify_zero_public_schema_tables(pool: &PgPool) -> Result<(), String> {
@@ -392,6 +412,11 @@ mod tests {
             "OrderPlacedDomainEvent.v1"
         );
         assert!(try_active_module_tx("users").is_none());
+        assert_eq!(where_clause(&[]), "");
+        assert_eq!(
+            where_clause(&["o.customer_id = $1", "o.status = $2"]),
+            "WHERE o.customer_id = $1 AND o.status = $2"
+        );
 
         let wakeup = OutboxWakeupSignal::default();
         wakeup.pulse();

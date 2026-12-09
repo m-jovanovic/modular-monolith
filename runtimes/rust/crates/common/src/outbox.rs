@@ -101,6 +101,13 @@ impl OutboxRoutes {
     }
 }
 
+/// The handlers that ran in a batch, as parallel arrays: one `outbox_message_consumers` row each.
+#[derive(Default)]
+struct HandledBy {
+    message_ids: Vec<Uuid>,
+    handler_names: Vec<&'static str>,
+}
+
 pub struct OutboxProcessor {
     pool: PgPool,
     context_name: &'static str,
@@ -238,11 +245,17 @@ impl OutboxProcessor {
         .await
         .map_err(|e| e.to_string())?;
 
+        // What succeeded is written once for the whole batch after the loop, instead of two statements
+        // per message. It commits with the batch either way.
+        let mut processed: Vec<Uuid> = Vec::with_capacity(rows.len());
+        let mut handled = HandledBy::default();
         for row in &rows {
             let id: Uuid = row.get("id");
             let event_type: String = row.get("type");
             let attempt_count: i32 = row.get("attempt_count");
-            let outcome = self.dispatch(&mut tx, row, id, &event_type).await;
+            let outcome = self
+                .dispatch(&mut tx, row, id, &event_type, &mut handled)
+                .await;
             match outcome {
                 Ok(()) => {
                     crate::metrics::metrics().add(
@@ -250,14 +263,7 @@ impl OutboxProcessor {
                         1,
                         &[("context", self.context_name)],
                     );
-                    sqlx::query(&format!(
-                        "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = $1",
-                        self.messages_table
-                    ))
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    processed.push(id);
                 }
                 Err(error) => {
                     crate::metrics::metrics().add(
@@ -281,6 +287,28 @@ impl OutboxProcessor {
                 }
             }
         }
+        if !handled.message_ids.is_empty() {
+            sqlx::query(&format!(
+                "INSERT INTO {} (outbox_message_id, name) SELECT * FROM unnest($1::uuid[], $2::text[]) \
+                 ON CONFLICT (outbox_message_id, name) DO NOTHING",
+                self.consumers_table
+            ))
+            .bind(&handled.message_ids)
+            .bind(&handled.handler_names)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        if !processed.is_empty() {
+            sqlx::query(&format!(
+                "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ANY($1)",
+                self.messages_table
+            ))
+            .bind(&processed)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(rows.len())
     }
@@ -291,6 +319,7 @@ impl OutboxProcessor {
         row: &sqlx::postgres::PgRow,
         id: Uuid,
         event_type: &str,
+        handled: &mut HandledBy,
     ) -> Result<(), String> {
         let content: serde_json::Value = row.get("content");
         let trace_parent: Option<String> = row.get("trace_parent");
@@ -334,15 +363,8 @@ impl OutboxProcessor {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                sqlx::query(&format!(
-                    "INSERT INTO {} (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT (outbox_message_id, name) DO NOTHING",
-                    self.consumers_table
-                ))
-                .bind(id)
-                .bind(*handler_name)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| e.to_string())?;
+                handled.message_ids.push(id);
+                handled.handler_names.push(handler_name);
             }
             Ok(())
         }
