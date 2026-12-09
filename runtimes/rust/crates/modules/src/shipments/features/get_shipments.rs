@@ -21,7 +21,6 @@ use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -59,6 +58,54 @@ pub struct ShipmentResponse {
     pub items: Vec<ShipmentItemResponse>,
 }
 
+/// Joined after a shipment row source: its lines as one array per column, in SKU order, so a read
+/// returns the shipment and its lines in one statement. No lines (or no page row) yields NULLs.
+macro_rules! shipment_items_lateral {
+    ($shipment_id:literal) => {
+        concat!(
+            "LEFT JOIN LATERAL (
+                SELECT array_agg(si.id ORDER BY si.sku) AS item_ids,
+                       array_agg(si.product_id ORDER BY si.sku) AS item_product_ids,
+                       array_agg(si.sku ORDER BY si.sku) AS item_skus,
+                       array_agg(si.product_name ORDER BY si.sku) AS item_product_names,
+                       array_agg(si.quantity ORDER BY si.sku) AS item_quantities
+                FROM shipments.shipment_items si
+                WHERE si.shipment_id = ",
+            $shipment_id,
+            "
+            ) i ON true"
+        )
+    };
+}
+pub(crate) use shipment_items_lateral;
+
+/// The lines `shipment_items_lateral!` aggregated onto `row`.
+pub(crate) fn shipment_items_from_row(row: &sqlx::postgres::PgRow) -> Vec<ShipmentItemResponse> {
+    let ids: Option<Vec<Uuid>> = row.get("item_ids");
+    let Some(ids) = ids else {
+        return Vec::new();
+    };
+    let product_ids: Vec<Uuid> = row.get("item_product_ids");
+    let skus: Vec<String> = row.get("item_skus");
+    let product_names: Vec<String> = row.get("item_product_names");
+    let quantities: Vec<i32> = row.get("item_quantities");
+    ids.into_iter()
+        .zip(product_ids)
+        .zip(skus)
+        .zip(product_names)
+        .zip(quantities)
+        .map(
+            |((((id, product_id), sku), product_name), quantity)| ShipmentItemResponse {
+                id,
+                product_id,
+                sku,
+                product_name,
+                quantity,
+            },
+        )
+        .collect()
+}
+
 pub struct GetShipmentsHandler;
 
 impl GetShipmentsHandler {
@@ -71,39 +118,42 @@ impl GetShipmentsHandler {
     ) -> AppResult<PagedList<ShipmentResponse>> {
         let clean_status = status.map(str::trim).filter(|s| !s.is_empty());
         let (page, page_size, offset) = normalize_paging(page, page_size);
-        let total_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-            FROM shipments.shipments s
-            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)"#,
-        )
-        .bind(clean_status)
-        .bind(owner)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-        let total_count = i32::try_from(total_count).unwrap_or(i32::MAX);
-        let heads = sqlx::query(
-            r#"SELECT
-                s.id,
-                s.shipment_number,
-                s.order_id,
-                s.order_number,
-                s.recipient_name,
-                s.shipping_street,
-                s.shipping_city,
-                s.shipping_country,
-                s.shipping_postal_code,
-                s.status,
-                s.carrier,
-                s.tracking_code,
-                s.created_at_utc,
-                s.dispatched_at_utc,
-                s.delivered_at_utc
-            FROM shipments.shipments s
-            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
-            ORDER BY s.created_at_utc DESC, s.id DESC
-            LIMIT $3 OFFSET $4"#,
-        )
+        // The count, the page and each shipment's lines in one statement: one round trip, one
+        // snapshot. A page past the end still returns the single count row, with NULL columns.
+        let rows = sqlx::query(concat!(
+            r#"SELECT t.total_count, p.*, i.*
+            FROM (
+                SELECT COUNT(*)::int AS total_count
+                FROM shipments.shipments s
+                WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
+            ) t
+            LEFT JOIN (
+                SELECT
+                    s.id,
+                    s.shipment_number,
+                    s.order_id,
+                    s.order_number,
+                    s.recipient_name,
+                    s.shipping_street,
+                    s.shipping_city,
+                    s.shipping_country,
+                    s.shipping_postal_code,
+                    s.status,
+                    s.carrier,
+                    s.tracking_code,
+                    s.created_at_utc,
+                    s.dispatched_at_utc,
+                    s.delivered_at_utc
+                FROM shipments.shipments s
+                WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
+                ORDER BY s.created_at_utc DESC, s.id DESC
+                LIMIT $3 OFFSET $4
+            ) p ON true
+            "#,
+            shipment_items_lateral!("p.id"),
+            r#"
+            ORDER BY p.created_at_utc DESC, p.id DESC"#
+        ))
         .bind(clean_status)
         .bind(owner)
         .bind(i64::from(page_size))
@@ -112,50 +162,11 @@ impl GetShipmentsHandler {
         .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
 
-        if heads.is_empty() {
-            return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
-        }
-
-        let shipment_ids: Vec<Uuid> = heads.iter().map(|h| h.get("id")).collect();
-        let item_rows = sqlx::query(
-            r#"SELECT
-                si.shipment_id,
-                si.id,
-                si.product_id,
-                si.sku,
-                si.product_name,
-                si.quantity
-            FROM shipments.shipment_items si
-            WHERE si.shipment_id = ANY($1)
-            ORDER BY si.sku ASC"#,
-        )
-        .bind(&shipment_ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-
-        let mut items_by_shipment: HashMap<Uuid, Vec<ShipmentItemResponse>> = HashMap::new();
-        for r in item_rows {
-            let parent_id: Uuid = r.get("shipment_id");
-            items_by_shipment
-                .entry(parent_id)
-                .or_default()
-                .push(ShipmentItemResponse {
-                    id: r.get("id"),
-                    product_id: r.get("product_id"),
-                    sku: r.get("sku"),
-                    product_name: r.get("product_name"),
-                    quantity: r.get("quantity"),
-                });
-        }
-
-        let shipments = heads
+        let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
+        let shipments = rows
             .iter()
-            .map(|h| {
-                let id: Uuid = h.get("id");
-                let items = items_by_shipment.remove(&id).unwrap_or_default();
-                map_shipment_response(h, items)
-            })
+            .filter(|r| r.get::<Option<Uuid>, _>("id").is_some())
+            .map(|r| map_shipment_response(r, shipment_items_from_row(r)))
             .collect();
         Ok(PagedList::new(shipments, page, page_size, total_count))
     }

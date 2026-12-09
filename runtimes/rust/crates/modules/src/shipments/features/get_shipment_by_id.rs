@@ -1,6 +1,6 @@
 use crate::shipments::domain::ShipmentErrors;
 use crate::shipments::features::get_shipments::{
-    map_shipment_response, ShipmentItemResponse, ShipmentResponse,
+    map_shipment_response, shipment_items_from_row, shipment_items_lateral, ShipmentResponse,
 };
 use crate::shipments::features::permissions::PERM_MANAGE_SHIPMENTS;
 use crate::shipments::features::permissions::PERM_READ_SHIPMENTS;
@@ -18,7 +18,7 @@ use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
 use modular_monolith_common::web::RawIdPath;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -30,7 +30,7 @@ impl GetShipmentByIdHandler {
         shipment_id: Uuid,
         owner: Option<uuid::Uuid>,
     ) -> AppResult<ShipmentResponse> {
-        let Some(head) = sqlx::query(
+        let Some(row) = sqlx::query(concat!(
             r#"SELECT
                 s.id,
                 s.shipment_number,
@@ -46,10 +46,14 @@ impl GetShipmentByIdHandler {
                 s.tracking_code,
                 s.created_at_utc,
                 s.dispatched_at_utc,
-                s.delivered_at_utc
+                s.delivered_at_utc,
+                i.*
             FROM shipments.shipments s
-            WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)"#,
-        )
+            "#,
+            shipment_items_lateral!("s.id"),
+            r#"
+            WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)"#
+        ))
         .bind(shipment_id)
         .bind(owner)
         .fetch_optional(pool)
@@ -59,34 +63,7 @@ impl GetShipmentByIdHandler {
             return Err(ShipmentErrors::not_found(shipment_id));
         };
 
-        let item_rows = sqlx::query(
-            r#"SELECT
-                si.id,
-                si.product_id,
-                si.sku,
-                si.product_name,
-                si.quantity
-            FROM shipments.shipment_items si
-            WHERE si.shipment_id = $1
-            ORDER BY si.sku ASC"#,
-        )
-        .bind(shipment_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-
-        let items = item_rows
-            .into_iter()
-            .map(|r| ShipmentItemResponse {
-                id: r.get("id"),
-                product_id: r.get("product_id"),
-                sku: r.get("sku"),
-                product_name: r.get("product_name"),
-                quantity: r.get("quantity"),
-            })
-            .collect();
-
-        Ok(map_shipment_response(&head, items))
+        Ok(map_shipment_response(&row, shipment_items_from_row(&row)))
     }
 }
 

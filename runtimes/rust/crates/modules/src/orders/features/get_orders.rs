@@ -1,6 +1,6 @@
 use crate::orders::features::get_order_by_id::map_order_response;
-use crate::orders::features::get_order_by_id::OrderItemResponse;
 use crate::orders::features::get_order_by_id::OrderResponse;
+use crate::orders::features::get_order_by_id::{order_items_from_row, order_items_lateral};
 use crate::orders::features::permissions::PERM_MANAGE_ORDERS;
 use crate::orders::features::permissions::PERM_READ_ORDERS;
 use crate::orders::OrdersModule;
@@ -20,7 +20,6 @@ use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use sqlx::PgPool;
 use sqlx::Row;
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -100,44 +99,47 @@ pub(crate) async fn query_get_orders(
     page_size: i32,
 ) -> AppResult<PagedList<OrderResponse>> {
     let offset = (page - 1) * page_size;
-    let total_count: i32 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::int
-           FROM orders.orders o
-           WHERE ($1::uuid IS NULL OR o.customer_id = $1)
-             AND ($2::text IS NULL OR o.status = $2)"#,
-    )
-    .bind(customer_id)
-    .bind(status)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
-
-    let heads = sqlx::query(
-        r#"SELECT
-            o.id,
-            o.order_number,
-            o.customer_id,
-            o.customer_name,
-            o.customer_email,
-            o.shipping_street,
-            o.shipping_city,
-            o.shipping_country,
-            o.shipping_postal_code,
-            o.currency,
-            o.total_amount,
-            o.status,
-            o.carrier,
-            o.tracking_code,
-            o.rejection_reason,
-            o.cancellation_reason,
-            o.created_at_utc,
-            o.updated_at_utc
-        FROM orders.orders o
-        WHERE ($1::uuid IS NULL OR o.customer_id = $1)
-          AND ($2::text IS NULL OR o.status = $2)
-        ORDER BY o.created_at_utc DESC
-        LIMIT $3 OFFSET $4"#,
-    )
+    // The count, the page and each order's lines in one statement: one round trip, one snapshot.
+    // A page past the end still returns the single count row, with NULL order columns.
+    let rows = sqlx::query(concat!(
+        r#"SELECT t.total_count, p.*, i.*
+        FROM (
+            SELECT COUNT(*)::int AS total_count
+            FROM orders.orders o
+            WHERE ($1::uuid IS NULL OR o.customer_id = $1)
+              AND ($2::text IS NULL OR o.status = $2)
+        ) t
+        LEFT JOIN (
+            SELECT
+                o.id,
+                o.order_number,
+                o.customer_id,
+                o.customer_name,
+                o.customer_email,
+                o.shipping_street,
+                o.shipping_city,
+                o.shipping_country,
+                o.shipping_postal_code,
+                o.currency,
+                o.total_amount,
+                o.status,
+                o.carrier,
+                o.tracking_code,
+                o.rejection_reason,
+                o.cancellation_reason,
+                o.created_at_utc,
+                o.updated_at_utc
+            FROM orders.orders o
+            WHERE ($1::uuid IS NULL OR o.customer_id = $1)
+              AND ($2::text IS NULL OR o.status = $2)
+            ORDER BY o.created_at_utc DESC
+            LIMIT $3 OFFSET $4
+        ) p ON true
+        "#,
+        order_items_lateral!("p.id"),
+        r#"
+        ORDER BY p.created_at_utc DESC"#
+    ))
     .bind(customer_id)
     .bind(status)
     .bind(page_size as i64)
@@ -146,54 +148,11 @@ pub(crate) async fn query_get_orders(
     .await
     .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
 
-    if heads.is_empty() {
-        return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
-    }
-
-    let order_ids: Vec<Uuid> = heads.iter().map(|h| h.get("id")).collect();
-    let item_rows = sqlx::query(
-        r#"SELECT
-            oi.order_id,
-            oi.id,
-            oi.product_id,
-            oi.sku,
-            oi.product_name,
-            oi.quantity,
-            oi.unit_price,
-            oi.line_total
-        FROM orders.order_items oi
-        WHERE oi.order_id = ANY($1)
-        ORDER BY oi.sku ASC"#,
-    )
-    .bind(&order_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
-
-    let mut items_by_order: HashMap<Uuid, Vec<OrderItemResponse>> = HashMap::new();
-    for r in item_rows {
-        let parent_id: Uuid = r.get("order_id");
-        items_by_order
-            .entry(parent_id)
-            .or_default()
-            .push(OrderItemResponse {
-                id: r.get("id"),
-                product_id: r.get("product_id"),
-                sku: r.get("sku"),
-                product_name: r.get("product_name"),
-                quantity: r.get("quantity"),
-                unit_price: r.get("unit_price"),
-                line_total: r.get("line_total"),
-            });
-    }
-
-    let responses = heads
+    let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
+    let responses = rows
         .iter()
-        .map(|h| {
-            let id: Uuid = h.get("id");
-            let items = items_by_order.remove(&id).unwrap_or_default();
-            map_order_response(h, items)
-        })
+        .filter(|r| r.get::<Option<Uuid>, _>("id").is_some())
+        .map(|r| map_order_response(r, order_items_from_row(r)))
         .collect();
 
     Ok(PagedList::new(responses, page, page_size, total_count))

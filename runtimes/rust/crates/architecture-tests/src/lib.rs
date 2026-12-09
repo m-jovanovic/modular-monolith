@@ -550,8 +550,11 @@ mod tests {
 
                     for cap in sql_table_re.captures_iter(&literal) {
                         let target = &cap[1];
-                        // Ignore PostgreSQL ON CONFLICT DO UPDATE SET / FROM ONLY keywords
-                        if target.eq_ignore_ascii_case("ONLY") || target.eq_ignore_ascii_case("SET")
+                        // Ignore PostgreSQL ON CONFLICT DO UPDATE SET / FROM ONLY / JOIN LATERAL
+                        // keywords; the tables inside a LATERAL subquery are still scanned.
+                        if target.eq_ignore_ascii_case("ONLY")
+                            || target.eq_ignore_ascii_case("SET")
+                            || target.eq_ignore_ascii_case("LATERAL")
                         {
                             continue;
                         }
