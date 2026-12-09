@@ -25,21 +25,22 @@ internal static partial class ModuleSql
         VALUES (@Id, @Type, CAST(@Content AS jsonb), @TraceParent, @OccurredOnUtc)
         """;
 
-    public static string RecordOutboxConsumer(string schema) =>
-        $"""
-        INSERT INTO {Schema(schema)}.outbox_message_consumers (outbox_message_id, name)
-        VALUES (@OutboxMessageId, @Name)
-        ON CONFLICT DO NOTHING
-        """;
-
     public static string OutboxConsumersOf(string schema) =>
         $"SELECT name FROM {Schema(schema)}.outbox_message_consumers WHERE outbox_message_id = @OutboxMessageId";
 
-    public static string MarkOutboxProcessed(string schema) =>
+    /// <summary>
+    /// Records the handlers that ran for a claimed batch and marks its dispatched messages processed. Both
+    /// statements go out in one round trip, whatever the size of the batch.
+    /// </summary>
+    public static string CompleteOutboxBatch(string schema) =>
         $"""
+        INSERT INTO {Schema(schema)}.outbox_message_consumers (outbox_message_id, name)
+        SELECT unnest(@HandledMessageIds), unnest(@HandlerNames)
+        ON CONFLICT DO NOTHING;
+
         UPDATE {Schema(schema)}.outbox_messages
         SET processed_on_utc = @ProcessedOnUtc, error = NULL, next_attempt_on_utc = NULL
-        WHERE id = @Id
+        WHERE id = ANY(@ProcessedIds)
         """;
 
     public static string MarkOutboxFailed(string schema) =>

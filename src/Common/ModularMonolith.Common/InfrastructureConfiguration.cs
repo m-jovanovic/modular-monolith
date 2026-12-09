@@ -142,10 +142,12 @@ public static class InfrastructureConfiguration
 
             // Prepare frequently used statements on each connection, like pgx, sqlx and pgjdbc do, so PostgreSQL
             // skips parsing and analysis on every call. Plans stay custom: a generic plan can't prune the optional
-            // filters (`@p IS NULL OR column = @p`) that the list queries use.
+            // filters (`@p IS NULL OR column = @p`) that the list queries use. The cache has to hold every statement
+            // a connection keeps using (the order workflow alone runs about 80, each module's outbox and inbox SQL
+            // counted once per schema): a smaller one keeps evicting statements and preparing them again.
             if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
             {
-                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 64;
+                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 256;
             }
 
             // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency

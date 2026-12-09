@@ -45,6 +45,9 @@ internal sealed class RegisterUserCommandHandler(
             return Result.Failure<Guid>(UserErrors.EmailAlreadyInUse);
         }
 
+        // Argon2id takes tens of milliseconds of CPU: the connection goes back to the pool until the insert.
+        await db.Session.ReleaseConnectionAsync();
+
         string passwordHash = PasswordHasher.Hash(command.Password);
         Result<User> createResult = User.Create(
             normalizedEmail,

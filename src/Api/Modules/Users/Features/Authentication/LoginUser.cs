@@ -45,6 +45,10 @@ internal sealed class LoginUserCommandHandler(
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
         User? user = await db.GetByEmailAsync(normalizedEmail, cancellationToken);
 
+        // Argon2id takes tens of milliseconds of CPU: the connection goes back to the pool first, and the
+        // permissions query below then never asks for a second connection while this request holds one.
+        await db.Session.ReleaseConnectionAsync();
+
         if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash))
         {
             // Constant-work verification against dummy Argon2id hash to mitigate email-enumeration timing leaks
