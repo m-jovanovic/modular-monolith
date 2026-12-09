@@ -208,16 +208,21 @@ run_k6() {
     $COMPOSE --profile load run --rm --no-deps "$@" k6 run --quiet "k6/$script"
     return
   fi
-  local args="" a
+  local args="" a out
   for a in "$@"; do args="$args $(printf '%q' "$a")"; done
+  # Each k6 run gets a folder of its own. Reusing one and deleting the previous summaries breaks on
+  # Docker Desktop (macOS): its file share keeps the deleted names cached and the container then
+  # cannot create a file of the same name again, so the summary is lost.
+  out="out-$STAMP-$(date +%s)-$RANDOM"
   # seed.json goes over so the workload can read it; k6 writes its summaries next to it.
-  ssh "$K6_HOST" "mkdir -p $REMOTE_DIR/k6 $REMOTE_DIR/out && rm -f $REMOTE_DIR/out/*.json"
+  # find, not a glob: zsh (the macOS login shell) aborts on a pattern that matches nothing.
+  ssh "$K6_HOST" "mkdir -p $REMOTE_DIR/k6 $REMOTE_DIR/$out && find $REMOTE_DIR -mindepth 1 -maxdepth 1 -name 'out*' ! -name $out -exec rm -rf {} +"
   scp -q "$BENCH_DIR"/k6/*.js "$K6_HOST:$REMOTE_DIR/k6/"
-  [ ! -s "$SCRATCH/seed.json" ] || scp -q "$SCRATCH/seed.json" "$K6_HOST:$REMOTE_DIR/out/seed.json"
+  [ ! -s "$SCRATCH/seed.json" ] || scp -q "$SCRATCH/seed.json" "$K6_HOST:$REMOTE_DIR/$out/seed.json"
   # shellcheck disable=SC2029  # expanded locally on purpose
-  ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/out:/bench/out\" -w /bench \
+  ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/$out:/bench/out\" -w /bench \
     -e BASE_URL=http://$API_ADDRESS:8080 -e K6_NO_USAGE_REPORT=true grafana/k6:$BENCH_K6_VERSION run --quiet$args k6/$script"
-  scp -q "$K6_HOST:$REMOTE_DIR/out/*.json" "$SCRATCH/" 2>/dev/null || true
+  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/" 2>/dev/null || true
 }
 
 measure_phase() {
