@@ -22,4 +22,13 @@ impl ShipmentErrors {
             ),
         )
     }
+
+    pub fn changed_concurrently(shipment_id: Uuid) -> AppError {
+        AppError::conflict(
+            "Shipments.ChangedConcurrently",
+            format!(
+                "Shipment '{shipment_id}' was changed by another request. Reload it and try again."
+            ),
+        )
+    }
 }

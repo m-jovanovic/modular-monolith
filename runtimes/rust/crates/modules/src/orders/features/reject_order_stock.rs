@@ -13,12 +13,10 @@ impl RejectOrderStockHandler {
         order_id: Uuid,
         reason: &str,
     ) -> AppResult<()> {
-        let Some(mut order) = db.get_order_by_id(order_id).await? else {
-            return Ok(());
-        };
-        order.reject_no_stock(reason, clock.utc_now());
-        let events = order.take_domain_events();
-        db.update_order(&order, &events).await
+        db.apply_saga_change(order_id, |order| {
+            order.reject_no_stock(reason, clock.utc_now());
+        })
+        .await
     }
 }
 

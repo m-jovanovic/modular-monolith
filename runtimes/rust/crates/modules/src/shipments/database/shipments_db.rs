@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use crate::shipments::domain::{Shipment, ShipmentItem, ShipmentStatus};
+use crate::shipments::domain::{Shipment, ShipmentErrors, ShipmentItem, ShipmentStatus};
 use modular_monolith_common::database::insert_outbox_events;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
@@ -141,6 +141,75 @@ impl ShipmentsDb {
         Ok(())
     }
 
+    /// Applies a warehouse transition with compare-and-set on the status read: the shipment is read
+    /// without a lock, and the write only lands if no other request moved it first. The loser gets
+    /// `Shipments.ChangedConcurrently` (409) without waiting on a row lock, and a transition the
+    /// domain refuses opens no transaction. The lines are not loaded: no transition reads them.
+    pub async fn change(
+        &self,
+        id: Uuid,
+        transition: impl FnOnce(&mut Shipment) -> AppResult<()>,
+    ) -> AppResult<()> {
+        let head = sqlx::query(
+            r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      status, carrier, tracking_code, created_at_utc, updated_at_utc,
+                      dispatched_at_utc, delivered_at_utc
+               FROM shipments.shipments
+               WHERE id = $1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
+        let Some(head) = head else {
+            return Err(ShipmentErrors::not_found(id));
+        };
+        let mut shipment = map_shipment(&head, Vec::new());
+        let read_status = shipment.status;
+        transition(&mut shipment)?;
+        let events = shipment.take_domain_events();
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
+        let changed = sqlx::query(
+            r#"UPDATE shipments.shipments
+               SET status = $2,
+                   carrier = $3,
+                   tracking_code = $4,
+                   updated_at_utc = $5,
+                   dispatched_at_utc = $6,
+                   delivered_at_utc = $7
+               WHERE id = $1 AND status = $8"#,
+        )
+        .bind(shipment.id)
+        .bind(shipment.status.as_str())
+        .bind(&shipment.carrier)
+        .bind(&shipment.tracking_code)
+        .bind(shipment.updated_at_utc)
+        .bind(shipment.dispatched_at_utc)
+        .bind(shipment.delivered_at_utc)
+        .bind(read_status.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::failure("Shipments.UpdateFailed", e.to_string()))?
+        .rows_affected();
+        if changed == 0 {
+            return Err(ShipmentErrors::changed_concurrently(id));
+        }
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, &events).await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
+        if wrote {
+            self.wakeup.pulse();
+        }
+        Ok(())
+    }
+
     pub async fn update(
         &self,
         shipment: &Shipment,
@@ -259,7 +328,12 @@ async fn write_shipment_insert(
         .bind(items.iter().map(|i| i.shipment_id).collect::<Vec<_>>())
         .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
         .bind(items.iter().map(|i| i.sku.clone()).collect::<Vec<_>>())
-        .bind(items.iter().map(|i| i.product_name.clone()).collect::<Vec<_>>())
+        .bind(
+            items
+                .iter()
+                .map(|i| i.product_name.clone())
+                .collect::<Vec<_>>(),
+        )
         .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
         .execute(&mut **tx)
         .await

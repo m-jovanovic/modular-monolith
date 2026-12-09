@@ -8,12 +8,8 @@ pub struct MarkOrderDeliveredHandler;
 
 impl MarkOrderDeliveredHandler {
     pub async fn handle(db: &OrdersDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
-        let Some(mut order) = db.get_order_by_id(order_id).await? else {
-            return Ok(());
-        };
-        order.mark_delivered(clock.utc_now());
-        let events = order.take_domain_events();
-        db.update_order(&order, &events).await
+        db.apply_saga_change(order_id, |order| order.mark_delivered(clock.utc_now()))
+            .await
     }
 }
 

@@ -211,7 +211,7 @@ impl OutboxProcessor {
 
     /// Dispatches batches until no message is due.
     pub async fn process_pending(&self) -> Result<(), String> {
-        while self.process_batch().await? > 0 {}
+        while self.process_batch().await? == BATCH_SIZE as usize {}
         Ok(())
     }
 
