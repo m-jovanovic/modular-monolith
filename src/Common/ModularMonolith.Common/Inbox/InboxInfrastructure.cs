@@ -84,6 +84,9 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
         string schema = dbContext.Model.FindEntityType(typeof(InboxMessageConsumer))?.GetSchema()
             ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} does not map inbox_message_consumers to a schema.");
 
+        // The handler's whole transaction rolls back on failure, so EF's per-SaveChanges savepoints only add two
+        // round trips each.
+        dbContext.Database.AutoSavepointsEnabled = false;
         bool ownsTransaction = dbContext.Database.CurrentTransaction is null;
         IDbContextTransaction? transaction = ownsTransaction
             ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
