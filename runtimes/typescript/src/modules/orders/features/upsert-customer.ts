@@ -10,6 +10,8 @@ export interface UpsertCustomerCommand {
   readonly email: string;
   readonly firstName: string;
   readonly lastName: string;
+  /** When the Users event that carries this profile occurred. */
+  readonly profileUpdatedAtUtc: Date;
 }
 
 export class UpsertCustomerCommandHandler {
@@ -22,20 +24,14 @@ export class UpsertCustomerCommandHandler {
 
   public async handle(command: UpsertCustomerCommand): Promise<Result<void>> {
     return this.deps.db.runInTransaction(async (tx) => {
-      const existing = await tx.getCustomer(command.customerId);
-      if (!existing) {
-        const created = Customer.create({
-          id: command.customerId,
-          email: command.email,
-          firstName: command.firstName,
-          lastName: command.lastName,
-          createdAtUtc: this.deps.clock(),
-        });
-        await tx.insertCustomer(created);
-      } else {
-        existing.updateName(command.firstName, command.lastName);
-        await tx.updateCustomer(existing);
-      }
+      const customer = Customer.create({
+        id: command.customerId,
+        email: command.email,
+        firstName: command.firstName,
+        lastName: command.lastName,
+        createdAtUtc: this.deps.clock(),
+      });
+      await tx.upsertCustomerProfile(customer, command.profileUpdatedAtUtc);
       return Result.ok();
     });
   }
@@ -52,6 +48,7 @@ export function createOrdersUserRegisteredIntegrationEventHandler(
         email: integrationEvent.email,
         firstName: integrationEvent.firstName,
         lastName: integrationEvent.lastName,
+        profileUpdatedAtUtc: integrationEvent.occurredOnUtc,
       });
       if (res.isFailure) {
         throw new AppError("UpsertCustomerCommand", res.error);

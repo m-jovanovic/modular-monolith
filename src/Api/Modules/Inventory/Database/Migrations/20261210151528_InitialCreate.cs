@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace ModularMonolith.Modules.Inventory.Database.Migrations;
 
 /// <inheritdoc />
-public partial class _20261208151221_InitialCreate : Migration
+public partial class _20261210151528_InitialCreate : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -24,6 +24,18 @@ public partial class _20261208151221_InitialCreate : Migration
             constraints: table =>
             {
                 table.PrimaryKey("pk_cancelled_orders", x => x.order_id);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "discontinued_products",
+            schema: "inventory",
+            columns: table => new
+            {
+                product_id = table.Column<Guid>(type: "uuid", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("pk_discontinued_products", x => x.product_id);
             });
 
         migrationBuilder.CreateTable(
@@ -304,6 +316,10 @@ public partial class _20261208151221_InitialCreate : Migration
     {
         migrationBuilder.DropTable(
             name: "cancelled_orders",
+            schema: "inventory");
+
+        migrationBuilder.DropTable(
+            name: "discontinued_products",
             schema: "inventory");
 
         migrationBuilder.DropTable(

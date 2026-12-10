@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -27,16 +28,26 @@ class OrdersDb(ModuleDatabase):
 
     _CUSTOMER_SELECT = "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = %s"
 
-    _CUSTOMER_INSERT = """
+    # The placeholder order placement writes when no Users event has arrived yet. Its profile_updated_at_utc
+    # stays NULL, so any Users event replaces it.
+    _CUSTOMER_INSERT_FALLBACK = """
         INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
         VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (id) DO NOTHING
+    """
+
+    # Users events for one user can be handled in any order: the row keeps the profile of the newest event.
+    # `<=` lets a redelivery rewrite the same values.
+    _CUSTOMER_UPSERT_PROFILE = """
+        INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE
         SET email = EXCLUDED.email,
             first_name = EXCLUDED.first_name,
-            last_name = EXCLUDED.last_name
+            last_name = EXCLUDED.last_name,
+            profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+        WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc
     """
-
-    _CUSTOMER_UPDATE = "UPDATE orders.customers SET first_name = %s, last_name = %s WHERE id = %s"
 
     async def get_customer(self, customer_id: UUID) -> Customer | None:
         scope = self.require_scope()
@@ -55,14 +66,14 @@ class OrdersDb(ModuleDatabase):
         scope.track(c)
         return c
 
-    def insert_customer(self, customer: Customer) -> None:
+    def insert_fallback_customer(self, customer: Customer) -> None:
         scope = self.require_scope()
         scope.track(customer)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    self._CUSTOMER_INSERT,
+                    self._CUSTOMER_INSERT_FALLBACK,
                     (
                         customer.id,
                         customer.email,
@@ -74,13 +85,25 @@ class OrdersDb(ModuleDatabase):
 
         scope.stage(_op)
 
-    def update_customer(self, customer: Customer) -> None:
+    def upsert_customer_profile(self, customer: Customer, profile_updated_at_utc: datetime) -> None:
+        """Writes the profile a Users event carried, unless the row already holds a newer one.
+        `profile_updated_at_utc` is when that event occurred."""
         scope = self.require_scope()
         scope.track(customer)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
-                await cur.execute(self._CUSTOMER_UPDATE, (customer.first_name, customer.last_name, customer.id))
+                await cur.execute(
+                    self._CUSTOMER_UPSERT_PROFILE,
+                    (
+                        customer.id,
+                        customer.email,
+                        customer.first_name,
+                        customer.last_name,
+                        customer.created_at_utc,
+                        profile_updated_at_utc,
+                    ),
+                )
 
         scope.stage(_op)
 

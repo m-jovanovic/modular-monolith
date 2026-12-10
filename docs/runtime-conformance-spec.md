@@ -78,8 +78,8 @@ Tables per schema (each schema also has `outbox_messages`, `outbox_message_consu
 
 - `users`: `permissions`, `roles`, `role_permissions`, `users`, `user_roles`.
 - `catalog`: `categories`, `products` (description, price and lifecycle only; stock levels belong to Inventory).
-- `inventory`: `stock_items`, `stock_movements`, `stock_reservations`, `stock_reservation_lines`, `cancelled_orders`, `purchase_orders`, `purchase_order_receipts`.
-- `orders`: `customers`, `orders` (including `idempotency_key` with a unique `(customer_id, idempotency_key)` index and `fulfilment_started_at_utc`), `order_items`.
+- `inventory`: `stock_items`, `stock_movements`, `stock_reservations`, `stock_reservation_lines`, `cancelled_orders`, `discontinued_products` (a tombstone per discontinued product), `purchase_orders`, `purchase_order_receipts`.
+- `orders`: `customers` (including the nullable `profile_updated_at_utc`: when the Users event its name came from occurred), `orders` (including `idempotency_key` with a unique `(customer_id, idempotency_key)` index and `fulfilment_started_at_utc`), `order_items`.
 - `shipments`: `shipments`, `shipment_items`, `cancelled_orders`.
 
 Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stays random.
@@ -212,7 +212,7 @@ Register and login share a fixed-window limit per client IP. The client IP is th
 2. `POST /api/users/login` (Anon) -> `{ email, password }` -> `200 OK` `{ accessToken, userId, email, firstName, lastName, roles, permissions }` (`400` invalid credentials or OIDC mode).
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
 4. `GET /api/users` (`users:modify`) -> `?page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`.
-5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed).
+5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed; the user row is read `FOR UPDATE` first, so the event's timestamp is taken under the row lock). The integration event carries `userId`, `email`, `firstName`, `lastName`.
 6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache).
 
 ### 5.4 Catalog (9 Endpoints)
@@ -283,10 +283,10 @@ Shipment detail and listing use the purchaser ID propagated from the order. Staf
 
 ## 6. Active EventBus Subscriptions & Contention Rules
 
-1. `orders.user-registered` (`topic: user-registered`, `eventTypeName: UserRegisteredIntegrationEvent`) -> Upsert `orders.customers`.
-2. `orders.user-profile-updated` (`topic: user-profile-updated`, `eventTypeName: UserProfileUpdatedIntegrationEvent`) -> Update `orders.customers` name.
-3. `inventory.product-published` (`topic: product-published`, `eventTypeName: ProductPublishedIntegrationEvent`) -> Idempotently insert `inventory.stock_items` (empty, or the demo opening stock when seeding) + `InitialStock` movement when the opening quantity is positive.
-4. `inventory.product-discontinued` (`topic: product-discontinued`, `eventTypeName: ProductDiscontinuedIntegrationEvent`) -> Set `is_discontinued = true` on `inventory.stock_items`.
+1. `orders.user-registered` (`topic: user-registered`, `eventTypeName: UserRegisteredIntegrationEvent`) -> Upsert `orders.customers` with the event's `occurredOnUtc` as `profile_updated_at_utc`: `INSERT ... ON CONFLICT (id) DO UPDATE SET email, first_name, last_name, profile_updated_at_utc WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc`. The newest profile wins whichever Users event is handled first; the fallback row order placement inserts (`ON CONFLICT DO NOTHING`, `profile_updated_at_utc` NULL) is always replaced.
+2. `orders.user-profile-updated` (`topic: user-profile-updated`, `eventTypeName: UserProfileUpdatedIntegrationEvent`) -> The same upsert with this event's `email`, names and `occurredOnUtc`, so it creates the customer when it is handled before `user-registered`.
+3. `inventory.product-published` (`topic: product-published`, `eventTypeName: ProductPublishedIntegrationEvent`) -> In one transaction under the per-product advisory lock (`pg_advisory_xact_lock(hashtextextended(<productId>::text, 0))`): idempotently insert `inventory.stock_items` (empty, or the demo opening stock when seeding) + `InitialStock` movement when the opening quantity is positive. When `inventory.discontinued_products` holds the product (its discontinued event was handled first), the item is inserted with `is_discontinued = true`.
+4. `inventory.product-discontinued` (`topic: product-discontinued`, `eventTypeName: ProductDiscontinuedIntegrationEvent`) -> In one transaction under the same per-product advisory lock: insert the tombstone into `inventory.discontinued_products` (`ON CONFLICT DO NOTHING`), then set `is_discontinued = true` on `inventory.stock_items` if the item exists.
 5. `inventory.order-placed` (`topic: order-placed`, `eventTypeName: OrderPlacedIntegrationEvent`) ->
    - Sort distinct `productIds` ASC and lock rows inside transaction:
      `SELECT *, xmin FROM inventory.stock_items WHERE product_id = ANY($1) ORDER BY product_id FOR UPDATE`

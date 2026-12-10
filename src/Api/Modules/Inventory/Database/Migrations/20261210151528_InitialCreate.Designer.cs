@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ModularMonolith.Modules.Inventory.Database.Migrations;
 
 [DbContext(typeof(InventoryDbContext))]
-[Migration("20261208151221_InitialCreate")]
-partial class _20261208151221_InitialCreate
+[Migration("20261210151528_InitialCreate")]
+partial class _20261210151528_InitialCreate
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -36,6 +36,18 @@ partial class _20261208151221_InitialCreate
                     .HasName("pk_cancelled_orders");
 
                 b.ToTable("cancelled_orders", "inventory");
+            });
+
+        modelBuilder.Entity("DiscontinuedProduct", b =>
+            {
+                b.Property<Guid>("ProductId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("product_id");
+
+                b.HasKey("ProductId")
+                    .HasName("pk_discontinued_products");
+
+                b.ToTable("discontinued_products", "inventory");
             });
 
         modelBuilder.Entity("ModularMonolith.Common.Inbox.InboxMessage", b =>

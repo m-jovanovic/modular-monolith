@@ -8,6 +8,7 @@ public record UserProfileUpdatedIntegrationEvent(
         UUID id,
         Instant occurredOnUtc,
         UUID userId,
+        String email,
         String firstName,
         String lastName) implements IIntegrationEvent {
 }

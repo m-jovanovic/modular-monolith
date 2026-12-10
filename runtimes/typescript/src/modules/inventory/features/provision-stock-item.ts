@@ -39,19 +39,25 @@ export class ProvisionStockItemCommandHandler {
     }
 
     return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockProduct(command.productId);
       const existing = await tx.getByProductId(command.productId);
       if (existing) {
         return Result.ok();
       }
 
+      const utcNow = this.deps.clock();
       const { item, initialMovement } = StockItem.provision({
         productId: command.productId,
         sku: command.sku,
         productName: command.productName,
         initialQuantity: command.initialQuantity,
         reorderThreshold: command.reorderThreshold,
-        utcNow: this.deps.clock(),
+        utcNow,
       });
+      // The discontinued event was handled before this one.
+      if (await tx.isProductDiscontinued(command.productId)) {
+        item.markDiscontinued(utcNow);
+      }
 
       await tx.insertStockItem(item);
       if (initialMovement) {

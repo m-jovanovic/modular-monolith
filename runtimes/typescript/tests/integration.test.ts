@@ -17,6 +17,17 @@ import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry,
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
 import { createShipmentDeliveredIntegrationEvent, createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
+import { createProductDiscontinuedIntegrationEvent, createProductPublishedIntegrationEvent } from "../src/modules/catalog/contracts/index.js";
+import { InventoryDb } from "../src/modules/inventory/database/inventory-db.js";
+import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/features/mark-stock-discontinued.js";
+import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
+import { OrdersDb } from "../src/modules/orders/database/orders-db.js";
+import { Customer } from "../src/modules/orders/domain/index.js";
+import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "../src/modules/orders/features/update-customer-profile.js";
+import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "../src/modules/orders/features/upsert-customer.js";
+import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
+import { UsersDb } from "../src/modules/users/database/users-db.js";
+import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 // Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
@@ -376,6 +387,167 @@ describe(
       assert.equal((await stored()).updated_at_utc.getTime(), completed.updated_at_utc.getTime());
     });
 
+    it("a stock item ends up discontinued whichever of published and discontinued is handled first", async () => {
+      const db = new InventoryDb(runtime.pool, new OutboxWakeupSignal());
+      const provision = new ProvisionStockItemCommandHandler({ db, clock: () => new Date() });
+      const discontinue = new MarkStockDiscontinuedCommandHandler({ db, clock: () => new Date() });
+      const published = async (productId: string, sku: string): Promise<void> => {
+        const res = await provision.handle({ productId, sku, productName: "Any order", initialQuantity: 7, reorderThreshold: 2 });
+        assert.equal(res.isSuccess, true);
+      };
+      const discontinued = async (productId: string): Promise<void> => {
+        assert.equal((await discontinue.handle({ productId })).isSuccess, true);
+      };
+      const stored = async (productId: string) => {
+        const items = await runtime.pool.query(
+          `SELECT quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued
+           FROM inventory.stock_items WHERE product_id = $1::uuid`, [productId],
+        );
+        const movements = await runtime.pool.query(
+          `SELECT movement_type, quantity_delta, reference
+           FROM inventory.stock_movements WHERE product_id = $1::uuid`, [productId],
+        );
+        return { items: items.rows, movements: movements.rows };
+      };
+      const sku = (): string => `ANY-${newUuid().slice(-12).toUpperCase()}`;
+
+      // In order: published, then discontinued.
+      const inOrder = newUuid();
+      await published(inOrder, sku());
+      await discontinued(inOrder);
+      const expected = await stored(inOrder);
+      assert.deepEqual(expected, {
+        items: [{ quantity_on_hand: 7, quantity_reserved: 0, reorder_threshold: 2, is_discontinued: true }],
+        movements: [{ movement_type: "InitialStock", quantity_delta: 7, reference: "Opening stock" }],
+      });
+
+      // Reversed: discontinued finds no stock item, published provisions it already flagged.
+      const reversed = newUuid();
+      await discontinued(reversed);
+      assert.deepEqual(await stored(reversed), { items: [], movements: [] });
+      await published(reversed, sku());
+      assert.deepEqual(await stored(reversed), expected);
+
+      // Discontinued handled twice and published handled again after both: still one flagged stock item.
+      const repeated = newUuid();
+      const repeatedSku = sku();
+      await discontinued(repeated);
+      await discontinued(repeated);
+      await published(repeated, repeatedSku);
+      await published(repeated, repeatedSku);
+      await discontinued(repeated);
+      assert.deepEqual(await stored(repeated), expected);
+      const tombstones = await runtime.pool.query(
+        "SELECT product_id FROM inventory.discontinued_products WHERE product_id = ANY($1::uuid[])", [[inOrder, reversed, repeated]],
+      );
+      assert.equal(tombstones.rows.length, 3);
+
+      // Both at once: the per-product lock makes one of them see what the other wrote.
+      const raced = Array.from({ length: 12 }, () => ({ productId: newUuid(), sku: sku() }));
+      await Promise.all(raced.flatMap((p) => [discontinued(p.productId), published(p.productId, p.sku)]));
+      const flagged = await runtime.pool.query<{ is_discontinued: boolean }>(
+        "SELECT is_discontinued FROM inventory.stock_items WHERE product_id = ANY($1::uuid[])", [raced.map((p) => p.productId)],
+      );
+      assert.deepEqual(flagged.rows.map((r) => r.is_discontinued), raced.map(() => true));
+
+      // The same through the bus and the inbox: the discontinued event is delivered before the published one.
+      const viaBus = newUuid();
+      const busSku = sku();
+      await runtime.eventBus.publish(createProductDiscontinuedIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), productId: viaBus, sku: busSku,
+      }));
+      await drainAsyncPipeline(runtime);
+      await runtime.eventBus.publish(createProductPublishedIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), productId: viaBus, sku: busSku, name: "Any order", unitPrice: 10, currency: "USD",
+      }));
+      await drainAsyncPipeline(runtime);
+      const stock = await reqJson<{ isDiscontinued: boolean; quantityOnHand: number }>(
+        runtime, "GET", `/api/inventory/stock/${viaBus}`, { token: warehouseToken },
+      );
+      assert.deepEqual([stock.status, stock.data.isDiscontinued, stock.data.quantityOnHand], [200, true, 0]);
+      const restock = await reqJson(runtime, "POST", `/api/inventory/stock/${viaBus}/restock`, {
+        token: warehouseToken, body: { quantity: 5, reference: "Should fail" },
+      });
+      assert.equal(restock.status, 400);
+    });
+
+    it("the customer projection keeps the newest profile whichever Users event is handled first", async () => {
+      const upsert = new UpsertCustomerCommandHandler({
+        db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()),
+        clock: () => new Date(),
+      });
+      const registeredHandler = createOrdersUserRegisteredIntegrationEventHandler(upsert);
+      const profileUpdatedHandler = createOrdersUserProfileUpdatedIntegrationEventHandler(upsert);
+      const t1 = new Date("2026-12-10T10:00:00.001Z");
+      const t2 = new Date("2026-12-10T10:00:00.002Z");
+      const t3 = new Date("2026-12-10T10:00:00.003Z");
+      const registered = (userId: string, email: string, firstName: string, at: Date) =>
+        createUserRegisteredIntegrationEvent({ id: newUuid(), occurredOnUtc: at, userId, email, firstName, lastName: "Hopper" });
+      const profileUpdated = (userId: string, email: string, firstName: string, at: Date) =>
+        createUserProfileUpdatedIntegrationEvent({ id: newUuid(), occurredOnUtc: at, userId, email, firstName, lastName: "Hopper" });
+      const stored = async (userId: string) => {
+        const res = await runtime.pool.query<{ email: string; first_name: string; profile_updated_at_utc: Date | null; created_at_utc: Date }>(
+          "SELECT email, first_name, last_name, created_at_utc, profile_updated_at_utc FROM orders.customers WHERE id = $1::uuid", [userId],
+        );
+        return res.rows;
+      };
+      const profile = async (userId: string) =>
+        (await stored(userId)).map((r) => [r.email, r.first_name, r.profile_updated_at_utc?.toISOString() ?? null]);
+      const newUser = (): { id: string; email: string } => {
+        const id = newUuid();
+        return { id, email: `any-order-${id.slice(-12)}@example.com` };
+      };
+
+      // Registered (t1), then profile-updated (t2): the updated name.
+      const inOrder = newUser();
+      await registeredHandler.handle(registered(inOrder.id, inOrder.email, "Grace", t1));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Grace", t1.toISOString()]]);
+      await profileUpdatedHandler.handle(profileUpdated(inOrder.id, inOrder.email, "Admiral", t2));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Admiral", t2.toISOString()]]);
+
+      // Profile-updated (t2) first, with no customer row: the row is created from the event, normalised like a
+      // registration, and the older registration (t1) does not bring the old name back.
+      const reversed = newUser();
+      await profileUpdatedHandler.handle(profileUpdated(reversed.id, `  ${reversed.email.toUpperCase()} `, " Admiral ", t2));
+      assert.deepEqual(await profile(reversed.id), [[reversed.email, "Admiral", t2.toISOString()]]);
+      await registeredHandler.handle(registered(reversed.id, reversed.email, "Grace", t1));
+      assert.deepEqual(await profile(reversed.id), [[reversed.email, "Admiral", t2.toISOString()]]);
+
+      // Two profile updates in reverse: t3, then the older t2.
+      const swapped = newUser();
+      await registeredHandler.handle(registered(swapped.id, swapped.email, "Grace", t1));
+      await profileUpdatedHandler.handle(profileUpdated(swapped.id, swapped.email, "Rear Admiral", t3));
+      await profileUpdatedHandler.handle(profileUpdated(swapped.id, swapped.email, "Admiral", t2));
+      assert.deepEqual(await profile(swapped.id), [[swapped.email, "Rear Admiral", t3.toISOString()]]);
+
+      // The row order placement inserts for a customer it does not know yet has no profile timestamp,
+      // so the registration replaces its name.
+      const fallback = newUser();
+      await new OrdersDb(runtime.pool, new OutboxWakeupSignal()).runInTransaction((tx) =>
+        tx.insertCustomer(Customer.create({
+          id: fallback.id, email: fallback.email, firstName: "any-order", lastName: "", createdAtUtc: new Date(),
+        })),
+      );
+      assert.deepEqual(await profile(fallback.id), [[fallback.email, "any-order", null]]);
+      await registeredHandler.handle(registered(fallback.id, fallback.email, "Grace", t1));
+      assert.deepEqual(await profile(fallback.id), [[fallback.email, "Grace", t1.toISOString()]]);
+
+      // The same event handled twice leaves the row as it was.
+      const again = profileUpdated(inOrder.id, inOrder.email, "Admiral", t2);
+      const before = await stored(inOrder.id);
+      await profileUpdatedHandler.handle(again);
+      await profileUpdatedHandler.handle(again);
+      assert.deepEqual(await stored(inOrder.id), before);
+      // Another event of the same millisecond, handled later, wins.
+      await profileUpdatedHandler.handle(profileUpdated(inOrder.id, inOrder.email, "Commodore", t2));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Commodore", t2.toISOString()]]);
+      const registeredAgain = registered(fallback.id, fallback.email, "Grace", t1);
+      const beforeRegistered = await stored(fallback.id);
+      await registeredHandler.handle(registeredAgain);
+      await registeredHandler.handle(registeredAgain);
+      assert.deepEqual(await stored(fallback.id), beforeRegistered);
+    });
+
     it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {
       const path = "/api/inventory/purchase-orders";
       const token = warehouseToken;
@@ -659,6 +831,21 @@ describe(
       assert.equal(me2.data.firstName, "Admiral");
       assert.equal(me2.data.lastName, "Hopper");
 
+      // The profile-updated event carries the user's email, and Orders stores its name under the event's time.
+      const profileEvents = await runtime.pool.query<{ content: { email: string; occurredOnUtc: string } }>(
+        "SELECT content FROM orders.inbox_messages WHERE type = 'user-profile-updated' AND content->>'userId' = $1", [newUserId],
+      );
+      assert.equal(profileEvents.rows.length, 1);
+      const profileEvent = profileEvents.rows[0]?.content;
+      assert.equal(profileEvent?.email, uniqueEmail);
+      const projected = await runtime.pool.query(
+        "SELECT email, first_name, last_name, profile_updated_at_utc FROM orders.customers WHERE id = $1::uuid", [newUserId],
+      );
+      assert.deepEqual(projected.rows, [{
+        email: uniqueEmail, first_name: "Admiral", last_name: "Hopper",
+        profile_updated_at_utc: new Date(profileEvent?.occurredOnUtc ?? ""),
+      }]);
+
       // GET /api/users: forbidden for Customer, allowed for Admin
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 403);
       const allUsers = await reqJson<{ items: Array<{ id: string }>; pageSize: number }>(runtime, "GET", "/api/users", {
@@ -731,6 +918,60 @@ describe(
         204,
       );
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 200);
+    });
+
+    it("a profile update reads the clock for its event under the user's row lock", async () => {
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { email: `lock-${newUuid().slice(-12)}@example.com`, password: "Demo!User123", firstName: "Grace", lastName: "Hopper" },
+      });
+      assert.equal(registration.status, 201);
+      const userId = registration.data.userId;
+      await drainAsyncPipeline(runtime);
+
+      let rowLockHeld = true;
+      const clockReadsUnderForeignLock: boolean[] = [];
+      const updateProfile = new UpdateUserProfileCommandHandler({
+        db: new UsersDb(runtime.pool, new OutboxWakeupSignal()),
+        clock: () => {
+          clockReadsUnderForeignLock.push(rowLockHeld);
+          return new Date();
+        },
+      });
+
+      // Another transaction holds the row, as a concurrent update of the same user would.
+      const holder = await runtime.pool.connect();
+      let pending: Promise<unknown> | undefined;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT id FROM users.users WHERE id = $1::uuid FOR UPDATE", [userId]);
+        pending = updateProfile.handle({ userId, firstName: "Admiral", lastName: "Hopper" });
+
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+          const waiting = await runtime.pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%users.users%' AND pid <> pg_backend_pid()",
+          );
+          if (waiting.rows.length > 0) {
+            break;
+          }
+          assert.ok(Date.now() < deadline, "Expected the profile update to wait for the user's row lock");
+        }
+        assert.deepEqual(clockReadsUnderForeignLock, [], "The clock was read before the row lock was taken");
+        rowLockHeld = false;
+        await holder.query("COMMIT");
+        const result = (await pending) as { isSuccess: boolean };
+        assert.equal(result.isSuccess, true);
+        assert.deepEqual(clockReadsUnderForeignLock, [false]);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await pending?.catch(() => undefined);
+      }
+      await drainAsyncPipeline(runtime);
+      const projected = await runtime.pool.query<{ first_name: string }>(
+        "SELECT first_name FROM orders.customers WHERE id = $1::uuid", [userId],
+      );
+      assert.deepEqual(projected.rows, [{ first_name: "Admiral" }]);
     });
 
     it("Catalog & Inventory modules cover categories, product lifecycle, pricing, stock, restock, adjust, low-stock & movements", async () => {

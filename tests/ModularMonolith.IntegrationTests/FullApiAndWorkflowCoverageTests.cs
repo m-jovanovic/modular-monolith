@@ -157,6 +157,15 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
                 "SELECT first_name FROM orders.customers WHERE id = @Id;",
                 new { Id = createdUser.UserId });
             Assert.Equal("Updated", syncedFirstName);
+
+            // The event carries the user's email, so Orders can create the customer when this event comes first.
+            string? profileEventEmail = await conn.ExecuteScalarAsync<string?>(
+                """
+                SELECT content->>'email' FROM orders.inbox_messages
+                WHERE type = 'user-profile-updated' AND content->>'userId' = @UserId;
+                """,
+                new { UserId = createdUser.UserId.ToString() });
+            Assert.Equal(uniqueEmail, profileEventEmail);
         }
 
         // 6. Admin lists all users and updates user role (valid + invalid role + unknown user + validation error)
@@ -729,10 +738,40 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             [new PlaceOrderLineRequest(usdProduct.ProductId, 1)]));
         Assert.True(adhocOrder.IsSuccess);
 
+        // The fallback row has no profile timestamp, so user-registered replaces its name whenever it arrives
+        NpgsqlDataSource customerDb = factory.Services.GetRequiredService<NpgsqlDataSource>();
+        const string customerSql =
+            "SELECT email, first_name || ' ' || last_name, profile_updated_at_utc FROM orders.customers WHERE id = @Id;";
+        string adhocEmail = $"adhoc-{adhocCustomerId:N}@example.test";
+        DateTime registeredAtUtc = new(2026, 12, 10, 9, 0, 0, DateTimeKind.Utc);
+        await using (DbConnection conn = await customerDb.OpenConnectionAsync())
+        {
+            Assert.Equal(
+                (adhocEmail, $"adhoc-{adhocCustomerId:N} ", null),
+                await conn.QuerySingleAsync<(string, string, DateTime?)>(customerSql, new { Id = adhocCustomerId }));
+        }
+
+        await scope.ServiceProvider.GetRequiredService<UserRegisteredIntegrationEventHandler>().Handle(
+            new ModularMonolith.Modules.Users.Contracts.UserRegisteredIntegrationEvent(
+                Guid.NewGuid(), registeredAtUtc, adhocCustomerId, adhocEmail, "Adhoc", "Registered"));
+        await using (DbConnection conn = await customerDb.OpenConnectionAsync())
+        {
+            Assert.Equal(
+                (adhocEmail, "Adhoc Registered", registeredAtUtc),
+                await conn.QuerySingleAsync<(string, string, DateTime?)>(customerSql, new { Id = adhocCustomerId }));
+        }
+
         // UpsertCustomerCommand updates existing customer
         UpsertCustomerCommandHandler upsertCustomer =
             scope.ServiceProvider.GetRequiredService<UpsertCustomerCommandHandler>();
-        Assert.True((await upsertCustomer.Handle(new UpsertCustomerCommand(adhocCustomerId, "a@b.io", "Adhoc", "Renamed"))).IsSuccess);
+        Assert.True((await upsertCustomer.Handle(
+            new UpsertCustomerCommand(adhocCustomerId, "a@b.io", "Adhoc", "Renamed", registeredAtUtc.AddMinutes(1)))).IsSuccess);
+        await using (DbConnection conn = await customerDb.OpenConnectionAsync())
+        {
+            Assert.Equal(
+                ("a@b.io", "Adhoc Renamed", registeredAtUtc.AddMinutes(1)),
+                await conn.QuerySingleAsync<(string, string, DateTime?)>(customerSql, new { Id = adhocCustomerId }));
+        }
 
         // Async order state transition handlers on missing orders are idempotent no-ops
         Assert.True((await scope.ServiceProvider.GetRequiredService<ConfirmOrderStockCommandHandler>().Handle(new ConfirmOrderStockCommand(Guid.NewGuid()))).IsSuccess);
@@ -740,11 +779,19 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>().Handle(new MarkOrderShippedCommand(Guid.NewGuid(), "DHL", "T"))).IsSuccess);
         Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>().Handle(new MarkOrderDeliveredCommand(Guid.NewGuid()))).IsSuccess);
 
-        // UserProfileUpdatedIntegrationEventHandler for unknown customer is a clean no-op
+        // UserProfileUpdatedIntegrationEventHandler for an unknown customer creates it: the event can be handled
+        // before user-registered
+        Guid ghostCustomerId = Guid.NewGuid();
         UserProfileUpdatedIntegrationEventHandler profileHandler =
             scope.ServiceProvider.GetRequiredService<UserProfileUpdatedIntegrationEventHandler>();
         await profileHandler.Handle(new ModularMonolith.Modules.Users.Contracts.UserProfileUpdatedIntegrationEvent(
-            Guid.NewGuid(), DateTime.UtcNow, Guid.NewGuid(), "Ghost", "User"));
+            Guid.NewGuid(), DateTime.UtcNow, ghostCustomerId, "ghost@example.test", "Ghost", "User"));
+        await using (DbConnection conn = await customerDb.OpenConnectionAsync())
+        {
+            Assert.Equal(
+                "ghost@example.test",
+                await conn.ExecuteScalarAsync<string?>("SELECT email FROM orders.customers WHERE id = @Id;", new { Id = ghostCustomerId }));
+        }
 
         // Shipments idempotency: CreateShipmentForOrderCommand on existing order returns same id;
         // CancelShipmentByOrderCommand on missing order & already-dispatched order return Success cleanly

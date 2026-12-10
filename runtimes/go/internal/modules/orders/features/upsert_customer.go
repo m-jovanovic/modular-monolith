@@ -2,6 +2,7 @@ package features
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,10 +13,11 @@ import (
 )
 
 type UpsertCustomerCommand struct {
-	UserID    uuid.UUID
-	Email     string
-	FirstName string
-	LastName  string
+	UserID              uuid.UUID
+	Email               string
+	FirstName           string
+	LastName            string
+	ProfileUpdatedAtUTC time.Time
 }
 
 type UpsertCustomerHandler struct {
@@ -28,15 +30,8 @@ func NewUpsertCustomerHandler(db *database.DB, clock common.Clock) *UpsertCustom
 }
 
 func (h *UpsertCustomerHandler) Handle(ctx context.Context, cmd UpsertCustomerCommand) error {
-	existing, err := h.db.GetCustomer(ctx, cmd.UserID)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
-		return h.db.UpsertCustomer(ctx, orddomain.CreateCustomer(cmd.UserID, cmd.Email, cmd.FirstName, cmd.LastName, h.clock.NowUTC()))
-	}
-	existing.UpdateName(cmd.FirstName, cmd.LastName)
-	return h.db.UpsertCustomer(ctx, existing)
+	customer := orddomain.CreateCustomer(cmd.UserID, cmd.Email, cmd.FirstName, cmd.LastName, h.clock.NowUTC())
+	return h.db.UpsertCustomer(ctx, customer, cmd.ProfileUpdatedAtUTC)
 }
 
 type UserRegisteredIntegrationEventHandler struct {
@@ -49,9 +44,10 @@ func NewUserRegisteredIntegrationEventHandler(handler *UpsertCustomerHandler) *U
 
 func (h *UserRegisteredIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt userscontracts.UserRegisteredIntegrationEvent) error {
 	return h.handler.Handle(ctx, UpsertCustomerCommand{
-		UserID:    evt.UserID,
-		Email:     evt.Email,
-		FirstName: evt.FirstName,
-		LastName:  evt.LastName,
+		UserID:              evt.UserID,
+		Email:               evt.Email,
+		FirstName:           evt.FirstName,
+		LastName:            evt.LastName,
+		ProfileUpdatedAtUTC: evt.OccurredAtUTC,
 	})
 }

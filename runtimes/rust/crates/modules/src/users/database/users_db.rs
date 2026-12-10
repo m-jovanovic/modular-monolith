@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use crate::users::domain::{Role, User, UserErrors};
 use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
@@ -49,6 +50,58 @@ impl UsersDb {
             return Ok(None);
         };
         let roles = self.load_roles(id).await?;
+        Ok(Some(User::rehydrate(
+            row.get("id"),
+            row.get("email"),
+            row.get("first_name"),
+            row.get("last_name"),
+            row.get("password_hash"),
+            row.get("identity_id"),
+            row.get("is_active"),
+            row.get("created_at_utc"),
+            roles,
+        )))
+    }
+
+    /// Runs `fut` inside one users transaction, joining the ambient one when there is one.
+    pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
+    where
+        F: std::future::Future<Output = AppResult<T>>,
+    {
+        run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
+    }
+
+    /// The user under a row lock, so two changes of one user run one after the other. Only
+    /// meaningful inside [`UsersDb::in_tx`].
+    pub async fn get_by_id_for_update(&self, id: Uuid) -> AppResult<Option<User>> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let row_opt = sqlx::query(
+            "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+
+        let Some(row) = row_opt else {
+            return Ok(None);
+        };
+        let role_rows = sqlx::query(
+            "SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC",
+        )
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+        let roles = role_rows
+            .into_iter()
+            .filter_map(|r| Role::from_name(&r.get::<String, _>("role_name")))
+            .collect();
         Ok(Some(User::rehydrate(
             row.get("id"),
             row.get("email"),

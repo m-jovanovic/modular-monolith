@@ -41,7 +41,3 @@ class Customer(Entity):
             last_name=last_name.strip(),
             created_at_utc=created_at_utc,
         )
-
-    def update_name(self, first_name: str, last_name: str) -> None:
-        self.first_name = first_name.strip()
-        self.last_name = last_name.strip()

@@ -78,14 +78,19 @@ export class OrdersTransaction {
     );
   }
 
-  public async updateCustomer(customer: Customer): Promise<void> {
+  /**
+   * Writes the profile a Users event carries unless the row already holds a newer one, so the events of one
+   * user can be handled in any order. A row without a profile timestamp is the order placement fallback.
+   */
+  public async upsertCustomerProfile(customer: Customer, profileUpdatedAtUtc: Date): Promise<void> {
     await this.tx.client.query(
-      `UPDATE orders.customers
-       SET email = $2,
-           first_name = $3,
-           last_name = $4
-       WHERE id = $1::uuid`,
-      [customer.id, customer.email, customer.firstName, customer.lastName],
+      `INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE
+       SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+           profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+       WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc`,
+      [customer.id, customer.email, customer.firstName, customer.lastName, customer.createdAtUtc, profileUpdatedAtUtc],
     );
   }
 

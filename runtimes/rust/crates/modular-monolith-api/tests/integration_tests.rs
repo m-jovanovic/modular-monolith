@@ -1,5 +1,6 @@
 mod fault_injection;
 mod hardening;
+mod projection_order;
 mod supplier_receiving;
 
 use std::collections::HashMap;
@@ -2414,6 +2415,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         "direct@example.com",
         "Direct",
         "Buyer",
+        Utc::now(),
     )
     .await
     .expect("insert customer outside tx");
@@ -2424,6 +2426,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         "direct@example.com",
         "Direct2",
         "Buyer2",
+        Utc::now(),
     )
     .await
     .expect("update customer outside tx");

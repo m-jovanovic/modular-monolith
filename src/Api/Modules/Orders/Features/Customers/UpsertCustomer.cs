@@ -11,7 +11,8 @@ public sealed record UpsertCustomerCommand(
     Guid CustomerId,
     string Email,
     string FirstName,
-    string LastName);
+    string LastName,
+    DateTime ProfileUpdatedAtUtc);
 
 internal sealed class UpsertCustomerCommandHandler(
     TimeProvider timeProvider,
@@ -19,16 +20,17 @@ internal sealed class UpsertCustomerCommandHandler(
 {
     public async Task<Result> Handle(UpsertCustomerCommand command, CancellationToken cancellationToken = default)
     {
-        // One statement, so a registration event and a first order for the same customer can't race into a
-        // duplicate key: whichever lands second updates the name.
+        // One statement, so a Users event and a first order for the same customer can't race into a duplicate
+        // key, and Users events handled out of order leave the newest profile.
         Customer customer = Customer.Create(
             command.CustomerId,
             command.Email,
             command.FirstName,
             command.LastName,
-            timeProvider.GetUtcNow().UtcDateTime);
+            timeProvider.GetUtcNow().UtcDateTime,
+            command.ProfileUpdatedAtUtc);
 
-        await db.UpsertCustomerAsync(customer, updateName: true, cancellationToken);
+        await db.UpsertCustomerProfileAsync(customer, cancellationToken);
         return Result.Success();
     }
 }
@@ -46,7 +48,8 @@ internal sealed class UserRegisteredIntegrationEventHandler(
                 integrationEvent.UserId,
                 integrationEvent.Email,
                 integrationEvent.FirstName,
-                integrationEvent.LastName),
+                integrationEvent.LastName,
+                integrationEvent.OccurredOnUtc),
             cancellationToken);
 
         if (result.IsFailure)

@@ -7,6 +7,7 @@ import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -60,11 +61,17 @@ public final class ProvisionStockItem {
         }
         public Result<Void> handle(ProvisionStockItemCommand cmd) {
             return uow.inTransaction(() -> {
+                uow.lockProduct(cmd.productId());
                 if (uow.getByProductId(cmd.productId()).isPresent()) {
                     return Result.success();
                 }
+                Instant now = clock.utcNow();
                 StockItem.ProvisionedStock prov = StockItem.provision(
-                        cmd.productId(), cmd.sku(), cmd.productName(), cmd.initialQuantity(), cmd.reorderThreshold(), clock.utcNow());
+                        cmd.productId(), cmd.sku(), cmd.productName(), cmd.initialQuantity(), cmd.reorderThreshold(), now);
+                // product-discontinued was handled before this event.
+                if (uow.isProductDiscontinued(cmd.productId())) {
+                    prov.item().markDiscontinued(now);
+                }
                 uow.insertStockItem(prov.item());
                 if (prov.initialMovement() != null) {
                     uow.insertMovement(prov.initialMovement());

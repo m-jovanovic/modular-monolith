@@ -60,6 +60,11 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if r := u.UpdateProfile("Elena", "Kowalski", now); r.IsFailure() || len(u.DomainEvents()) != 1 {
 		t.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
 	}
+	// The event carries the user's email and the time of the update, for subscribers that keep the newest profile.
+	profileUpdated, ok := u.DomainEvents()[0].(usersdomain.UserProfileUpdatedDomainEvent)
+	if !ok || profileUpdated.Email != "admin@example.com" || profileUpdated.LastName != "Kowalski" || !profileUpdated.OccurredAtUTC.Equal(now) {
+		t.Fatalf("unexpected profile-updated event: %+v", u.DomainEvents()[0])
+	}
 
 	u.SetSingleRole(usersdomain.RoleCatalogManager)
 	if len(u.Roles) != 1 || u.Roles[0] != usersdomain.RoleCatalogManager {

@@ -147,6 +147,7 @@ impl User {
             occurred_on_utc,
             &UserProfileUpdatedDomainEvent {
                 user_id: self.id,
+                email: self.email.clone(),
                 first_name: self.first_name.clone(),
                 last_name: self.last_name.clone(),
             },
@@ -204,7 +205,11 @@ mod tests {
         assert!(user.take_domain_events().is_empty());
 
         user.update_profile("Liam", "Vance", now).expect("changed");
-        assert_eq!(user.take_domain_events().len(), 1);
+        let events = user.take_domain_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].content["email"], "a@b.io");
+        assert_eq!(events[0].content["lastName"], "Vance");
+        assert_eq!(events[0].occurred_on_utc, now);
     }
 
     #[test]

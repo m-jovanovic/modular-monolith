@@ -5,6 +5,7 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct UserProfileUpdatedDomainEvent {
     pub user_id: Uuid,
+    pub email: String,
     pub first_name: String,
     pub last_name: String,
 }

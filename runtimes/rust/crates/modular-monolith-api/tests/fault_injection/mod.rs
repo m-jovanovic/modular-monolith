@@ -50,6 +50,7 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "stock_reservations",
             "stock_reservation_lines",
             "cancelled_orders",
+            "discontinued_products",
             "purchase_orders",
             "purchase_order_receipts",
             "outbox_messages",

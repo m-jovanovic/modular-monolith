@@ -79,7 +79,8 @@ export class UsersTransaction {
       `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
        FROM users.users u
        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-       WHERE u.id = $1::uuid`,
+       WHERE u.id = $1::uuid
+       FOR UPDATE OF u`,
       [id],
     );
     return hydrateUserFromRows(res.rows);

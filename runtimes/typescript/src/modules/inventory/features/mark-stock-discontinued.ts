@@ -18,6 +18,9 @@ export class MarkStockDiscontinuedCommandHandler {
 
   public async handle(command: MarkStockDiscontinuedCommand): Promise<Result<void>> {
     return this.deps.db.runInTransaction(async (tx) => {
+      await tx.lockProduct(command.productId);
+      // Recorded even without a stock item: the published event may be handled after this one.
+      await tx.recordDiscontinuation(command.productId);
       const locked = await tx.getByProductIdsForUpdate([command.productId]);
       const item = locked.get(command.productId.toLowerCase());
       if (!item) {

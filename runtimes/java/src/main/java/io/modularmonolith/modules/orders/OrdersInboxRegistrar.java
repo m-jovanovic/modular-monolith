@@ -18,8 +18,7 @@ public final class OrdersInboxRegistrar {
         inbox.subscribe(subscriptions, "orders.user-registered",
                 new UserRegisteredIntegrationEventHandler(facade::upsertCustomer));
         inbox.subscribe(subscriptions, "orders.user-profile-updated",
-                new UserProfileUpdatedIntegrationEventHandler(cmd ->
-                        facade.updateCustomerName(cmd.customerId(), cmd.firstName(), cmd.lastName())));
+                new UserProfileUpdatedIntegrationEventHandler(facade::updateCustomerProfile));
         inbox.subscribe(subscriptions, "orders.order-stock-reserved",
                 new OrderStockReservedIntegrationEventHandler(cmd -> facade.confirmStock(cmd.orderId())));
         inbox.subscribe(subscriptions, "orders.order-stock-rejected",

@@ -50,10 +50,22 @@ public final class OrdersDb {
                 c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()));
         outbox.persistDomainEvents(List.of(c));
     }
-    public void update(Customer c) {
-        jdbc.update(
-                "UPDATE orders.customers SET first_name = ?, last_name = ? WHERE id = ?",
-                c.firstName(), c.lastName(), c.id());
+
+    /**
+     * Writes the profile a Users event carries unless the row already holds a newer one, so events handled out of
+     * order leave the newest profile. The row order placement inserts has no profile time and is always replaced.
+     */
+    public void upsertProfile(Customer c, Instant profileUpdatedAtUtc) {
+        jdbc.update("""
+                INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE
+                SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+                    profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+                WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc
+                """,
+                c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()),
+                Timestamp.from(profileUpdatedAtUtc));
         outbox.persistDomainEvents(List.of(c));
     }
 

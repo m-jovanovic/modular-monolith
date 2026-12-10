@@ -104,7 +104,7 @@ def build_orders_module(
     db.on(OrderPlacedDomainEvent, "OrderPlacedDomainEventHandler", placed_ev_h.handle)
     db.on(OrderCancelledDomainEvent, "OrderCancelledDomainEventHandler", cancelled_ev_h.handle)
     user_reg_ie_h = UserRegisteredIntegrationEventHandler(upsert_cust_h)
-    user_prof_ie_h = UserProfileUpdatedIntegrationEventHandler(db)
+    user_prof_ie_h = UserProfileUpdatedIntegrationEventHandler(upsert_cust_h)
     stock_res_ie_h = OrderStockReservedIntegrationEventHandler(confirm_stock_h)
     stock_rej_ie_h = OrderStockRejectedIntegrationEventHandler(reject_stock_h)
     ship_disp_ie_h = ShipmentDispatchedIntegrationEventHandler(mark_shipped_h)

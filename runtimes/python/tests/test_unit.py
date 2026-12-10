@@ -107,6 +107,7 @@ from modular_monolith.modules.orders.features.mark_order_fulfilment_started impo
 )
 from modular_monolith.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
 from modular_monolith.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
+from modular_monolith.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
 from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
 from modular_monolith.modules.shipments.contracts import (
     ShipmentDeliveredIntegrationEvent,
@@ -129,9 +130,16 @@ from modular_monolith.modules.shipments.features.create_shipment_for_order impor
 from modular_monolith.modules.shipments.features.start_shipment_picking import (
     ShipmentFulfilmentStartedDomainEventHandler,
 )
-from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
-from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
+from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent
+from modular_monolith.modules.users.domain import (
+    Role,
+    User,
+    UserErrors,
+    UserProfileUpdatedDomainEvent,
+    UserRegisteredDomainEvent,
+)
 from modular_monolith.modules.users.features.register_user import UserRegisteredDomainEventHandler
+from modular_monolith.modules.users.features.update_user_profile import UserProfileUpdatedDomainEventHandler
 
 
 @dataclass(frozen=True)
@@ -911,8 +919,14 @@ class DomainInvariantsTests(unittest.TestCase):
         user.update_profile("Elena", "Vance")
         self.assertEqual(0, len(user.domain_events))
 
-        user.update_profile("Augusta", "King")
+        user.update_profile(" Augusta ", "King")
         self.assertEqual(1, len(user.domain_events))
+        updated = user.domain_events[0]
+        self.assertIsInstance(updated, UserProfileUpdatedDomainEvent)
+        self.assertEqual(
+            (user.id, "admin@example.com", "Augusta", "King"),
+            (updated.user_id, updated.email, updated.first_name, updated.last_name),
+        )
 
         user.set_single_role(Role.CUSTOMER)
         self.assertEqual((Role.CUSTOMER,), user.roles)
@@ -1072,8 +1086,7 @@ class DomainInvariantsTests(unittest.TestCase):
 
         cust = Customer.create(uuid4(), " BUYER@Example.COM ", " Liam ", " O'Connor ", now)
         self.assertEqual("Liam O'Connor", cust.full_name)
-        cust.update_name("William", "O'Connor")
-        self.assertEqual("William O'Connor", cust.full_name)
+        self.assertEqual("buyer@example.com", cust.email)
 
         empty_order = Order.create(uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD", [], now)
         self.assertEqual(OrderErrors.EMPTY_ITEMS, empty_order.error)
@@ -1396,6 +1409,10 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                 UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
             )
         with self.assertRaises(AppException):
+            await UserProfileUpdatedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                UserProfileUpdatedIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
+            )
+        with self.assertRaises(AppException):
             await OrderStockReservedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
             )
@@ -1434,6 +1451,34 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         # Reference error helpers
         self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)
         self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
+
+    async def test_profile_updated_integration_event_carries_the_users_email(self) -> None:
+        user = User.create("Ada@Example.com", "Ada", "Byron", "HASH", Role.CUSTOMER, utc_now()).value
+        user.clear_domain_events()
+        user.update_profile("Ada", "Lovelace")
+        domain_event = user.domain_events[0]
+
+        bus = _RecordingEventBus()
+        await UserProfileUpdatedDomainEventHandler(bus).handle(domain_event)  # type: ignore[arg-type]
+
+        self.assertEqual(
+            [
+                UserProfileUpdatedIntegrationEvent(
+                    id=domain_event.id,
+                    occurred_on_utc=domain_event.occurred_on_utc,
+                    user_id=user.id,
+                    email="ada@example.com",
+                    first_name="Ada",
+                    last_name="Lovelace",
+                )
+            ],
+            bus.events,
+        )
+        # The same property name as the email of the user-registered event.
+        registered = UserRegisteredIntegrationEvent(uuid4(), utc_now(), user.id, user.email, "Ada", "Byron")
+        payload = encode(bus.events[0])
+        self.assertEqual("ada@example.com", payload["email"])
+        self.assertEqual(set(encode(registered)), set(payload))
 
 
 class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):

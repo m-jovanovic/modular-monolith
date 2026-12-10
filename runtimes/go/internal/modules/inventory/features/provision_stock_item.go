@@ -12,9 +12,10 @@ import (
 )
 
 type ProvisionStockItemCommand struct {
-	ProductID   uuid.UUID
-	SKU         string
-	ProductName string
+	ProductID      uuid.UUID
+	SKU            string
+	ProductName    string
+	IsDiscontinued bool
 }
 
 type ProvisionStockItemHandler struct {
@@ -36,7 +37,11 @@ func (h *ProvisionStockItemHandler) Handle(ctx context.Context, cmd ProvisionSto
 		return nil
 	}
 	quantity, reorderThreshold := h.openingStock.For(cmd.SKU)
-	item, mv := invdomain.ProvisionStockItem(cmd.ProductID, cmd.SKU, cmd.ProductName, quantity, reorderThreshold, h.clock.NowUTC())
+	now := h.clock.NowUTC()
+	item, mv := invdomain.ProvisionStockItem(cmd.ProductID, cmd.SKU, cmd.ProductName, quantity, reorderThreshold, now)
+	if cmd.IsDiscontinued {
+		item.MarkDiscontinued(now)
+	}
 	return h.db.InsertProvisionedStock(ctx, item, mv)
 }
 
@@ -48,10 +53,19 @@ func NewProductPublishedIntegrationEventHandler(handler *ProvisionStockItemHandl
 	return &ProductPublishedIntegrationEventHandler{handler: handler}
 }
 
-func (h *ProductPublishedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt catcontracts.ProductPublishedIntegrationEvent) error {
+func (h *ProductPublishedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt catcontracts.ProductPublishedIntegrationEvent) error {
+	if err := database.LockProduct(ctx, tx, evt.ProductID); err != nil {
+		return err
+	}
+	// product-discontinued may have been handled before this event: the stock item is then provisioned discontinued.
+	discontinued, err := database.WasProductDiscontinued(ctx, tx, evt.ProductID)
+	if err != nil {
+		return err
+	}
 	return h.handler.Handle(ctx, ProvisionStockItemCommand{
-		ProductID:   evt.ProductID,
-		SKU:         evt.SKU,
-		ProductName: evt.Name,
+		ProductID:      evt.ProductID,
+		SKU:            evt.SKU,
+		ProductName:    evt.Name,
+		IsDiscontinued: discontinued,
 	})
 }

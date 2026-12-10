@@ -154,6 +154,7 @@ export class User extends Entity {
       eventType: "Users.UserProfileUpdatedDomainEvent",
       occurredOnUtc,
       userId: this.props.id,
+      email: this.props.email,
       firstName: trimmedFirst,
       lastName: trimmedLast,
     } satisfies UserProfileUpdatedDomainEvent);

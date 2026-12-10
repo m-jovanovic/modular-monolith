@@ -105,6 +105,7 @@ class User(Entity):
         self._raise(
             UserProfileUpdatedDomainEvent(
                 user_id=self.id,
+                email=self.email,
                 first_name=self.first_name,
                 last_name=self.last_name,
             )

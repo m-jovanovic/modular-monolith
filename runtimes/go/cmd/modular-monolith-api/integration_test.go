@@ -380,6 +380,24 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("expected 204 profile update, got %d: %s", rec.Code, rec.Body.String())
 		}
 		flushAllOutboxesAndBus(t, ctx, app)
+		// The profile-updated event carries the user's email, and Orders keeps its name and timestamp.
+		var eventEmail, eventOccurredOn, customerEmail, customerName string
+		var profileUpdatedAt time.Time
+		if err := pool.QueryRow(ctx, `
+			SELECT m.content->>'email', m.content->>'occurredOnUtc', c.email, c.first_name || ' ' || c.last_name, c.profile_updated_at_utc
+			FROM orders.inbox_messages m
+			JOIN orders.customers c ON c.id = (m.content->>'userId')::uuid
+			WHERE m.type = 'user-profile-updated' AND m.content->>'userId' = $1`, newUserID).
+			Scan(&eventEmail, &eventOccurredOn, &customerEmail, &customerName, &profileUpdatedAt); err != nil {
+			t.Fatalf("read the profile-updated event and its customer: %v", err)
+		}
+		occurredOn, err := time.Parse(time.RFC3339Nano, eventOccurredOn)
+		if err != nil || !profileUpdatedAt.Equal(occurredOn.Truncate(time.Microsecond)) {
+			t.Fatalf("expected the customer's profile timestamp to be the event's %q, got %s: %v", eventOccurredOn, profileUpdatedAt, err)
+		}
+		if eventEmail != "newbuyer@example.com" || customerEmail != "newbuyer@example.com" || customerName != "Augusta King" {
+			t.Fatalf("expected the event email and the updated customer, got %q / %q / %q", eventEmail, customerEmail, customerName)
+		}
 
 		// PUT /api/users/{id}/role (bad uuid, bad json, invalid role, not found, valid role change)
 		if rec := doJSON(t, app.Handler, http.MethodPut, "/api/users/bad-id/role", adminAuth.AccessToken, map[string]string{"roleName": "Admin"}); rec.Code != http.StatusNotFound {

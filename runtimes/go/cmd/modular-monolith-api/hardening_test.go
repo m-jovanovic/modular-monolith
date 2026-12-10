@@ -309,6 +309,69 @@ func TestReviewHardening(t *testing.T) {
 		_, _ = pool.Exec(ctx, "DELETE FROM catalog.outbox_messages WHERE id = ANY($1)", []uuid.UUID{freshOutbox, pending})
 	})
 
+	// Subscribers keep the profile with the newest event timestamp, so the timestamp has to follow the order
+	// in which updates of one user commit: it is read after the user's row is locked.
+	t.Run("ProfileUpdateReadsItsTimestampUnderTheRowLock", func(t *testing.T) {
+		var buyerID uuid.UUID
+		if err := pool.QueryRow(ctx, "SELECT id FROM users.users WHERE email = 'buyer@example.com'").Scan(&buyerID); err != nil {
+			t.Fatalf("read the buyer: %v", err)
+		}
+		// Another transaction holds the row, as an update of the same user that started first would.
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, "SELECT id FROM users.users WHERE id = $1 FOR UPDATE", buyerID); err != nil {
+			t.Fatal(err)
+		}
+		status := make(chan int, 1)
+		go func() {
+			status <- doJSON(t, app.Handler, http.MethodPut, "/api/users/me/profile", w.buyer, map[string]string{
+				"firstName": "Riley", "lastName": "Locked",
+			}).Code
+		}()
+		waitUntil(t, 10*time.Second, func() bool {
+			var waiting int
+			_ = pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND query LIKE '%FROM users.users%FOR UPDATE'`).Scan(&waiting)
+			return waiting == 1
+		}, "the profile update to wait for the user's row lock")
+		released := time.Now().UTC()
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if code := <-status; code != http.StatusNoContent {
+			t.Fatalf("expected 204 profile update, got %d", code)
+		}
+
+		var email, occurredOnText string
+		if err := pool.QueryRow(ctx, `
+			SELECT content->>'email', content->>'occurredOnUtc' FROM users.outbox_messages
+			WHERE type = 'UserProfileUpdatedDomainEvent.v1' AND content->>'userId' = $1 AND content->>'lastName' = 'Locked'`,
+			buyerID.String()).Scan(&email, &occurredOnText); err != nil {
+			t.Fatalf("read the profile-updated event: %v", err)
+		}
+		if email != "buyer@example.com" {
+			t.Fatalf("expected the event to carry the user's email, got %q", email)
+		}
+		occurredOn, err := time.Parse(time.RFC3339Nano, occurredOnText)
+		if err != nil || occurredOn.Before(released) {
+			t.Fatalf("the event timestamp %q was read before the row lock was granted (released at %s): %v", occurredOnText, released, err)
+		}
+
+		flushAllOutboxesAndBus(t, ctx, app)
+		var lastName string
+		var profileUpdatedAt time.Time
+		if err := pool.QueryRow(ctx, "SELECT last_name, profile_updated_at_utc FROM orders.customers WHERE id = $1", buyerID).
+			Scan(&lastName, &profileUpdatedAt); err != nil {
+			t.Fatalf("read the customer: %v", err)
+		}
+		if lastName != "Locked" || !profileUpdatedAt.Equal(occurredOn.Truncate(time.Microsecond)) {
+			t.Fatalf("expected the customer to hold the update of %s, got %q updated at %s", occurredOn, lastName, profileUpdatedAt)
+		}
+	})
+
 	t.Run("CustomersCannotReadInventoryMovements", func(t *testing.T) {
 		if rec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/movements", w.buyer, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403, got %d", rec.Code)

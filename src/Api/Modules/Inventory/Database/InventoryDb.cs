@@ -31,6 +31,22 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
             new { orderId },
             cancellationToken);
 
+    /// <summary>Serializes provisioning and discontinuing the stock of one product inside the current transaction.</summary>
+    public Task LockProductAsync(Guid productId, CancellationToken cancellationToken) =>
+        session.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@productId::text, 0))", new { productId }, cancellationToken);
+
+    public async Task<bool> WasProductDiscontinuedAsync(Guid productId, CancellationToken cancellationToken) =>
+        await session.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM inventory.discontinued_products WHERE product_id = @productId)",
+            new { productId },
+            cancellationToken);
+
+    public Task RecordDiscontinuationAsync(Guid productId, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
+            "INSERT INTO inventory.discontinued_products (product_id) VALUES (@productId) ON CONFLICT (product_id) DO NOTHING",
+            new { productId },
+            cancellationToken);
+
     public async Task<bool> StockItemExistsAsync(Guid productId, CancellationToken cancellationToken) =>
         await session.ExecuteScalarAsync<bool>(
             "SELECT EXISTS (SELECT 1 FROM inventory.stock_items WHERE product_id = @productId)",

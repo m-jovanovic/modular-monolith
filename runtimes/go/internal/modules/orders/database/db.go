@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -88,31 +89,18 @@ func IsIdempotencyKeyConflict(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ix_orders_customer_id_idempotency_key"
 }
 
-func (s *DB) GetCustomer(ctx context.Context, id uuid.UUID) (*orddomain.Customer, error) {
-	var c orddomain.Customer
-	var err error
-	if tx, _, ok := common.AmbientTx(ctx); ok {
-		err = tx.QueryRow(ctx, getCustomerSQL, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
-	} else {
-		err = s.pool.QueryRow(ctx, getCustomerSQL, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &c, nil
-}
-
-func (s *DB) UpsertCustomer(ctx context.Context, c *orddomain.Customer) error {
+// UpsertCustomer projects a Users event into orders.customers. The newest profile wins: an event older than the
+// one already applied changes nothing, so the events may be handled in any order.
+func (s *DB) UpsertCustomer(ctx context.Context, c *orddomain.Customer, profileUpdatedAtUTC time.Time) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
 		const sql = `
-			INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (id) DO UPDATE
-			SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name`
-		_, err := tx.Exec(ctx, sql, c.ID, c.Email, c.FirstName, c.LastName, c.CreatedAtUTC)
+			SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+			    profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+			WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc`
+		_, err := tx.Exec(ctx, sql, c.ID, c.Email, c.FirstName, c.LastName, c.CreatedAtUTC, profileUpdatedAtUTC.UTC())
 		return err
 	})
 }

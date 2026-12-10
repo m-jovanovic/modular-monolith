@@ -42,6 +42,7 @@ export class UpdateUserProfileCommandHandler {
         return Result.fail(UserErrors.notFound(command.userId));
       }
 
+      // The clock is read under the user's row lock, so two updates of one user get timestamps in commit order.
       const res = user.updateProfile(command.firstName, command.lastName, this.deps.clock());
       if (res.isFailure) {
         return res;
@@ -65,6 +66,7 @@ export function createUserProfileUpdatedDomainEventHandler(deps: {
           id: domainEvent.id,
           occurredOnUtc: domainEvent.occurredOnUtc,
           userId: domainEvent.userId,
+          email: domainEvent.email,
           firstName: domainEvent.firstName,
           lastName: domainEvent.lastName,
         }),

@@ -1,17 +1,26 @@
 from __future__ import annotations
 
-from modular_monolith.modules.orders.database.orders_db import OrdersDb
+from modular_monolith.common.kernel import AppException
+from modular_monolith.modules.orders.features.upsert_customer import (
+    UpsertCustomerCommand,
+    UpsertCustomerCommandHandler,
+)
 from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
 
 
 class UserProfileUpdatedIntegrationEventHandler:
-    def __init__(self, db: OrdersDb) -> None:
-        self._db = db
+    def __init__(self, handler: UpsertCustomerCommandHandler) -> None:
+        self._handler = handler
 
     async def handle(self, ev: UserProfileUpdatedIntegrationEvent) -> None:
-        existing = await self._db.get_customer(ev.user_id)
-        if existing is None:
-            return
-        existing.update_name(ev.first_name, ev.last_name)
-        self._db.update_customer(existing)
-        await self._db.save_changes()
+        res = await self._handler.handle(
+            UpsertCustomerCommand(
+                customer_id=ev.user_id,
+                email=ev.email,
+                first_name=ev.first_name,
+                last_name=ev.last_name,
+                profile_updated_at_utc=ev.occurred_on_utc,
+            )
+        )
+        if res.is_failure:
+            raise AppException("UpsertCustomerCommand", res.error)

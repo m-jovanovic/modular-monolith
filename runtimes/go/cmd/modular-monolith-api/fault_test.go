@@ -26,7 +26,7 @@ const injectedFault = "injected database fault"
 var faultTables = map[string][]string{
 	"users":     {"users", "user_roles", "roles", "permissions", "role_permissions", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 	"catalog":   {"categories", "products", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
-	"inventory": {"stock_items", "stock_movements", "stock_reservations", "stock_reservation_lines", "cancelled_orders", "purchase_orders", "purchase_order_receipts", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
+	"inventory": {"stock_items", "stock_movements", "stock_reservations", "stock_reservation_lines", "cancelled_orders", "discontinued_products", "purchase_orders", "purchase_order_receipts", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 	"orders":    {"customers", "orders", "order_items", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 	"shipments": {"shipments", "shipment_items", "cancelled_orders", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 }

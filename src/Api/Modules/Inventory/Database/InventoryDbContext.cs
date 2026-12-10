@@ -31,6 +31,13 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
             table.HasKey("OrderId");
         });
 
+        modelBuilder.SharedTypeEntity<Dictionary<string, object>>("DiscontinuedProduct", table =>
+        {
+            table.ToTable("discontinued_products");
+            table.IndexerProperty<Guid>("ProductId").HasColumnName("product_id").ValueGeneratedNever();
+            table.HasKey("ProductId");
+        });
+
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxMessageConsumerConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());

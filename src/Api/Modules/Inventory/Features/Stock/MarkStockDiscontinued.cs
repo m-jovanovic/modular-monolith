@@ -19,6 +19,11 @@ internal sealed class MarkStockDiscontinuedCommandHandler(
         db.Session.InTransactionAsync(
             async () =>
             {
+                await db.LockProductAsync(command.ProductId, cancellationToken);
+
+                // Recorded even when there is no stock item yet: product-published may be handled after this event.
+                await db.RecordDiscontinuationAsync(command.ProductId, cancellationToken);
+
                 StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
                 if (item is not null)
                 {

@@ -10,7 +10,7 @@ import { createChildTraceContext, createTraceContext, getCurrentTraceContext, ge
 import { createPagedList, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
-import { buildTopicName, type IIntegrationEvent } from "../src/common/event-bus/events.js";
+import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
@@ -30,7 +30,9 @@ import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
 import { Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
-import { Role, User, UserErrors } from "../src/modules/users/domain/index.js";
+import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
+import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
+import { createUserProfileUpdatedDomainEventHandler } from "../src/modules/users/features/update-user-profile.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
 describe("Cryptography, JWT, OIDC, and Configuration", () => {
@@ -856,7 +858,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
 });
 
 describe("Domain Aggregate Invariants (All 5 Modules)", () => {
-  it("Users domain covers Role parsing, external user creation, linking, profile updates, and activation", () => {
+  it("Users domain covers Role parsing, external user creation, linking, profile updates, and activation", async () => {
     assert.equal(Role.fromName("Admin")?.name, "Admin");
     assert.equal(Role.fromName("CatalogManager")?.name, "CatalogManager");
     assert.equal(Role.fromName("WarehouseOperator")?.name, "WarehouseOperator");
@@ -925,6 +927,23 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(user.firstName, "Augusta");
     assert.equal(user.lastName, "King");
     assert.equal(user.domainEvents[0]?.eventType, "Users.UserProfileUpdatedDomainEvent");
+
+    // The event goes through the outbox as JSON and is published with the user's email, named as in user-registered.
+    const raised = user.domainEvents[0];
+    assert.ok(raised);
+    const restored = createUsersOutboxSerializer().deserialize(outboxWireName(raised.eventType), JSON.stringify(raised));
+    const published: IIntegrationEvent[] = [];
+    const capturingBus = { publish: async (event: IIntegrationEvent) => void published.push(event) } as unknown as IEventBus;
+    await createUserProfileUpdatedDomainEventHandler({ eventBus: capturingBus }).handle(restored as UserProfileUpdatedDomainEvent);
+    assert.deepEqual(published, [{
+      id: raised.id,
+      eventTypeName: "UserProfileUpdatedIntegrationEvent",
+      occurredOnUtc: FIXED_NOW,
+      userId: user.id,
+      email: "ext@example.com",
+      firstName: "Augusta",
+      lastName: "King",
+    }]);
 
     user.setSingleRole(Role.Admin);
     assert.equal(user.roles[0]?.name, "Admin");

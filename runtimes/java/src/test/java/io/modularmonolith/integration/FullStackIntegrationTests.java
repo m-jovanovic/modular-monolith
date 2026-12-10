@@ -35,6 +35,7 @@ import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.database.StockItemRow;
 import io.modularmonolith.modules.inventory.database.StockMovementRow;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.CommitDispatchedStockCommand;
+import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.MarkStockDiscontinuedCommand;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommand;
 import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.ReleaseOrderStockCommand;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockCommand;
@@ -45,6 +46,8 @@ import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
+import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
+import io.modularmonolith.modules.orders.features.UpsertCustomer.UserRegisteredIntegrationEventHandler;
 import io.modularmonolith.modules.shipments.ShipmentsModule;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentRow;
@@ -53,6 +56,7 @@ import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
+import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
 import io.modularmonolith.modules.users.database.UsersSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import java.math.BigDecimal;
@@ -295,6 +299,11 @@ class FullStackIntegrationTests {
                 authEntity(aliceToken, Map.of("firstName", "Alicia", "lastName", "Vega")), Void.class);
         assertEquals(HttpStatus.NO_CONTENT, updProfile.getStatusCode());
         awaitAllMessagingIdle();
+        Map<String, Object> aliceCustomer = customerRow(aliceId);
+        assertEquals(uniqueEmail, aliceCustomer.get("email"));
+        assertEquals("Alicia", aliceCustomer.get("first_name"));
+        assertEquals("Vega", aliceCustomer.get("last_name"));
+        assertNotNull(aliceCustomer.get("profile_updated_at_utc"));
 
         // /api/users -> 403 for buyer, 200 for admin
         assertEquals(HttpStatus.FORBIDDEN,
@@ -852,7 +861,7 @@ class FullStackIntegrationTests {
 
         UUID dupEventId = UUID.randomUUID();
         UserProfileUpdatedIntegrationEvent ev = new UserProfileUpdatedIntegrationEvent(
-                dupEventId, Instant.now(), UUID.randomUUID(), "First", "Last");
+                dupEventId, Instant.now(), UUID.randomUUID(), "first@example.com", "First", "Last");
         int duplicates = 8;
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Boolean>> runs = new ArrayList<>();
@@ -879,7 +888,7 @@ class FullStackIntegrationTests {
                 "SELECT type FROM orders.inbox_messages WHERE id = ?", String.class, dupEventId));
 
         UserProfileUpdatedIntegrationEvent failEv = new UserProfileUpdatedIntegrationEvent(
-                UUID.randomUUID(), Instant.now(), UUID.randomUUID(), "THROW", "Last");
+                UUID.randomUUID(), Instant.now(), UUID.randomUUID(), "throw@example.com", "THROW", "Last");
         IllegalStateException failure = org.junit.jupiter.api.Assertions.assertThrows(
                 IllegalStateException.class, () -> inbox.consume(consumer, failEv, innerHandler));
         assertEquals("Simulated inbox failure", failure.getMessage());
@@ -1406,6 +1415,151 @@ class FullStackIntegrationTests {
         assertEquals("Delivered", order.get("status").asString());
         assertEquals("DHL Express", order.get("carrier").asString());
         assertEquals("DHL-SWAP", order.get("trackingCode").asString());
+    }
+
+    @Test
+    @Order(16)
+    void productDiscontinuedHandledBeforePublishedLeavesTheSameStockItemAsTheInOrderSequence() {
+        String stockColumns = "SELECT quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued "
+                + "FROM inventory.stock_items WHERE product_id = ?";
+        String movementColumns = "SELECT movement_type, quantity_delta, reference "
+                + "FROM inventory.stock_movements WHERE product_id = ?";
+
+        // In order: published, then discontinued.
+        UUID inOrder = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(inOrder, sku(inOrder), "Tombstone part", 7, 2))
+                .isSuccess());
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(inOrder)).isSuccess());
+        List<Map<String, Object>> inOrderStock = jdbcTemplate.queryForList(stockColumns, inOrder);
+        List<Map<String, Object>> inOrderMovements = jdbcTemplate.queryForList(movementColumns, inOrder);
+        assertEquals(List.of(Map.of(
+                "quantity_on_hand", 7, "quantity_reserved", 0, "reorder_threshold", 2, "is_discontinued", true)), inOrderStock);
+        assertEquals(List.of(Map.of(
+                "movement_type", "InitialStock", "quantity_delta", 7, "reference", "Opening stock")), inOrderMovements);
+
+        // Swapped: discontinued first finds no stock item and only leaves the tombstone.
+        UUID swapped = UUID.randomUUID();
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(swapped)).isSuccess());
+        assertTrue(jdbcTemplate.queryForList(stockColumns, swapped).isEmpty());
+        assertEquals(1, discontinuedTombstones(swapped));
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(swapped, sku(swapped), "Tombstone part", 7, 2))
+                .isSuccess());
+        assertEquals(inOrderStock, jdbcTemplate.queryForList(stockColumns, swapped));
+        assertEquals(inOrderMovements, jdbcTemplate.queryForList(movementColumns, swapped));
+        assertTrue(inventoryFacade.getStockByProduct(swapped).value().isDiscontinued());
+
+        // Redeliveries on both sides: one tombstone, one stock item, one opening movement, still flagged.
+        UUID repeated = UUID.randomUUID();
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(repeated)).isSuccess());
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(repeated)).isSuccess());
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(repeated, sku(repeated), "Tombstone part", 7, 2))
+                .isSuccess());
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(repeated, sku(repeated), "Tombstone part", 7, 2))
+                .isSuccess());
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(repeated)).isSuccess());
+        assertEquals(1, discontinuedTombstones(repeated));
+        assertEquals(inOrderStock, jdbcTemplate.queryForList(stockColumns, repeated));
+        assertEquals(inOrderMovements, jdbcTemplate.queryForList(movementColumns, repeated));
+
+        // No opening stock: flagged, and no movement as in the in-order sequence.
+        UUID empty = UUID.randomUUID();
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(empty)).isSuccess());
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(empty, sku(empty), "Tombstone part", 0, 0))
+                .isSuccess());
+        assertEquals(List.of(Map.of(
+                "quantity_on_hand", 0, "quantity_reserved", 0, "reorder_threshold", 0, "is_discontinued", true)),
+                jdbcTemplate.queryForList(stockColumns, empty));
+        assertTrue(jdbcTemplate.queryForList(movementColumns, empty).isEmpty());
+
+        // A product that was never discontinued is provisioned active.
+        UUID active = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(new ProvisionStockItemCommand(active, sku(active), "Tombstone part", 7, 2))
+                .isSuccess());
+        assertEquals(0, discontinuedTombstones(active));
+        assertFalse(inventoryFacade.getStockByProduct(active).value().isDiscontinued());
+    }
+
+    private static String sku(UUID productId) {
+        return "TMB-" + productId.toString().substring(0, 8);
+    }
+
+    private int discontinuedTombstones(UUID productId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM inventory.discontinued_products WHERE product_id = ?", Integer.class, productId);
+    }
+
+    @Test
+    @Order(17)
+    void customerProjectionKeepsTheNewestProfileWhateverOrderUsersEventsAreHandledIn() {
+        var registered = new UserRegisteredIntegrationEventHandler(ordersFacade::upsertCustomer);
+        var profileUpdated = new UserProfileUpdatedIntegrationEventHandler(ordersFacade::updateCustomerProfile);
+        Instant t1 = Instant.parse("2026-03-01T10:00:00Z");
+        Instant t2 = t1.plusSeconds(60);
+        Instant t3 = t2.plusSeconds(60);
+
+        // In order: registered (t1), then profile-updated (t2).
+        UUID inOrder = UUID.randomUUID();
+        registered.handle(new UserRegisteredIntegrationEvent(UUID.randomUUID(), t1, inOrder, "in.order@example.com", "Old", "Name"));
+        assertCustomer(inOrder, "in.order@example.com", "Old", "Name", t1);
+        profileUpdated.handle(new UserProfileUpdatedIntegrationEvent(
+                UUID.randomUUID(), t2, inOrder, "in.order@example.com", "New", "Name"));
+        assertCustomer(inOrder, "in.order@example.com", "New", "Name", t2);
+
+        // Swapped: profile-updated (t2) creates the row from the event; registered (t1) is older and changes nothing.
+        UUID swapped = UUID.randomUUID();
+        profileUpdated.handle(new UserProfileUpdatedIntegrationEvent(
+                UUID.randomUUID(), t2, swapped, " Swapped@Example.com ", " New ", " Name "));
+        assertCustomer(swapped, "swapped@example.com", "New", "Name", t2);
+        registered.handle(new UserRegisteredIntegrationEvent(UUID.randomUUID(), t1, swapped, "swapped@example.com", "Old", "Name"));
+        assertCustomer(swapped, "swapped@example.com", "New", "Name", t2);
+
+        // Two profile updates swapped: t3 is handled first and stays.
+        UUID twoUpdates = UUID.randomUUID();
+        registered.handle(new UserRegisteredIntegrationEvent(UUID.randomUUID(), t1, twoUpdates, "two@example.com", "First", "Name"));
+        profileUpdated.handle(new UserProfileUpdatedIntegrationEvent(
+                UUID.randomUUID(), t3, twoUpdates, "two@example.com", "Third", "Name"));
+        profileUpdated.handle(new UserProfileUpdatedIntegrationEvent(
+                UUID.randomUUID(), t2, twoUpdates, "two@example.com", "Second", "Name"));
+        assertCustomer(twoUpdates, "two@example.com", "Third", "Name", t3);
+
+        // The same event handled twice leaves the row as it was.
+        UserProfileUpdatedIntegrationEvent redelivered = new UserProfileUpdatedIntegrationEvent(
+                UUID.randomUUID(), t3, twoUpdates, "two@example.com", "Third", "Name");
+        Map<String, Object> before = customerRow(twoUpdates);
+        profileUpdated.handle(redelivered);
+        profileUpdated.handle(redelivered);
+        assertEquals(before, customerRow(twoUpdates));
+
+        // The row order placement inserts has no profile time, so the registration replaces its placeholder name.
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "PRJ-" + UUID.randomUUID().toString().substring(0, 8),
+                "Projection part", BigDecimal.TEN, "USD", 10, 1);
+        UUID fallback = UUID.randomUUID();
+        assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
+                fallback, "placeholder@example.com", "", "1 St", "NYC", "USA", "10001",
+                List.of(new PlaceOrderLineRequest(product, 1)))).isSuccess());
+        awaitAllMessagingIdle();
+        assertCustomer(fallback, "placeholder@example.com", "placeholder", "", null);
+        registered.handle(new UserRegisteredIntegrationEvent(
+                UUID.randomUUID(), t1, fallback, "registered@example.com", "Real", "Person"));
+        assertCustomer(fallback, "registered@example.com", "Real", "Person", t1);
+    }
+
+    private Map<String, Object> customerRow(UUID customerId) {
+        return jdbcTemplate.queryForMap(
+                "SELECT email, first_name, last_name, created_at_utc, profile_updated_at_utc FROM orders.customers WHERE id = ?",
+                customerId);
+    }
+
+    private void assertCustomer(UUID customerId, String email, String firstName, String lastName, Instant profileUpdatedAtUtc) {
+        Map<String, Object> row = customerRow(customerId);
+        assertEquals(email, row.get("email"));
+        assertEquals(firstName, row.get("first_name"));
+        assertEquals(lastName, row.get("last_name"));
+        java.sql.Timestamp stored = (java.sql.Timestamp) row.get("profile_updated_at_utc");
+        assertEquals(profileUpdatedAtUtc, stored == null ? null : stored.toInstant());
     }
 
     @Test

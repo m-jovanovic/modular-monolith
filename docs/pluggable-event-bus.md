@@ -42,9 +42,13 @@ The handler's transaction first runs `INSERT INTO <schema>.inbox_message_consume
 
 Each subscription handles up to `EventBus__ConsumerConcurrency` deliveries at the same time (default `4`), on both transports. Together with several outbox workers this means events are **not** handled in the order they were raised, not even inside one process. That is the same guarantee several replicas give, and handlers are written for it: they take the aggregate's row lock or the per-order advisory lock, guard on the aggregate's state, and keep a tombstone for "cancelled before it existed" (`inventory.cancelled_orders`, `shipments.cancelled_orders`).
 
-The order status handlers accept the shipment events in any order: `shipment-fulfilment-started` and `shipment-delivered` also apply to an order that is still `PendingStock`, and a `shipment-dispatched` that arrives after `shipment-delivered` keeps the order `Delivered` and only adds the carrier and tracking code.
+The projections that used to depend on order are written for it too:
 
-Two projections still depend on order and can keep a stale value when two events for the same aggregate swap: a product that is discontinued before its `product-published` event is handled keeps a stock item that is not flagged discontinued (orders stay blocked by the Catalog check), and two profile updates of the same user handled in reverse leave the older name on that customer in Orders. Set `Outbox__Workers=1` and `EventBus__ConsumerConcurrency=1` to handle every module's events strictly in order inside one process, at the cost of a saga that processes one event at a time.
+- **Order status.** `shipment-fulfilment-started` and `shipment-delivered` also apply to an order that is still `PendingStock`, and a `shipment-dispatched` that arrives after `shipment-delivered` keeps the order `Delivered` and only adds the carrier and tracking code.
+- **Discontinued stock.** `product-discontinued` always records a tombstone in `inventory.discontinued_products`, and `product-published` provisions the stock item already discontinued when the tombstone is there. Both run under a per-product advisory lock, so they see each other whichever commits first.
+- **Customer names in Orders.** `user-registered` and `user-profile-updated` run the same upsert, which only replaces a profile with one whose event is not older (`orders.customers.profile_updated_at_utc`). The profile-updated event carries the email, so it can create the customer when it is handled first. Event timestamps come from the host clock, taken under the user's row lock.
+
+Set `Outbox__Workers=1` and `EventBus__ConsumerConcurrency=1` to handle every module's events strictly in order inside one process, at the cost of a saga that processes one event at a time.
 
 ## 3. In-memory transport
 
