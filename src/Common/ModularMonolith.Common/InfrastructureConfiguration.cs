@@ -167,6 +167,7 @@ public static class InfrastructureConfiguration
         services.TryAddSingleton<ModuleSchemaRegistry>();
         services.TryAddSingleton<OutboxSerializerRegistry>();
         services.TryAddSingleton<OutboxActivityTracker>();
+        services.TryAddSingleton<OutboxWorkerCount>();
         services.Configure<OutboxOptions>(configuration.GetSection(OutboxOptions.SectionName));
 
         services.AddEventBus(configuration);

@@ -19,6 +19,59 @@ public sealed class InMemoryEventBusTests
     public sealed record UnsubscribedTopicIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
         : IntegrationEvent(Id, OccurredOnUtc);
 
+    public sealed record GatedTopicIntegrationEvent(Guid Id, DateTime OccurredOnUtc, int Number)
+        : IntegrationEvent(Id, OccurredOnUtc);
+
+    /// <summary>Holds every delivery inside its handler until the test opens that delivery's gate.</summary>
+    private sealed class GateState(int deliveries)
+    {
+        private readonly TaskCompletionSource[] _gates =
+            [.. Enumerable.Range(0, deliveries).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+        private readonly TaskCompletionSource[] _entered =
+            [.. Enumerable.Range(0, deliveries).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))];
+        private int _insideHandler;
+
+        public int FailingNumber { get; init; } = -1;
+
+        public int InsideHandler => Volatile.Read(ref _insideHandler);
+
+        public ConcurrentQueue<int> Order { get; } = new();
+
+        public Task Entered(int number) => _entered[number].Task.WaitAsync(TestTimeout);
+
+        public void Open(int number) => _gates[number].TrySetResult();
+
+        public async Task PassAsync(int number, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _insideHandler);
+            Order.Enqueue(number);
+            _entered[number].TrySetResult();
+            try
+            {
+                await _gates[number].Task.WaitAsync(TestTimeout, cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _insideHandler);
+            }
+        }
+    }
+
+    private sealed class GatedConsumer(GateState gates)
+        : IntegrationEventHandler<GatedTopicIntegrationEvent>
+    {
+        public override async Task Handle(GatedTopicIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
+        {
+            await gates.PassAsync(integrationEvent.Number, cancellationToken);
+            if (integrationEvent.Number == gates.FailingNumber)
+            {
+                throw new InvalidOperationException("Simulated poison message.");
+            }
+        }
+    }
+
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(30);
+
     private sealed class SubscriberProbeState
     {
         public ConcurrentBag<string> AlphaConsumerOneMessages { get; } = [];
@@ -179,6 +232,102 @@ public sealed class InMemoryEventBusTests
     }
 
     [Fact]
+    public async Task ConsumerConcurrency_HandlesDeliveriesOfOneSubscriptionAtTheSameTime_AndEachPublishCompletesWithItsOwnDelivery()
+    {
+        const int concurrency = 4;
+        GateState gates = new(concurrency) { FailingNumber = 0 };
+        using IHost host = BuildTestHost(new SubscriberProbeState(), includeFlakyConsumer: false, maxDeliveryAttempts: 1, concurrency, gates);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+
+            Task[] publishes = [.. Enumerable.Range(0, concurrency).Select(number =>
+                bus.PublishAsync(new GatedTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, number)))];
+
+            // Every gate is still closed, so all deliveries are inside the handler at the same time.
+            await Task.WhenAll(Enumerable.Range(0, concurrency).Select(gates.Entered));
+            Assert.Equal(concurrency, gates.InsideHandler);
+            EventBusSnapshot busy = await diagnostics.GetSnapshotAsync();
+            Assert.Equal(concurrency, busy.ActiveInFlight);
+            Assert.Equal(0, busy.Subscriptions.Single(s => s.SubscriptionName == "gated.consumer").PendingMessages);
+            Assert.All(publishes, publish => Assert.False(publish.IsCompleted));
+
+            // A publish completes with its own delivery, whatever the others are doing.
+            gates.Open(2);
+            await publishes[2].WaitAsync(TestTimeout);
+            Assert.All(new[] { publishes[0], publishes[1], publishes[3] }, publish => Assert.False(publish.IsCompleted));
+
+            // A dead-lettered delivery fails its own publish only.
+            gates.Open(0);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => publishes[0].WaitAsync(TestTimeout));
+            Assert.All(new[] { publishes[1], publishes[3] }, publish => Assert.False(publish.IsCompleted));
+
+            gates.Open(1);
+            gates.Open(3);
+            await Task.WhenAll(publishes[1], publishes[3]).WaitAsync(TestTimeout);
+
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
+            DeadLetterItem deadLetter = Assert.Single(diagnostics.GetDeadLetters());
+            Assert.Equal("gated.consumer", deadLetter.SubscriptionName);
+
+            EventBusSnapshot snapshot = await diagnostics.GetSnapshotAsync();
+            Assert.Equal(concurrency, snapshot.TotalPublished);
+            Assert.Equal(concurrency - 1, snapshot.TotalDelivered);
+            Assert.Equal(1, snapshot.TotalDeadLettered);
+            Assert.Equal(0, snapshot.ActiveInFlight);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task ConsumerConcurrencyOfOneOrLess_HandlesOneDeliveryAtATime_InPublishOrder(int consumerConcurrency)
+    {
+        const int deliveries = 3;
+        GateState gates = new(deliveries);
+        using IHost host = BuildTestHost(new SubscriberProbeState(), includeFlakyConsumer: false, maxDeliveryAttempts: 1, consumerConcurrency, gates);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+
+            // PublishAsync writes to the subscription's channel before it first yields, so the channel order is 0, 1, 2.
+            Task[] publishes = [.. Enumerable.Range(0, deliveries).Select(number =>
+                bus.PublishAsync(new GatedTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, number)))];
+
+            for (int number = 0; number < deliveries; number++)
+            {
+                await gates.Entered(number);
+                Assert.Equal(1, gates.InsideHandler);
+
+                EventBusSnapshot snapshot = await diagnostics.GetSnapshotAsync();
+                Assert.Equal(1, snapshot.ActiveInFlight);
+                Assert.Equal(
+                    deliveries - number - 1,
+                    snapshot.Subscriptions.Single(s => s.SubscriptionName == "gated.consumer").PendingMessages);
+
+                gates.Open(number);
+                await publishes[number].WaitAsync(TestTimeout);
+            }
+
+            Assert.Equal([0, 1, 2], gates.Order.ToArray());
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public void Subscriptions_DeriveKebabCaseTopics_AndIgnoreDuplicateRegistrations()
     {
         EventBusSubscriptions subscriptions = new(
@@ -225,7 +374,9 @@ public sealed class InMemoryEventBusTests
     private static IHost BuildTestHost(
         SubscriberProbeState state,
         bool includeFlakyConsumer,
-        int maxDeliveryAttempts)
+        int maxDeliveryAttempts,
+        int? consumerConcurrency = null,
+        GateState? gates = null)
     {
         ConfigurationBuilder configBuilder = new();
         configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
@@ -233,7 +384,8 @@ public sealed class InMemoryEventBusTests
             ["EventBus:Transport"] = "InMemory",
             ["EventBus:ChannelCapacity"] = "64",
             ["EventBus:MaxDeliveryAttempts"] = maxDeliveryAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["EventBus:InitialRetryDelayMs"] = "15"
+            ["EventBus:InitialRetryDelayMs"] = "15",
+            ["EventBus:ConsumerConcurrency"] = consumerConcurrency?.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
         IConfiguration configuration = configBuilder.Build();
 
@@ -252,6 +404,13 @@ public sealed class InMemoryEventBusTests
         if (includeFlakyConsumer)
         {
             builder.Services.AddSingleton(EventBusSubscription.Create<AlphaTopicIntegrationEvent, FlakyAlphaConsumer>("alpha.flaky"));
+        }
+
+        if (gates is not null)
+        {
+            builder.Services.AddSingleton(gates);
+            builder.Services.AddScoped<GatedConsumer>();
+            builder.Services.AddSingleton(EventBusSubscription.Create<GatedTopicIntegrationEvent, GatedConsumer>("gated.consumer"));
         }
 
         builder.Services.AddEventBus(configuration);

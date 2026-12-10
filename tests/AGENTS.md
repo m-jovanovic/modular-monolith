@@ -8,9 +8,12 @@
    - `CodingConventionsAndDddTests`: Enforces `sealed` entities with `private` parameterless constructors, `*DomainEvent` in `Domain` / `*IntegrationEvent` in `Contracts`, `internal sealed` handlers and validators, and `internal static` `*Endpoint` classes in `Features`.
    - `SchemaPerModuleTests`: Inspects every `DbContext` model offline to prove 100% of entities (including Outbox/Inbox/join tables) map to the module's owned `snake_case` schema (never `public`), and scans all SQL string literals for cross-schema or unqualified table references.
 2. **`ModularMonolith.UnitTests`**:
-   - Fast tests for domain aggregate state machines and `ModularMonolith.Common.EventBus` (`InMemoryEventBusTests` verifying topic-only routing, subscriber failure isolation, retry backoff, dead letters and replay, and rejection of an unknown transport).
+   - Fast tests for domain aggregate state machines and `ModularMonolith.Common.EventBus` (`InMemoryEventBusTests` verifying topic-only routing, subscriber failure isolation, retry backoff, dead letters and replay, rejection of an unknown transport, and `EventBus__ConsumerConcurrency`: N deliveries of one subscription inside the handler at once, each publish completing with its own delivery, and strict publish order at 1).
+   - `OutboxWorkerCountTests` covers the `Outbox__Workers` pool guard (`min(configured, max(1, floor(poolMax / (2 * modules))))`).
 3. **`ModularMonolith.IntegrationTests`**:
    - Real PostgreSQL 18 integration tests via `Testcontainers.PostgreSql` and `WebApplicationFactory<Program>`. Set `APP_TEST_EVENT_BUS=RabbitMq` to run the whole suite over a RabbitMQ container instead of the in-memory bus.
+   - `ParallelOutboxTests` runs the real outbox workers, in-memory bus and inbox of a one-table test module: 200 messages dispatched exactly once by 4 workers with at least two in flight, and outbox order kept with `Outbox__Workers=1` and `EventBus__ConsumerConcurrency=1`. `RabbitMqEventBusTests` covers prefetch and concurrent handling on one queue.
+   - Tests of concurrent handling use gates and latches with a timeout (a handler waits until the test or another delivery releases it), never a sleep that guesses.
    - Synchronize async Outbox -> event bus -> Inbox flows with `await factory.WaitForAsyncProcessingAsync()` — never use arbitrary `Task.Delay` sleeps.
    - Contended domain invariants (e.g., last-unit stock reservation) require concurrent HTTP race tests proving database lock correctness.
 
