@@ -13,7 +13,7 @@ import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, verifyZ
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
 import { InMemoryCacheService } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
-import { type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
+import { effectiveOutboxWorkers, type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
 import { ModuleSchemaRegistry } from "../common/migration.js";
 import { type AppConfig } from "../common/config.js";
 import { OtlpHttpExporter } from "../common/otel.js";
@@ -36,6 +36,8 @@ export interface AppRuntimeInstance {
   readonly eventBus: IEventBus;
   readonly eventBusDiagnostics: EventBusDiagnostics;
   readonly outboxProcessors: readonly ModuleOutboxProcessor[];
+  /** Outbox workers each module runs in this process, after the connection pool guard. */
+  readonly outboxWorkers: number;
   shutdown(): Promise<void>;
 }
 
@@ -58,7 +60,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     );
   }
 
-  const pool = createPgPool(config.database, Math.max(1, Math.floor(DATABASE_POOL_SIZE / config.workers)));
+  const poolMax = Math.max(1, Math.floor(DATABASE_POOL_SIZE / config.workers));
+  const pool = createPgPool(config.database, poolMax);
   const dbQuery = new DbQueryExecutor(pool);
   const cacheService = new InMemoryCacheService();
   const clock = systemClock;
@@ -159,9 +162,16 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     await verifyZeroPublicSchemaTables(pool);
   }
 
+  const outboxWorkers = effectiveOutboxWorkers(config.outbox.workers, poolMax, outboxProcessors.length);
+  if (outboxWorkers !== config.outbox.workers) {
+    logger.info(
+      `Outbox workers per module: ${outboxWorkers} (Outbox__Workers=${config.outbox.workers}, limited by this process's pool of ${poolMax} connections)`,
+    );
+  }
+
   await eventBus.start();
   for (const processor of outboxProcessors) {
-    processor.start();
+    processor.start(outboxWorkers);
   }
 
   if (config.seedDemoData) {
@@ -329,6 +339,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     eventBus,
     eventBusDiagnostics: diagnostics,
     outboxProcessors,
+    outboxWorkers,
     async shutdown(): Promise<void> {
       for (const processor of outboxProcessors) {
         await processor.stop();

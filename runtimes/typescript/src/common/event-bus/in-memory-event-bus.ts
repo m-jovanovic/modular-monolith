@@ -13,7 +13,8 @@ interface Envelope {
 /**
  * Routes each event in O(1) to one bounded channel per subscription. Publish resolves only after
  * every subscriber handled the event, and rejects if any dead-lettered it, so the outbox keeps the
- * row and retries it later.
+ * row and retries it later. One reader per channel hands the deliveries to at most
+ * `consumerConcurrency` handlers at a time.
  */
 export class InMemoryEventBus implements IEventBus {
   public readonly transportName = "in-memory";
@@ -85,8 +86,19 @@ export class InMemoryEventBus implements IEventBus {
   }
 
   private async consume(sub: EventBusSubscription, channel: BoundedAsyncChannel<Envelope>): Promise<void> {
+    const running = new Set<Promise<void>>();
     for await (const envelope of channel) {
-      envelope.receipt(await this.dispatcher.deliver(sub, envelope.event, envelope.traceParent, this.transportName));
+      const delivery = this.handle(sub, envelope).finally(() => running.delete(delivery));
+      running.add(delivery);
+      // Takes the next envelope off the channel only when a handler slot is free, so back-pressure stays.
+      if (running.size >= this.dispatcher.options.consumerConcurrency) {
+        await Promise.race(running);
+      }
     }
+    await Promise.all(running);
+  }
+
+  private async handle(sub: EventBusSubscription, envelope: Envelope): Promise<void> {
+    envelope.receipt(await this.dispatcher.deliver(sub, envelope.event, envelope.traceParent, this.transportName));
   }
 }

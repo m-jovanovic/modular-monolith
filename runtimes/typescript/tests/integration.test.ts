@@ -10,7 +10,10 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createPgPool, type PgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import type { IDomainEvent } from "../src/common/domain/index.js";
+import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
 import { createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
@@ -2065,6 +2068,352 @@ describe(
         await oidcRuntime.shutdown();
         setSpanExporter(prevExporter);
         mockIdp.close();
+      }
+    });
+  },
+);
+
+describe(
+  "Outbox workers and consumer concurrency (integration)",
+  { skip: TEST_DATABASE_URL.length === 0 },
+  () => {
+    // A scratch schema with the two outbox tables, so the application's own workers never see these rows.
+    const SCHEMA = "outbox_workers_test";
+    let pool: PgPool;
+
+    interface ProbeDomainEvent extends IDomainEvent {
+      readonly seq: number;
+    }
+    interface ProbeIntegrationEvent extends IIntegrationEvent {
+      readonly eventTypeName: "OutboxProbeIntegrationEvent";
+      readonly seq: number;
+    }
+
+    interface Gate {
+      readonly promise: Promise<void>;
+      readonly open: () => void;
+    }
+    function gate(): Gate {
+      let open!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { promise, open };
+    }
+    /** Fails the test instead of hanging when a latch is never released. */
+    function within<T>(promise: Promise<T>, what: string, ms = 20_000): Promise<T> {
+      let timer!: NodeJS.Timeout;
+      const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
+      });
+      return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+    }
+
+    /**
+     * Resolves `allIdle` once that many workers found nothing to claim and went to wait for a wake-up.
+     * It also puts the fallback poll out of reach, so only a pulse or a full batch can wake a worker.
+     */
+    class ProbeSignal extends OutboxWakeupSignal {
+      public readonly allIdle = gate();
+      private waits = 0;
+
+      public constructor(private readonly workers: number) {
+        super();
+      }
+
+      public override waitForSignalOrTimeout(): Promise<void> {
+        this.waits += 1;
+        if (this.waits === this.workers) {
+          this.allIdle.open();
+        }
+        return super.waitForSignalOrTimeout(60 * 60 * 1000);
+      }
+    }
+
+    function probeProcessor(signal: OutboxWakeupSignal, handle: (ev: ProbeDomainEvent) => Promise<void>): ModuleOutboxProcessor {
+      const serializer = new OutboxSerializerRegistry();
+      serializer.register("Test.OutboxProbeDomainEvent", (raw) => ({
+        id: String(raw["id"]),
+        eventType: "Test.OutboxProbeDomainEvent",
+        occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+        seq: Number(raw["seq"]),
+      }));
+      return new ModuleOutboxProcessor({
+        pool,
+        schemaName: SCHEMA,
+        contextName: "OutboxProbe",
+        signal,
+        serializer,
+        activityTracker: new OutboxActivityTracker(),
+        handlers: [
+          {
+            handlerName: "Test.OutboxProbeDomainEventHandler",
+            eventType: "Test.OutboxProbeDomainEvent",
+            handle: (ev) => handle(ev as ProbeDomainEvent),
+          },
+        ],
+        options: { maxAttempts: 3, retryDelaySeconds: 0, retentionDays: 0 },
+      });
+    }
+
+    /** Writes `count` pending messages whose occurred_on_utc follows their sequence number. */
+    async function insertProbeMessages(count: number): Promise<string[]> {
+      const ids = Array.from({ length: count }, () => newUuid());
+      const occurredOnUtc = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO ${SCHEMA}.outbox_messages (id, type, content, occurred_on_utc)
+         SELECT m.id, 'OutboxProbeDomainEvent.v1',
+                jsonb_build_object('id', m.id, 'occurredOnUtc', $2::text, 'seq', m.seq - 1),
+                $2::timestamptz + (m.seq * interval '1 millisecond')
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id, seq)`,
+        [ids, occurredOnUtc],
+      );
+      return ids;
+    }
+
+    before(async () => {
+      pool = createPgPool({ connectionString: TEST_DATABASE_URL }, 16);
+      await pool.query(
+        `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
+         CREATE SCHEMA ${SCHEMA};
+         CREATE TABLE ${SCHEMA}.outbox_message_consumers (
+             outbox_message_id uuid NOT NULL,
+             name character varying(500) NOT NULL,
+             CONSTRAINT pk_outbox_message_consumers PRIMARY KEY (outbox_message_id, name)
+         );
+         CREATE TABLE ${SCHEMA}.outbox_messages (
+             id uuid NOT NULL,
+             type character varying(300) NOT NULL,
+             content jsonb NOT NULL,
+             trace_parent character varying(128),
+             occurred_on_utc timestamp with time zone NOT NULL,
+             processed_on_utc timestamp with time zone,
+             error character varying(2000),
+             attempt_count integer NOT NULL DEFAULT 0,
+             next_attempt_on_utc timestamp with time zone,
+             CONSTRAINT pk_outbox_messages PRIMARY KEY (id)
+         );`,
+      );
+    });
+
+    after(async () => {
+      await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+      await pool.end();
+    });
+
+    it("several outbox workers dispatch 200 messages exactly once each, side by side", async () => {
+      const workers = 4;
+      const messages = 200;
+      const handledCount = new Map<string, number>();
+      const twoInFlight = gate();
+      const allHandled = gate();
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const signal = new ProbeSignal(workers);
+      const processor = probeProcessor(signal, async (ev) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight >= 2) {
+          twoInFlight.open();
+        }
+        try {
+          // Every dispatch waits here until two workers are dispatching at the same moment.
+          await within(twoInFlight.promise, "a second worker to dispatch alongside the first");
+        } finally {
+          inFlight -= 1;
+        }
+        handledCount.set(ev.id, (handledCount.get(ev.id) ?? 0) + 1);
+        if (handledCount.size === messages) {
+          allHandled.open();
+        }
+      });
+
+      processor.start(workers);
+      try {
+        await within(signal.allIdle.promise, "every worker to go idle on the empty outbox");
+        const ids = await insertProbeMessages(messages);
+        // One pulse wakes one worker; the others join because each full batch wakes one more.
+        signal.pulse();
+        await within(allHandled.promise, `${messages} messages to be dispatched`);
+        await processor.stop();
+
+        assert.ok(maxInFlight >= 2 && maxInFlight <= workers, `expected 2..${workers} dispatches in flight, saw ${maxInFlight}`);
+        assert.deepEqual([...handledCount.keys()].sort(), [...ids].sort());
+        assert.ok([...handledCount.values()].every((count) => count === 1), "every message is dispatched exactly once");
+        const rows = await pool.query<{ processed: number; retried: number; consumers: number }>(
+          `SELECT (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_messages
+                    WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NOT NULL AND error IS NULL) AS processed,
+                  (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_messages
+                    WHERE id = ANY($1::uuid[]) AND attempt_count > 0) AS retried,
+                  (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_message_consumers
+                    WHERE outbox_message_id = ANY($1::uuid[])) AS consumers`,
+          [ids],
+        );
+        assert.deepEqual(rows.rows[0], { processed: messages, retried: 0, consumers: messages });
+      } finally {
+        twoInFlight.open();
+        await processor.stop();
+      }
+    });
+
+    it("one outbox worker and ConsumerConcurrency 1 handle events in outbox order", async () => {
+      const messages = 60;
+      const { bus, subscriptions } = createEventBus({
+        transport: "InMemory",
+        rabbitMq: { connectionString: "", exchange: "integration-events" },
+        channelCapacity: 16,
+        maxDeliveryAttempts: 1,
+        initialRetryDelayMs: 0,
+        consumerConcurrency: 1,
+      });
+      const dispatched: number[] = [];
+      const handled: number[] = [];
+      const allHandled = gate();
+      let inFlight = 0;
+      let maxInFlight = 0;
+      subscriptions.subscribe<ProbeIntegrationEvent>({
+        eventTypeName: "OutboxProbeIntegrationEvent",
+        name: "outbox-probe.ordered",
+        handler: {
+          handlerTypeName: "OrderedProbeConsumer",
+          async handle(ev: ProbeIntegrationEvent) {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            // A database round trip gives a later delivery every chance to overtake this one.
+            await pool.query("SELECT 1");
+            handled.push(ev.seq);
+            inFlight -= 1;
+            if (handled.length === messages) {
+              allHandled.open();
+            }
+          },
+        },
+      });
+
+      const signal = new ProbeSignal(1);
+      const processor = probeProcessor(signal, async (ev) => {
+        dispatched.push(ev.seq);
+        await bus.publish<ProbeIntegrationEvent>({
+          id: ev.id,
+          eventTypeName: "OutboxProbeIntegrationEvent",
+          occurredOnUtc: ev.occurredOnUtc,
+          seq: ev.seq,
+        });
+      });
+
+      await bus.start();
+      processor.start(1);
+      try {
+        await within(signal.allIdle.promise, "the worker to go idle on the empty outbox");
+        await insertProbeMessages(messages);
+        signal.pulse();
+        await within(allHandled.promise, `${messages} events to be handled`);
+        await processor.stop();
+
+        const inOrder = Array.from({ length: messages }, (_, seq) => seq);
+        assert.deepEqual(dispatched, inOrder);
+        assert.deepEqual(handled, inOrder);
+        assert.equal(maxInFlight, 1);
+      } finally {
+        await processor.stop();
+        await bus.stop();
+      }
+    });
+
+    it(
+      "a RabbitMQ queue hands ConsumerConcurrency deliveries to the handler at a time",
+      { skip: TEST_TRANSPORT_ENV["EventBus__Transport"]!.toLowerCase() !== "rabbitmq" },
+      async () => {
+        const concurrency = 3;
+        const messages = concurrency + 2;
+        const runId = newUuid().slice(-12);
+        const subscriptionName = `outbox-probe.prefetch-${runId}`;
+        const { bus, subscriptions, diagnostics } = createEventBus({
+          transport: "RabbitMq",
+          rabbitMq: {
+            connectionString: TEST_TRANSPORT_ENV["EventBus__RabbitMq__ConnectionString"]!,
+            exchange: `outbox-probe-${runId}`,
+          },
+          channelCapacity: 16,
+          maxDeliveryAttempts: 1,
+          initialRetryDelayMs: 0,
+          consumerConcurrency: concurrency,
+        });
+        const slotsBusy = gate();
+        const release = gate();
+        const allHandled = gate();
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let handled = 0;
+        subscriptions.subscribe<ProbeIntegrationEvent>({
+          eventTypeName: "OutboxProbeIntegrationEvent",
+          name: subscriptionName,
+          handler: {
+            handlerTypeName: "PrefetchProbeConsumer",
+            async handle() {
+              inFlight += 1;
+              maxInFlight = Math.max(maxInFlight, inFlight);
+              if (inFlight === concurrency) {
+                slotsBusy.open();
+              }
+              await release.promise;
+              inFlight -= 1;
+              handled += 1;
+              if (handled === messages) {
+                allHandled.open();
+              }
+            },
+          },
+        });
+
+        await bus.start();
+        try {
+          for (let seq = 0; seq < messages; seq += 1) {
+            await bus.publish<ProbeIntegrationEvent>({
+              id: newUuid(),
+              eventTypeName: "OutboxProbeIntegrationEvent",
+              occurredOnUtc: new Date(),
+              seq,
+            });
+          }
+          await within(slotsBusy.promise, `${concurrency} deliveries of one queue in flight together`);
+          // The broker holds back the rest: unacked deliveries here plus the messages still ready in the queue.
+          assert.equal(inFlight, concurrency);
+          assert.equal(await bus.pendingCount(subscriptionName), messages);
+
+          release.open();
+          await within(allHandled.promise, "every delivery to be handled");
+          assert.equal(maxInFlight, concurrency);
+          assert.equal(await diagnostics.waitForIdle(5000), true);
+          assert.equal(await bus.pendingCount(subscriptionName), 0, "every delivery was acked on its own");
+        } finally {
+          release.open();
+          await bus.stop();
+        }
+      },
+    );
+
+    it("the pool guard follows the connections of this process", async () => {
+      const env = {
+        ...TEST_TRANSPORT_ENV,
+        DATABASE_URL: TEST_DATABASE_URL,
+        ASPNETCORE_ENVIRONMENT: "Development",
+        Database__SeedDemoData: "false",
+      };
+      // A single process owns all 64 connections and runs the configured 4 workers per module.
+      const single = await bootstrapModularMonolithApp(loadAppConfig(env));
+      try {
+        assert.equal(single.outboxWorkers, 4);
+      } finally {
+        await single.shutdown();
+      }
+      // One of six worker processes owns 10 connections, which leaves room for one worker per module.
+      const shared = await bootstrapModularMonolithApp(loadAppConfig({ ...env, Server__Workers: "6" }));
+      try {
+        assert.equal(shared.outboxWorkers, 1);
+      } finally {
+        await shared.shutdown();
       }
     });
   },

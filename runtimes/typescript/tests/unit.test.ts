@@ -20,7 +20,7 @@ import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inb
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 import { systemClock } from "../src/common/kernel.js";
-import { insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
@@ -1490,7 +1490,8 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
 
     const { bus, subscriptions, diagnostics } = createEventBus({
       transport: "InMemory",
-      rabbitMq: { connectionString: "", exchange: "integration-events", prefetchCount: 1 },
+      rabbitMq: { connectionString: "", exchange: "integration-events" },
+      consumerConcurrency: 4,
       channelCapacity: 32,
       maxDeliveryAttempts: 2,
       initialRetryDelayMs: 10,
@@ -1614,6 +1615,278 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
       assert.deepEqual(flakyRecovered, ["order-42"]);
       assert.deepEqual(alphaOneReceived, ["order-42", "order-42"]);
       assert.equal(diagnostics.getDeadLetters().length, 0);
+    } finally {
+      await bus.stop();
+    }
+  });
+});
+
+describe("Parallel saga: outbox workers and consumer concurrency", () => {
+  interface Gate {
+    readonly promise: Promise<void>;
+    readonly open: () => void;
+  }
+  function gate(): Gate {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open };
+  }
+  /** Fails the test instead of hanging when a latch is never released. */
+  function within<T>(promise: Promise<T>, what: string, ms = 5000): Promise<T> {
+    let timer!: NodeJS.Timeout;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
+    });
+    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+  }
+  /** Lets every promise that is already resolved run its continuations. */
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  interface SequencedEvent extends IIntegrationEvent {
+    readonly eventTypeName: "SequencedIntegrationEvent";
+    readonly seq: number;
+  }
+  const sequenced = (seq: number): SequencedEvent => ({
+    id: newUuid(),
+    eventTypeName: "SequencedIntegrationEvent",
+    occurredOnUtc: FIXED_NOW,
+    seq,
+  });
+
+  it("the pool guard caps outbox workers at half of this process's connections", () => {
+    const modules = 5;
+    // The 64-connection pool of a single process allows 6, so the default of 4 applies.
+    assert.equal(effectiveOutboxWorkers(4, 64, modules), 4);
+    assert.equal(effectiveOutboxWorkers(8, 64, modules), 6);
+    assert.equal(effectiveOutboxWorkers(1, 64, modules), 1);
+    // One of six worker processes owns floor(64 / 6) = 10 connections.
+    assert.equal(effectiveOutboxWorkers(4, Math.floor(64 / 6), modules), 1);
+    assert.equal(effectiveOutboxWorkers(4, 20, modules), 2);
+    assert.equal(effectiveOutboxWorkers(4, 29, modules), 2);
+    assert.equal(effectiveOutboxWorkers(4, 30, modules), 3);
+    assert.equal(effectiveOutboxWorkers(4, 1, modules), 1);
+    assert.equal(effectiveOutboxWorkers(4, 64, 16), 2);
+    // Values below 1 mean 1.
+    assert.equal(effectiveOutboxWorkers(0, 64, modules), 1);
+    assert.equal(effectiveOutboxWorkers(-3, 64, modules), 1);
+    assert.equal(effectiveOutboxWorkers(4, 64, 0), 4);
+  });
+
+  it("Outbox__Workers and EventBus__ConsumerConcurrency default to 4 and never go below 1", () => {
+    const env = { ASPNETCORE_ENVIRONMENT: "Development" };
+    const defaults = loadAppConfig(env);
+    assert.equal(defaults.outbox.workers, 4);
+    assert.equal(defaults.eventBus.consumerConcurrency, 4);
+
+    const configured = loadAppConfig({ ...env, Outbox__Workers: "2", EventBus__ConsumerConcurrency: "8" });
+    assert.equal(configured.outbox.workers, 2);
+    assert.equal(configured.eventBus.consumerConcurrency, 8);
+
+    const tooLow = loadAppConfig({ ...env, Outbox__Workers: "0", EventBus__ConsumerConcurrency: "-2" });
+    assert.equal(tooLow.outbox.workers, 1);
+    assert.equal(tooLow.eventBus.consumerConcurrency, 1);
+  });
+
+  it("OutboxWakeupSignal wakes one idle worker per pulse and runs one fallback timer for all of them", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const signal = new OutboxWakeupSignal();
+    const woken: string[] = [];
+    const idle = (name: string): Promise<void> =>
+      signal.waitForSignalOrTimeout(2000).then(() => {
+        woken.push(name);
+      });
+
+    const a = idle("a");
+    const b = idle("b");
+    const c = idle("c");
+    signal.pulse();
+    await a;
+    await settle();
+    assert.deepEqual(woken, ["a"], "a pulse wakes one idle worker, not all of them");
+
+    assert.equal(signal.wakeOne(), true);
+    await b;
+    await settle();
+    assert.deepEqual(woken, ["a", "b"]);
+
+    // The fallback interval started when the first worker went idle and wakes one worker.
+    t.mock.timers.tick(2000);
+    await c;
+    assert.deepEqual(woken, ["a", "b", "c"]);
+
+    // With every worker busy a wake-up for a full batch is dropped, while a commit's pulse is kept.
+    assert.equal(signal.wakeOne(), false);
+    const d = idle("d");
+    const e = idle("e");
+    t.mock.timers.tick(1999);
+    await settle();
+    assert.deepEqual(woken, ["a", "b", "c"]);
+    t.mock.timers.tick(1);
+    await d;
+    await settle();
+    assert.deepEqual(woken, ["a", "b", "c", "d"], "one interval wakes one worker");
+    t.mock.timers.tick(1999);
+    await settle();
+    assert.deepEqual(woken, ["a", "b", "c", "d"]);
+    t.mock.timers.tick(1);
+    await e;
+
+    signal.pulse();
+    await idle("f");
+    assert.deepEqual(woken, ["a", "b", "c", "d", "e", "f"]);
+
+    // The last idle worker leaving cancels the timer, so the next one waits a whole interval again.
+    const g = idle("g");
+    t.mock.timers.tick(1500);
+    signal.pulse();
+    await g;
+    const h = idle("h");
+    t.mock.timers.tick(1999);
+    await settle();
+    assert.deepEqual(woken, ["a", "b", "c", "d", "e", "f", "g"]);
+    t.mock.timers.tick(1);
+    await h;
+  });
+
+  it("one subscription handles ConsumerConcurrency deliveries at a time and each publish waits for its own", async () => {
+    const concurrency = 4;
+    const { bus, subscriptions, diagnostics } = createEventBus({
+      transport: "InMemory",
+      rabbitMq: { connectionString: "", exchange: "integration-events" },
+      channelCapacity: 32,
+      maxDeliveryAttempts: 1,
+      initialRetryDelayMs: 0,
+      consumerConcurrency: concurrency,
+    });
+
+    const release = Array.from({ length: concurrency + 1 }, () => gate());
+    const started: number[] = [];
+    const allSlotsBusy = gate();
+    const extraStarted = gate();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    subscriptions.subscribe<SequencedEvent>({
+      eventTypeName: "SequencedIntegrationEvent",
+      name: "sequenced.concurrent",
+      handler: {
+        handlerTypeName: "ConcurrentConsumer",
+        async handle(ev: SequencedEvent) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          started.push(ev.seq);
+          if (started.length === concurrency) {
+            allSlotsBusy.open();
+          }
+          if (ev.seq === concurrency) {
+            extraStarted.open();
+          }
+          try {
+            await release[ev.seq]!.promise;
+            if (ev.seq === 1) {
+              throw new Error("Simulated poison delivery");
+            }
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      },
+    });
+
+    await bus.start();
+    try {
+      const events = release.map((_, seq) => sequenced(seq));
+      const outcome = new Map<number, string>();
+      const publishes = events.map((ev) =>
+        bus.publish(ev).then(
+          () => outcome.set(ev.seq, "handled"),
+          () => outcome.set(ev.seq, "dead-lettered"),
+        ),
+      );
+
+      await within(allSlotsBusy.promise, `${concurrency} deliveries in flight together`);
+      await settle();
+      assert.deepEqual(started, [0, 1, 2, 3]);
+      assert.equal(inFlight, concurrency);
+      // The extra delivery waits in the subscription's channel until a slot is free.
+      const busy = await diagnostics.getSnapshot();
+      assert.equal(busy.activeInFlight, concurrency);
+      assert.equal(busy.subscriptions[0]!.pendingMessages, 1);
+      assert.equal(outcome.size, 0, "no publish completes before its own delivery is handled");
+
+      release[2]!.open();
+      await within(publishes[2]!, "the publish of the released delivery");
+      assert.deepEqual([...outcome], [[2, "handled"]]);
+      await within(extraStarted.promise, "the queued delivery to take the free slot");
+      assert.equal((await diagnostics.getSnapshot()).subscriptions[0]!.pendingMessages, 0);
+
+      // A dead-lettered delivery fails its own publish only.
+      release[1]!.open();
+      await within(publishes[1]!, "the publish of the poison delivery");
+      assert.deepEqual([...outcome], [[2, "handled"], [1, "dead-lettered"]]);
+
+      for (const g of release) {
+        g.open();
+      }
+      await within(Promise.all(publishes), "the remaining publishes");
+      assert.deepEqual([...outcome.entries()].sort(([x], [y]) => x - y), [
+        [0, "handled"],
+        [1, "dead-lettered"],
+        [2, "handled"],
+        [3, "handled"],
+        [4, "handled"],
+      ]);
+      assert.equal(maxInFlight, concurrency, "never more than ConsumerConcurrency deliveries at once");
+
+      assert.equal(await diagnostics.waitForIdle(5000), true);
+      const idle = await diagnostics.getSnapshot();
+      assert.equal(idle.totalPublished, concurrency + 1);
+      assert.equal(idle.totalDelivered, concurrency);
+      assert.equal(idle.totalDeadLettered, 1);
+      assert.equal(idle.activeInFlight, 0);
+      assert.deepEqual(diagnostics.getDeadLetters().map((d) => d.eventId), [events[1]!.id]);
+    } finally {
+      for (const g of release) {
+        g.open();
+      }
+      await bus.stop();
+    }
+  });
+
+  it("ConsumerConcurrency below 1 means 1: deliveries are handled one at a time in publish order", async () => {
+    const { bus, subscriptions } = createEventBus({
+      transport: "InMemory",
+      rabbitMq: { connectionString: "", exchange: "integration-events" },
+      channelCapacity: 32,
+      maxDeliveryAttempts: 1,
+      initialRetryDelayMs: 0,
+      consumerConcurrency: 0,
+    });
+    const handled: number[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    subscriptions.subscribe<SequencedEvent>({
+      eventTypeName: "SequencedIntegrationEvent",
+      name: "sequenced.serial",
+      handler: {
+        handlerTypeName: "SerialConsumer",
+        async handle(ev: SequencedEvent) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          // Later deliveries get every chance to overtake while this one is suspended.
+          await settle();
+          handled.push(ev.seq);
+          inFlight -= 1;
+        },
+      },
+    });
+
+    await bus.start();
+    try {
+      await within(Promise.all(Array.from({ length: 20 }, (_, seq) => bus.publish(sequenced(seq)))), "20 serial deliveries");
+      assert.deepEqual(handled, Array.from({ length: 20 }, (_, seq) => seq));
+      assert.equal(maxInFlight, 1);
     } finally {
       await bus.stop();
     }

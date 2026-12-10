@@ -8,18 +8,35 @@ import { MetricNames, metrics } from "../metrics.js";
 
 const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
 
+/**
+ * Wakes a module's outbox workers. A commit pulses it, which wakes one idle worker, never all of them.
+ * While any worker is idle one shared timer wakes one of them per fallback interval, so the idle polling
+ * of a module stays at one claim per interval however many workers it has.
+ */
 export class OutboxWakeupSignal {
   private pendingPulse = false;
-  private waiter: (() => void) | null = null;
+  private readonly idleWorkers: (() => void)[] = [];
+  private fallbackTimer: NodeJS.Timeout | null = null;
 
+  /** Wakes one idle worker; with none idle the pulse is kept for the next worker that goes idle. */
   public pulse(): void {
-    if (this.waiter !== null) {
-      const resolve = this.waiter;
-      this.waiter = null;
-      resolve();
-      return;
+    if (!this.wakeOne()) {
+      this.pendingPulse = true;
     }
-    this.pendingPulse = true;
+  }
+
+  /** Wakes one idle worker if there is one. Unlike a pulse it is not kept when every worker is busy. */
+  public wakeOne(): boolean {
+    const wake = this.idleWorkers.shift();
+    if (wake === undefined) {
+      return false;
+    }
+    if (this.idleWorkers.length === 0 && this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    wake();
+    return true;
   }
 
   public async waitForSignalOrTimeout(fallbackMs: number): Promise<void> {
@@ -29,21 +46,23 @@ export class OutboxWakeupSignal {
     }
 
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.waiter === onWake) {
-          this.waiter = null;
-        }
-        resolve();
-      }, fallbackMs);
-      timer.unref();
-
-      const onWake = (): void => {
-        clearTimeout(timer);
-        resolve();
-      };
-
-      this.waiter = onWake;
+      this.idleWorkers.push(resolve);
+      this.armFallback(fallbackMs);
     });
+  }
+
+  private armFallback(fallbackMs: number): void {
+    if (this.fallbackTimer !== null) {
+      return;
+    }
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = null;
+      this.wakeOne();
+      if (this.idleWorkers.length > 0) {
+        this.armFallback(fallbackMs);
+      }
+    }, fallbackMs);
+    this.fallbackTimer.unref();
   }
 }
 
@@ -143,6 +162,16 @@ export interface OutboxOptions {
   readonly retentionDays?: number;
 }
 
+/**
+ * Outbox workers per module in this process. A worker keeps its connection for a whole batch while the
+ * handlers it waits for need connections of their own, so the claimed batches of all modules together may
+ * take at most half of the pool.
+ */
+export function effectiveOutboxWorkers(configured: number, poolMax: number, moduleCount: number): number {
+  const poolLimit = Math.max(1, Math.floor(poolMax / (2 * Math.max(1, moduleCount))));
+  return Math.min(Math.max(1, Math.floor(configured)), poolLimit);
+}
+
 const RETENTION_BATCH_SIZE = 1000;
 const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -165,6 +194,7 @@ function purgeSql(messages: string, consumers: string, foreignKey: string): stri
 /**
  * Dispatches one module's outbox messages to its domain event handlers. A failing message is retried
  * up to maxAttempts times, retryDelaySeconds apart; after that it stays in the table as a dead letter.
+ * `start(workers)` runs that many workers side by side; each claims its own batch on its own connection.
  */
 export class ModuleOutboxProcessor {
   private static readonly BATCH_SIZE = 25;
@@ -178,7 +208,8 @@ export class ModuleOutboxProcessor {
   private readonly activityTracker: OutboxActivityTracker;
   private readonly options: OutboxOptions;
   private readonly handlersByEventType: ReadonlyMap<string, readonly DomainEventHandler[]>;
-  private loopPromise: Promise<void> | null = null;
+  private loops: Promise<void>[] = [];
+  private nextPurge = 0;
   private stopping = false;
 
   public constructor(params: {
@@ -209,34 +240,36 @@ export class ModuleOutboxProcessor {
     this.handlersByEventType = grouped;
   }
 
-  public start(): void {
-    if (this.loopPromise !== null) {
+  public start(workers = 1): void {
+    if (this.loops.length > 0) {
       return;
     }
     this.stopping = false;
-    this.loopPromise = this.runLoop();
+    for (let i = 0; i < Math.max(1, workers); i += 1) {
+      this.loops.push(this.runLoop());
+    }
   }
 
   public async stop(): Promise<void> {
     this.stopping = true;
-    this.signal.pulse();
-    if (this.loopPromise) {
-      await Promise.allSettled([this.loopPromise]);
-      this.loopPromise = null;
+    for (let i = 0; i < this.loops.length; i += 1) {
+      this.signal.pulse();
     }
+    await Promise.allSettled(this.loops);
+    this.loops = [];
   }
 
   private async runLoop(): Promise<void> {
     await delay(50);
-    let nextPurge = Date.now();
     while (!this.stopping) {
       try {
         await this.processPending();
       } catch (err) {
         logger.error(`Outbox processing failed for ${this.contextName}: ${err instanceof Error ? err.message : String(err)}`);
       }
-      if (Date.now() >= nextPurge) {
-        nextPurge = Date.now() + RETENTION_INTERVAL_MS;
+      // The workers share the purge schedule: whichever comes by first when it is due runs it.
+      if (Date.now() >= this.nextPurge) {
+        this.nextPurge = Date.now() + RETENTION_INTERVAL_MS;
         try {
           const purged = await this.purgeExpired();
           if (purged > 0) {
@@ -304,6 +337,10 @@ export class ModuleOutboxProcessor {
          FOR UPDATE SKIP LOCKED`,
         [ModuleOutboxProcessor.BATCH_SIZE, this.options.maxAttempts],
       );
+      // A full batch means more is probably waiting: one more idle worker joins before this one dispatches.
+      if (res.rows.length === ModuleOutboxProcessor.BATCH_SIZE) {
+        this.signal.wakeOne();
+      }
 
       for (const row of res.rows) {
         let errorMessage: string | null = null;
