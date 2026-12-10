@@ -73,6 +73,9 @@ services:
       EventBus__ChannelCapacity: ${EVENTBUS_CHANNEL_CAPACITY:-1024}
       EventBus__MaxDeliveryAttempts: ${EVENTBUS_MAX_DELIVERY_ATTEMPTS:-3}
       EventBus__InitialRetryDelayMs: ${EVENTBUS_INITIAL_RETRY_DELAY_MS:-75}
+      # Parallel saga: outbox workers per module and concurrent deliveries per subscription. 1 and 1 handle events strictly in order.
+      EventBus__ConsumerConcurrency: ${EVENTBUS_CONSUMER_CONCURRENCY:-4}
+      Outbox__Workers: ${OUTBOX_WORKERS:-4}
       Cors__AllowedOrigins__0: "http://localhost:${WEB_PORT:-3000}"
       Cors__AllowedOrigins__1: "http://127.0.0.1:${WEB_PORT:-3000}"
       Cors__AllowedOrigins__2: "http://localhost:5173"
