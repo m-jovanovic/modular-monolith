@@ -17,6 +17,7 @@ import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.AppException;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.AppAuthContext;
 import io.modularmonolith.common.auth.AppJwtCodec;
@@ -76,6 +77,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -100,6 +102,22 @@ class CommonAndSecurityUnitTests {
 
         public void publicAction() {
         }
+    }
+
+    @Test
+    void sqlFiltersKeepFilterTextAndArgumentsInPlaceholderOrder() {
+        SqlFilters none = new SqlFilters();
+        assertEquals("", none.where());
+        assertArrayEquals(new Object[0], none.args());
+        assertArrayEquals(new Object[] {25, 50}, none.args(25, 50));
+
+        SqlFilters some = new SqlFilters()
+                .and("status = ?", "Active")
+                .and("(name ILIKE ? OR sku ILIKE ?)", "%a%", "%a%")
+                .and("NOT is_discontinued");
+        assertEquals(" WHERE status = ? AND (name ILIKE ? OR sku ILIKE ?) AND NOT is_discontinued", some.where());
+        assertArrayEquals(new Object[] {"Active", "%a%", "%a%"}, some.args());
+        assertArrayEquals(new Object[] {"Active", "%a%", "%a%", 25, 50}, some.args(25, 50));
     }
 
     @Test

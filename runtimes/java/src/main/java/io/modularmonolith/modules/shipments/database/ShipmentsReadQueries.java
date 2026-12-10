@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.shipments.database;
 
+import io.modularmonolith.common.SqlFilters;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -39,21 +40,29 @@ public final class ShipmentsReadQueries {
     public ShipmentsReadQueries(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
-    private static final String SHIPMENTS_FILTER =
-            " FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?)"
-                    + " AND (CAST(? AS text) IS NULL OR status = ?)";
+    private static SqlFilters shipmentFilters(String status, UUID customerId) {
+        SqlFilters filters = new SqlFilters();
+        if (customerId != null) {
+            filters.and("customer_id = ?", customerId);
+        }
+        if (status != null) {
+            filters.and("status = ?", status);
+        }
+        return filters;
+    }
 
     public int countShipments(String status, UUID customerId) {
+        SqlFilters filters = shipmentFilters(status, customerId);
         Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int" + SHIPMENTS_FILTER, Integer.class, customerId, customerId, status, status);
+                "SELECT COUNT(*)::int FROM shipments.shipments" + filters.where(), Integer.class, filters.args());
         return total == null ? 0 : total;
     }
 
     public List<ShipmentRow> findShipments(String status, UUID customerId, int limit, int offset) {
+        SqlFilters filters = shipmentFilters(status, customerId);
         String sql = "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, dispatched_at_utc, delivered_at_utc"
-                + SHIPMENTS_FILTER + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?";
-        List<HeadRow> heads = jdbc.query(sql, (rs, n) -> mapHead(rs),
-                customerId, customerId, status, status, limit, offset);
+                + " FROM shipments.shipments" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?";
+        List<HeadRow> heads = jdbc.query(sql, (rs, n) -> mapHead(rs), filters.args(limit, offset));
         if (heads.isEmpty()) {
             return List.of();
         }
@@ -64,11 +73,15 @@ public final class ShipmentsReadQueries {
                 .toList();
     }
     public Optional<ShipmentRow> findShipmentById(UUID shipmentId, UUID customerId) {
+        SqlFilters filters = new SqlFilters().and("id = ?", shipmentId);
+        if (customerId != null) {
+            filters.and("customer_id = ?", customerId);
+        }
         List<HeadRow> heads = jdbc.query(
                 "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, dispatched_at_utc, delivered_at_utc "
-                        + "FROM shipments.shipments WHERE id = ? AND (CAST(? AS uuid) IS NULL OR customer_id = ?)",
+                        + "FROM shipments.shipments" + filters.where(),
                 (rs, n) -> mapHead(rs),
-                shipmentId, customerId, customerId);
+                filters.args());
         if (heads.isEmpty()) {
             return Optional.empty();
         }

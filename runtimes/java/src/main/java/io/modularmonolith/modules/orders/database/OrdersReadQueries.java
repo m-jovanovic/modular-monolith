@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.orders.database;
 
 import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.SqlFilters;
 import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.Connection;
@@ -67,32 +68,26 @@ public final class OrdersReadQueries {
         return Optional.of(toOrderRow(heads.get(0), items));
     }
     public PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize) {
-        StringBuilder where = new StringBuilder(" WHERE 1=1");
-        List<Object> params = new ArrayList<>();
+        SqlFilters filters = new SqlFilters();
         if (customerId != null) {
-            where.append(" AND customer_id = ?");
-            params.add(customerId);
+            filters.and("customer_id = ?", customerId);
         }
         if (status != null) {
-            where.append(" AND status = ?");
-            params.add(status);
+            filters.and("status = ?", status);
         }
+        String where = filters.where();
 
         Integer countObj = jdbc.queryForObject(
                 "SELECT COUNT(*)::int FROM orders.orders" + where,
                 Integer.class,
-                params.toArray());
+                filters.args());
         int totalCount = countObj != null ? countObj : 0;
-
-        List<Object> pageParams = new ArrayList<>(params);
-        pageParams.add(pageSize);
-        pageParams.add((page - 1) * pageSize);
 
         List<HeadRow> heads = jdbc.query(
                 "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc "
                         + "FROM orders.orders" + where + " ORDER BY created_at_utc DESC LIMIT ? OFFSET ?",
                 (rs, n) -> mapHead(rs),
-                pageParams.toArray());
+                filters.args(pageSize, (page - 1) * pageSize));
 
         if (heads.isEmpty()) {
             return PagedList.of(List.of(), page, pageSize, totalCount);
@@ -107,6 +102,10 @@ public final class OrdersReadQueries {
         return PagedList.of(responses, page, pageSize, totalCount);
     }
     public OrdersOverviewRow computeOverview(UUID customerId) {
+        SqlFilters filters = new SqlFilters();
+        if (customerId != null) {
+            filters.and("customer_id = ?", customerId);
+        }
         return jdbc.queryForObject(
                 "SELECT COUNT(*)::int AS total_orders, "
                         + "COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_count, "
@@ -115,7 +114,7 @@ public final class OrdersReadQueries {
                         + "COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count, "
                         + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_cancelled, "
                         + "COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS revenue "
-                        + "FROM orders.orders WHERE CAST(? AS uuid) IS NULL OR customer_id = ?",
+                        + "FROM orders.orders" + filters.where(),
                 (rs, n) -> new OrdersOverviewRow(
                         rs.getInt("total_orders"),
                         rs.getInt("pending_count"),
@@ -123,7 +122,7 @@ public final class OrdersReadQueries {
                         rs.getInt("shipped_count"),
                         rs.getInt("delivered_count"),
                         rs.getInt("rejected_cancelled"),
-                        rs.getBigDecimal("revenue")), customerId, customerId);
+                        rs.getBigDecimal("revenue")), filters.args());
     }
 
     private Map<UUID, List<OrderItemRow>> fetchItemsByOrderIds(UUID[] orderIds) {
