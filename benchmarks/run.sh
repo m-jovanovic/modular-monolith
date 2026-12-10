@@ -32,6 +32,7 @@ SUSTAINED_PROBE=30s
 SUSTAINED_PROBES=6
 SUSTAINED_ATTEMPTS=4
 SUSTAINED_P99_MS=100
+SUSTAINED_DROPPED_PCT=0.1
 SUSTAINED_DRAIN=5
 K6_HOST=""
 API_ADDRESS=""
@@ -58,6 +59,7 @@ Options:
   --sustained-duration D  how long the sustained rate is held to confirm it (default: $SUSTAINED_DURATION)
   --sustained-probe D     length of each probe of the search for that rate (default: $SUSTAINED_PROBE)
   --sustained-p99 MS      p99 latency limit a sustained rate must stay under (default: $SUSTAINED_P99_MS)
+  --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
   --no-sustained          skip the sustained phase (saves 8 minutes or more per runtime)
   --label NAME        machine label in the results (default: hostname)
@@ -86,6 +88,7 @@ while [ $# -gt 0 ]; do
     --sustained-duration) SUSTAINED_DURATION="$2"; shift 2 ;;
     --sustained-probe) SUSTAINED_PROBE="$2"; shift 2 ;;
     --sustained-p99) SUSTAINED_P99_MS="$2"; shift 2 ;;
+    --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
     --no-sustained) SUSTAINED=0; shift ;;
     --label) LABEL="$2"; shift 2 ;;
@@ -322,10 +325,10 @@ measure_phase() {
 # The limits a sustained run missed, as a JSON array (empty when it kept up). Arguments: a k6 summary, the
 # seconds the backlog took to clear after it (or null) and the limit for that.
 sustained_missed() {
-  jq -c --argjson drain "$2" --argjson drainLimit "$3" --argjson p99 "$SUSTAINED_P99_MS" '
+  jq -c --argjson drain "$2" --argjson drainLimit "$3" --argjson p99 "$SUSTAINED_P99_MS" --argjson dropped "$SUSTAINED_DROPPED_PCT" '
     [ (if .failedRate > 0.001 or .checksFailed > 0 then "errors" else empty end),
       (if .latencyMs.p99 > $p99 then "latency" else empty end),
-      (if .droppedIterations > .iterations * 0.001 then "dropped" else empty end),
+      (if .droppedIterations > (.iterations + .droppedIterations) * $dropped / 100 then "dropped" else empty end),
       (if $drain == null or $drain > $drainLimit then "backlog" else empty end) ]' "$1"
 }
 
@@ -562,7 +565,7 @@ jq -s \
   --arg apiCpus "$BENCH_API_CPUS" --arg dbCpus "$BENCH_DB_CPUS" --arg apiMem "$BENCH_API_MEMORY" --arg dbMem "$BENCH_DB_MEMORY" \
   --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" \
   --argjson sustained "$SUSTAINED" --arg sustainedDuration "$SUSTAINED_DURATION" --arg sustainedProbe "$SUSTAINED_PROBE" \
-  --argjson sustainedP99 "$SUSTAINED_P99_MS" --argjson sustainedDrain "$SUSTAINED_DRAIN" '
+  --argjson sustainedP99 "$SUSTAINED_P99_MS" --argjson sustainedDrain "$SUSTAINED_DRAIN" --argjson sustainedDropped "$SUSTAINED_DROPPED_PCT" '
   { schemaVersion: 1,
     runAt: ($stamp | strptime("%Y%m%dT%H%M%SZ") | todate),
     commit: $commit,
@@ -571,7 +574,7 @@ jq -s \
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
-                 p99LimitMs: $sustainedP99, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
+                 p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
     runtimes: (. | sort_by(-.capacity.rps)) }' $result_files > "$RUN_DIR/results.json"
 
 log "results: $RUN_DIR/results.json"

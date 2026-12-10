@@ -33,7 +33,7 @@ The sustained phase reports the rate the runtime could hold indefinitely. A run 
 
 - p99 latency over all requests stays under 100 ms (`--sustained-p99`),
 - no more than 0.1% of requests fail and no check fails,
-- k6 could start at least 99.9% of the iterations on time (it never ran out of virtual users waiting for responses),
+- k6 could start at least 99.9% of the iterations on time, so it never ran out of virtual users waiting for responses (`--sustained-dropped`, the share it may miss in percent, 0.1 by default),
 - the saga backlog left when the load stops clears within 5 seconds (`--sustained-drain`), which means it was flat during the run and not growing.
 
 The search starts with six 30-second probes (`--sustained-probe`) that bisect between zero and the capacity phase's rate; a probe has to clear its smaller backlog within 1 second. The best rate is then held for 2 minutes (`--sustained-duration`, 5 minutes in the published run) with the same measurements as the other phases. The hold is what counts: a saga that keeps up for 30 seconds can still fall behind over minutes. A hold that does not keep up is repeated at a lower rate, four attempts at most. When the backlog was the limit, the failed hold shows how much the saga got through (rate × duration / (duration + drain time)), and the next attempt runs 5% under that; otherwise it runs 10% lower.
