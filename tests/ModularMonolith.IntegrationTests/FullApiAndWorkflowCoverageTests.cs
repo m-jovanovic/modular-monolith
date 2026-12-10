@@ -321,6 +321,26 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             $"/api/catalog/products?search={sku}&categoryId={category.CategoryId}&status=Draft&page=1&pageSize=10"))!;
         Assert.Single(searched.Items);
 
+        // Each combination of the three optional filters is a statement of its own; all of them must find the draft
+        // and return nothing a set filter excludes.
+        string[] filters = [$"search={sku}", $"categoryId={category.CategoryId}", "status=Draft"];
+        for (int mask = 0; mask < 1 << filters.Length; mask++)
+        {
+            int combination = mask;
+            string filterQuery = string.Join('&', filters.Where((_, index) => (combination & (1 << index)) != 0).Append("pageSize=100"));
+            PagedList<ProductResponse> found = (await catalogClient.GetFromJsonAsync<PagedList<ProductResponse>>(
+                $"/api/catalog/products?{filterQuery}"))!;
+
+            Assert.Contains(found.Items, p => p.Id == product.ProductId);
+            Assert.True(found.TotalCount >= found.Items.Count);
+            Assert.All(found.Items, p =>
+            {
+                Assert.True((combination & 1) == 0 || p.Sku.Contains(sku, StringComparison.OrdinalIgnoreCase) || p.Name.Contains(sku, StringComparison.OrdinalIgnoreCase));
+                Assert.True((combination & 2) == 0 || p.CategoryId == category.CategoryId);
+                Assert.True((combination & 4) == 0 || p.Status == "Draft");
+            });
+        }
+
         // 4. Publish draft product -> already published fails (409) -> unknown publish fails (404)
         Assert.Equal(HttpStatusCode.NoContent, (await catalogClient.PostAsync($"/api/catalog/products/{product.ProductId}/publish", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await catalogClient.PostAsync($"/api/catalog/products/{product.ProductId}/publish", null)).StatusCode);
@@ -416,6 +436,12 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         StockMovementResponse[] movements = (await warehouseClient.GetFromJsonAsync<StockMovementResponse[]>(
             $"/api/inventory/movements?productId={product.ProductId}&limit=20"))!;
         Assert.True(movements.Length >= 3);
+        Assert.All(movements, m => Assert.Equal(product.ProductId, m.ProductId));
+
+        StockMovementResponse[] allMovements = (await warehouseClient.GetFromJsonAsync<StockMovementResponse[]>(
+            "/api/inventory/movements?limit=200"))!;
+        Assert.Contains(allMovements, m => m.ProductId == product.ProductId);
+        Assert.True(allMovements.Length >= movements.Length);
 
         // 7. Discontinue product -> async ProductDiscontinuedIntegrationEvent marks stock discontinued -> restock rejected
         Assert.Equal(HttpStatusCode.NoContent, (await catalogClient.PostAsync($"/api/catalog/products/{product.ProductId}/discontinue", null)).StatusCode);
@@ -583,15 +609,27 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         PagedList<OrderResponse> adminMine = (await adminClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?mineOnly=true"))!;
         Assert.NotNull(adminMine);
+        Assert.DoesNotContain(adminMine.Items, o => o.Id == placed.OrderId);
 
         PagedList<OrderResponse> buyerOrders = (await buyerClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?status=Confirmed"))!;
         Assert.Contains(buyerOrders.Items, o => o.Id == placed.OrderId);
+        Assert.All(buyerOrders.Items, o => Assert.Equal("Confirmed", o.Status));
+
+        PagedList<OrderResponse> adminConfirmed = (await adminClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?status=Confirmed&pageSize=100"))!;
+        Assert.Contains(adminConfirmed.Items, o => o.Id == placed.OrderId);
+        Assert.All(adminConfirmed.Items, o => Assert.Equal("Confirmed", o.Status));
 
         PagedList<OrderResponse> emptyOrders = (await adminClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?status=NoSuchStatus"))!;
         Assert.Empty(emptyOrders.Items);
 
         OrdersOverviewResponse overview = (await adminClient.GetFromJsonAsync<OrdersOverviewResponse>("/api/orders/overview"))!;
         Assert.True(overview.TotalOrders >= 1);
+
+        OrdersOverviewResponse buyerOverview = (await buyerClient.GetFromJsonAsync<OrdersOverviewResponse>("/api/orders/overview"))!;
+        Assert.InRange(buyerOverview.TotalOrders, 1, overview.TotalOrders);
+
+        Assert.Equal(placed.OrderId, (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!.Id);
+        Assert.Equal(placed.OrderId, (await adminClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!.Id);
 
         Assert.Equal(HttpStatusCode.NotFound, (await buyerClient.GetAsync($"/api/orders/{Guid.NewGuid()}")).StatusCode);
 
@@ -606,6 +644,22 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         ShipmentResponse[] emptyShipments = (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?status=NoSuchStatus"))!.Items.ToArray();
         Assert.Empty(emptyShipments);
+
+        // The status and owner filters, each alone and together, and the shipment by id with and without an owner.
+        PagedList<ShipmentResponse> pendingShipments = (await warehouseClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?status=Pending&pageSize=100"))!;
+        Assert.Contains(pendingShipments.Items, s => s.Id == shipment.Id);
+        Assert.All(pendingShipments.Items, s => Assert.Equal("Pending", s.Status));
+
+        PagedList<ShipmentResponse> buyerShipments = (await buyerClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!;
+        Assert.Contains(buyerShipments.Items, s => s.Id == shipment.Id);
+
+        PagedList<ShipmentResponse> buyerPending = (await buyerClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?status=Pending&pageSize=100"))!;
+        Assert.Contains(buyerPending.Items, s => s.Id == shipment.Id);
+        Assert.All(buyerPending.Items, s => Assert.Equal("Pending", s.Status));
+        Assert.Empty((await buyerClient.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?status=NoSuchStatus"))!.Items);
+
+        Assert.Equal(shipment.Id, (await warehouseClient.GetFromJsonAsync<ShipmentResponse>($"/api/shipments/{shipment.Id}"))!.Id);
+        Assert.Equal(shipment.Id, (await buyerClient.GetFromJsonAsync<ShipmentResponse>($"/api/shipments/{shipment.Id}"))!.Id);
 
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.GetAsync($"/api/shipments/{Guid.NewGuid()}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.PostAsync($"/api/shipments/{Guid.NewGuid()}/start-picking", null)).StatusCode);

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 
@@ -27,48 +28,24 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         int pageSize = Math.Clamp(query.PageSize, 1, 100);
         int offset = (page - 1) * pageSize;
 
+        string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         string? searchPattern = string.IsNullOrWhiteSpace(query.SearchTerm)
             ? null
             : $"%{query.SearchTerm.Trim()}%";
 
+        string where = SqlFilters.Where(
+            query.CategoryId is null ? null : "p.category_id = @CategoryId",
+            status is null ? null : "p.status = @Status",
+            searchPattern is null ? null : "(p.name ILIKE @SearchPattern OR p.sku ILIKE @SearchPattern)");
+
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        const string sql =
-            """
-            SELECT COUNT(*)::int
-            FROM catalog.products p
-            WHERE (@CategoryId IS NULL OR p.category_id = @CategoryId)
-              AND (@Status IS NULL OR p.status = @Status)
-              AND (@SearchPattern IS NULL OR p.name ILIKE @SearchPattern OR p.sku ILIKE @SearchPattern);
-
-            SELECT
-                p.id AS Id,
-                p.category_id AS CategoryId,
-                c.name AS CategoryName,
-                p.sku AS Sku,
-                p.name AS Name,
-                p.description AS Description,
-                p.unit_price AS UnitPrice,
-                p.currency AS Currency,
-                p.weight_grams AS WeightGrams,
-                p.status AS Status,
-                p.created_at_utc AS CreatedAtUtc,
-                p.updated_at_utc AS UpdatedAtUtc
-            FROM catalog.products p
-            JOIN catalog.categories c ON c.id = p.category_id
-            WHERE (@CategoryId IS NULL OR p.category_id = @CategoryId)
-              AND (@Status IS NULL OR p.status = @Status)
-              AND (@SearchPattern IS NULL OR p.name ILIKE @SearchPattern OR p.sku ILIKE @SearchPattern)
-            ORDER BY p.created_at_utc DESC
-            LIMIT @PageSize OFFSET @Offset;
-            """;
-
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
-            sql,
+            Sql(where),
             new
             {
                 query.CategoryId,
-                Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(),
+                Status = status,
                 SearchPattern = searchPattern,
                 PageSize = pageSize,
                 Offset = offset
@@ -79,6 +56,32 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
 
         return new PagedList<ProductResponse>(items, page, pageSize, totalCount);
     }
+
+    private static string Sql(string where) =>
+        $"""
+        SELECT COUNT(*)::int
+        FROM catalog.products p
+        {where};
+
+        SELECT
+            p.id AS Id,
+            p.category_id AS CategoryId,
+            c.name AS CategoryName,
+            p.sku AS Sku,
+            p.name AS Name,
+            p.description AS Description,
+            p.unit_price AS UnitPrice,
+            p.currency AS Currency,
+            p.weight_grams AS WeightGrams,
+            p.status AS Status,
+            p.created_at_utc AS CreatedAtUtc,
+            p.updated_at_utc AS UpdatedAtUtc
+        FROM catalog.products p
+        JOIN catalog.categories c ON c.id = p.category_id
+        {where}
+        ORDER BY p.created_at_utc DESC
+        LIMIT @PageSize OFFSET @Offset;
+        """;
 }
 
 internal static class SearchProductsEndpoint

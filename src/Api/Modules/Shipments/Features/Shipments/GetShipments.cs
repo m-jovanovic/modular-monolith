@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 
@@ -87,42 +88,20 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
         CancellationToken cancellationToken = default)
     {
         (int page, int pageSize, int offset) = Paging.Normalize(query.Page, query.PageSize);
+
+        string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
+        string where = SqlFilters.Where(
+            status is null ? null : "s.status = @Status",
+            query.CustomerId is null ? null : "s.customer_id = @CustomerId");
+
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        const string sql =
-            """
-            SELECT COUNT(*)::int
-            FROM shipments.shipments s
-            WHERE (@Status IS NULL OR s.status = @Status) AND (@CustomerId IS NULL OR s.customer_id = @CustomerId);
-
-            SELECT
-                s.id AS Id,
-                s.shipment_number AS ShipmentNumber,
-                s.order_id AS OrderId,
-                s.order_number AS OrderNumber,
-                s.recipient_name AS RecipientName,
-                s.shipping_street AS ShippingStreet,
-                s.shipping_city AS ShippingCity,
-                s.shipping_country AS ShippingCountry,
-                s.shipping_postal_code AS ShippingPostalCode,
-                s.status AS Status,
-                s.carrier AS Carrier,
-                s.tracking_code AS TrackingCode,
-                s.created_at_utc AS CreatedAtUtc,
-                s.dispatched_at_utc AS DispatchedAtUtc,
-                s.delivered_at_utc AS DeliveredAtUtc
-            FROM shipments.shipments s
-            WHERE (@Status IS NULL OR s.status = @Status) AND (@CustomerId IS NULL OR s.customer_id = @CustomerId)
-            ORDER BY s.created_at_utc DESC, s.id DESC
-            LIMIT @PageSize OFFSET @Offset
-            """;
-
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
-            sql,
+            Sql(where),
             new
             {
                 query.CustomerId,
-                Status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim(),
+                Status = status,
                 PageSize = pageSize,
                 Offset = offset
             });
@@ -162,6 +141,34 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 
         return new PagedList<ShipmentResponse>(result, page, pageSize, totalCount);
     }
+
+    private static string Sql(string where) =>
+        $"""
+        SELECT COUNT(*)::int
+        FROM shipments.shipments s
+        {where};
+
+        SELECT
+            s.id AS Id,
+            s.shipment_number AS ShipmentNumber,
+            s.order_id AS OrderId,
+            s.order_number AS OrderNumber,
+            s.recipient_name AS RecipientName,
+            s.shipping_street AS ShippingStreet,
+            s.shipping_city AS ShippingCity,
+            s.shipping_country AS ShippingCountry,
+            s.shipping_postal_code AS ShippingPostalCode,
+            s.status AS Status,
+            s.carrier AS Carrier,
+            s.tracking_code AS TrackingCode,
+            s.created_at_utc AS CreatedAtUtc,
+            s.dispatched_at_utc AS DispatchedAtUtc,
+            s.delivered_at_utc AS DeliveredAtUtc
+        FROM shipments.shipments s
+        {where}
+        ORDER BY s.created_at_utc DESC, s.id DESC
+        LIMIT @PageSize OFFSET @Offset
+        """;
 
     private sealed class ShipmentItemWithParentRow
     {

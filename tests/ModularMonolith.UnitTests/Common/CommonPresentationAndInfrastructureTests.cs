@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Common.Web;
@@ -196,6 +197,17 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // Registering different DbContext on same schema throws
         Assert.Throws<InvalidOperationException>(() => registry.Register(modConflict));
+    }
+
+    [Fact]
+    public void SqlFilters_Where_JoinsOnlyTheFiltersThatAreSet()
+    {
+        Assert.Equal(string.Empty, SqlFilters.Where());
+        Assert.Equal(string.Empty, SqlFilters.Where(null, null));
+        Assert.Equal("WHERE o.status = @Status", SqlFilters.Where(null, "o.status = @Status"));
+        Assert.Equal(
+            "WHERE o.customer_id = @CustomerId AND o.status = @Status",
+            SqlFilters.Where("o.customer_id = @CustomerId", null, "o.status = @Status"));
     }
 
     [Fact]
