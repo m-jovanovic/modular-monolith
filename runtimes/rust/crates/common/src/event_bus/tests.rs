@@ -382,7 +382,9 @@ async fn in_memory_keeps_further_deliveries_queued_while_every_consumer_is_busy(
         })
         .collect();
     let deadline = std::time::Instant::now() + WAIT;
-    while runtime.bus.pending_count("busy.sample-alpha").await != EVENTS - CONCURRENCY
+    // A consumer takes a delivery off the queue before its handler starts, so wait for both.
+    while (runtime.bus.pending_count("busy.sample-alpha").await != EVENTS - CONCURRENCY
+        || started.available_permits() != CONCURRENCY)
         && std::time::Instant::now() < deadline
     {
         tokio::task::yield_now().await;
