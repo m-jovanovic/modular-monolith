@@ -58,12 +58,13 @@ func baseTestConfig(dbURL string) common.Config {
 		EventBusChannelCapacity:     256,
 		EventBusMaxDeliveryAttempts: 2,
 		EventBusInitialRetryDelayMs: 5,
+		EventBusConsumerConcurrency: 4,
 		EventBusTransport:           common.FirstNonEmpty(os.Getenv("APP_TEST_EVENT_BUS"), "InMemory"),
 		RabbitMQURL:                 common.FirstNonEmpty(os.Getenv("APP_TEST_RABBITMQ_URL"), "amqp://guest:guest@localhost:5672/"),
 		RabbitMQExchange:            "integration-events",
-		RabbitMQPrefetchCount:       1,
 		OutboxMaxAttempts:           10,
 		OutboxRetryDelaySeconds:     0,
+		OutboxWorkers:               4,
 		AuthRateLimitPermits:        10000,
 		AuthRateLimitWindowSeconds:  60,
 		CorsAllowedOrigins:          []string{"http://localhost:3000"},
@@ -687,10 +688,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = app.Orders.Outbox.ProcessPending(ctx)
-		var legacyError string
-		if err := pool.QueryRow(ctx, `SELECT coalesce(error,'') FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NULL`, legacyID).Scan(&legacyError); err != nil || !strings.Contains(legacyError, "unsupported outbox event type") {
-			t.Fatalf("expected the namespaced type to stay unprocessed, got %q (%v)", legacyError, err)
-		}
+		// A background worker may have claimed the row first (the call above then skips it), so its
+		// failure can still be uncommitted here.
+		waitUntil(t, 10*time.Second, func() bool {
+			var legacyError string
+			err := pool.QueryRow(ctx, `SELECT coalesce(error,'') FROM orders.outbox_messages WHERE id=$1 AND processed_on_utc IS NULL`, legacyID).Scan(&legacyError)
+			return err == nil && strings.Contains(legacyError, "unsupported outbox event type")
+		}, "the namespaced type to stay unprocessed with its error")
 		waitUntil(t, 10*time.Second, func() bool {
 			var delivered bool
 			err := pool.QueryRow(ctx, `

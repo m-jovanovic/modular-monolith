@@ -15,9 +15,9 @@ type envelope struct {
 	receipt     chan bool
 }
 
-// InMemoryBus routes each event in O(1) to one bounded Go channel per subscription.
-// Publish returns only after every subscriber has handled the event, and fails if any
-// subscriber dead-lettered it, so the outbox keeps the row and retries it later.
+// InMemoryBus routes each event in O(1) to one bounded Go channel per subscription, read by
+// ConsumerConcurrency consumers. Publish returns only after every subscriber has handled the event,
+// and fails if any subscriber dead-lettered it, so the outbox keeps the row and retries it later.
 type InMemoryBus struct {
 	subs       *Subscriptions
 	dispatcher *Dispatcher
@@ -33,14 +33,16 @@ func NewInMemoryBus(subs *Subscriptions, dispatcher *Dispatcher, tracer *common.
 
 func (b *InMemoryBus) TransportName() string { return "in-memory" }
 
-// Start freezes routing and launches one consumer goroutine per subscription.
+// Start freezes routing and launches the consumer goroutines of every subscription.
 func (b *InMemoryBus) Start(ctx context.Context) {
 	b.startOnce.Do(func() {
 		b.channels = make(map[string]chan envelope)
 		for _, sub := range b.subs.All() {
 			ch := make(chan envelope, b.dispatcher.opts.ChannelCapacity)
 			b.channels[sub.Name] = ch
-			go b.consume(ctx, sub, ch)
+			for range b.dispatcher.opts.ConsumerConcurrency {
+				go b.consume(ctx, sub, ch)
+			}
 		}
 	})
 }

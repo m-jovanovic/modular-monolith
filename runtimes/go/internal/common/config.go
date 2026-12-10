@@ -31,14 +31,17 @@ type Config struct {
 	EventBusChannelCapacity     int
 	EventBusMaxDeliveryAttempts int
 	EventBusInitialRetryDelayMs int
+	// EventBusConsumerConcurrency is how many deliveries of one subscription are handled at the same time.
+	EventBusConsumerConcurrency int
 	EventBusTransport           string
 	RabbitMQURL                 string
 	RabbitMQExchange            string
-	RabbitMQPrefetchCount       int
 
 	OutboxMaxAttempts       int
 	OutboxRetryDelaySeconds int
 	OutboxRetentionDays     int
+	// OutboxWorkers is the number of outbox workers per module (see outbox.EffectiveWorkers).
+	OutboxWorkers int
 
 	// TrustedProxies lists the proxies (IPs or CIDRs) whose X-Forwarded-For is believed.
 	TrustedProxies string
@@ -136,14 +139,15 @@ func LoadConfigFromEnv() (Config, error) {
 		EventBusChannelCapacity:     parseIntEnv([]string{"EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"}, 1024),
 		EventBusMaxDeliveryAttempts: parseIntEnv([]string{"EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"}, 3),
 		EventBusInitialRetryDelayMs: parseIntEnv([]string{"EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS"}, 75),
+		EventBusConsumerConcurrency: parseIntEnv([]string{"EventBus__ConsumerConcurrency"}, 4),
 		EventBusTransport:           transport,
 		RabbitMQURL:                 FirstNonEmpty(os.Getenv("EventBus__RabbitMq__ConnectionString"), "amqp://guest:guest@localhost:5672/"),
 		RabbitMQExchange:            FirstNonEmpty(os.Getenv("EventBus__RabbitMq__Exchange"), "integration-events"),
-		RabbitMQPrefetchCount:       parseIntEnv([]string{"EventBus__RabbitMq__PrefetchCount"}, 1),
 
 		OutboxMaxAttempts:       parseIntEnv([]string{"Outbox__MaxAttempts"}, 10),
 		OutboxRetryDelaySeconds: parseIntEnv([]string{"Outbox__RetryDelaySeconds"}, 30),
 		OutboxRetentionDays:     parseIntEnv([]string{"Outbox__RetentionDays"}, 7),
+		OutboxWorkers:           parseIntEnv([]string{"Outbox__Workers"}, 4),
 		TrustedProxies:          os.Getenv("ForwardedHeaders__TrustedProxies"),
 
 		AuthRateLimitPermits:       parseIntEnv([]string{"RateLimiting__AuthPermitLimit"}, 20),

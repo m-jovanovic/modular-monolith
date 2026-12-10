@@ -17,13 +17,13 @@ import (
 
 // RabbitMQOptions configures the broker connection.
 type RabbitMQOptions struct {
-	URL           string
-	Exchange      string
-	PrefetchCount int
+	URL      string
+	Exchange string
 }
 
 // RabbitMQBus publishes to a durable topic exchange (routing key = topic) and consumes one durable
-// queue per subscription. Failed deliveries are nacked into a per-subscription dead-letter queue.
+// queue per subscription with prefetch = ConsumerConcurrency. Failed deliveries are nacked into a
+// per-subscription dead-letter queue.
 type RabbitMQBus struct {
 	opts       RabbitMQOptions
 	subs       *Subscriptions
@@ -40,9 +40,6 @@ type RabbitMQBus struct {
 }
 
 func NewRabbitMQBus(opts RabbitMQOptions, subs *Subscriptions, dispatcher *Dispatcher, tracer *common.Telemetry) *RabbitMQBus {
-	if opts.PrefetchCount < 1 {
-		opts.PrefetchCount = 1
-	}
 	return &RabbitMQBus{opts: opts, subs: subs, dispatcher: dispatcher, tracer: tracer, unacked: make(map[string]*atomic.Int64)}
 }
 
@@ -169,18 +166,23 @@ func (b *RabbitMQBus) consume(ctx context.Context, conn *amqp.Connection, sub *S
 	if err != nil {
 		return err
 	}
-	if err := ch.Qos(b.opts.PrefetchCount, 0, false); err != nil {
+	concurrency := b.dispatcher.opts.ConsumerConcurrency
+	if err := ch.Qos(concurrency, 0, false); err != nil {
 		return err
 	}
 	deliveries, err := ch.Consume(sub.Name, "", false, false, false, false, nil)
 	if err != nil {
 		return err
 	}
-	go func() {
-		for d := range deliveries {
-			b.handle(ctx, sub, d)
-		}
-	}()
+	// The broker hands out at most prefetch unacked deliveries, one per handler goroutine; each is
+	// acked on its own once its handler commits. The client serializes the frames of one channel.
+	for range concurrency {
+		go func() {
+			for d := range deliveries {
+				b.handle(ctx, sub, d)
+			}
+		}()
+	}
 	return nil
 }
 
@@ -198,6 +200,11 @@ func (b *RabbitMQBus) handle(ctx context.Context, sub *Subscription, d amqp.Deli
 		delivered = b.dispatcher.Deliver(ctx, sub, evt, traceParent, b.TransportName())
 	}
 
+	if !delivered && ctx.Err() != nil {
+		// Shutting down, not a failed delivery: leave it unacked so the broker hands it out again
+		// instead of moving it to the dead-letter queue.
+		return
+	}
 	if delivered {
 		err = d.Ack(false)
 	} else {
@@ -233,12 +240,16 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 	if err := b.waitConnected(ctx, 10*time.Second); err != nil {
 		return err
 	}
+	// The lock only guards the channel pointer against a reconnect. The client serializes concurrent
+	// publishes on the channel and matches each confirm to its publish, so the outbox workers do not
+	// wait for one another's broker round trip.
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.publish == nil || b.publish.IsClosed() {
+	publish := b.publish
+	b.mu.Unlock()
+	if publish == nil || publish.IsClosed() {
 		return errors.New("RabbitMQ is not connected")
 	}
-	confirm, err := b.publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, false, false, msg)
+	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, false, false, msg)
 	if err != nil {
 		return err
 	}

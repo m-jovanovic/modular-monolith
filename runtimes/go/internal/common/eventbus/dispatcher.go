@@ -12,11 +12,13 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 )
 
-// Options configures channel capacity and the retry policy shared by every transport.
+// Options configures channel capacity, the retry policy and the consumer concurrency shared by every transport.
 type Options struct {
 	ChannelCapacity     int
 	MaxDeliveryAttempts int
 	InitialRetryDelayMs int
+	// ConsumerConcurrency is how many deliveries of one subscription are handled at the same time; below 1 means 1.
+	ConsumerConcurrency int
 }
 
 // DeadLetterItem is a delivery that used up its attempts on one subscription.
@@ -58,6 +60,7 @@ func NewDispatcher(opts Options, tracer *common.Telemetry) *Dispatcher {
 	opts.MaxDeliveryAttempts = max(1, opts.MaxDeliveryAttempts)
 	opts.InitialRetryDelayMs = max(1, opts.InitialRetryDelayMs)
 	opts.ChannelCapacity = max(16, opts.ChannelCapacity)
+	opts.ConsumerConcurrency = max(1, opts.ConsumerConcurrency)
 	return &Dispatcher{opts: opts, tracer: tracer, deadLetters: make(map[deadLetterKey]storedDeadLetter)}
 }
 

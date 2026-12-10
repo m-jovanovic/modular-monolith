@@ -507,3 +507,268 @@ func TestRabbitMQBusRetriesWhileASubscriptionQueueIsLocked(t *testing.T) {
 		t.Fatal("the event was never delivered after the queue was released")
 	}
 }
+
+// concurrencyGate holds every delivery in its handler until the test releases that event, and opens
+// allArrived once n deliveries are in their handlers at the same time.
+type concurrencyGate struct {
+	n          int32
+	arrived    atomic.Int32
+	allArrived chan struct{}
+	release    map[uuid.UUID]chan struct{}
+	poison     uuid.UUID
+}
+
+func newConcurrencyGate(events []stockReserved, poison uuid.UUID) *concurrencyGate {
+	g := &concurrencyGate{n: int32(len(events)), allArrived: make(chan struct{}), release: make(map[uuid.UUID]chan struct{}), poison: poison}
+	for _, evt := range events {
+		g.release[evt.ID] = make(chan struct{})
+	}
+	return g
+}
+
+func (g *concurrencyGate) handle(_ context.Context, evt stockReserved) error {
+	if g.arrived.Add(1) == g.n {
+		close(g.allArrived)
+	}
+	select {
+	case <-g.release[evt.ID]:
+	case <-time.After(20 * time.Second):
+		return errors.New("the test never released this delivery")
+	}
+	if evt.ID == g.poison {
+		return errors.New("always fails")
+	}
+	return nil
+}
+
+func (g *concurrencyGate) waitForAll(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.allArrived:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("expected %d deliveries in their handlers at the same time, got %d", g.n, g.arrived.Load())
+	}
+}
+
+func TestInMemoryBusHandlesOneSubscriptionConcurrentlyAndEachPublishWaitsForItsOwnDelivery(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const n = 4
+	events := make([]stockReserved, n)
+	for i := range events {
+		events[i] = newEvent()
+	}
+	poison := events[n-1]
+	gate := newConcurrencyGate(events, poison.ID)
+
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, "orders.order-stock-reserved", "OrdersHandler", gate.handle)
+	opts := fastOptions()
+	opts.ConsumerConcurrency = n
+	dispatcher := eventbus.NewDispatcher(opts, nil)
+	bus := eventbus.NewInMemoryBus(subs, dispatcher, nil)
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	bus.Start(ctx)
+
+	results := make([]chan error, n)
+	for i, evt := range events {
+		results[i] = make(chan error, 1)
+		go func() { results[i] <- bus.Publish(ctx, evt) }()
+	}
+	gate.waitForAll(t)
+
+	result := func(i int) error {
+		t.Helper()
+		select {
+		case err := <-results[i]:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatalf("publish %d never completed", i)
+			return nil
+		}
+	}
+	expectPending := func(indexes ...int) {
+		t.Helper()
+		for _, i := range indexes {
+			if len(results[i]) != 0 {
+				t.Fatalf("publish %d completed before its own delivery was handled", i)
+			}
+		}
+	}
+
+	// All four deliveries are in their handlers and no publish has returned.
+	expectPending(0, 1, 2, 3)
+	if snap := diagnostics.Snapshot(ctx); snap.ActiveInFlight != n || snap.Subscriptions[0].PendingMessages != 0 {
+		t.Fatalf("expected %d deliveries in flight and none queued, got %+v", n, snap)
+	}
+
+	close(gate.release[events[0].ID])
+	if err := result(0); err != nil {
+		t.Fatalf("publish 0 failed: %v", err)
+	}
+	expectPending(1, 2, 3)
+
+	// The dead-lettered delivery fails its own publish only.
+	close(gate.release[poison.ID])
+	if err := result(n - 1); err == nil {
+		t.Fatal("the publish of the dead-lettered event must fail")
+	}
+	expectPending(1, 2)
+
+	close(gate.release[events[1].ID])
+	close(gate.release[events[2].ID])
+	if err := errors.Join(result(1), result(2)); err != nil {
+		t.Fatalf("the other publishes must succeed: %v", err)
+	}
+
+	if !diagnostics.WaitForIdle(ctx, 3*time.Second) {
+		t.Fatal("timed out waiting for idle")
+	}
+	snap := diagnostics.Snapshot(ctx)
+	if snap.TotalPublished != n || snap.TotalDelivered != n-1 || snap.TotalRetried != 2 || snap.TotalDeadLettered != 1 || snap.ActiveInFlight != 0 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	if dl := diagnostics.DeadLetters(); len(dl) != 1 || dl[0].EventID != poison.ID || dl[0].Attempts != 3 {
+		t.Fatalf("expected one dead letter for the failing event, got %+v", dl)
+	}
+}
+
+// One queue with prefetch 4: four deliveries are handled at the same time, published by four
+// concurrent publishers, and each one is acked or dead-lettered on its own.
+func TestRabbitMQBusHandlesOneSubscriptionConcurrently(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const n = 4
+	events := make([]stockReserved, n)
+	for i := range events {
+		events[i] = newEvent()
+	}
+	poison := events[n-1]
+	gate := newConcurrencyGate(events, poison.ID)
+
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	queue := prefix + ".concurrent"
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, queue, "ConcurrentHandler", gate.handle)
+	opts := fastOptions()
+	opts.ConsumerConcurrency = n
+	dispatcher := eventbus.NewDispatcher(opts, nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	bus.Start(ctx)
+
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{queue})
+
+	published := make(chan error, n)
+	for _, evt := range events {
+		go func() { published <- bus.Publish(ctx, evt) }()
+	}
+	for range events {
+		select {
+		case err := <-published:
+			if err != nil {
+				t.Fatalf("concurrent publish failed: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("a concurrent publish never got its confirm")
+		}
+	}
+	gate.waitForAll(t)
+	if pending := bus.PendingCount(ctx, queue); pending != n {
+		t.Fatalf("expected %d unacked deliveries, got %d", n, pending)
+	}
+
+	// Acking one delivery leaves the three others unacked.
+	close(gate.release[events[0].ID])
+	waitForPending(t, bus, queue, n-1)
+	for _, evt := range events[1:] {
+		close(gate.release[evt.ID])
+	}
+	if !diagnostics.WaitForIdle(ctx, 10*time.Second) {
+		t.Fatal("timed out waiting for idle")
+	}
+	snap := diagnostics.Snapshot(ctx)
+	if snap.TotalDelivered != n-1 || snap.TotalDeadLettered != 1 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	waitForQueueDepth(t, ch, queue+".dead-letter", 1)
+	if dl := diagnostics.DeadLetters(); len(dl) != 1 || dl[0].EventID != poison.ID {
+		t.Fatalf("expected one dead letter for the failing event, got %+v", dl)
+	}
+}
+
+func waitForPending(t *testing.T, bus *eventbus.RabbitMQBus, queue string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for bus.PendingCount(context.Background(), queue) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("queue %s never reached %d pending messages", queue, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A delivery that is still in its handler when the process stops is not a failed delivery: it goes
+// back to its queue, not to the dead-letter queue.
+func TestRabbitMQBusLeavesInFlightDeliveriesInTheQueueOnShutdown(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	queue := prefix + ".shutdown"
+	subs := eventbus.NewSubscriptions()
+	entered := make(chan struct{})
+	eventbus.Subscribe(subs, queue, "BlockedHandler", func(ctx context.Context, _ stockReserved) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{queue})
+
+	if err := bus.Publish(ctx, newEvent()); err != nil {
+		t.Fatalf("publish failed: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the event was never delivered")
+	}
+	cancel()
+
+	waitForQueueDepth(t, ch, queue, 1)
+	if q, err := ch.QueueDeclarePassive(queue+".dead-letter", true, false, false, false, nil); err != nil || q.Messages != 0 {
+		t.Fatalf("expected an empty dead-letter queue, got %d messages (err=%v)", q.Messages, err)
+	}
+}
