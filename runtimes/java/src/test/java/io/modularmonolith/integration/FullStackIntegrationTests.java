@@ -9,7 +9,12 @@ import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.eventbus.EventBusOptions;
+import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IIntegrationEvent;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
+import io.modularmonolith.common.eventbus.InMemoryEventBus;
+import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
@@ -58,6 +63,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -112,6 +119,9 @@ class FullStackIntegrationTests {
 
     @Autowired
     private OutboxSerializer outboxSerializer;
+
+    @Autowired
+    private OutboxOptions outboxOptions;
 
     @Autowired
     private List<ModuleSchemaMigration> migrations;
@@ -980,6 +990,150 @@ class FullStackIntegrationTests {
             jdbcTemplate.update("DELETE FROM users.outbox_message_consumers WHERE outbox_message_id = ?", id);
             jdbcTemplate.update("DELETE FROM users.outbox_messages WHERE id = ?", id);
         }
+    }
+
+    public record OutboxOrderProbeIntegrationEvent(UUID id, Instant occurredOnUtc) implements IIntegrationEvent {
+    }
+
+    @Test
+    @Order(13)
+    void severalOutboxWorkersDispatchEveryMessageExactlyOnceWithBatchesInFlightTogether() throws Exception {
+        assertEquals(4, outboxOptions.workers(), "64 pooled connections and 5 modules allow the default of 4");
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        int messages = 200;
+        List<UUID> ids = new ArrayList<>();
+        Map<UUID, AtomicInteger> handled = new ConcurrentHashMap<>();
+        CountDownLatch twoInFlight = new CountDownLatch(2);
+        CountDownLatch allHandled = new CountDownLatch(messages);
+        IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+            public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+            public void handle(UserRegisteredDomainEvent item) {
+                // The first message waits here until a second worker is dispatching one of its own.
+                twoInFlight.countDown();
+                awaitLatch(twoInFlight);
+                handled.computeIfAbsent(item.id(), id -> new AtomicInteger()).incrementAndGet();
+                allHandled.countDown();
+            }
+        };
+        OutboxWakeupSignal signal = new OutboxWakeupSignal();
+        OutboxProcessor processor = new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-parallel-test", jdbcTemplate,
+                transactionTemplate, signal, outboxSerializer, outboxTracker, new OutboxOptions(10, 0, 7, 4),
+                List.of(handler));
+        try {
+            processor.start();
+            // One commit pulses once: the worker it wakes claims a full batch and wakes the next one.
+            ids.addAll(insertUsersOutboxRowsInOneCommit(messages));
+            signal.pulse();
+
+            assertTrue(allHandled.await(30, TimeUnit.SECONDS), "every message is dispatched");
+            awaitUsersOutboxRowsProcessed(ids);
+            assertEquals(messages, handled.size());
+            assertTrue(handled.values().stream().allMatch(count -> count.get() == 1), "each message exactly once");
+            assertEquals(Set.copyOf(ids), handled.keySet());
+            assertEquals(messages, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM users.outbox_message_consumers"
+                            + " WHERE outbox_message_id = ANY(CAST(string_to_array(?, ',') AS uuid[]))",
+                    Integer.class, commaSeparated(ids)));
+        } finally {
+            processor.close();
+            deleteUsersOutboxRows(ids);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    @Test
+    @Order(14)
+    void oneOutboxWorkerAndOneConsumerHandleMessagesInOutboxOrder() throws Exception {
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        int messages = 60;
+        List<UUID> ids = new ArrayList<>();
+        List<UUID> handledInOrder = new CopyOnWriteArrayList<>();
+        CountDownLatch allHandled = new CountDownLatch(messages);
+
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(OutboxOrderProbeIntegrationEvent.class, "users-test.outbox-order-probe", "OrderProbe",
+                new IIntegrationEventHandler<>() {
+                    public Class<OutboxOrderProbeIntegrationEvent> eventType() {
+                        return OutboxOrderProbeIntegrationEvent.class;
+                    }
+                    public void handle(OutboxOrderProbeIntegrationEvent event) {
+                        handledInOrder.add(event.id());
+                        allHandled.countDown();
+                    }
+                });
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 1, 1, 1));
+        InMemoryEventBus bus = new InMemoryEventBus(subscriptions, dispatcher, 64, 1);
+        IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+            public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+            public void handle(UserRegisteredDomainEvent item) {
+                bus.publish(new OutboxOrderProbeIntegrationEvent(item.id(), item.occurredOnUtc()));
+            }
+        };
+        OutboxWakeupSignal signal = new OutboxWakeupSignal();
+        OutboxProcessor processor = new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-ordered-test", jdbcTemplate,
+                transactionTemplate, signal, outboxSerializer, outboxTracker, new OutboxOptions(10, 0, 7, 1),
+                List.of(handler));
+        try {
+            bus.start();
+            processor.start();
+            ids.addAll(insertUsersOutboxRowsInOneCommit(messages));
+            signal.pulse();
+
+            assertTrue(allHandled.await(30, TimeUnit.SECONDS), "every message is handled");
+            awaitUsersOutboxRowsProcessed(ids);
+            assertEquals(ids, handledInOrder);
+        } finally {
+            processor.close();
+            bus.close();
+            deleteUsersOutboxRows(ids);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("No second outbox worker joined within 10 seconds.");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    /** Inserts user-registered rows one millisecond apart, in the order of the returned ids. */
+    private List<UUID> insertUsersOutboxRowsInOneCommit(int count) {
+        Instant first = Instant.now().minusSeconds(60);
+        List<UUID> ids = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            var event = new UserRegisteredDomainEvent(UUID.randomUUID(), first.plusMillis(i));
+            ids.add(event.id());
+            rows.add(new Object[] {event.id(), OutboxSerializer.wireName(event.getClass()),
+                    outboxSerializer.serialize(event), java.sql.Timestamp.from(event.occurredOnUtc())});
+        }
+        transactionTemplate.executeWithoutResult(status -> jdbcTemplate.batchUpdate(
+                "INSERT INTO users.outbox_messages (id, type, content, trace_parent, occurred_on_utc)"
+                        + " VALUES (?, ?, CAST(? AS jsonb), NULL, ?)", rows));
+        return ids;
+    }
+
+    private void awaitUsersOutboxRowsProcessed(List<UUID> ids) throws InterruptedException {
+        String sql = "SELECT COUNT(*) FROM users.outbox_messages"
+                + " WHERE id = ANY(CAST(string_to_array(?, ',') AS uuid[])) AND processed_on_utc IS NOT NULL";
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        Integer processed = jdbcTemplate.queryForObject(sql, Integer.class, commaSeparated(ids));
+        while (processed != ids.size() && System.nanoTime() < deadline) {
+            Thread.sleep(25);
+            processed = jdbcTemplate.queryForObject(sql, Integer.class, commaSeparated(ids));
+        }
+        assertEquals(ids.size(), processed, "outbox rows marked processed");
+    }
+
+    private static String commaSeparated(List<UUID> ids) {
+        return String.join(",", ids.stream().map(UUID::toString).toList());
     }
 
     @Test

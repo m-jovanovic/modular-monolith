@@ -1,6 +1,5 @@
 package io.modularmonolith.modules.shipments;
 
-import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.RegisteredModuleSchema;
@@ -9,6 +8,7 @@ import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
@@ -74,7 +74,7 @@ public class ShipmentsModuleConfiguration {
 
     @Bean(destroyMethod = "close")
     public OutboxProcessor shipmentsOutboxWorker(
-            AppEnvironmentConfig config,
+            OutboxOptions outboxOptions,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal shipmentsOutboxSignal,
@@ -89,7 +89,7 @@ public class ShipmentsModuleConfiguration {
                 shipmentsOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                config.outboxOptions(),
+                outboxOptions,
                 ShipmentsModule.domainEventHandlers(eventBus));
     }
 

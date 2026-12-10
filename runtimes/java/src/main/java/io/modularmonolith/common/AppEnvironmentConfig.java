@@ -122,7 +122,8 @@ public final class AppEnvironmentConfig {
         int capacity = parseInt(firstNonBlank(env, "EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"), 1024);
         int maxAttempts = parseInt(firstNonBlank(env, "EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"), 3);
         int retryDelayMs = parseInt(firstNonBlank(env, "EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS"), 75);
-        this.eventBusOptions = new EventBusOptions(capacity, maxAttempts, retryDelayMs);
+        this.eventBusOptions = new EventBusOptions(capacity, maxAttempts, retryDelayMs, parseInt(
+                firstNonBlank(env, "EventBus__ConsumerConcurrency"), EventBusOptions.DEFAULT_CONSUMER_CONCURRENCY));
         String transport = firstNonBlank(env, "EventBus__Transport");
         if (transport == null || transport.equalsIgnoreCase("InMemory") || transport.equalsIgnoreCase("in-memory")) {
             this.eventBusTransport = "InMemory";
@@ -135,7 +136,7 @@ public final class AppEnvironmentConfig {
         this.rabbitMqOptions = new RabbitMqOptions(
                 firstNonBlank(env, "EventBus__RabbitMq__ConnectionString"),
                 firstNonBlank(env, "EventBus__RabbitMq__Exchange"),
-                parseInt(firstNonBlank(env, "EventBus__RabbitMq__PrefetchCount"), 1));
+                eventBusOptions.consumerConcurrency());
         int outboxAttempts = parseInt(firstNonBlank(env, "Outbox__MaxAttempts"), 10);
         int outboxDelay = parseInt(firstNonBlank(env, "Outbox__RetryDelaySeconds"), 30);
         if (outboxAttempts < 1 || outboxDelay < 0) {
@@ -143,7 +144,8 @@ public final class AppEnvironmentConfig {
                     "Outbox:MaxAttempts must be positive and Outbox:RetryDelaySeconds non-negative.");
         }
         this.outboxOptions = new OutboxOptions(
-                outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7));
+                outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7),
+                parseInt(firstNonBlank(env, "Outbox__Workers"), OutboxOptions.DEFAULT_WORKERS));
         this.authRateLimitPermits = parseInt(firstNonBlank(env, "RateLimiting__AuthPermitLimit"), 20);
         this.authRateLimitWindowSeconds = parseInt(firstNonBlank(env, "RateLimiting__AuthWindowSeconds"), 60);
         this.trustedProxies = TrustedProxies.parse(firstNonBlank(env, "ForwardedHeaders__TrustedProxies"));
@@ -382,6 +384,7 @@ public final class AppEnvironmentConfig {
         return rabbitMqOptions;
     }
 
+    /** As configured; the workers actually started are the {@code OutboxOptions} bean, after the pool guard. */
     public OutboxOptions outboxOptions() {
         return outboxOptions;
     }

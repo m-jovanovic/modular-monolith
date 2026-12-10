@@ -1,6 +1,5 @@
 package io.modularmonolith.modules.orders;
 
-import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.RegisteredModuleSchema;
@@ -9,6 +8,7 @@ import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
@@ -74,7 +74,7 @@ public class OrdersModuleConfiguration {
 
     @Bean(destroyMethod = "close")
     public OutboxProcessor ordersOutboxWorker(
-            AppEnvironmentConfig config,
+            OutboxOptions outboxOptions,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal ordersOutboxSignal,
@@ -89,7 +89,7 @@ public class OrdersModuleConfiguration {
                 ordersOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                config.outboxOptions(),
+                outboxOptions,
                 OrdersModule.domainEventHandlers(eventBus));
     }
 

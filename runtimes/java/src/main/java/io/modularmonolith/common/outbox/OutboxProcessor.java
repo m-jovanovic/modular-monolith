@@ -5,6 +5,7 @@ import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,10 +16,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Dispatches one module's outbox. Each batch is claimed with {@code FOR UPDATE SKIP LOCKED}, so several
- * processors (or app instances) never dispatch the same row. A failed row gets {@code attempt_count + 1},
- * its error and a {@code next_attempt_on_utc}; after {@code maxAttempts} it stays parked with its last
- * error. Only {@code <EventName>.v1} rows are dispatched.
+ * Dispatches one module's outbox with {@code Outbox__Workers} competing workers. Each batch is claimed with
+ * {@code FOR UPDATE SKIP LOCKED}, so several workers (or app instances) never dispatch the same row. A failed
+ * row gets {@code attempt_count + 1}, its error and a {@code next_attempt_on_utc}; after {@code maxAttempts}
+ * it stays parked with its last error. Only {@code <EventName>.v1} rows are dispatched.
+ *
+ * <p>A commit wakes one idle worker, and a worker that claims a full batch wakes one more before it
+ * dispatches, so the number of busy workers follows the backlog. Only the first worker also polls every
+ * 2 seconds and runs the hourly purge; the others wait for a wake-up, so idle workers add no database load.
  */
 public final class OutboxProcessor implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(OutboxProcessor.class);
@@ -44,7 +49,7 @@ public final class OutboxProcessor implements AutoCloseable {
     private final String consumersTable;
     private final List<String> purgeStatements;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private Thread workerThread;
+    private final List<Thread> workerThreads = new ArrayList<>();
 
     public OutboxProcessor(
             String schema,
@@ -118,10 +123,15 @@ public final class OutboxProcessor implements AutoCloseable {
         if (!running.compareAndSet(false, true)) {
             return;
         }
-        workerThread = Thread.ofVirtual().name("outbox-" + contextName).start(this::runLoop);
+        for (int worker = 0; worker < options.workers(); worker++) {
+            boolean polls = worker == 0;
+            workerThreads.add(Thread.ofVirtual()
+                    .name("outbox-" + contextName + "-" + worker)
+                    .start(() -> runLoop(polls)));
+        }
     }
 
-    private void runLoop() {
+    private void runLoop(boolean polls) {
         long nextPurge = System.nanoTime();
         while (running.get()) {
             try {
@@ -135,9 +145,13 @@ public final class OutboxProcessor implements AutoCloseable {
                 }
                 LOG.warn("Outbox cycle for {} failed; will retry.", contextName, ex);
             }
-            nextPurge = purgeIfDue(nextPurge);
             try {
-                wakeupSignal.waitForSignalOrTimeout(FALLBACK_POLL);
+                if (polls) {
+                    nextPurge = purgeIfDue(nextPurge);
+                    wakeupSignal.waitForSignalOrTimeout(FALLBACK_POLL);
+                } else {
+                    wakeupSignal.waitForSignal();
+                }
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 break;
@@ -170,6 +184,10 @@ public final class OutboxProcessor implements AutoCloseable {
                         rs.getTimestamp("occurred_on_utc").toInstant(),
                         rs.getInt("attempt_count")),
                 options.maxAttempts(), BATCH_SIZE);
+        if (rows.size() == BATCH_SIZE && options.workers() > 1) {
+            // More rows are probably waiting: let one more idle worker claim the next batch meanwhile.
+            wakeupSignal.pulse();
+        }
         for (OutboxRow row : rows) {
             String error = dispatch(row);
             if (error == null) {
@@ -236,9 +254,7 @@ public final class OutboxProcessor implements AutoCloseable {
         if (!running.compareAndSet(true, false)) {
             return;
         }
-        if (workerThread != null) {
-            workerThread.interrupt();
-            workerThread = null;
-        }
+        workerThreads.forEach(Thread::interrupt);
+        workerThreads.clear();
     }
 }

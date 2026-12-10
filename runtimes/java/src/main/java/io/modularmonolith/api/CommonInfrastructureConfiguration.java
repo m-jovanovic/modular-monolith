@@ -6,6 +6,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.Clock;
+import io.modularmonolith.common.RegisteredModuleSchema;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.auth.IPermissionService;
@@ -18,6 +19,7 @@ import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.RabbitMqEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.OtlpHttpExporter;
@@ -25,8 +27,11 @@ import io.modularmonolith.common.telemetry.TraceContext;
 import io.modularmonolith.common.web.AuthRateLimiter;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -44,6 +49,7 @@ import tools.jackson.databind.type.LogicalType;
 
 @Configuration
 public class CommonInfrastructureConfiguration {
+    private static final Logger LOG = LoggerFactory.getLogger(CommonInfrastructureConfiguration.class);
 
     @Bean
     public AppEnvironmentConfig appEnvironmentConfig() {
@@ -112,6 +118,25 @@ public class CommonInfrastructureConfiguration {
         return new OutboxSerializer();
     }
 
+    /**
+     * {@code Outbox__Workers} limited by the pool guard: the outbox workers of all modules together may hold
+     * at most half of the connection pool, because every handler they wait for needs a connection too.
+     */
+    @Bean
+    public OutboxOptions outboxOptions(
+            AppEnvironmentConfig config,
+            HikariDataSource dataSource,
+            List<RegisteredModuleSchema> modules) {
+        OutboxOptions configured = config.outboxOptions();
+        int workers = OutboxOptions.effectiveWorkers(
+                configured.workers(), dataSource.getMaximumPoolSize(), modules.size());
+        if (workers != configured.workers()) {
+            LOG.info("Outbox__Workers={} is limited to {} per module by the pool of {} connections and {} modules.",
+                    configured.workers(), workers, dataSource.getMaximumPoolSize(), modules.size());
+        }
+        return configured.withWorkers(workers);
+    }
+
     @Bean
     public OutboxActivityTracker outboxActivityTracker() {
         return new OutboxActivityTracker();
@@ -136,7 +161,8 @@ public class CommonInfrastructureConfiguration {
             OutboxSerializer serializer) {
         return "RabbitMq".equals(config.eventBusTransport())
                 ? new RabbitMqEventBus(config.rabbitMqOptions(), subscriptions, dispatcher, serializer.objectMapper())
-                : new InMemoryEventBus(subscriptions, dispatcher, config.eventBusOptions().channelCapacity());
+                : new InMemoryEventBus(subscriptions, dispatcher, config.eventBusOptions().channelCapacity(),
+                        config.eventBusOptions().consumerConcurrency());
     }
 
     @Bean

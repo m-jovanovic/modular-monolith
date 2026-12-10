@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,6 +37,11 @@ import tools.jackson.databind.ObjectMapper;
  * </ul>
  * Messages are camelCase JSON with {@code message_id}, {@code type} = topic and a W3C {@code traceparent}
  * header. {@link #publish} returns once the broker confirms the message.
+ *
+ * <p>Every queue is consumed with prefetch {@code EventBus__ConsumerConcurrency} and each delivery runs on
+ * its own virtual thread, so up to that many are handled at the same time; each is acked on its own once
+ * its handler returned. An AMQP channel must not be shared by publishing threads, so every concurrent
+ * publisher borrows its own confirm channel and returns it for the next one.
  */
 public final class RabbitMqEventBus implements IEventBus {
     private static final Logger LOG = LoggerFactory.getLogger(RabbitMqEventBus.class);
@@ -54,9 +60,8 @@ public final class RabbitMqEventBus implements IEventBus {
     }
 
     private final List<Consumer> consumers = new ArrayList<>();
-    private final Object publishLock = new Object();
+    private final ConcurrentLinkedQueue<Channel> idlePublishChannels = new ConcurrentLinkedQueue<>();
     private volatile Connection connection;
-    private volatile Channel publishChannel;
     private Thread connector;
 
     public RabbitMqEventBus(
@@ -126,12 +131,15 @@ public final class RabbitMqEventBus implements IEventBus {
         Channel publish = conn.createChannel();
         declareTopology(publish);
         publish.confirmSelect();
-        publishChannel = publish;
+        idlePublishChannels.offer(publish);
 
         for (Subscription subscription : subscriptions.freeze()) {
             Channel channel = conn.createChannel();
-            channel.basicQos(options.prefetchCount());
-            DeliverCallback onDelivery = (tag, delivery) -> handleDelivery(channel, subscription, delivery);
+            channel.basicQos(options.consumerConcurrency());
+            // The client hands one channel's deliveries to its callback one at a time, so each delivery moves
+            // to its own virtual thread; the prefetch keeps at most consumerConcurrency of them unacked.
+            DeliverCallback onDelivery = (tag, delivery) ->
+                    consumerExecutor.execute(() -> handleDelivery(channel, subscription, delivery));
             String tag = channel.basicConsume(subscription.name(), false, onDelivery, consumerTag -> { });
             synchronized (consumers) {
                 consumers.add(new Consumer(channel, tag));
@@ -154,23 +162,28 @@ public final class RabbitMqEventBus implements IEventBus {
         }
     }
 
-    private void handleDelivery(Channel channel, Subscription subscription, com.rabbitmq.client.Delivery delivery)
-            throws IOException {
+    private void handleDelivery(Channel channel, Subscription subscription, com.rabbitmq.client.Delivery delivery) {
         long tag = delivery.getEnvelope().getDeliveryTag();
-        IIntegrationEvent event;
         try {
-            event = mapper.readValue(delivery.getBody(), subscription.eventType());
-        } catch (RuntimeException ex) {
-            LOG.error("Subscription {} received an unreadable message; dead-lettered.", subscription.name(), ex);
-            channel.basicNack(tag, false, false);
-            return;
-        }
-        String traceParent = traceParentOf(delivery.getProperties());
-        boolean ok = dispatcher.deliver(subscription, event, traceParent, transportName());
-        if (ok) {
-            channel.basicAck(tag, false);
-        } else {
-            channel.basicNack(tag, false, false);
+            IIntegrationEvent event;
+            try {
+                event = mapper.readValue(delivery.getBody(), subscription.eventType());
+            } catch (RuntimeException ex) {
+                LOG.error("Subscription {} received an unreadable message; dead-lettered.", subscription.name(), ex);
+                channel.basicNack(tag, false, false);
+                return;
+            }
+            String traceParent = traceParentOf(delivery.getProperties());
+            boolean ok = dispatcher.deliver(subscription, event, traceParent, transportName());
+            // Acks come from several threads, which is safe only one delivery at a time (multiple = false).
+            if (ok) {
+                channel.basicAck(tag, false);
+            } else {
+                channel.basicNack(tag, false, false);
+            }
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("Subscription {} could not settle a delivery; the broker redelivers it: {}",
+                    subscription.name(), ex.getMessage());
         }
     }
 
@@ -207,10 +220,15 @@ public final class RabbitMqEventBus implements IEventBus {
                     .headers(headers)
                     .build();
             byte[] body = mapper.writeValueAsString(event).getBytes(StandardCharsets.UTF_8);
-            synchronized (publishLock) {
-                Channel channel = publishChannel;
+            Channel channel = borrowPublishChannel();
+            try {
                 channel.basicPublish(options.exchange(), topic, true, properties, body);
                 channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
+                idlePublishChannels.offer(channel);
+            } catch (IOException | TimeoutException | InterruptedException | RuntimeException ex) {
+                // Its confirm state is unknown now, so the next publisher must not reuse it.
+                channel.abort();
+                throw ex;
             }
         } catch (IOException | TimeoutException ex) {
             throw new IllegalStateException("RabbitMQ did not confirm event " + event.id() + ".", ex);
@@ -218,6 +236,20 @@ public final class RabbitMqEventBus implements IEventBus {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while publishing " + event.id() + ".", ex);
         }
+    }
+
+    private Channel borrowPublishChannel() throws IOException {
+        Channel idle = idlePublishChannels.poll();
+        if (idle != null) {
+            return idle;
+        }
+        Connection conn = connection;
+        if (conn == null) {
+            throw new IOException("RabbitMQ is not connected.");
+        }
+        Channel channel = conn.createChannel();
+        channel.confirmSelect();
+        return channel;
     }
 
     private void awaitConnection() {
@@ -278,7 +310,7 @@ public final class RabbitMqEventBus implements IEventBus {
     private void closeQuietly() {
         Connection conn = connection;
         connection = null;
-        publishChannel = null;
+        idlePublishChannels.clear();
         synchronized (consumers) {
             consumers.clear();
         }
