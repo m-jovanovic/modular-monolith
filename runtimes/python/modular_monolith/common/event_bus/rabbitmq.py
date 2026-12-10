@@ -22,13 +22,12 @@ logger = logging.getLogger("modular_monolith.event_bus.rabbitmq")
 class RabbitMqOptions:
     connection_string: str = "amqp://guest:guest@localhost:5672/"
     exchange: str = "integration-events"
-    prefetch_count: int = 1
 
 
 class RabbitMqEventBus:
     """Publishes to a durable topic exchange (routing key = topic) with publisher confirms and consumes one
-    durable queue per subscription. A delivery that exhausts its attempts is nacked into the subscription's
-    dead-letter queue."""
+    durable queue per subscription, `consumer_concurrency` deliveries at a time. A delivery that exhausts
+    its attempts is nacked into the subscription's dead-letter queue."""
 
     transport_name = "rabbitmq"
 
@@ -150,7 +149,9 @@ class RabbitMqEventBus:
     async def _consume(self, sub: Subscription) -> None:
         assert self._connection is not None
         channel = await self._connection.channel()
-        await channel.set_qos(prefetch_count=max(1, self._options.prefetch_count))
+        # The client runs every delivery as its own task, so the prefetch count is the number of deliveries
+        # of this queue handled at the same time; each one is acked when its own handler has committed.
+        await channel.set_qos(prefetch_count=self._dispatcher.options.consumer_concurrency)
         queue = await channel.declare_queue(sub.name, passive=True)
 
         async def on_message(message: AbstractIncomingMessage) -> None:

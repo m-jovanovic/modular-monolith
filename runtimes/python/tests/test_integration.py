@@ -1613,6 +1613,218 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
+    """Several outbox workers on one module. The rows live in a schema of their own (a copy of the users
+    outbox tables), so the workers under test claim nothing another test left behind. It has no inbox
+    tables, so retention is off."""
+
+    SCHEMA = "outbox_workers_test"
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import ModuleDatabase, create_async_pool
+        from modular_monolith.modules.users.database.migrations import apply_users_migrations
+
+        self.pool = create_async_pool(TEST_DB_URL, 16)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_users_migrations(self.pool)
+        async with self.pool.connection() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {self.SCHEMA} CASCADE")
+            await conn.execute(f"CREATE SCHEMA {self.SCHEMA}")
+            for table in ("outbox_messages", "outbox_message_consumers"):
+                await conn.execute(f"CREATE TABLE {self.SCHEMA}.{table} (LIKE users.{table} INCLUDING ALL)")
+        self.addAsyncCleanup(self._drop_schema)
+        self.db = ModuleDatabase(self.pool, "OutboxWorkersTest", self.SCHEMA, "OutboxWorkersTestDbContext")
+
+    async def _drop_schema(self) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {self.SCHEMA} CASCADE")
+
+    async def _stage(self, events: list[Any]) -> None:
+        """Inserts the events as outbox rows, one millisecond apart in list order."""
+        from modular_monolith.common.database import outbox_wire_name
+        from modular_monolith.common.serialization import encode
+
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany(
+                f"INSERT INTO {self.SCHEMA}.outbox_messages (id, type, content, occurred_on_utc) "
+                "VALUES (%s, %s, %s::jsonb, '2000-01-01'::timestamptz + make_interval(secs => %s))",
+                [
+                    (ev.id, outbox_wire_name(type(ev)), json.dumps(encode(ev)), index / 1000)
+                    for index, ev in enumerate(events)
+                ],
+            )
+
+    async def _bookkeeping(self) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"SELECT COUNT(*) FILTER (WHERE processed_on_utc IS NOT NULL) AS processed, "
+                f"COALESCE(SUM(attempt_count), 0) AS attempts, "
+                f"(SELECT COUNT(*) FROM {self.SCHEMA}.outbox_message_consumers) AS receipts "
+                f"FROM {self.SCHEMA}.outbox_messages"
+            )
+            return dict(await cur.fetchone())
+
+    async def _until_processed(self, count: int) -> None:
+        async with asyncio.timeout(30):
+            while (await self._bookkeeping())["processed"] < count:
+                await asyncio.sleep(0.01)
+
+    async def test_several_workers_dispatch_every_message_exactly_once_and_in_parallel(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        total, workers = 200, 4
+        handled: dict[int, int] = {}
+        overlapped = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _handler(ev: _StepDomainEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                if in_flight >= 2:
+                    overlapped.set()
+                # No dispatch finishes before two of them are in flight together.
+                await asyncio.wait_for(overlapped.wait(), 20)
+                handled[ev.sequence] = handled.get(ev.sequence, 0) + 1
+            finally:
+                in_flight -= 1
+
+        self.db.on(_StepDomainEvent, "Step", _handler)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=workers))
+        await outbox.start()
+        await outbox.start()  # idempotent start
+        try:
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual({index: 1 for index in range(total)}, handled)
+        self.assertEqual({"processed": total, "attempts": 0, "receipts": total}, await self._bookkeeping())
+        self.assertGreaterEqual(peak, 2)
+        self.assertLessEqual(peak, workers)
+        self.assertFalse(outbox.is_busy)
+
+    async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        total = 60  # more than two batches
+        runtime = create_event_bus(
+            EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1))
+        )
+        handled: list[int] = []
+        in_flight = peak = 0
+
+        async def _publish(ev: _StepDomainEvent) -> None:
+            await runtime.bus.publish(_StepIntegrationEvent(ev.id, ev.occurred_on_utc, ev.sequence))
+
+        async def _subscriber(ev: _StepIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            # A real handler waits for PostgreSQL here, which is where another delivery could overtake it.
+            async with self.pool.connection() as conn:
+                await conn.execute("SELECT 1")
+            handled.append(ev.sequence)
+            in_flight -= 1
+
+        self.db.on(_StepDomainEvent, "Publish", _publish)
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, "outbox-workers-test.step", "StepHandler", _subscriber)
+        await runtime.bus.start()
+        self.addAsyncCleanup(runtime.bus.stop)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1))
+        await outbox.start()
+        try:
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual(list(range(total)), handled)
+        self.assertEqual(1, peak)
+        self.assertEqual({"processed": total, "attempts": 0, "receipts": total}, await self._bookkeeping())
+
+
+@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
+class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        concurrency, total = 3, 9
+        run = uuid4().hex[:8]
+        subscription = f"rabbitmq-concurrency-test.{run}"
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport="RabbitMq",
+                options=EventBusOptions(max_delivery_attempts=1, consumer_concurrency=concurrency),
+                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"concurrency-test-{run}"),
+            )
+        )
+        # The barrier opens only for `concurrency` handlers that are inside the handler at the same time.
+        together = asyncio.Barrier(concurrency)
+        handled: list[int] = []
+        all_handled = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _handler(ev: _StepIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                await together.wait()
+                handled.append(ev.sequence)
+                if len(handled) == total:
+                    all_handled.set()
+            finally:
+                in_flight -= 1
+
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, subscription, "StepHandler", _handler)
+        await runtime.bus.start()
+        try:
+            # Concurrent publishers share the one confirm channel.
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(runtime.bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), index)) for index in range(total))
+                ),
+                15,
+            )
+            await asyncio.wait_for(all_handled.wait(), 15)
+            self.assertEqual(list(range(total)), sorted(handled))
+            # The prefetch count caps what the broker hands out, so never more than `concurrency` at once.
+            self.assertEqual(concurrency, peak)
+            self.assertTrue(await runtime.diagnostics.wait_for_idle(10))
+            snap = await runtime.diagnostics.snapshot()
+            self.assertEqual((total, total, 0), (snap.total_published, snap.total_delivered, snap.total_dead_lettered))
+            self.assertEqual(0, snap.subscriptions[0].pending_messages)
+        finally:
+            await runtime.bus.stop()
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
         from modular_monolith.api.main import _seed_demo_workspace

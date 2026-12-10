@@ -30,6 +30,8 @@ class EventBusOptions:
     channel_capacity: int = 1024
     max_delivery_attempts: int = 3
     initial_retry_delay_ms: int = 75
+    # Deliveries of one subscription handled at the same time (the RabbitMQ prefetch count).
+    consumer_concurrency: int = 4
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class SubscriptionDispatcher:
             channel_capacity=max(16, options.channel_capacity),
             max_delivery_attempts=max(1, options.max_delivery_attempts),
             initial_retry_delay_ms=max(0, options.initial_retry_delay_ms),
+            consumer_concurrency=max(1, options.consumer_concurrency),
         )
         self.in_flight = 0
         self.published = 0

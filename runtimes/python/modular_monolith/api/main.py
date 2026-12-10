@@ -365,17 +365,20 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 channel_capacity=cfg.event_bus_channel_capacity,
                 max_delivery_attempts=cfg.event_bus_max_delivery_attempts,
                 initial_retry_delay_ms=cfg.event_bus_initial_retry_delay_ms,
+                consumer_concurrency=cfg.event_bus_consumer_concurrency,
             ),
             rabbitmq=RabbitMqOptions(
                 connection_string=cfg.rabbitmq_connection_string,
                 exchange=cfg.rabbitmq_exchange,
-                prefetch_count=cfg.rabbitmq_prefetch_count,
             ),
         )
     )
     event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics
     outbox_options = OutboxOptions(
-        cfg.outbox_max_attempts, cfg.outbox_retry_delay_seconds, cfg.outbox_retention_days
+        cfg.outbox_max_attempts,
+        cfg.outbox_retry_delay_seconds,
+        cfg.outbox_retention_days,
+        cfg.outbox_workers_per_module,
     )
     auth_rate_limit = FixedWindowRateLimiter(
         cfg.auth_rate_limit_permits, cfg.auth_rate_limit_window_seconds, cfg.trusted_proxies

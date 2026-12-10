@@ -21,10 +21,11 @@ from modular_monolith.common.config import (
     AppSettings,
     _parse_bool,
     _parse_int,
+    effective_outbox_workers,
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
-from modular_monolith.common.database import ActiveUnitOfWorkScope, qualified_table, where_clause
+from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
@@ -607,7 +608,126 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 self.assertEqual(server_ctx.trace_id, child_ctx.trace_id)
 
 
+class ParallelSagaSettingsTests(unittest.TestCase):
+    _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
+
+    def test_outbox_pool_guard_keeps_claimed_batches_to_half_the_pool(self) -> None:
+        # (configured, pool limit of this process, modules with an outbox) -> workers per module
+        cases = {
+            (4, 64, 5): 4,  # the default on the benchmark's 64 connections
+            (8, 64, 5): 6,
+            (6, 64, 5): 6,
+            (4, 10, 5): 1,  # one of six worker processes
+            (4, 20, 5): 2,
+            (4, 29, 5): 2,
+            (4, 1, 5): 1,
+            (1, 64, 5): 1,
+            (0, 64, 5): 1,
+            (-3, 64, 5): 1,
+            (100, 64, 1): 32,
+        }
+        for (configured, pool_max, modules), expected in cases.items():
+            with self.subTest(configured=configured, pool_max=pool_max, modules=modules):
+                self.assertEqual(expected, effective_outbox_workers(configured, pool_max, modules))
+
+    def test_settings_default_to_four_and_treat_values_below_one_as_one(self) -> None:
+        with patch.dict(os.environ, self._DEV, clear=True):
+            cfg = AppSettings.from_env()
+        self.assertEqual((4, 4), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+        with patch.dict(
+            os.environ, {**self._DEV, "Outbox__Workers": "8", "EventBus__ConsumerConcurrency": "2"}, clear=True
+        ):
+            cfg = AppSettings.from_env()
+        self.assertEqual((8, 2), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+        with patch.dict(
+            os.environ, {**self._DEV, "Outbox__Workers": "0", "EventBus__ConsumerConcurrency": "-5"}, clear=True
+        ):
+            cfg = AppSettings.from_env()
+        self.assertEqual((1, 1), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+    def test_the_guard_uses_the_pool_of_one_worker_process_and_startup_logs_a_limited_number(self) -> None:
+        from modular_monolith.api import main as api_main
+        from modular_monolith.api import server as api_server
+
+        def _start(env: dict[str, str]) -> int:
+            """Runs the entry point without serving and returns the workers the modules are built with."""
+            with (
+                patch.dict(os.environ, {**self._DEV, **env}, clear=True),
+                patch("uvicorn.run"),
+                patch.object(api_main, "create_app"),
+            ):
+                api_server.run()
+                return AppSettings.from_env().outbox_workers_per_module
+
+        # A single process owns all 64 connections and gets the configured 4 without a log line.
+        with self.assertNoLogs("modular_monolith.outbox", level="INFO"):
+            self.assertEqual(4, _start({}))
+        # Six worker processes get 10 connections each, which leaves room for one worker per module.
+        with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
+            self.assertEqual(1, _start({"Server__Workers": "6"}))
+        self.assertEqual(1, len(logs.output))
+        self.assertIn("Outbox__Workers=4 is limited to 1 per module", logs.output[0])
+        with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
+            self.assertEqual(6, _start({"Outbox__Workers": "16"}))
+        self.assertIn("Outbox__Workers=16 is limited to 6 per module", logs.output[0])
+
+    def test_modules_are_built_with_the_guarded_number_of_workers(self) -> None:
+        from modular_monolith.api.main import create_app
+
+        class _StopBuilding(Exception):
+            pass
+
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "3"}, clear=True):
+            cfg = AppSettings.from_env()
+        self.assertEqual((21, 2), (cfg.pool_size_per_worker, cfg.outbox_workers_per_module))
+        with (
+            patch("modular_monolith.api.main.build_catalog_module", side_effect=_StopBuilding) as build_catalog,
+            self.assertRaises(_StopBuilding),
+        ):
+            create_app(cfg)
+        outbox_options = build_catalog.call_args.args[-1]
+        self.assertEqual(2, outbox_options.workers)
+
+
 class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wakeup_signal_wakes_one_idle_waiter_per_pulse_and_keeps_one_pulse(self) -> None:
+        signal = WakeupSignal()
+        # With nobody waiting, pulses collapse into one that the next waiter takes without waiting.
+        signal.pulse()
+        signal.pulse()
+        self.assertTrue(await signal.wait(0))
+        self.assertFalse(await signal.wait(0))
+
+        woken: list[str] = []
+
+        async def _worker(name: str) -> None:
+            await signal.wait()
+            woken.append(name)
+
+        first, second = asyncio.create_task(_worker("first")), asyncio.create_task(_worker("second"))
+        await asyncio.sleep(0)  # both run up to their wait
+        signal.pulse()
+        await asyncio.wait_for(first, 5)
+        self.assertEqual(["first"], woken)
+        self.assertFalse(second.done())
+        self.assertTrue(signal.wake_idle())
+        await asyncio.wait_for(second, 5)
+        self.assertEqual(["first", "second"], woken)
+        # Waking an idle waiter keeps nothing when nobody is idle, unlike a pulse.
+        self.assertFalse(signal.wake_idle())
+        self.assertFalse(await signal.wait(0))
+
+        # A waiter that timed out or was cancelled is no longer idle: the next pulse is kept instead.
+        self.assertFalse(await signal.wait(0.001))
+        cancelled = asyncio.create_task(signal.wait())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        signal.pulse()
+        self.assertTrue(await signal.wait(0))
+
     async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
         cache = InMemoryCacheService()
         self.assertIsNone(await cache.get("missing"))
@@ -1334,13 +1454,22 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
 
 
-def _in_memory_bus(attempts: int = 3) -> Any:
+def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
     return create_event_bus(
         EventBusConfig(
             transport="InMemory",
-            options=EventBusOptions(channel_capacity=32, max_delivery_attempts=attempts, initial_retry_delay_ms=5),
+            options=EventBusOptions(
+                channel_capacity=32,
+                max_delivery_attempts=attempts,
+                initial_retry_delay_ms=5,
+                consumer_concurrency=consumer_concurrency,
+            ),
         )
     )
+
+
+def _sample_event(order_number: str) -> SampleOrderPlacedIntegrationEvent:
+    return SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number=order_number)
 
 
 class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
@@ -1422,6 +1551,104 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], diagnostics.dead_letters())
         finally:
             await bus.stop()
+
+    async def test_consumer_concurrency_handles_deliveries_of_one_subscription_together(self) -> None:
+        concurrency = 4
+        runtime = _in_memory_bus(attempts=2, consumer_concurrency=concurrency)
+        bus, diagnostics = runtime.bus, runtime.diagnostics
+        # The barrier opens only when `concurrency` handlers are inside the handler at the same time.
+        all_inside = asyncio.Barrier(concurrency)
+        release = {name: asyncio.Event() for name in ("A", "B", "C", "POISON", "LATE-1", "LATE-2")}
+        first_four = {"A", "B", "C", "POISON"}
+        in_flight = peak = 0
+
+        async def _handler(ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                if ev.order_number in first_four:
+                    first_four.remove(ev.order_number)  # the retry of POISON does not wait again
+                    await all_inside.wait()
+                await release[ev.order_number].wait()
+                if ev.order_number == "POISON":
+                    raise RuntimeError("Downstream schema unavailable")
+            finally:
+                in_flight -= 1
+
+        runtime.subscriptions.subscribe(
+            SampleOrderPlacedIntegrationEvent, "orders.parallel", "ParallelHandler", _handler
+        )
+        await bus.start()
+        try:
+            publishes = {name: asyncio.create_task(bus.publish(_sample_event(name))) for name in sorted(first_four)}
+            async with asyncio.timeout(5):
+                while in_flight < concurrency or all_inside.n_waiting:
+                    await asyncio.sleep(0)
+            self.assertEqual(concurrency, peak)
+
+            # Two more wait in the subscription's one queue, because every consumer is busy.
+            publishes |= {name: asyncio.create_task(bus.publish(_sample_event(name))) for name in ("LATE-1", "LATE-2")}
+            async with asyncio.timeout(5):
+                while await bus.pending_count("orders.parallel") < 2:
+                    await asyncio.sleep(0)
+            snap = await diagnostics.snapshot()
+            self.assertEqual((concurrency, 2), (snap.active_in_flight, snap.subscriptions[0].pending_messages))
+            self.assertFalse(any(task.done() for task in publishes.values()))
+
+            # Each publish completes when its own delivery is handled, whatever the others are doing.
+            release["B"].set()
+            await asyncio.wait_for(publishes["B"], 5)
+            self.assertEqual(["B"], [name for name, task in publishes.items() if task.done()])
+
+            # A dead-lettered delivery fails its own publish and no other.
+            release["POISON"].set()
+            with (
+                self.assertLogs("modular_monolith.event_bus", level="WARNING"),
+                self.assertRaisesRegex(RuntimeError, "dead-lettered event"),
+            ):
+                await asyncio.wait_for(publishes["POISON"], 5)
+            self.assertEqual({"B", "POISON"}, {name for name, task in publishes.items() if task.done()})
+
+            for name in ("A", "C", "LATE-1", "LATE-2"):
+                release[name].set()
+                await asyncio.wait_for(publishes[name], 5)
+            self.assertTrue(await diagnostics.wait_for_idle(3.0))
+            snap = await diagnostics.snapshot()
+            self.assertEqual(concurrency, peak)
+            self.assertEqual(
+                (6, 5, 1, 1), (snap.total_published, snap.total_delivered, snap.total_retried, snap.total_dead_lettered)
+            )
+            self.assertEqual((0, 0), (snap.active_in_flight, snap.subscriptions[0].pending_messages))
+            self.assertEqual(["orders.parallel"], [d.subscription_name for d in diagnostics.dead_letters()])
+        finally:
+            for gate in release.values():
+                gate.set()
+            await bus.stop()
+
+    async def test_consumer_concurrency_of_one_handles_one_delivery_at_a_time_in_publish_order(self) -> None:
+        # Values below 1 mean 1.
+        runtime = _in_memory_bus(attempts=1, consumer_concurrency=0)
+        handled: list[str] = []
+        in_flight = peak = 0
+
+        async def _handler(ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0)  # give another delivery the chance to overlap
+            handled.append(ev.order_number)
+            in_flight -= 1
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders.serial", "SerialHandler", _handler)
+        await runtime.bus.start()
+        try:
+            names = [f"ORD-{index:02d}" for index in range(20)]
+            await asyncio.wait_for(asyncio.gather(*(runtime.bus.publish(_sample_event(name)) for name in names)), 5)
+            self.assertEqual(names, handled)
+            self.assertEqual(1, peak)
+        finally:
+            await runtime.bus.stop()
 
     async def test_wait_for_idle_returns_false_when_handler_still_in_flight(self) -> None:
         runtime = _in_memory_bus(attempts=1)

@@ -17,9 +17,9 @@ class _Envelope:
 
 
 class InMemoryEventBus:
-    """Routes each event in O(1) to one bounded asyncio.Queue per subscription. Publish returns only after
-    every subscriber handled the event, and raises if any dead-lettered it, so the outbox keeps the row and
-    retries it later."""
+    """Routes each event in O(1) to one bounded asyncio.Queue per subscription, read by `consumer_concurrency`
+    consumers. Publish returns only after every subscriber handled the event, and raises if any dead-lettered
+    it, so the outbox keeps the row and retries it later."""
 
     transport_name = "in-memory"
 
@@ -36,7 +36,10 @@ class InMemoryEventBus:
         for sub in self._subscriptions.all():
             queue: asyncio.Queue[_Envelope] = asyncio.Queue(maxsize=self._dispatcher.options.channel_capacity)
             self._queues[sub.name] = queue
-            self._tasks.append(asyncio.create_task(self._consume(sub, queue), name=f"event-bus-{sub.name}"))
+            for index in range(self._dispatcher.options.consumer_concurrency):
+                self._tasks.append(
+                    asyncio.create_task(self._consume(sub, queue), name=f"event-bus-{sub.name}-{index}")
+                )
 
     async def stop(self) -> None:
         for task in self._tasks:

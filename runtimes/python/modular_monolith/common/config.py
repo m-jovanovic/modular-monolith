@@ -87,6 +87,16 @@ def is_known_insecure_jwt_secret(secret: str) -> bool:
 # All six runtimes cap their database connections at 64, so they offer PostgreSQL the same concurrency.
 DATABASE_POOL_SIZE = 64
 
+# Modules with an outbox: users, catalog, inventory, orders, shipments.
+OUTBOX_MODULE_COUNT = 5
+
+
+def effective_outbox_workers(configured: int, pool_max: int, module_count: int) -> int:
+    """Outbox__Workers limited by one process's connection pool. A worker holds its connection for the
+    whole batch while the handlers it waits for need connections of their own, so the claimed batches of
+    all modules together may take at most half the pool."""
+    return min(max(1, configured), max(1, pool_max // (2 * module_count)))
+
 
 @dataclass(frozen=True)
 class AppSettings:
@@ -114,10 +124,13 @@ class AppSettings:
     event_bus_transport: str = "InMemory"
     rabbitmq_connection_string: str = "amqp://guest:guest@localhost:5672/"
     rabbitmq_exchange: str = "integration-events"
-    rabbitmq_prefetch_count: int = 1
+    # EventBus__ConsumerConcurrency: deliveries of one subscription handled at the same time.
+    event_bus_consumer_concurrency: int = 4
     outbox_max_attempts: int = 10
     outbox_retry_delay_seconds: int = 30
     outbox_retention_days: int = 7
+    # Outbox__Workers: outbox workers per module in one process, limited by that process's pool.
+    outbox_workers: int = 4
     auth_rate_limit_permits: int = 20
     auth_rate_limit_window_seconds: int = 60
     otel_metric_export_interval_ms: int = 60_000
@@ -132,6 +145,11 @@ class AppSettings:
     def pool_size_per_worker(self) -> int:
         """The 64-connection budget every runtime gets, split across the worker processes."""
         return max(1, DATABASE_POOL_SIZE // self.workers)
+
+    @property
+    def outbox_workers_per_module(self) -> int:
+        """Outbox__Workers after the pool guard, for the pool of one worker process."""
+        return effective_outbox_workers(self.outbox_workers, self.pool_size_per_worker, OUTBOX_MODULE_COUNT)
 
     @property
     def is_oidc_mode(self) -> bool:
@@ -261,10 +279,11 @@ class AppSettings:
                 _env("EventBus__RabbitMq__ConnectionString") or "amqp://guest:guest@localhost:5672/"
             ).strip(),
             rabbitmq_exchange=(_env("EventBus__RabbitMq__Exchange") or "integration-events").strip(),
-            rabbitmq_prefetch_count=max(1, _parse_int(_env("EventBus__RabbitMq__PrefetchCount"), 1)),
+            event_bus_consumer_concurrency=max(1, _parse_int(_env("EventBus__ConsumerConcurrency"), 4)),
             outbox_max_attempts=max(1, _parse_int(_env("Outbox__MaxAttempts"), 10)),
             outbox_retry_delay_seconds=max(0, _parse_int(_env("Outbox__RetryDelaySeconds"), 30)),
             outbox_retention_days=_parse_int(_env("Outbox__RetentionDays"), 7),
+            outbox_workers=max(1, _parse_int(_env("Outbox__Workers"), 4)),
             auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
             auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
             trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),

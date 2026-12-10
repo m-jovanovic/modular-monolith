@@ -16,6 +16,16 @@ def run() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = AppSettings.from_env()
+    if cfg.outbox_workers_per_module != cfg.outbox_workers:
+        # Logged here and not by the application: with several workers this is the only process whose
+        # INFO lines are shown, and every worker computes the same number.
+        logging.getLogger("modular_monolith.outbox").info(
+            "Outbox__Workers=%d is limited to %d per module: each of the %d process(es) has %d database connections.",
+            cfg.outbox_workers,
+            cfg.outbox_workers_per_module,
+            cfg.workers,
+            cfg.pool_size_per_worker,
+        )
     # Forwarded headers are resolved by TrustedProxies (ForwardedHeaders__TrustedProxies), not by uvicorn.
     # uvicorn picks its event loop and HTTP parser by what is installed: uvloop and httptools (both in the
     # dependencies) replace the pure-Python asyncio selector loop and h11.
