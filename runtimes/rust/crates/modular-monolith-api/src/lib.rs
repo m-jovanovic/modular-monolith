@@ -22,6 +22,8 @@ use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::event_bus::EventBusDiagnostics;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::module::ModuleContext;
+use modular_monolith_common::outbox::effective_workers;
+use modular_monolith_common::outbox::OutboxOptions;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::web::openapi_document;
@@ -44,6 +46,9 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub use config::AppConfig;
 pub use seed::{DemoPersonaDescriptor, DEMO_PERSONAS};
+
+/// Modules with an outbox. Their workers share the one connection pool.
+const OUTBOX_MODULE_COUNT: usize = 5;
 
 pub struct ModularMonolithApp {
     pub router: Router,
@@ -120,6 +125,21 @@ pub async fn build_app_with_span_sink(
         tracing::info!("Verified strict schema-per-module isolation: 0 tables in 'public' schema.");
     }
 
+    let pool_max_connections = pool.options().get_max_connections();
+    let outbox_workers = effective_workers(
+        config.outbox.workers,
+        pool_max_connections,
+        OUTBOX_MODULE_COUNT,
+    );
+    if outbox_workers != config.outbox.workers {
+        tracing::info!(
+            configured = config.outbox.workers,
+            effective = outbox_workers,
+            pool_max_connections,
+            "Outbox workers per module are limited by the connection pool"
+        );
+    }
+
     let runtime = create_event_bus(config.event_bus.clone(), span_sink.clone());
     let ctx = ModuleContext {
         pool: pool.clone(),
@@ -127,7 +147,10 @@ pub async fn build_app_with_span_sink(
         event_bus: Arc::clone(&runtime.bus),
         subscriptions: Arc::clone(&runtime.subscriptions),
         span_sink: span_sink.clone(),
-        outbox_options: config.outbox,
+        outbox_options: OutboxOptions {
+            workers: outbox_workers,
+            ..config.outbox
+        },
     };
 
     let cache = Arc::new(InMemoryCache::default());
@@ -163,7 +186,8 @@ pub async fn build_app_with_span_sink(
         orders.outbox(),
         shipments.outbox(),
     ];
-    let background_handles: Vec<JoinHandle<()>> = outboxes.iter().map(|o| o.spawn()).collect();
+    debug_assert_eq!(outboxes.len(), OUTBOX_MODULE_COUNT);
+    let background_handles: Vec<JoinHandle<()>> = outboxes.iter().flat_map(|o| o.spawn()).collect();
 
     if config.seed_demo_data {
         inventory.enable_demo_opening_stock();

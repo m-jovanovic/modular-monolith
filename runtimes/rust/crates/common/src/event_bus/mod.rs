@@ -139,11 +139,13 @@ pub fn create_event_bus(config: EventBusConfig, span_sink: Option<SpanSink>) -> 
             Arc::clone(&subscriptions),
             Arc::clone(&dispatcher),
             config.options.channel_capacity,
+            config.options.consumer_concurrency,
         )),
         EventBusTransport::RabbitMq => Arc::new(RabbitMqEventBus::new(
             config.rabbitmq,
             Arc::clone(&subscriptions),
             Arc::clone(&dispatcher),
+            config.options.consumer_concurrency,
         )),
     };
     let diagnostics = Arc::new(EventBusDiagnostics::new(
