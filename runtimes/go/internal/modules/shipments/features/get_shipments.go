@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -57,23 +58,26 @@ func NewGetShipmentsHandler(pool *pgxpool.Pool) *GetShipmentsHandler {
 }
 
 func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuery) (domain.Result[domain.PagedList[ShipmentResponse]], error) {
-	var statusPtr *string
+	var filter common.QueryFilter
 	if st := strings.TrimSpace(query.Status); st != "" {
-		statusPtr = &st
+		filter.AddValue("s.status = $?", st)
+	}
+	if query.CustomerID != nil {
+		filter.AddValue("s.customer_id = $?", *query.CustomerID)
 	}
 
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
-	const countSQL = `
+	countSQL := `
 		SELECT COUNT(*)::int FROM shipments.shipments s
-		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)`
-	const headsSQL = `
+		` + filter.Where()
+	headsSQL := `
 		SELECT s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name,
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
-		WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
+		` + filter.Where() + `
 		ORDER BY s.created_at_utc DESC, s.id DESC
-		LIMIT $3 OFFSET $4`
+		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
 	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
 	// then the lines of that page.
@@ -89,10 +93,10 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 	idxByID := make(map[uuid.UUID]int)
 
 	batch := &pgx.Batch{}
-	batch.Queue(countSQL, statusPtr, query.CustomerID).QueryRow(func(row pgx.Row) error {
+	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
-	batch.Queue(headsSQL, statusPtr, query.CustomerID, pageSize, offset).Query(func(rows pgx.Rows) error {
+	batch.Queue(headsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var sid, oid uuid.UUID
 			var r ShipmentResponse

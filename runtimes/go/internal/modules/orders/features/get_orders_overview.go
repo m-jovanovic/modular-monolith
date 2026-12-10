@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -34,7 +35,11 @@ func NewGetOrdersOverviewHandler(pool *pgxpool.Pool) *GetOrdersOverviewHandler {
 }
 
 func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOverviewQuery) (domain.Result[OrdersOverviewResponse], error) {
-	const sql = `
+	var filter common.QueryFilter
+	if query.CustomerID != nil {
+		filter.AddValue("customer_id = $?", *query.CustomerID)
+	}
+	sql := `
 		SELECT
 			COUNT(*)::int,
 			COUNT(*) FILTER (WHERE status = 'PendingStock')::int,
@@ -43,9 +48,9 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 			COUNT(*) FILTER (WHERE status = 'Delivered')::int,
 			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int,
 			COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0)::float8
-		FROM orders.orders WHERE ($1::uuid IS NULL OR customer_id = $1)`
+		FROM orders.orders ` + filter.Where()
 	var ov OrdersOverviewResponse
-	if err := h.pool.QueryRow(ctx, sql, query.CustomerID).Scan(
+	if err := h.pool.QueryRow(ctx, sql, filter.Args()...).Scan(
 		&ov.TotalOrders,
 		&ov.PendingStockCount,
 		&ov.ConfirmedCount,

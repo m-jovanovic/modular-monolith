@@ -61,3 +61,29 @@ func TestUserPermissionsPagedListTopicAndTraceParent(t *testing.T) {
 		t.Fatalf("TraceParentFromContext = %q, want %q", got, tp)
 	}
 }
+
+func TestQueryFilterNumbersPlaceholdersInArgumentOrder(t *testing.T) {
+	var none common.QueryFilter
+	if none.Where() != "" || len(none.Args()) != 0 || none.Placeholder(1) != "$1" {
+		t.Fatalf("an empty filter adds nothing: %q %v", none.Where(), none.Args())
+	}
+
+	var filter common.QueryFilter
+	filter.AddValue("p.status = $?", "Active")
+	filter.Add("NOT p.hidden")
+	filter.AddValue("(p.name ILIKE $? OR p.sku ILIKE $?)", "%x%")
+	if got := filter.Where(); got != "WHERE p.status = $1 AND NOT p.hidden AND (p.name ILIKE $2 OR p.sku ILIKE $2)" {
+		t.Fatalf("unexpected WHERE clause: %q", got)
+	}
+	if filter.Placeholder(1) != "$3" || filter.Placeholder(2) != "$4" {
+		t.Fatalf("paging placeholders must follow the filter's: %s %s", filter.Placeholder(1), filter.Placeholder(2))
+	}
+	args := filter.Args(25, 50)
+	if len(args) != 4 || args[0] != "Active" || args[1] != "%x%" || args[2] != 25 || args[3] != 50 {
+		t.Fatalf("unexpected arguments: %v", args)
+	}
+	// Each call returns its own slice: the count and the page of one batch take different arguments.
+	if count := filter.Args(); len(count) != 2 || len(args) != 4 {
+		t.Fatalf("unexpected count arguments: %v", count)
+	}
+}

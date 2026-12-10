@@ -34,7 +34,9 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
-		WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)`
+		WHERE s.id = $1`
+	// A caller who may only see their own shipments gets the ownership check added.
+	const ownedHeadSQL = headSQL + ` AND s.customer_id = $2`
 
 	const itemsSQL = `
 		SELECT si.id, si.product_id, si.sku, si.product_name, si.quantity
@@ -50,7 +52,11 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 
 	// The shipment and its lines go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	batch.Queue(headSQL, query.ShipmentID, query.CustomerID).QueryRow(func(row pgx.Row) error {
+	headQuery, headArgs := headSQL, []any{query.ShipmentID}
+	if query.CustomerID != nil {
+		headQuery, headArgs = ownedHeadSQL, append(headArgs, *query.CustomerID)
+	}
+	batch.Queue(headQuery, headArgs...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(
 			&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
 			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,

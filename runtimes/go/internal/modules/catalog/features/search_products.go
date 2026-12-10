@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
@@ -93,45 +94,41 @@ func searchProducts(
 	status string,
 	page, pageSize int,
 ) (domain.PagedList[ProductResponse], error) {
-	var searchPtr *string
-	if strings.TrimSpace(search) != "" {
-		pat := "%" + strings.TrimSpace(search) + "%"
-		searchPtr = &pat
+	var filter common.QueryFilter
+	if categoryID != nil {
+		filter.AddValue("p.category_id = $?", *categoryID)
 	}
-	var statusPtr *string
-	if strings.TrimSpace(status) != "" {
-		st := strings.TrimSpace(status)
-		statusPtr = &st
+	if st := strings.TrimSpace(status); st != "" {
+		filter.AddValue("p.status = $?", st)
+	}
+	if term := strings.TrimSpace(search); term != "" {
+		filter.AddValue("(p.name ILIKE $? OR p.sku ILIKE $?)", "%"+term+"%")
 	}
 	offset := (page - 1) * pageSize
 
-	const countSQL = `
+	countSQL := `
 		SELECT COUNT(*)::int
 		FROM catalog.products p
-		WHERE ($1::uuid IS NULL OR p.category_id = $1)
-		  AND ($2::text IS NULL OR p.status = $2)
-		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)`
-	const itemsSQL = `
+		` + filter.Where()
+	itemsSQL := `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
 		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id
-		WHERE ($1::uuid IS NULL OR p.category_id = $1)
-		  AND ($2::text IS NULL OR p.status = $2)
-		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+		` + filter.Where() + `
 		ORDER BY p.created_at_utc DESC
-		LIMIT $4 OFFSET $5`
+		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
 	var totalCount int
 	items := make([]ProductResponse, 0)
 
 	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	batch.Queue(countSQL, categoryID, statusPtr, searchPtr).QueryRow(func(row pgx.Row) error {
+	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
-	batch.Queue(itemsSQL, categoryID, statusPtr, searchPtr, pageSize, offset).Query(func(rows pgx.Rows) error {
+	batch.Queue(itemsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var pid, cid uuid.UUID
 			var r ProductResponse

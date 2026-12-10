@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
@@ -29,28 +30,32 @@ func NewGetStockItemsHandler(pool *pgxpool.Pool) *GetStockItemsHandler {
 
 func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQuery) (domain.Result[domain.PagedList[StockItemResponse]], error) {
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
-	const countSQL = `
+	var filter common.QueryFilter
+	if query.LowStockOnly {
+		filter.Add("(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued")
+	}
+	countSQL := `
 		SELECT COUNT(*)::int FROM inventory.stock_items s
-		WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))`
-	const pageSQL = `
+		` + filter.Where()
+	pageSQL := `
 		SELECT s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
 		       (s.quantity_on_hand - s.quantity_reserved), s.reorder_threshold,
 		       ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued),
 		       s.is_discontinued, s.updated_at_utc
 		FROM inventory.stock_items s
-		WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+		` + filter.Where() + `
 		ORDER BY s.sku ASC
-		LIMIT $2 OFFSET $3`
+		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
 	var totalCount int
 	items := make([]StockItemResponse, 0)
 
 	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	batch.Queue(countSQL, query.LowStockOnly).QueryRow(func(row pgx.Row) error {
+	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
-	batch.Queue(pageSQL, query.LowStockOnly, pageSize, offset).Query(func(rows pgx.Rows) error {
+	batch.Queue(pageSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id, pid uuid.UUID
 			var r StockItemResponse
