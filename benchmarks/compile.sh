@@ -90,6 +90,6 @@ if [ -n "$JSON" ]; then
 fi
 
 printf '%s\n' "$results" | jq -r 'to_entries[] | [.key, .value.cleanSeconds, .value.incrementalSeconds, .value.cleanCommand] | @tsv' \
-  | awk -F'\t' 'BEGIN{printf "%-12s %10s %15s   %s\n","runtime","clean s","incremental s","clean build"} {printf "%-12s %10.1f %15.2f   %s\n",$1,$2,$3,$4}'
+  | awk -F'\t' 'BEGIN{printf "%-12s %10s %15s   %s\n","runtime","clean s","incremental s","clean build"} {printf "%-12s %10.2f %15.2f   %s\n",$1,$2,$3,$4}'
 
 exit "$failed"
