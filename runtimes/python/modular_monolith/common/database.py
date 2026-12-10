@@ -39,6 +39,12 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
+    async def configure(conn: Any) -> None:
+        # psycopg keeps at most `prepared_max` statements (100 by default) per connection and drops the
+        # least recently used one beyond that. The modules issue more distinct statements than that, and a
+        # dropped statement has to run five more times before it is prepared again.
+        conn.prepared_max = 256
+
     return AsyncConnectionPool(
         conninfo=dsn,
         # All six runtimes cap their connections at 64 (split across worker processes), so they offer
@@ -46,9 +52,11 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         min_size=min(2, max_size),
         max_size=max_size,
         open=False,
-        # psycopg prepares a query after five runs, and PostgreSQL then switches to a generic plan that can't
-        # prune the optional filters (`%s IS NULL OR column = %s`). Custom plans keep each call's plan specific.
-        kwargs={"autocommit": True, "row_factory": dict_row, "options": "-c plan_cache_mode=force_custom_plan"},
+        # psycopg prepares a statement after five runs on a connection, and PostgreSQL's default
+        # `plan_cache_mode` then keeps one cached plan for it instead of planning every call. The list
+        # queries hold only the filters the caller set (see `where_clause`), so that plan fits every call.
+        kwargs={"autocommit": True, "row_factory": dict_row},
+        configure=configure,
     )
 
 
@@ -60,6 +68,19 @@ _ambient_connection: ContextVar[Any | None] = ContextVar("modular_monolith_ambie
 
 Query = tuple[str, Sequence[Any]]
 """A statement and its parameters."""
+
+
+def where_clause(filters: Sequence[Query]) -> Query:
+    """`WHERE a AND b` and the parameters of `a` and `b` in that order, for the filters a query applies;
+    empty when it applies none.
+
+    A filter the caller did not set stays out of the statement. Written as `%s IS NULL OR column = %s` it
+    would need a plan made for each call's values to use an index; a statement that holds only its real
+    filters gets a plan PostgreSQL can cache. `%s` placeholders bind by position, so each filter carries
+    the parameters its text mentions."""
+    if not filters:
+        return "", ()
+    return "WHERE " + " AND ".join(text for text, _ in filters), tuple(p for _, params in filters for p in params)
 
 
 class PostgresQueryExecutor:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import itertools
 import json
 import os
 import time
@@ -1336,6 +1337,137 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         lost = next(r for r in raced if r.status_code == 409)
         self.assertIn(lost.json()["title"], ("Shipments.ChangedConcurrently", "Shipments.InvalidTransition"))
         self.assertEqual(1, _dispatched_event_count(shipment["id"]))
+
+    def test_11_reads_apply_each_optional_filter_only_when_it_is_set(self) -> None:
+        product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="FILTER", initial_stock=5)
+        category_id = self.client.get(f"/api/catalog/products/{product_id}").json()["categoryId"]
+        placed = self.client.post(
+            "/api/orders",
+            headers=self.buyer_headers,
+            json={
+                "shippingStreet": "5 Filter Lane",
+                "shippingCity": "Austin",
+                "shippingCountry": "USA",
+                "shippingPostalCode": "78701",
+                "items": [{"productId": product_id, "quantity": 1}],
+            },
+        )
+        self.assertEqual(201, placed.status_code, placed.text)
+        order_id = placed.json()["orderId"]
+        order = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
+                == "Confirmed"
+                else None
+            )
+        )
+        self.assertIsNotNone(order)
+        buyer_id = order["customerId"]
+        shipment_id = _poll_until(
+            lambda: next(
+                (
+                    s["id"]
+                    for s in self.client.get("/api/shipments", headers=self.buyer_headers).json()["items"]
+                    if s["orderId"] == order_id
+                ),
+                None,
+            )
+        )
+        self.assertIsNotNone(shipment_id)
+
+        stranger_email = f"stranger-{uuid4().hex}@example.test"
+        registered = self.client.post(
+            "/api/users/register",
+            json={"email": stranger_email, "password": "Demo!Stranger123", "firstName": "No", "lastName": "Orders"},
+        )
+        self.assertEqual(201, registered.status_code, registered.text)
+        stranger_headers = self._login(stranger_email, "Demo!Stranger123")
+
+        def get(path: str, headers: dict[str, str] | None = None, **params: Any) -> Any:
+            response = self.client.get(path, headers=headers, params=params)
+            self.assertEqual(200, response.status_code, response.text)
+            return response.json()
+
+        def ids(page: dict[str, Any]) -> list[str]:
+            return [item["id"] for item in page["items"]]
+
+        # Repeated so the statements also run server-side prepared, which psycopg switches a statement to
+        # after five runs on a connection.
+        for _ in range(12):
+            # Catalog search: every combination of its three filters finds the product and nothing else.
+            everything = get("/api/catalog/products", pageSize=100)
+            for by_search, by_category, by_status in itertools.product((False, True), repeat=3):
+                params: dict[str, Any] = {"pageSize": 100}
+                if by_search:
+                    params["search"] = sku.lower()
+                if by_category:
+                    params["categoryId"] = category_id
+                if by_status:
+                    params["status"] = "Active"
+                page = get("/api/catalog/products", **params)
+                self.assertIn(product_id, ids(page), params)
+                self.assertLessEqual(page["totalCount"], everything["totalCount"])
+                if by_search:
+                    self.assertEqual([product_id], ids(page))
+                if by_category:
+                    self.assertEqual({category_id}, {p["categoryId"] for p in page["items"]})
+                if by_status:
+                    self.assertEqual({"Active"}, {p["status"] for p in page["items"]})
+                for miss in ({"search": "no-such-product"}, {"status": "Draft"}, {"categoryId": str(uuid4())}):
+                    missed = get("/api/catalog/products", **{**params, "search": sku, **miss})
+                    self.assertEqual((0, []), (missed["totalCount"], missed["items"]), miss)
+
+            # Orders: the owner filter and the status filter, alone and together.
+            all_orders = get("/api/orders", self.admin_headers, pageSize=100)
+            self.assertIn(order_id, ids(all_orders))
+            confirmed = get("/api/orders", self.admin_headers, pageSize=100, status="Confirmed")
+            self.assertIn(order_id, ids(confirmed))
+            self.assertEqual({"Confirmed"}, {o["status"] for o in confirmed["items"]})
+            self.assertLessEqual(confirmed["totalCount"], all_orders["totalCount"])
+            mine = get("/api/orders", self.buyer_headers, pageSize=100)
+            self.assertIn(order_id, ids(mine))
+            self.assertEqual({buyer_id}, {o["customerId"] for o in mine["items"]})
+            mine_confirmed = get("/api/orders", self.buyer_headers, pageSize=100, status="Confirmed")
+            self.assertIn(order_id, ids(mine_confirmed))
+            self.assertEqual(
+                {(buyer_id, "Confirmed")}, {(o["customerId"], o["status"]) for o in mine_confirmed["items"]}
+            )
+            self.assertNotIn(order_id, ids(get("/api/orders", self.buyer_headers, pageSize=100, status="Cancelled")))
+            self.assertNotIn(order_id, ids(get("/api/orders", self.admin_headers, pageSize=100, status="Cancelled")))
+            self.assertNotIn(order_id, ids(get("/api/orders", self.admin_headers, pageSize=100, mineOnly=True)))
+            self.assertEqual(0, get("/api/orders", stranger_headers)["totalCount"])
+            self.assertEqual(0, get("/api/orders", stranger_headers, status="Confirmed")["totalCount"])
+
+            self.assertEqual(all_orders["totalCount"], get("/api/orders/overview", self.admin_headers)["totalOrders"])
+            self.assertEqual(mine["totalCount"], get("/api/orders/overview", self.buyer_headers)["totalOrders"])
+            self.assertEqual(0, get("/api/orders/overview", stranger_headers)["totalOrders"])
+
+            self.assertEqual(order_id, get(f"/api/orders/{order_id}", self.admin_headers)["id"])
+            self.assertEqual(order_id, get(f"/api/orders/{order_id}", self.buyer_headers)["id"])
+            self.assertEqual(404, self.client.get(f"/api/orders/{order_id}", headers=stranger_headers).status_code)
+
+            # Shipments: the status filter and the owner filter, alone and together.
+            for headers in (self.warehouse_headers, self.buyer_headers):
+                self.assertIn(shipment_id, ids(get("/api/shipments", headers, pageSize=100)))
+                pending = get("/api/shipments", headers, pageSize=100, status="Pending")
+                self.assertIn(shipment_id, ids(pending))
+                self.assertEqual({"Pending"}, {s["status"] for s in pending["items"]})
+                self.assertNotIn(shipment_id, ids(get("/api/shipments", headers, pageSize=100, status="Delivered")))
+                self.assertEqual(shipment_id, get(f"/api/shipments/{shipment_id}", headers)["id"])
+            self.assertEqual(0, get("/api/shipments", stranger_headers)["totalCount"])
+            self.assertEqual(0, get("/api/shipments", stranger_headers, status="Pending")["totalCount"])
+            self.assertEqual(
+                404, self.client.get(f"/api/shipments/{shipment_id}", headers=stranger_headers).status_code
+            )
+
+            # Stock movements: with and without the product filter.
+            recent = get("/api/inventory/movements", self.warehouse_headers, limit=200)
+            of_product = get("/api/inventory/movements", self.warehouse_headers, productId=product_id, limit=200)
+            self.assertTrue(of_product)
+            self.assertEqual({product_id}, {m["productId"] for m in of_product})
+            self.assertEqual([m for m in recent if m["productId"] == product_id], of_product)
+            self.assertEqual([], get("/api/inventory/movements", self.warehouse_headers, productId=str(uuid4())))
 
     def test_09_oidc_mode_jit_provisioning_and_local_auth_disabled(self) -> None:
         import http.server

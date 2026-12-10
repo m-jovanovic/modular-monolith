@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import format_utc, problem_response
@@ -71,23 +71,25 @@ class GetStockItemsQueryHandler:
             s.is_discontinued,
             s.updated_at_utc
         FROM inventory.stock_items s
-        WHERE (NOT %s OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+    """
+    _PAGE_SQL = """
         ORDER BY s.sku ASC
         LIMIT %s OFFSET %s
     """
     _COUNT_SQL = """
         SELECT COUNT(*)::int AS total
         FROM inventory.stock_items s
-        WHERE (NOT %s OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
     """
+    _LOW_STOCK_FILTER = "(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued"
 
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, query: GetStockItemsQuery) -> Result[PagedList[StockItemResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
+        where, _ = where_clause([(self._LOW_STOCK_FILTER, ())] if query.low_stock_only else [])
         total, rows = await self._db.fetch_page(
-            (self._COUNT_SQL, (query.low_stock_only,)), (self._SQL, (query.low_stock_only, page_size, offset))
+            (self._COUNT_SQL + where, ()), (self._SQL + where + self._PAGE_SQL, (page_size, offset))
         )
         items = [map_stock_row(r) for r in rows]
         return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))

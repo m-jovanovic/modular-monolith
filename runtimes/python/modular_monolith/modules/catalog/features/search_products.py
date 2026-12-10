@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList
 from modular_monolith.common.web import problem_response
@@ -31,9 +31,6 @@ class SearchProductsQueryHandler:
     _COUNT_SQL = """
         SELECT COUNT(*)::int AS cnt
         FROM catalog.products p
-        WHERE (%s::uuid IS NULL OR p.category_id = %s::uuid)
-          AND (%s::text IS NULL OR p.status = %s::text)
-          AND (%s::text IS NULL OR p.name ILIKE %s::text OR p.sku ILIKE %s::text)
     """
     _ITEMS_SQL = """
         SELECT
@@ -51,9 +48,8 @@ class SearchProductsQueryHandler:
             p.updated_at_utc
         FROM catalog.products p
         JOIN catalog.categories c ON c.id = p.category_id
-        WHERE (%s::uuid IS NULL OR p.category_id = %s::uuid)
-          AND (%s::text IS NULL OR p.status = %s::text)
-          AND (%s::text IS NULL OR p.name ILIKE %s::text OR p.sku ILIKE %s::text)
+    """
+    _PAGE_SQL = """
         ORDER BY p.created_at_utc DESC
         LIMIT %s OFFSET %s
     """
@@ -68,17 +64,17 @@ class SearchProductsQueryHandler:
 
         status = query.status.strip() if query.status and query.status.strip() else None
         pattern = f"%{query.search_term.strip()}%" if query.search_term and query.search_term.strip() else None
-        filter_params = (
-            query.category_id,
-            query.category_id,
-            status,
-            status,
-            pattern,
-            pattern,
-            pattern,
-        )
+        filters: list[Query] = []
+        if query.category_id is not None:
+            filters.append(("p.category_id = %s::uuid", (query.category_id,)))
+        if status is not None:
+            filters.append(("p.status = %s::text", (status,)))
+        if pattern is not None:
+            filters.append(("(p.name ILIKE %s::text OR p.sku ILIKE %s::text)", (pattern, pattern)))
+        where, filter_params = where_clause(filters)
         total, rows = await self._db.fetch_page(
-            (self._COUNT_SQL, filter_params), (self._ITEMS_SQL, (*filter_params, page_size, offset))
+            (self._COUNT_SQL + where, filter_params),
+            (self._ITEMS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
         )
         items = [map_product_row(r) for r in rows]
         return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))

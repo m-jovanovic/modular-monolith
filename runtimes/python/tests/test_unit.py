@@ -24,7 +24,7 @@ from modular_monolith.common.config import (
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
-from modular_monolith.common.database import ActiveUnitOfWorkScope, qualified_table
+from modular_monolith.common.database import ActiveUnitOfWorkScope, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
@@ -623,6 +623,12 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("orders.outbox_messages", qualified_table("orders", "outbox_messages"))
         with self.assertRaises(ValueError):
             qualified_table("orders; DROP", "outbox_messages")
+
+        self.assertEqual(("", ()), where_clause([]))
+        self.assertEqual(
+            ("WHERE o.customer_id = %s AND (p.name ILIKE %s OR p.sku ILIKE %s)", (7, "%a%", "%a%")),
+            where_clause([("o.customer_id = %s", (7,)), ("(p.name ILIKE %s OR p.sku ILIKE %s)", ("%a%", "%a%"))]),
+        )
 
         scope = ActiveUnitOfWorkScope(conn=object())
         scope.stage(lambda _c: asyncio.sleep(0))

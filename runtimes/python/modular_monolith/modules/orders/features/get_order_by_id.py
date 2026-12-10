@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.web import format_utc, problem_response, require_permission, to_money
 from modular_monolith.modules.orders.domain import OrderErrors
@@ -103,7 +103,6 @@ class GetOrderByIdQueryHandler:
             o.created_at_utc,
             o.updated_at_utc
         FROM orders.orders o
-        WHERE o.id = %s AND (%s::uuid IS NULL OR o.customer_id = %s)
     """
     _ITEMS_SQL = """
         SELECT
@@ -123,8 +122,12 @@ class GetOrderByIdQueryHandler:
         self._db = db
 
     async def handle(self, order_id: UUID, customer_id: UUID | None = None) -> Result[OrderResponse]:
+        filters: list[Query] = [("o.id = %s", (order_id,))]
+        if customer_id is not None:
+            filters.append(("o.customer_id = %s", (customer_id,)))
+        where, head_params = where_clause(filters)
         head_rows, item_rows = await self._db.fetch_batch(
-            (self._HEAD_SQL, (order_id, customer_id, customer_id)), (self._ITEMS_SQL, (order_id,))
+            (self._HEAD_SQL + where, head_params), (self._ITEMS_SQL, (order_id,))
         )
         if not head_rows:
             return Result.failure(OrderErrors.not_found(order_id))
