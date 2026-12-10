@@ -22,7 +22,11 @@ services:
       - work_mem=8MB
       # The write load fills the default 1GB of WAL every 20 seconds, and each forced checkpoint stalls commits.
       - -c
-      - max_wal_size=8GB
+      - max_wal_size=${BENCH_WAL_MAX_GB:-16}GB
+      # Keeps that much finished WAL for reuse; run.sh writes it once per runtime (see start_database there).
+      # max_wal_size is twice this, so writing it does not itself trigger a checkpoint.
+      - -c
+      - min_wal_size=${BENCH_WAL_GB:-8}GB
     environment:
       POSTGRES_DB: modular_monolith
       POSTGRES_USER: modular_monolith

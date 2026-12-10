@@ -42,6 +42,7 @@ export BENCH_DB_MEMORY="${BENCH_DB_MEMORY:-2g}"
 export BENCH_API_CPUSET="${BENCH_API_CPUSET:-}"
 export BENCH_DB_CPUSET="${BENCH_DB_CPUSET:-}"
 export BENCH_K6_CPUSET="${BENCH_K6_CPUSET:-}"
+export BENCH_WAL_GB="${BENCH_WAL_GB:-8}"
 export BENCH_K6_VERSION="${BENCH_K6_VERSION:-2.4.0}"
 
 usage() {
@@ -62,6 +63,7 @@ Options:
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
   --db-cpus N         CPU quota of PostgreSQL (default: $BENCH_DB_CPUS)
+  --wal-gb N          WAL PostgreSQL keeps ready for reuse, written once per runtime before measuring (default: $BENCH_WAL_GB)
   --api-cpuset SET    pin the runtime to these cores (Linux), e.g. 0-1
   --db-cpuset SET     pin PostgreSQL to these cores
   --k6-cpuset SET     pin the load generator to these cores
@@ -89,6 +91,7 @@ while [ $# -gt 0 ]; do
     --label) LABEL="$2"; shift 2 ;;
     --api-cpus) BENCH_API_CPUS="$2"; shift 2 ;;
     --db-cpus) BENCH_DB_CPUS="$2"; shift 2 ;;
+    --wal-gb) BENCH_WAL_GB="$2"; shift 2 ;;
     --api-cpuset) BENCH_API_CPUSET="$2"; shift 2 ;;
     --db-cpuset) BENCH_DB_CPUSET="$2"; shift 2 ;;
     --k6-cpuset) BENCH_K6_CPUSET="$2"; shift 2 ;;
@@ -124,6 +127,7 @@ export BENCH_OUT_DIR="$SCRATCH"
 export BENCH_UID="$(id -u)"
 
 COMPOSE="docker compose --progress quiet -f $BENCH_DIR/compose.yaml"
+export BENCH_WAL_MAX_GB=$(( BENCH_WAL_GB * 2 ))
 # With a remote load generator the runtime is published on the host so the k6 machine can reach it.
 [ -z "$K6_HOST" ] || COMPOSE="$COMPOSE -f $BENCH_DIR/compose.remote-load.yaml"
 REMOTE_DIR=".mm-bench"
@@ -139,6 +143,13 @@ now_ms() {
 
 psql_q() {
   $COMPOSE exec -T postgres psql -U modular_monolith -d modular_monolith -AtX -v ON_ERROR_STOP=1 -c "$1"
+}
+
+# Statements on the maintenance database, each one outside a transaction (DROP DATABASE and CHECKPOINT need that).
+psql_admin() {
+  local args=() sql
+  for sql in "$@"; do args+=(-c "$sql"); done
+  $COMPOSE exec -T postgres psql -U modular_monolith -d postgres -AtX -v ON_ERROR_STOP=1 "${args[@]}"
 }
 
 # HTTP calls from inside the network (busybox wget in the postgres image), so no host port is published.
@@ -326,13 +337,30 @@ sustained_record() {
 }
 
 # Starts a fresh PostgreSQL and the runtime on empty volumes. READY_MS is the time to the first 200 from /ready.
-start_stack() {
-  local runtime="$1" t0
-  log "$runtime: starting a fresh PostgreSQL"
+# A new PostgreSQL has no finished WAL segments to reuse, so under load it creates one every second or so:
+# 16 MB of zeros written and synced while every commit waits, and twice the WAL bytes on the disk. A server
+# that has been running for a while renames old segments instead. So the segments are written once here,
+# before anything is measured, and the same PostgreSQL then serves every data set of this runtime.
+start_database() {
+  local runtime="$1" segments=$(( BENCH_WAL_GB * 64 ))
+  log "$runtime: starting a fresh PostgreSQL and writing ${BENCH_WAL_GB}GB of WAL segments for it to reuse"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
   $COMPOSE up -d --wait postgres >/dev/null
-  psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null \
-    || { log "$runtime: could not prepare the benchmark schema in PostgreSQL"; return 1; }
+  psql_admin "DO \$\$ BEGIN FOR i IN 1..$segments LOOP
+                PERFORM pg_logical_emit_message(false, 'bench', 'segment'); PERFORM pg_switch_wal();
+              END LOOP; END \$\$" "CHECKPOINT" >/dev/null \
+    || { log "$runtime: could not prepare PostgreSQL's WAL"; return 1; }
+}
+
+# An empty database in the running PostgreSQL and a new runtime process.
+start_stack() {
+  local runtime="$1" t0
+  log "$runtime: creating an empty database"
+  $COMPOSE rm -sf api >/dev/null 2>&1 || true
+  psql_admin "DROP DATABASE IF EXISTS modular_monolith WITH (FORCE)" "CREATE DATABASE modular_monolith" >/dev/null \
+    && psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null \
+    && psql_admin "CHECKPOINT" >/dev/null \
+    || { log "$runtime: could not prepare the benchmark database in PostgreSQL"; return 1; }
 
   log "$runtime: starting the runtime"
   t0="$(now_ms)"
@@ -434,6 +462,7 @@ bench_runtime() {
   fi
   image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")"
 
+  start_database "$runtime" || return 1
   start_stack "$runtime" || return 1
   ready_ms="$READY_MS"
   arch="$(api_get /api/system/architecture)"
