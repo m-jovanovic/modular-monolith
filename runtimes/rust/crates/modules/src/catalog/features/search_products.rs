@@ -153,7 +153,10 @@ pub(crate) async fn query_search_products(
         ) p ON true
         ORDER BY p.created_at_utc DESC"#
     );
+    // The best plan for a text search depends on the term (the trigram indexes for a selective one, a
+    // scan for a broad one), so a search is planned for its term instead of reusing a cached plan.
     let rows = sqlx::query(&sql)
+        .persistent(pattern.is_none())
         .bind(category_id)
         .bind(status)
         .bind(pattern.as_deref())

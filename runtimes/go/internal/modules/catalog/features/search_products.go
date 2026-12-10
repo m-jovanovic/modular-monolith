@@ -101,8 +101,10 @@ func searchProducts(
 	if st := strings.TrimSpace(status); st != "" {
 		filter.AddValue("p.status = $?", st)
 	}
+	searching := false
 	if term := strings.TrimSpace(search); term != "" {
 		filter.AddValue("(p.name ILIKE $? OR p.sku ILIKE $?)", "%"+term+"%")
+		searching = true
 	}
 	offset := (page - 1) * pageSize
 
@@ -125,6 +127,12 @@ func searchProducts(
 
 	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
+	if searching {
+		// The best plan for a text search depends on the term (the trigram indexes for a selective one,
+		// a scan for a broad one), so a search is planned for its term instead of reusing a cached plan.
+		batch.Queue("BEGIN")
+		batch.Queue("SET LOCAL plan_cache_mode = force_custom_plan")
+	}
 	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
@@ -158,6 +166,9 @@ func searchProducts(
 		}
 		return nil
 	})
+	if searching {
+		batch.Queue("COMMIT")
+	}
 	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.PagedList[ProductResponse]{}, err
 	}

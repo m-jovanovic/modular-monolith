@@ -1237,7 +1237,7 @@ class FullStackIntegrationTests {
         UUID stranger = UUID.randomUUID();
 
         // Each expectation states every filter in one fixed statement, where an unset one is a NULL parameter.
-        CatalogReadQueries catalogQueries = new CatalogReadQueries(jdbcTemplate);
+        CatalogReadQueries catalogQueries = new CatalogReadQueries(jdbcTemplate, transactionTemplate);
         for (UUID category : unsetAnd(categoryId)) {
             for (String status : unsetAnd("Active")) {
                 for (String pattern : unsetAnd("%" + sku + "%")) {

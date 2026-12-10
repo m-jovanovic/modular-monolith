@@ -109,16 +109,22 @@ class PostgresQueryExecutor:
             finally:
                 _ambient_connection.reset(token)
 
-    async def fetch_batch(self, *queries: Query) -> list[list[dict[str, Any]]]:
+    async def fetch_batch(self, *queries: Query, plan_per_call: bool = False) -> list[list[dict[str, Any]]]:
         """Sends the statements together in one round trip (libpq pipeline mode) and returns each one's
-        rows. For reads that do not depend on each other: a page and its total, a head and its lines."""
+        rows. For reads that do not depend on each other: a page and its total, a head and its lines.
+
+        `plan_per_call` keeps the statements unprepared, so PostgreSQL plans them for this call's values
+        instead of reusing a cached plan: for a text search, whose best plan depends on the term."""
+        prepare = False if plan_per_call else None
         async with self._connection() as conn, conn.pipeline():
-            cursors = [await conn.execute(sql, params) for sql, params in queries]
+            cursors = [await conn.execute(sql, params, prepare=prepare) for sql, params in queries]
             return [await cur.fetchall() for cur in cursors]
 
-    async def fetch_page(self, count: Query, page: Query) -> tuple[int, list[dict[str, Any]]]:
+    async def fetch_page(
+        self, count: Query, page: Query, *, plan_per_call: bool = False
+    ) -> tuple[int, list[dict[str, Any]]]:
         """A paged list: the total and the page's rows in one round trip."""
-        count_rows, rows = await self.fetch_batch(count, page)
+        count_rows, rows = await self.fetch_batch(count, page, plan_per_call=plan_per_call)
         return int(next(iter(count_rows[0].values())) or 0), rows
 
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:

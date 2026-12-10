@@ -41,7 +41,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
-            Sql(where),
+            Sql(where, planPerCall: searchPattern is not null),
             new
             {
                 query.CategoryId,
@@ -57,8 +57,14 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         return new PagedList<ProductResponse>(items, page, pageSize, totalCount);
     }
 
-    private static string Sql(string where) =>
+    /// <summary>
+    /// The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan
+    /// for a broad one), so a search is planned for its term instead of reusing a cached plan.
+    /// </summary>
+    private static string Sql(string where, bool planPerCall) =>
         $"""
+        {(planPerCall ? "BEGIN; SET LOCAL plan_cache_mode = force_custom_plan;" : string.Empty)}
+
         SELECT COUNT(*)::int
         FROM catalog.products p
         {where};
@@ -81,6 +87,8 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         {where}
         ORDER BY p.created_at_utc DESC
         LIMIT @PageSize OFFSET @Offset;
+
+        {(planPerCall ? "COMMIT;" : string.Empty)}
         """;
 }
 

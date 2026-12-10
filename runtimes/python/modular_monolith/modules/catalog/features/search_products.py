@@ -75,6 +75,7 @@ class SearchProductsQueryHandler:
         total, rows = await self._db.fetch_page(
             (self._COUNT_SQL + where, filter_params),
             (self._ITEMS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
+            plan_per_call=pattern is not None,
         )
         items = [map_product_row(r) for r in rows]
         return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))

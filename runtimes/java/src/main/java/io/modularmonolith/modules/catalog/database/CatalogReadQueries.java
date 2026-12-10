@@ -7,12 +7,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 public final class CatalogReadQueries {
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactionTemplate;
 
-    public CatalogReadQueries(JdbcTemplate jdbc) {
+    public CatalogReadQueries(JdbcTemplate jdbc, TransactionTemplate transactionTemplate) {
         this.jdbc = jdbc;
+        this.transactionTemplate = transactionTemplate;
     }
     public List<CategoryRow> findAllCategories() {
         return jdbc.query(
@@ -37,6 +40,23 @@ public final class CatalogReadQueries {
         return rows.stream().findFirst();
     }
     public PagedList<ProductRow> searchProducts(
+            String searchPattern,
+            UUID categoryId,
+            String status,
+            int page,
+            int pageSize) {
+        if (searchPattern == null) {
+            return queryProducts(null, categoryId, status, page, pageSize);
+        }
+        // The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan
+        // for a broad one), so a search is planned for its term instead of reusing a cached plan.
+        return transactionTemplate.execute(tx -> {
+            jdbc.execute("SET LOCAL plan_cache_mode = force_custom_plan");
+            return queryProducts(searchPattern, categoryId, status, page, pageSize);
+        });
+    }
+
+    private PagedList<ProductRow> queryProducts(
             String searchPattern,
             UUID categoryId,
             String status,
