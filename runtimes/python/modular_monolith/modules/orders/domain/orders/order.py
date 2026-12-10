@@ -178,11 +178,23 @@ class Order(Entity):
         """The warehouse started picking: from here on the stock is leaving, so cancelling is refused."""
         if self.fulfilment_started_at_utc is not None:
             return
+        # PendingStock is accepted: a shipment only exists after stock was reserved, so this event
+        # can overtake order-stock-reserved and the order must stop being cancellable all the same.
+        if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED):
+            return
         self.fulfilment_started_at_utc = utc_now
         self.updated_at_utc = utc_now
 
     def mark_shipped(self, carrier: str, tracking_code: str, utc_now: datetime) -> None:
-        if self.status in (OrderStatus.CANCELLED, OrderStatus.STOCK_REJECTED, OrderStatus.DELIVERED):
+        if self.status in (OrderStatus.CANCELLED, OrderStatus.STOCK_REJECTED):
+            return
+        if self.status == OrderStatus.DELIVERED:
+            # Delivered was handled before dispatched: keep the status, but take the carrier and
+            # tracking code the order would otherwise never get. A redelivery finds them set.
+            if self.carrier is None:
+                self.carrier = carrier
+                self.tracking_code = tracking_code
+                self.updated_at_utc = utc_now
             return
         self.status = OrderStatus.SHIPPED
         self.carrier = carrier
@@ -190,7 +202,9 @@ class Order(Entity):
         self.updated_at_utc = utc_now
 
     def mark_delivered(self, utc_now: datetime) -> None:
-        if self.status not in (OrderStatus.SHIPPED, OrderStatus.CONFIRMED):
+        # PendingStock is accepted: delivered can overtake both order-stock-reserved and dispatched,
+        # and ignoring it would leave the order Shipped for good.
+        if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED, OrderStatus.SHIPPED):
             return
         self.status = OrderStatus.DELIVERED
         self.updated_at_utc = utc_now

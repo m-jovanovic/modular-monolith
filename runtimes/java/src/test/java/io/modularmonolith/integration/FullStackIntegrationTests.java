@@ -94,6 +94,7 @@ import tools.jackson.databind.JsonNode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ExtendWith(DatabaseConfiguredCondition.class)
@@ -1361,6 +1362,50 @@ class FullStackIntegrationTests {
                 Integer.class, "%" + shipmentId + "%"));
         assertEquals("Shipped", exchange("/api/orders/" + orderId, HttpMethod.GET, authEntity(buyer, null),
                 JsonNode.class).getBody().get("status").asString());
+    }
+
+    @Test
+    @Order(15)
+    void dispatchedHandledAfterDeliveredStillPersistsCarrierAndTrackingCode() {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "OOO-" + UUID.randomUUID().toString().substring(0, 8),
+                "Out-of-order part", BigDecimal.TEN, "USD", 10, 1);
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
+                authEntity(buyer, Map.of(
+                        "shippingStreet", "1 Swap Rd",
+                        "shippingCity", "Austin",
+                        "shippingCountry", "USA",
+                        "shippingPostalCode", "78701",
+                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
+                JsonNode.class);
+        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
+        UUID orderId = UUID.fromString(placed.getBody().get("orderId").asString());
+        awaitAllMessagingIdle();
+        String orderSql = "SELECT status, carrier, tracking_code FROM orders.orders WHERE id = ?";
+        assertEquals("Confirmed", jdbcTemplate.queryForMap(orderSql, orderId).get("status"));
+
+        // The two shipment events reach Orders swapped: delivered first, dispatched second.
+        assertTrue(ordersFacade.markDelivered(orderId).isSuccess());
+        Map<String, Object> delivered = jdbcTemplate.queryForMap(orderSql, orderId);
+        assertEquals("Delivered", delivered.get("status"));
+        assertNull(delivered.get("carrier"));
+        assertNull(delivered.get("tracking_code"));
+
+        assertTrue(ordersFacade.markShipped(orderId, "DHL Express", "DHL-SWAP").isSuccess());
+        // A redelivered dispatch with other values changes nothing.
+        assertTrue(ordersFacade.markShipped(orderId, "FedEx", "FDX-SWAP").isSuccess());
+        Map<String, Object> shipped = jdbcTemplate.queryForMap(orderSql, orderId);
+        assertEquals("Delivered", shipped.get("status"));
+        assertEquals("DHL Express", shipped.get("carrier"));
+        assertEquals("DHL-SWAP", shipped.get("tracking_code"));
+        JsonNode order = exchange("/api/orders/" + orderId, HttpMethod.GET, authEntity(buyer, null),
+                JsonNode.class).getBody();
+        assertEquals("Delivered", order.get("status").asString());
+        assertEquals("DHL Express", order.get("carrier").asString());
+        assertEquals("DHL-SWAP", order.get("trackingCode").asString());
     }
 
     @Test

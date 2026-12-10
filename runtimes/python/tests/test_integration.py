@@ -1763,6 +1763,145 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"processed": total, "attempts": 0, "receipts": total}, await self._bookkeeping())
 
 
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OrderSagaOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
+    """The Orders saga handlers against PostgreSQL, fed shipment events in an order the saga never raised them in."""
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
+        from modular_monolith.modules.orders.database.orders_db import OrdersDb
+
+        self.pool = create_async_pool(TEST_DB_URL, 2)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_orders_migrations(self.pool)
+        self.db = OrdersDb(self.pool)
+
+    async def _place_order(self) -> UUID:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.modules.orders.domain import Order, OrderLineSnapshot
+
+        order = Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada Lovelace",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
+            utc_now=utc_now(),
+        ).value
+        # No order-placed outbox row: the other modules must not start a saga for this order.
+        order.clear_domain_events()
+        async with self.db.transaction_scope():
+            self.db.insert_order(order)
+            await self.db.save_changes()
+        return order.id
+
+    async def _row(self, order_id: UUID) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT status, carrier, tracking_code, fulfilment_started_at_utc, updated_at_utc "
+                "FROM orders.orders WHERE id = %s",
+                (order_id,),
+            )
+            return dict(await cur.fetchone())
+
+    async def test_dispatched_after_delivered_persists_carrier_and_tracking_code(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.inventory.contracts import OrderStockReservedIntegrationEvent
+        from modular_monolith.modules.orders.features.confirm_order_stock import (
+            ConfirmOrderStockCommandHandler,
+            OrderStockReservedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_delivered import (
+            MarkOrderDeliveredCommandHandler,
+            ShipmentDeliveredIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_fulfilment_started import (
+            MarkOrderFulfilmentStartedCommandHandler,
+            ShipmentFulfilmentStartedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_shipped import (
+            MarkOrderShippedCommandHandler,
+            ShipmentDispatchedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.shipments.contracts import (
+            ShipmentDeliveredIntegrationEvent,
+            ShipmentDispatchedIntegrationEvent,
+            ShipmentFulfilmentStartedIntegrationEvent,
+        )
+
+        fulfilment_started = ShipmentFulfilmentStartedIntegrationEventHandler(
+            MarkOrderFulfilmentStartedCommandHandler(system_clock, self.db)
+        )
+        delivered = ShipmentDeliveredIntegrationEventHandler(MarkOrderDeliveredCommandHandler(system_clock, self.db))
+        dispatched = ShipmentDispatchedIntegrationEventHandler(MarkOrderShippedCommandHandler(system_clock, self.db))
+        stock_reserved = OrderStockReservedIntegrationEventHandler(
+            ConfirmOrderStockCommandHandler(system_clock, self.db)
+        )
+        order_id = await self._place_order()
+        shipment_id = uuid4()
+
+        async def _handle(handler: Any, event: Any) -> dict[str, Any]:
+            async with self.db.transaction_scope():
+                await handler.handle(event)
+            return await self._row(order_id)
+
+        # Every shipment event overtakes order-stock-reserved, and delivered overtakes dispatched.
+        after_start = await _handle(
+            fulfilment_started,
+            ShipmentFulfilmentStartedIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id),
+        )
+        self.assertEqual("PendingStock", after_start["status"])
+        self.assertIsNotNone(after_start["fulfilment_started_at_utc"])
+        self.assertEqual(after_start["fulfilment_started_at_utc"], after_start["updated_at_utc"])
+
+        after_delivery = await _handle(
+            delivered,
+            ShipmentDeliveredIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id, utc_now()),
+        )
+        self.assertEqual(
+            ("Delivered", None, None),
+            (after_delivery["status"], after_delivery["carrier"], after_delivery["tracking_code"]),
+        )
+        self.assertGreater(after_delivery["updated_at_utc"], after_start["updated_at_utc"])
+
+        after_dispatch = await _handle(
+            dispatched,
+            ShipmentDispatchedIntegrationEvent(
+                uuid4(), utc_now(), shipment_id, "SHP-1", order_id, "DHL Express", "TRK-LATE"
+            ),
+        )
+        self.assertEqual(
+            ("Delivered", "DHL Express", "TRK-LATE", after_start["fulfilment_started_at_utc"]),
+            (
+                after_dispatch["status"],
+                after_dispatch["carrier"],
+                after_dispatch["tracking_code"],
+                after_dispatch["fulfilment_started_at_utc"],
+            ),
+        )
+        self.assertGreater(after_dispatch["updated_at_utc"], after_delivery["updated_at_utc"])
+
+        # A redelivered dispatch with other values and the late order-stock-reserved change nothing.
+        await _handle(
+            dispatched,
+            ShipmentDispatchedIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id, "UPS", "TRK-OTHER"),
+        )
+        final = await _handle(
+            stock_reserved,
+            OrderStockReservedIntegrationEvent(
+                uuid4(), utc_now(), order_id, "ORD-1", "Ada", "1 Main", "London", "UK", "N1", ()
+            ),
+        )
+        self.assertEqual(after_dispatch, final)
+
+
 @unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
 class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:

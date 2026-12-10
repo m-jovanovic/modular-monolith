@@ -392,6 +392,77 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		}
 	})
 
+	// Shipment events are not handled in the order they were raised, and Orders may not have handled the
+	// stock reservation yet when they arrive.
+	t.Run("OrdersToleratesShipmentEventsInAnyOrder", func(t *testing.T) {
+		publish := func(evt eventbus.IntegrationEvent) {
+			t.Helper()
+			if err := app.Bus.Publish(ctx, evt); err != nil {
+				t.Fatalf("publish %T: %v", evt, err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+		}
+		expectOrder := func(orderID uuid.UUID, status, carrier, trackingCode string, fulfilmentStarted bool) time.Time {
+			t.Helper()
+			var gotStatus, gotCarrier, gotTrackingCode string
+			var gotFulfilmentStarted bool
+			var updatedAt time.Time
+			if err := pool.QueryRow(ctx,
+				`SELECT status, COALESCE(carrier, ''), COALESCE(tracking_code, ''), fulfilment_started_at_utc IS NOT NULL, updated_at_utc
+				 FROM orders.orders WHERE id = $1`, orderID).Scan(&gotStatus, &gotCarrier, &gotTrackingCode, &gotFulfilmentStarted, &updatedAt); err != nil {
+				t.Fatalf("read order: %v", err)
+			}
+			if gotStatus != status || gotCarrier != carrier || gotTrackingCode != trackingCode || gotFulfilmentStarted != fulfilmentStarted {
+				t.Fatalf("expected order %s/%q/%q/fulfilment started %t, got %s/%q/%q/%t",
+					status, carrier, trackingCode, fulfilmentStarted, gotStatus, gotCarrier, gotTrackingCode, gotFulfilmentStarted)
+			}
+			return updatedAt
+		}
+		placeConfirmedOrder := func() uuid.UUID {
+			t.Helper()
+			orderID, err := uuid.Parse(w.placeOrder(w.productID))
+			if err != nil {
+				t.Fatalf("place order: %v", err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+			expectOrder(orderID, "Confirmed", "", "", false)
+			return orderID
+		}
+		now := time.Now().UTC()
+		shipmentID := uuid.New()
+		delivered := func(orderID uuid.UUID) shpcontracts.ShipmentDeliveredIntegrationEvent {
+			return shpcontracts.ShipmentDeliveredIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID, DeliveredAtUTC: now}
+		}
+		dispatched := func(orderID uuid.UUID, carrier, trackingCode string) shpcontracts.ShipmentDispatchedIntegrationEvent {
+			return shpcontracts.ShipmentDispatchedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID, Carrier: carrier, TrackingCode: trackingCode}
+		}
+
+		// Delivered is handled before dispatched: the carrier and tracking code still reach the order, once.
+		orderID := placeConfirmedOrder()
+		publish(delivered(orderID))
+		deliveredAt := expectOrder(orderID, "Delivered", "", "", false)
+		publish(dispatched(orderID, "DHL", "TRK-LATE-1"))
+		if updatedAt := expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false); !updatedAt.After(deliveredAt) {
+			t.Fatalf("expected the late dispatch to move the updated timestamp past %s, got %s", deliveredAt, updatedAt)
+		}
+		publish(dispatched(orderID, "FedEx", "TRK-OTHER"))
+		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false)
+
+		// Picking, delivery and dispatch are handled while the order is still PendingStock in Orders.
+		orderID = placeConfirmedOrder()
+		exec("UPDATE orders.orders SET status = 'PendingStock' WHERE id = $1", orderID)
+		publish(shpcontracts.ShipmentFulfilmentStartedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID})
+		expectOrder(orderID, "PendingStock", "", "", true)
+		expect(http.MethodPost, "/api/orders/"+orderID.String()+"/cancel", w.buyer, map[string]string{"reason": "Changed my mind"}, http.StatusConflict, "Orders.FulfilmentStarted")
+		publish(delivered(orderID))
+		expectOrder(orderID, "Delivered", "", "", true)
+		publish(dispatched(orderID, "DHL", "TRK-LATE-2"))
+		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-2", true)
+		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
+			t.Fatalf("expected no dead letters, got %+v", dead)
+		}
+	})
+
 	t.Run("UnreadableOutboxMessageIsRetriedAndRecorded", func(t *testing.T) {
 		id := uuid.New()
 		exec(`INSERT INTO catalog.outbox_messages (id, type, content, occurred_on_utc)

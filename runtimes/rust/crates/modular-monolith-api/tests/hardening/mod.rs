@@ -7,6 +7,8 @@ use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_modules::orders::contracts::{
     OrderCancelledIntegrationEvent, OrderLineItemContract, OrderPlacedIntegrationEvent,
 };
+use modular_monolith_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
+use modular_monolith_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
 use modular_monolith_modules::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use reqwest::{Client, StatusCode};
 use rust_decimal::Decimal;
@@ -172,6 +174,7 @@ async fn review_hardening() {
     idempotency_key_returns_the_first_order(&h).await;
     cancel_is_refused_once_picking_starts(&h).await;
     dispatch_after_release_takes_only_on_hand_stock(&h).await;
+    dispatch_handled_after_delivery_still_stores_carrier_and_tracking_code(&h).await;
     retention_purges_only_expired_messages(&h).await;
 
     // Customers see their orders and shipments, not the warehouse ledger.
@@ -359,6 +362,46 @@ async fn dispatch_after_release_takes_only_on_hand_stock(h: &Harness) {
     dispatched.id = Uuid::now_v7();
     h.publish(&dispatched).await;
     assert_eq!(h.stock_of(product_id).await, (7, 4));
+}
+
+async fn dispatch_handled_after_delivery_still_stores_carrier_and_tracking_code(h: &Harness) {
+    let product_id = h.create_product(2).await;
+    let (status, order_id) = h.place_order(product_id, None, 1).await;
+    assert_eq!(status, StatusCode::CREATED);
+    wait_for_async_drain(&h.app).await;
+    let order_id = Uuid::parse_str(&order_id).unwrap();
+    let orders = &h.app.orders;
+    let stored = || async {
+        sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            "SELECT status, carrier, tracking_code FROM orders.orders WHERE id = $1",
+        )
+        .bind(order_id)
+        .fetch_one(&h.app.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(stored().await, ("Confirmed".to_string(), None, None));
+
+    // shipment-delivered overtakes shipment-dispatched.
+    MarkOrderDeliveredHandler::handle(&orders.db, &orders.clock, order_id)
+        .await
+        .expect("delivered");
+    assert_eq!(stored().await, ("Delivered".to_string(), None, None));
+    MarkOrderShippedHandler::handle(&orders.db, &orders.clock, order_id, "DHL", "TRK-LATE")
+        .await
+        .expect("dispatched after delivered");
+    let delivered_with_carrier = (
+        "Delivered".to_string(),
+        Some("DHL".to_string()),
+        Some("TRK-LATE".to_string()),
+    );
+    assert_eq!(stored().await, delivered_with_carrier);
+
+    // A redelivered dispatch with other values changes nothing.
+    MarkOrderShippedHandler::handle(&orders.db, &orders.clock, order_id, "UPS", "TRK-OTHER")
+        .await
+        .expect("redelivered dispatch");
+    assert_eq!(stored().await, delivered_with_carrier);
 }
 
 async fn retention_purges_only_expired_messages(h: &Harness) {

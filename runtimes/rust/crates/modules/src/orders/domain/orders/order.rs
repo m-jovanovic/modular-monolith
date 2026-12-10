@@ -239,25 +239,42 @@ impl Order {
         if self.fulfilment_started_at_utc.is_some() {
             return;
         }
+        // A shipment exists only after stock was reserved, so this event can overtake
+        // order-stock-reserved and find the order still PendingStock.
+        if !matches!(
+            self.status,
+            OrderStatus::PendingStock | OrderStatus::Confirmed
+        ) {
+            return;
+        }
         self.fulfilment_started_at_utc = Some(utc_now);
         self.updated_at_utc = utc_now;
     }
 
     pub fn mark_shipped(&mut self, carrier: &str, tracking_code: &str, utc_now: DateTime<Utc>) {
-        if matches!(
-            self.status,
-            OrderStatus::Cancelled | OrderStatus::StockRejected | OrderStatus::Delivered
-        ) {
-            return;
+        match self.status {
+            OrderStatus::Cancelled | OrderStatus::StockRejected => return,
+            // shipment-delivered can overtake shipment-dispatched: the order stays Delivered and
+            // only takes the carrier and tracking code it never got.
+            OrderStatus::Delivered => {
+                if self.carrier.is_some() {
+                    return;
+                }
+            }
+            _ => self.status = OrderStatus::Shipped,
         }
-        self.status = OrderStatus::Shipped;
         self.carrier = Some(carrier.to_string());
         self.tracking_code = Some(tracking_code.to_string());
         self.updated_at_utc = utc_now;
     }
 
     pub fn mark_delivered(&mut self, utc_now: DateTime<Utc>) {
-        if !matches!(self.status, OrderStatus::Shipped | OrderStatus::Confirmed) {
+        // PendingStock is accepted because a shipment exists only after stock was reserved:
+        // shipment-delivered can overtake order-stock-reserved.
+        if !matches!(
+            self.status,
+            OrderStatus::PendingStock | OrderStatus::Confirmed | OrderStatus::Shipped
+        ) {
             return;
         }
         self.status = OrderStatus::Delivered;
@@ -377,9 +394,6 @@ mod tests {
         .expect("order");
         assert!(o.idempotency_key.is_none());
         let _ = o.take_domain_events();
-        // mark_delivered on PendingStock is noop
-        o.mark_delivered(now);
-        assert_eq!(o.status, OrderStatus::PendingStock);
 
         // cancel with empty reason uses default
         o.cancel("  ", now).expect("cancelled");
@@ -392,6 +406,7 @@ mod tests {
         o.confirm_stock(now);
         o.reject_no_stock("ignored", now);
         o.mark_shipped("UPS", "TRK", now);
+        o.mark_delivered(now);
         assert_eq!(o.status, OrderStatus::Cancelled);
 
         let mut rejected = Order::rehydrate(
@@ -460,5 +475,146 @@ mod tests {
         let err = order.cancel("too late", now).expect_err("refused");
         assert_eq!(err.code, "Orders.FulfilmentStarted");
         assert_eq!(order.status, OrderStatus::Confirmed);
+    }
+
+    /// A freshly placed order (`PendingStock`) whose placement event is already taken.
+    fn pending_order(now: DateTime<Utc>) -> Order {
+        let mut order = Order::create(
+            Uuid::now_v7(),
+            "Ada Lovelace",
+            None,
+            "ada@example.com",
+            "1 Main",
+            "London",
+            "UK",
+            "N1",
+            "GBP",
+            vec![OrderLineSnapshot {
+                product_id: Uuid::now_v7(),
+                sku: "SKU-1".into(),
+                product_name: "Item".into(),
+                quantity: 1,
+                unit_price: Decimal::new(5000, 2),
+            }],
+            None,
+            now,
+        )
+        .expect("order");
+        let _ = order.take_domain_events();
+        order
+    }
+
+    #[test]
+    fn dispatched_after_delivered_keeps_the_order_delivered_and_stores_the_carrier() {
+        let now = Utc::now();
+        let dispatched_at = now + chrono::Duration::minutes(2);
+        let mut order = pending_order(now);
+        order.confirm_stock(now);
+
+        order.mark_delivered(now + chrono::Duration::minutes(1));
+        assert_eq!(order.status, OrderStatus::Delivered);
+        assert_eq!(order.carrier, None);
+
+        order.mark_shipped("DHL", "TRK-1", dispatched_at);
+        assert_eq!(order.status, OrderStatus::Delivered);
+        assert_eq!(order.carrier.as_deref(), Some("DHL"));
+        assert_eq!(order.tracking_code.as_deref(), Some("TRK-1"));
+        assert_eq!(order.updated_at_utc, dispatched_at);
+        assert!(order.take_domain_events().is_empty());
+    }
+
+    #[test]
+    fn delivered_and_dispatched_before_stock_confirmation_end_delivered_with_the_carrier() {
+        let now = Utc::now();
+        let delivered_at = now + chrono::Duration::minutes(1);
+        let dispatched_at = now + chrono::Duration::minutes(2);
+        let mut order = pending_order(now);
+
+        order.mark_delivered(delivered_at);
+        assert_eq!(order.status, OrderStatus::Delivered);
+        assert_eq!(order.updated_at_utc, delivered_at);
+
+        order.mark_shipped("DHL", "TRK-1", dispatched_at);
+        order.confirm_stock(now + chrono::Duration::minutes(3));
+        assert_eq!(order.status, OrderStatus::Delivered);
+        assert_eq!(order.carrier.as_deref(), Some("DHL"));
+        assert_eq!(order.tracking_code.as_deref(), Some("TRK-1"));
+        assert_eq!(order.updated_at_utc, dispatched_at);
+        assert!(order.take_domain_events().is_empty());
+    }
+
+    #[test]
+    fn redelivered_dispatch_after_delivery_keeps_the_first_carrier_and_tracking_code() {
+        let now = Utc::now();
+        let delivered_at = now + chrono::Duration::minutes(2);
+        let mut order = pending_order(now);
+        order.confirm_stock(now);
+
+        order.mark_shipped("DHL", "TRK-1", now + chrono::Duration::minutes(1));
+        assert_eq!(order.status, OrderStatus::Shipped);
+        order.mark_delivered(delivered_at);
+        order.mark_shipped("UPS", "TRK-2", now + chrono::Duration::minutes(3));
+
+        assert_eq!(order.status, OrderStatus::Delivered);
+        assert_eq!(order.carrier.as_deref(), Some("DHL"));
+        assert_eq!(order.tracking_code.as_deref(), Some("TRK-1"));
+        assert_eq!(order.updated_at_utc, delivered_at);
+    }
+
+    #[test]
+    fn fulfilment_started_before_stock_confirmation_blocks_cancellation() {
+        let now = Utc::now();
+        let started_at = now + chrono::Duration::minutes(1);
+        let confirmed_at = now + chrono::Duration::minutes(2);
+        let mut order = pending_order(now);
+
+        order.mark_fulfilment_started(started_at);
+        assert_eq!(order.status, OrderStatus::PendingStock);
+        assert_eq!(order.fulfilment_started_at_utc, Some(started_at));
+        assert_eq!(order.updated_at_utc, started_at);
+
+        let err = order.cancel("too late", started_at).expect_err("refused");
+        assert_eq!(err.code, "Orders.FulfilmentStarted");
+        assert_eq!(order.status, OrderStatus::PendingStock);
+
+        order.confirm_stock(confirmed_at);
+        assert_eq!(order.status, OrderStatus::Confirmed);
+        assert_eq!(order.fulfilment_started_at_utc, Some(started_at));
+
+        order.mark_fulfilment_started(now + chrono::Duration::minutes(3));
+        assert_eq!(order.fulfilment_started_at_utc, Some(started_at));
+        assert_eq!(order.updated_at_utc, confirmed_at);
+        assert!(order.take_domain_events().is_empty());
+    }
+
+    #[test]
+    fn cancelled_and_stock_rejected_orders_ignore_shipment_events() {
+        let now = Utc::now();
+        let closed_at = now + chrono::Duration::minutes(1);
+        let later = now + chrono::Duration::minutes(2);
+
+        let mut cancelled = pending_order(now);
+        cancelled
+            .cancel("Changed my mind", closed_at)
+            .expect("cancelled");
+        let _ = cancelled.take_domain_events();
+        let mut rejected = pending_order(now);
+        rejected.reject_no_stock("Out of stock", closed_at);
+
+        for (mut order, status) in [
+            (cancelled, OrderStatus::Cancelled),
+            (rejected, OrderStatus::StockRejected),
+        ] {
+            order.mark_fulfilment_started(later);
+            order.mark_shipped("DHL", "TRK-1", later);
+            order.mark_delivered(later);
+
+            assert_eq!(order.status, status);
+            assert_eq!(order.fulfilment_started_at_utc, None);
+            assert_eq!(order.carrier, None);
+            assert_eq!(order.tracking_code, None);
+            assert_eq!(order.updated_at_utc, closed_at);
+            assert!(order.take_domain_events().is_empty());
+        }
     }
 }

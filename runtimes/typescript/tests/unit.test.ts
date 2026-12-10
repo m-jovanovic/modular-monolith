@@ -1189,8 +1189,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     const order = orderRes.value;
     assert.equal(order.totalAmount, 2000);
     assert.equal(order.status, "PendingStock");
-    order.markDelivered(FIXED_NOW); // ignored in PendingStock
-    assert.equal(order.status, "PendingStock");
 
     assert.match(order.orderNumber, /^ORD-\d{8}-[0-9A-F]{12}$/);
     assert.equal(order.idempotencyKey, null);
@@ -1396,6 +1394,137 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
     assert.equal(movement.quantityDelta, -3);
     assert.equal(movement.reference, "Dispatched in shipment SHP-1 after its order was cancelled");
     assert.equal(item.dispatchReleased(10, "SHP-2", FIXED_NOW).quantityDelta, -2);
+  });
+});
+
+describe("Order saga: shipment events handled in any order", () => {
+  const LATER = new Date(FIXED_NOW.getTime() + 60_000);
+  const LATEST = new Date(FIXED_NOW.getTime() + 120_000);
+
+  /** A new PendingStock order with its OrderPlaced event already pulled, so later events are the transition's own. */
+  function pendingOrder(): Order {
+    const created = Order.create({
+      customerId: newUuid(),
+      customerName: "Ada",
+      customerEmail: "ada@example.com",
+      shippingStreet: "1 Main",
+      shippingCity: "London",
+      shippingCountry: "UK",
+      shippingPostalCode: "N1",
+      currency: "GBP",
+      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: 50 }],
+      utcNow: FIXED_NOW,
+    });
+    if (!created.isSuccess) throw new Error("order should be created");
+    created.value.pullDomainEvents();
+    return created.value;
+  }
+
+  it("delivered before dispatched on a Confirmed order ends Delivered with carrier and tracking code", () => {
+    const order = pendingOrder();
+    order.confirmStock(FIXED_NOW);
+
+    order.markDelivered(LATER);
+    assert.equal(order.status, "Delivered");
+    assert.equal(order.carrier, null);
+    assert.equal(order.updatedAtUtc, LATER);
+
+    order.markShipped("DHL", "TRK-1", LATEST);
+    assert.equal(order.status, "Delivered");
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-1");
+    assert.equal(order.updatedAtUtc, LATEST);
+    assert.equal(order.domainEvents.length, 0);
+  });
+
+  it("delivered while PendingStock, then dispatched, then confirm stock ends Delivered with carrier and tracking code", () => {
+    const order = pendingOrder();
+
+    order.markDelivered(LATER);
+    assert.equal(order.status, "Delivered");
+
+    order.markShipped("DHL", "TRK-2", LATER);
+    order.confirmStock(LATEST); // the late order-stock-reserved event
+    order.rejectNoStock("late", LATEST);
+    assert.equal(order.status, "Delivered");
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-2");
+    assert.equal(order.rejectionReason, null);
+    assert.equal(order.updatedAtUtc, LATER);
+    assert.equal(order.domainEvents.length, 0);
+  });
+
+  it("a redelivered dispatched event after delivered keeps the first carrier and tracking code", () => {
+    const order = pendingOrder();
+    order.confirmStock(FIXED_NOW);
+
+    order.markShipped("DHL", "TRK-3", FIXED_NOW);
+    assert.equal(order.status, "Shipped");
+    order.markDelivered(LATER);
+    order.markShipped("UPS", "TRK-OTHER", LATEST);
+
+    assert.equal(order.status, "Delivered");
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-3");
+    assert.equal(order.updatedAtUtc, LATER);
+
+    order.markDelivered(LATEST); // a redelivered delivered event
+    assert.equal(order.updatedAtUtc, LATER);
+  });
+
+  it("fulfilment started while PendingStock blocks cancellation and survives the late confirm stock", () => {
+    const order = pendingOrder();
+
+    order.markFulfilmentStarted(LATER);
+    assert.equal(order.status, "PendingStock");
+    assert.equal(order.fulfilmentStartedAtUtc, LATER);
+    assert.equal(order.updatedAtUtc, LATER);
+
+    const refused = order.cancel("too late", LATEST);
+    if (refused.isSuccess) throw new Error("cancel should be refused");
+    assert.equal(refused.error.code, "Orders.FulfilmentStarted");
+    assert.equal(order.status, "PendingStock");
+
+    order.markFulfilmentStarted(LATEST); // a second fulfilment-started event
+    assert.equal(order.fulfilmentStartedAtUtc, LATER);
+    assert.equal(order.updatedAtUtc, LATER);
+
+    order.confirmStock(LATEST);
+    assert.equal(order.status, "Confirmed");
+    assert.equal(order.fulfilmentStartedAtUtc, LATER);
+    assert.equal(order.domainEvents.length, 0);
+  });
+
+  it("Cancelled and StockRejected orders ignore fulfilment started, dispatched and delivered", () => {
+    const cancelled = pendingOrder();
+    assert.equal(cancelled.cancel("changed my mind", LATER).isSuccess, true);
+    cancelled.pullDomainEvents();
+
+    const rejected = pendingOrder();
+    rejected.rejectNoStock("Shortage", LATER);
+
+    for (const [order, status] of [[cancelled, "Cancelled"], [rejected, "StockRejected"]] as const) {
+      order.markFulfilmentStarted(LATEST);
+      order.markShipped("DHL", "TRK-4", LATEST);
+      order.markDelivered(LATEST);
+
+      assert.equal(order.status, status);
+      assert.equal(order.fulfilmentStartedAtUtc, null);
+      assert.equal(order.carrier, null);
+      assert.equal(order.trackingCode, null);
+      assert.equal(order.updatedAtUtc, LATER);
+      assert.equal(order.domainEvents.length, 0);
+    }
+  });
+
+  it("fulfilment started after the order left PendingStock and Confirmed is ignored", () => {
+    const order = pendingOrder();
+    order.confirmStock(FIXED_NOW);
+    order.markShipped("DHL", "TRK-5", LATER);
+
+    order.markFulfilmentStarted(LATEST);
+    assert.equal(order.fulfilmentStartedAtUtc, null);
+    assert.equal(order.updatedAtUtc, LATER);
   });
 });
 

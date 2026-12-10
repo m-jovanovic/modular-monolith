@@ -183,7 +183,9 @@ public sealed class Order : Entity
 
     public void MarkFulfilmentStarted(DateTime utcNow)
     {
-        if (Status != OrderStatus.Confirmed || FulfilmentStartedAtUtc is not null)
+        // A shipment exists only after stock was reserved, so picking can start before this module has handled
+        // order-stock-reserved: PendingStock is accepted too, and the order stops being cancellable.
+        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed) || FulfilmentStartedAtUtc is not null)
         {
             return;
         }
@@ -194,8 +196,22 @@ public sealed class Order : Entity
 
     public void MarkShipped(string carrier, string trackingCode, DateTime utcNow)
     {
-        if (Status is OrderStatus.Cancelled or OrderStatus.StockRejected or OrderStatus.Delivered)
+        if (Status is OrderStatus.Cancelled or OrderStatus.StockRejected)
         {
+            return;
+        }
+
+        if (Status == OrderStatus.Delivered)
+        {
+            // shipment-delivered can be handled before shipment-dispatched: the order stays Delivered and only
+            // takes the carrier and tracking code it never got. A redelivered dispatch changes nothing.
+            if (Carrier is null)
+            {
+                Carrier = carrier;
+                TrackingCode = trackingCode;
+                UpdatedAtUtc = utcNow;
+            }
+
             return;
         }
 
@@ -207,7 +223,9 @@ public sealed class Order : Entity
 
     public void MarkDelivered(DateTime utcNow)
     {
-        if (Status is not (OrderStatus.Shipped or OrderStatus.Confirmed))
+        // A delivered shipment implies reserved stock, so PendingStock (order-stock-reserved not handled yet) is
+        // accepted like Confirmed (shipment-dispatched not handled yet).
+        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.Shipped))
         {
             return;
         }

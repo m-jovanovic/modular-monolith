@@ -41,10 +41,6 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Single(order.Items);
         Assert.Equal("USD", order.Currency);
 
-        // MarkDelivered is no-op while PendingStock
-        order.MarkDelivered(Now.AddMinutes(1));
-        Assert.Equal(OrderStatus.PendingStock, order.Status);
-
         // ConfirmStock transitions once; second call and RejectNoStock are no-ops
         order.ConfirmStock(Now.AddMinutes(2));
         Assert.Equal(OrderStatus.Confirmed, order.Status);
@@ -57,8 +53,9 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Equal(OrderStatus.Cancelled, order.Status);
         Assert.Equal("Customer requested cancellation", order.CancellationReason);
 
-        // MarkShipped is no-op on Cancelled
+        // MarkShipped and MarkDelivered are no-ops on Cancelled
         order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(6));
+        order.MarkDelivered(Now.AddMinutes(7));
         Assert.Equal(OrderStatus.Cancelled, order.Status);
 
         // Error factories
@@ -68,6 +65,125 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Equal(ErrorType.Problem, OrderErrors.ProductUnavailable(oid).Type);
         Assert.Equal(ErrorType.Problem, OrderErrors.MixedCurrenciesNotSupported.Type);
         Assert.Equal(ErrorType.Conflict, OrderErrors.CannotCancelInStatus(OrderStatus.Delivered).Type);
+    }
+
+    [Fact]
+    public void Order_DeliveredBeforeDispatched_EndsDeliveredWithCarrierAndTrackingCode()
+    {
+        Order order = NewOrder();
+        order.ConfirmStock(Now.AddMinutes(1));
+
+        order.MarkDelivered(Now.AddMinutes(2));
+        Assert.Equal(OrderStatus.Delivered, order.Status);
+        Assert.Null(order.Carrier);
+
+        order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(3));
+
+        Assert.Equal(OrderStatus.Delivered, order.Status);
+        Assert.Equal("DHL", order.Carrier);
+        Assert.Equal("TRK-1", order.TrackingCode);
+        // The saga writes the order back only when the updated timestamp moved.
+        Assert.Equal(Now.AddMinutes(3), order.UpdatedAtUtc);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Fact]
+    public void Order_DeliveredWhilePendingStock_ThenDispatched_ThenStockConfirmed_EndsDeliveredWithCarrierAndTrackingCode()
+    {
+        Order order = NewOrder();
+
+        order.MarkDelivered(Now.AddMinutes(1));
+        Assert.Equal(OrderStatus.Delivered, order.Status);
+        Assert.Equal(Now.AddMinutes(1), order.UpdatedAtUtc);
+
+        order.MarkShipped("UPS", "TRK-2", Now.AddMinutes(2));
+        order.ConfirmStock(Now.AddMinutes(3));
+        order.RejectNoStock("Too late", Now.AddMinutes(4));
+
+        Assert.Equal(OrderStatus.Delivered, order.Status);
+        Assert.Equal("UPS", order.Carrier);
+        Assert.Equal("TRK-2", order.TrackingCode);
+        Assert.Null(order.RejectionReason);
+        Assert.Equal(Now.AddMinutes(2), order.UpdatedAtUtc);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Fact]
+    public void Order_DispatchRedeliveredAfterDelivered_KeepsTheFirstCarrierAndTrackingCode()
+    {
+        Order order = NewOrder();
+        order.ConfirmStock(Now.AddMinutes(1));
+
+        order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(2));
+        Assert.Equal(OrderStatus.Shipped, order.Status);
+        order.MarkDelivered(Now.AddMinutes(3));
+        order.MarkShipped("UPS", "TRK-OTHER", Now.AddMinutes(4));
+
+        Assert.Equal(OrderStatus.Delivered, order.Status);
+        Assert.Equal("DHL", order.Carrier);
+        Assert.Equal("TRK-1", order.TrackingCode);
+        Assert.Equal(Now.AddMinutes(3), order.UpdatedAtUtc);
+
+        // A second delivered event is a no-op as well.
+        order.MarkDelivered(Now.AddMinutes(5));
+        Assert.Equal(Now.AddMinutes(3), order.UpdatedAtUtc);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Fact]
+    public void Order_FulfilmentStartedWhilePendingStock_BlocksCancellationAndSurvivesStockConfirmation()
+    {
+        Order order = NewOrder();
+
+        order.MarkFulfilmentStarted(Now.AddMinutes(1));
+        Assert.Equal(OrderStatus.PendingStock, order.Status);
+        Assert.Equal(Now.AddMinutes(1), order.FulfilmentStartedAtUtc);
+        Assert.Equal(Now.AddMinutes(1), order.UpdatedAtUtc);
+
+        Result cancel = order.Cancel("Changed my mind", Now.AddMinutes(2));
+        Assert.True(cancel.IsFailure);
+        Assert.Equal(OrderErrors.FulfilmentStarted, cancel.Error);
+        Assert.Equal(OrderStatus.PendingStock, order.Status);
+
+        order.ConfirmStock(Now.AddMinutes(3));
+        Assert.Equal(OrderStatus.Confirmed, order.Status);
+        Assert.Equal(Now.AddMinutes(1), order.FulfilmentStartedAtUtc);
+
+        // A second fulfilment-started event changes nothing.
+        order.MarkFulfilmentStarted(Now.AddMinutes(4));
+        Assert.Equal(Now.AddMinutes(1), order.FulfilmentStartedAtUtc);
+        Assert.Equal(Now.AddMinutes(3), order.UpdatedAtUtc);
+        Assert.Empty(order.DomainEvents);
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Cancelled)]
+    [InlineData(OrderStatus.StockRejected)]
+    public void Order_CancelledOrStockRejected_IgnoresAllShipmentEvents(OrderStatus closedStatus)
+    {
+        Order order = NewOrder();
+        if (closedStatus == OrderStatus.Cancelled)
+        {
+            Assert.True(order.Cancel("Changed my mind", Now.AddMinutes(1)).IsSuccess);
+            order.ClearDomainEvents();
+        }
+        else
+        {
+            order.RejectNoStock("Out of stock", Now.AddMinutes(1));
+        }
+
+        Assert.Equal(closedStatus, order.Status);
+
+        order.MarkFulfilmentStarted(Now.AddMinutes(2));
+        order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(3));
+        order.MarkDelivered(Now.AddMinutes(4));
+
+        Assert.Equal(closedStatus, order.Status);
+        Assert.Null(order.FulfilmentStartedAtUtc);
+        Assert.Null(order.Carrier);
+        Assert.Null(order.TrackingCode);
+        Assert.Equal(Now.AddMinutes(1), order.UpdatedAtUtc);
+        Assert.Empty(order.DomainEvents);
     }
 
     [Fact]
@@ -119,5 +235,16 @@ public sealed class OrdersAndShipmentsDomainTests
 
         Assert.Equal(ErrorType.NotFound, ShipmentErrors.NotFound(Guid.NewGuid()).Type);
         Assert.Equal(ErrorType.Conflict, ShipmentErrors.InvalidTransition(ShipmentStatus.Delivered, "cancel").Type);
+    }
+
+    private static Order NewOrder()
+    {
+        Order order = Order.Create(
+            Guid.NewGuid(), "Liam Buyer", "buyer@example.com",
+            "1 St", "Austin", "USA", "78701", "USD",
+            [new OrderLineSnapshot(Guid.NewGuid(), "SKU-1", "Switch", 1, 100m)],
+            Now).ValueOrThrow;
+        order.ClearDomainEvents();
+        return order;
     }
 }

@@ -207,14 +207,26 @@ public final class Order extends Entity {
 
     /** The warehouse started picking: from here on the stock is leaving, so cancelling is refused. */
     public void markFulfilmentStarted(Instant utcNow) {
-        if (fulfilmentStartedAtUtc == null) {
+        // PendingStock is accepted too: a shipment exists only after stock was reserved, so this event can be
+        // handled before the order's own order-stock-reserved event.
+        if (fulfilmentStartedAtUtc == null
+                && (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed)) {
             fulfilmentStartedAtUtc = utcNow;
             updatedAtUtc = utcNow;
         }
     }
 
     public void markShipped(String newCarrier, String newTrackingCode, Instant utcNow) {
-        if (status == OrderStatus.Cancelled || status == OrderStatus.StockRejected || status == OrderStatus.Delivered) {
+        if (status == OrderStatus.Cancelled || status == OrderStatus.StockRejected) {
+            return;
+        }
+        if (status == OrderStatus.Delivered) {
+            // The delivered event was handled first: keep Delivered and take the carrier and tracking code once.
+            if (carrier == null) {
+                carrier = newCarrier;
+                trackingCode = newTrackingCode;
+                updatedAtUtc = utcNow;
+            }
             return;
         }
         status = OrderStatus.Shipped;
@@ -224,7 +236,9 @@ public final class Order extends Entity {
     }
 
     public void markDelivered(Instant utcNow) {
-        if (status == OrderStatus.Shipped || status == OrderStatus.Confirmed) {
+        // PendingStock is accepted too: a delivery can be handled before the order's own order-stock-reserved
+        // event, and skipping it would leave the order Shipped for good.
+        if (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed || status == OrderStatus.Shipped) {
             status = OrderStatus.Delivered;
             updatedAtUtc = utcNow;
         }

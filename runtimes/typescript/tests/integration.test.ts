@@ -16,7 +16,7 @@ import type { IDomainEvent } from "../src/common/domain/index.js";
 import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
-import { createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
+import { createShipmentDeliveredIntegrationEvent, createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 // Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
@@ -309,6 +309,71 @@ describe(
 
       // Customers see their own orders and shipments, not the warehouse ledger.
       assert.equal((await reqJson(runtime, "GET", "/api/inventory/movements", { token: buyerToken })).status, 403);
+    });
+
+    it("a dispatched event handled after delivered still stores the carrier and tracking code", async () => {
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken,
+        body: { slug: `late-dispatch-${newUuid().slice(-8)}`, name: "Late dispatch" },
+      });
+      const product = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+        token: catalogToken,
+        body: {
+          categoryId: category.data.categoryId, sku: `LTD-${newUuid().slice(-12).toUpperCase()}`,
+          name: "Late dispatch", unitPrice: 10, currency: "USD", weightGrams: 100, publishImmediately: true,
+        },
+      });
+      assert.equal(product.status, 201);
+      await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, product.data.productId, 5, 1);
+      const placed = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          recipientName: "Dock", shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA",
+          shippingPostalCode: "78701", items: [{ productId: product.data.productId, quantity: 1 }],
+        },
+      });
+      assert.equal(placed.status, 201);
+      await drainAsyncPipeline(runtime);
+      const orderId = placed.data.orderId;
+
+      const stored = async () => {
+        const res = await runtime.pool.query<{ status: string; carrier: string | null; tracking_code: string | null; updated_at_utc: Date }>(
+          "SELECT status, carrier, tracking_code, updated_at_utc FROM orders.orders WHERE id = $1::uuid", [orderId],
+        );
+        const row = res.rows[0];
+        assert.ok(row, "Expected the order row");
+        return row;
+      };
+      const publish = async (event: IIntegrationEvent): Promise<void> => {
+        await runtime.eventBus.publish(event);
+        await drainAsyncPipeline(runtime);
+      };
+      const shipmentId = newUuid();
+      const dispatched = (carrier: string, trackingCode: string): IIntegrationEvent =>
+        createShipmentDispatchedIntegrationEvent({
+          id: newUuid(), occurredOnUtc: new Date(), shipmentId, shipmentNumber: "SHP-LATE", orderId, carrier, trackingCode,
+        });
+      assert.equal((await stored()).status, "Confirmed");
+
+      await publish(createShipmentDeliveredIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), shipmentId, shipmentNumber: "SHP-LATE", orderId, deliveredAtUtc: new Date(),
+      }));
+      const delivered = await stored();
+      assert.deepEqual([delivered.status, delivered.carrier, delivered.tracking_code], ["Delivered", null, null]);
+
+      await publish(dispatched("DHL", "TRK-LATE"));
+      const completed = await stored();
+      assert.deepEqual([completed.status, completed.carrier, completed.tracking_code], ["Delivered", "DHL", "TRK-LATE"]);
+      assert.ok(completed.updated_at_utc.getTime() >= delivered.updated_at_utc.getTime());
+
+      // A second dispatched event with other values does not replace the stored ones.
+      await publish(dispatched("UPS", "TRK-OTHER"));
+      const order = await reqJson<{ status: string; carrier: string | null; trackingCode: string | null }>(
+        runtime, "GET", `/api/orders/${orderId}`, { token: buyerToken },
+      );
+      assert.deepEqual([order.data.status, order.data.carrier, order.data.trackingCode], ["Delivered", "DHL", "TRK-LATE"]);
+      assert.equal((await stored()).updated_at_utc.getTime(), completed.updated_at_utc.getTime());
     });
 
     it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {

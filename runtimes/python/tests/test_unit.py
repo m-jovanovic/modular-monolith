@@ -1098,10 +1098,6 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual(Decimal("2500.00"), order.total_amount)
         self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
 
-        # Delivered from PENDING_STOCK is a no-op
-        order.mark_delivered(now)
-        self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
-
         order.confirm_stock(now)
         self.assertEqual(OrderStatus.CONFIRMED, order.status)
         # Second confirm_stock / reject_no_stock after CONFIRMED are no-ops
@@ -1187,6 +1183,134 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertTrue(order.cancel("Too late", now).is_failure)
         order.mark_delivered(now)
         self.assertEqual(OrderStatus.DELIVERED, order.status)
+
+    @staticmethod
+    def _pending_order() -> Order:
+        return Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada Lovelace",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
+            utc_now=utc_now(),
+        ).value
+
+    def test_order_delivered_before_dispatched_still_gets_carrier_and_tracking_code(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        delivered_at = placed + timedelta(minutes=1)
+        dispatched_at = placed + timedelta(minutes=2)
+        order.confirm_stock(placed)
+        order.clear_domain_events()
+
+        order.mark_delivered(delivered_at)
+        self.assertEqual((OrderStatus.DELIVERED, None, None), (order.status, order.carrier, order.tracking_code))
+
+        order.mark_shipped("DHL Express", "TRK-LATE", dispatched_at)
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "DHL Express", "TRK-LATE", dispatched_at),
+            (order.status, order.carrier, order.tracking_code, order.updated_at_utc),
+        )
+        self.assertEqual((), order.domain_events)
+
+    def test_order_delivered_while_pending_stock_then_dispatched_then_stock_confirmed_stays_delivered(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        delivered_at = placed + timedelta(minutes=1)
+        dispatched_at = placed + timedelta(minutes=2)
+
+        order.mark_delivered(delivered_at)
+        self.assertEqual((OrderStatus.DELIVERED, delivered_at), (order.status, order.updated_at_utc))
+
+        order.mark_shipped("UPS", "TRK-1", dispatched_at)
+        # The late order-stock-reserved and a late order-stock-rejected change nothing any more.
+        order.confirm_stock(placed + timedelta(minutes=3))
+        order.reject_no_stock("late", placed + timedelta(minutes=3))
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "UPS", "TRK-1", None, dispatched_at),
+            (order.status, order.carrier, order.tracking_code, order.rejection_reason, order.updated_at_utc),
+        )
+
+    def test_order_redelivered_dispatch_after_delivered_keeps_the_first_carrier_and_tracking_code(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        dispatched_at = placed + timedelta(minutes=1)
+        delivered_at = placed + timedelta(minutes=2)
+        order.confirm_stock(placed)
+
+        order.mark_shipped("DHL Express", "TRK-FIRST", dispatched_at)
+        self.assertEqual(OrderStatus.SHIPPED, order.status)
+        order.mark_delivered(delivered_at)
+        order.mark_shipped("UPS", "TRK-SECOND", placed + timedelta(minutes=3))
+        order.mark_delivered(placed + timedelta(minutes=4))
+
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "DHL Express", "TRK-FIRST", delivered_at),
+            (order.status, order.carrier, order.tracking_code, order.updated_at_utc),
+        )
+
+    def test_order_fulfilment_started_while_pending_stock_blocks_cancel_and_survives_stock_confirmation(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        started_at = placed + timedelta(minutes=1)
+        confirmed_at = placed + timedelta(minutes=2)
+        order.clear_domain_events()
+
+        order.mark_fulfilment_started(started_at)
+        self.assertEqual(
+            (OrderStatus.PENDING_STOCK, started_at, started_at),
+            (order.status, order.fulfilment_started_at_utc, order.updated_at_utc),
+        )
+
+        refused = order.cancel("too late", confirmed_at)
+        self.assertEqual(OrderErrors.FULFILMENT_STARTED, refused.error)
+        self.assertEqual((OrderStatus.PENDING_STOCK, None), (order.status, order.cancellation_reason))
+
+        order.confirm_stock(confirmed_at)
+        self.assertEqual((OrderStatus.CONFIRMED, started_at), (order.status, order.fulfilment_started_at_utc))
+
+        order.mark_fulfilment_started(placed + timedelta(minutes=3))
+        self.assertEqual((started_at, confirmed_at), (order.fulfilment_started_at_utc, order.updated_at_utc))
+        self.assertEqual((), order.domain_events)
+
+    def test_order_fulfilment_started_after_dispatch_or_delivery_is_ignored(self) -> None:
+        for finish in (Order.mark_delivered, lambda o, at: o.mark_shipped("UPS", "TRK-1", at)):
+            order = self._pending_order()
+            closed_at = order.updated_at_utc + timedelta(minutes=1)
+            finish(order, closed_at)
+
+            order.mark_fulfilment_started(closed_at + timedelta(minutes=1))
+            self.assertEqual((None, closed_at), (order.fulfilment_started_at_utc, order.updated_at_utc))
+
+    def test_cancelled_and_stock_rejected_orders_ignore_every_shipment_event(self) -> None:
+        cancelled = self._pending_order()
+        closed_at = cancelled.updated_at_utc + timedelta(minutes=1)
+        self.assertTrue(cancelled.cancel("changed my mind", closed_at).is_success)
+        rejected = self._pending_order()
+        rejected.reject_no_stock("No stock", closed_at)
+
+        for order, status in ((cancelled, OrderStatus.CANCELLED), (rejected, OrderStatus.STOCK_REJECTED)):
+            order.clear_domain_events()
+            later = closed_at + timedelta(minutes=1)
+            order.mark_fulfilment_started(later)
+            order.mark_shipped("UPS", "TRK-1", later)
+            order.mark_delivered(later)
+            order.mark_shipped("UPS", "TRK-1", later)
+            self.assertEqual(
+                (status, None, None, None, closed_at),
+                (
+                    order.status,
+                    order.carrier,
+                    order.tracking_code,
+                    order.fulfilment_started_at_utc,
+                    order.updated_at_utc,
+                ),
+            )
+            self.assertEqual((), order.domain_events)
 
 
 class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
