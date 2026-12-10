@@ -34,7 +34,9 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U modular_monolith -d modular_monolith"]
+      # Over TCP: while the image initialises a new data directory it runs a temporary server that only
+      # listens on the socket and is restarted afterwards, and that one must not count as healthy.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith"]
       interval: 1s
       timeout: 3s
       retries: 60

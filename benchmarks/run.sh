@@ -331,7 +331,8 @@ start_stack() {
   log "$runtime: starting a fresh PostgreSQL"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
   $COMPOSE up -d --wait postgres >/dev/null
-  psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null
+  psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null \
+    || { log "$runtime: could not prepare the benchmark schema in PostgreSQL"; return 1; }
 
   log "$runtime: starting the runtime"
   t0="$(now_ms)"
