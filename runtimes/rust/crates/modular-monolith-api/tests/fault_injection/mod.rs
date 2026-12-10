@@ -190,6 +190,7 @@ async fn database_faults_become_opaque_server_errors() {
 
     app.shutdown().await;
     server.abort();
+    app.pool.close().await;
 }
 
 async fn exec(pool: &sqlx::PgPool, sql: &str) {

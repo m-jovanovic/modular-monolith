@@ -189,6 +189,7 @@ async fn review_hardening() {
 
     h.app.shutdown().await;
     server.abort();
+    h.app.pool.close().await;
 }
 
 async fn idempotency_key_returns_the_first_order(h: &Harness) {

@@ -1849,6 +1849,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     server_handle.abort();
     otlp_handle.abort();
     app.shutdown().await;
+    app.pool.close().await;
 }
 
 async fn spawn_mock_oidc_idp() -> (
@@ -2108,6 +2109,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     server_handle.abort();
     app.shutdown().await;
+    app.pool.close().await;
 
     // Test OIDC with auto_provision = false rejects unknown external identity
     let mut no_jit_cfg = default_test_config(test_db_url().unwrap());
@@ -2150,6 +2152,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     no_jit_handle.abort();
     no_jit_app.shutdown().await;
+    no_jit_app.pool.close().await;
     idp_handle.abort();
 }
 
@@ -2868,6 +2871,7 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
     assert_eq!(retried, 0);
     assert_eq!(receipts, MESSAGES as i64);
     assert_eq!(calls.load(Ordering::SeqCst), MESSAGES);
+    app.pool.close().await;
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), MESSAGES);
     assert!(ids.iter().all(|id| seen.get(id) == Some(&1)));
@@ -2970,6 +2974,7 @@ async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
     wait_until_processed(&app.pool, &ids).await;
     workers[0].abort();
     runtime.bus.stop().await;
+    app.pool.close().await;
 
     assert_eq!(*order.lock().unwrap(), ids);
 }
