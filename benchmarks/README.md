@@ -3,8 +3,7 @@
 One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
 
 ```sh
-benchmarks/run.sh --publish                      # all runtimes, default profile (12 to 22 minutes each plus image builds)
-benchmarks/run.sh --no-sustained                 # without the sustained phase (about 4 minutes each)
+benchmarks/run.sh --publish                      # all runtimes, default profile (about 5 minutes each plus image builds)
 benchmarks/run.sh --runtimes rust,go             # a subset
 benchmarks/run.sh --help                         # every option
 ```
@@ -22,23 +21,22 @@ For each runtime the script:
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
 6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
 7. **Capacity phase**: virtual users with no think time for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime reaches when it is run flat out.
-8. **Sustained phase**: the highest arrival rate the runtime keeps up with, found by a search and confirmed by holding it for 2 minutes (see below). The search and every hold start on an empty database (dropped and created again in the same PostgreSQL, with a new runtime process), the data set seeded again and a new warm-up.
-9. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
+8. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 
-## Max and sustained throughput
+## What the max means, and the optional sustained phase
 
-The capacity phase reports the **max**: with every virtual user sending its next request as soon as the last one returns, the runtime answers as many requests as it can. That number is a ceiling, not a rate you could run at. Latency there is whatever the queue makes it, and the order saga behind the API can fall behind: orders are accepted faster than the outbox, the event bus and the inbox process them, so the backlog grows for as long as the load lasts.
+The capacity phase reports the **max**, and it is the throughput number of a run: with every virtual user sending its next request as soon as the last one returns, the runtime answers as many requests as it can. That number is a ceiling, not a rate you could run at. Latency there is whatever the queue makes it, and the order saga behind the API can fall behind: orders are accepted faster than the outbox, the event bus and the inbox process them, so the backlog grows for as long as the load lasts (`backlogRowsAtEnd` and `backlogDrainSeconds` show by how much).
 
-The sustained phase reports the rate the runtime could hold indefinitely. A run at a fixed arrival rate (open model) keeps up when all of these hold:
+`--sustained` adds a phase that looks for the rate the runtime could hold indefinitely. It is off by default and not part of the published results: it takes 9 to 30 more minutes per runtime, and on the benchmark machine the result follows the database disk more than the runtime. It is useful as a diagnostic, because a hold that fails says which limit gave way. A run at a fixed arrival rate (open model) keeps up when all of these hold:
 
 - p99 latency over all requests stays under 100 ms (`--sustained-p99`),
 - no more than 0.1% of requests fail and no check fails,
 - k6 could start at least 99.9% of the iterations on time, so it never ran out of virtual users waiting for responses (`--sustained-dropped`, the share it may miss in percent, 0.1 by default),
 - the saga backlog left when the load stops clears within 5 seconds (`--sustained-drain`), which means it was flat during the run and not growing.
 
-The search starts with six 30-second probes (`--sustained-probe`) that bisect between zero and the capacity phase's rate; a probe has to clear its smaller backlog within 1 second. The best rate is then held for 2 minutes (`--sustained-duration`, 5 minutes in the published run) with the same measurements as the other phases. The hold is what counts: a saga that keeps up for 30 seconds can still fall behind over minutes. A hold that does not keep up is repeated at a lower rate, four attempts at most. When the backlog was the limit, the failed hold shows how much the saga got through (rate × duration / (duration + drain time)), and the next attempt runs 5% under that; otherwise it runs 10% lower.
+The search starts with six 30-second probes (`--sustained-probe`) that bisect between zero and the capacity phase's rate; a probe has to clear its smaller backlog within 1 second. The best rate is then held for 2 minutes (`--sustained-duration`) with the same measurements as the other phases. The hold is what counts: a saga that keeps up for 30 seconds can still fall behind over minutes. A hold that does not keep up is repeated at a lower rate, four attempts at most. When the backlog was the limit, the failed hold shows how much the saga got through (rate × duration / (duration + drain time)), and the next attempt runs 5% under that; otherwise it runs 10% lower.
 
-The search and each hold start from the seeded data set: PostgreSQL and the runtime are started again on empty volumes, seeded and warmed up. Without that, a hold would also be measured against the rows the capacity phase and any failed hold left behind, and every paged list (which counts its matching rows) would be slower than in the attempt before.
+The search and each hold start from the seeded data set: the database is dropped and created again in the same PostgreSQL, the runtime is started as a new process, and both are seeded and warmed up. Without that, a hold would also be measured against the rows the capacity phase and any failed hold left behind, and every paged list (which counts its matching rows) would be slower than in the attempt before.
 
 `sustained.rps` is the throughput measured during the last hold and `sustained.keptUp` says whether that hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is its arrival rate in user actions per second (an action is about 1.2 requests on average). `sustained.holds` and `sustained.probes` list every hold and probe with its rate, throughput, p99, backlog rows when the load stopped, drain time and the limits it missed (`latency`, `backlog`, `dropped`, `errors`), which shows what limits the runtime: its request path or its saga.
 
@@ -55,7 +53,7 @@ benchmarks/run.sh --k6-host me@load-box.local --api-address 192.168.1.20 \
 The published run uses a Beelink SER (Ryzen 7 255, 8 cores and 16 threads, 14 GiB) for the runtime and PostgreSQL, and a Mac mini on the same wired network for k6. Every runtime is database-bound at an even split, so the database gets more of the machine: 6 threads (3 cores) for the runtime and 10 threads (5 cores) for PostgreSQL, keeping each core's two threads together:
 
 ```sh
-benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 --sustained-duration 300s \
+benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 \
   --api-cpuset 0-2,8-10 --api-cpus 6 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
 ```
 
@@ -87,13 +85,13 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 
 | Field | Meaning |
 | --- | --- |
-| `rps`, `requests`, `failedRate` | Throughput and the share of requests with an unexpected status. `capacity.rps` is the max and `sustained.rps` the sustained rate |
+| `rps`, `requests`, `failedRate` | Throughput and the share of requests with an unexpected status. `capacity.rps` is the max |
 | `latencyMs` | `avg`, `p50`, `p90`, `p95`, `p99`, `max` over all requests; `endpoints` has the same per endpoint with its request count |
 | `api.cpuCoresAvg`, `api.cpuCoresPeak`, `cpuMsPerRequest` | Runtime CPU from the container's cumulative CPU counter |
 | `api.memoryMiBAvg`, `api.memoryMiBPeak` | Runtime working set (usage minus inactive file cache, as `docker stats` reports it) |
 | `db.*` | PostgreSQL CPU and memory, transactions and statements per second, statements, rows read, rows written and database time per HTTP request, buffer cache hit ratio |
 | `backlogDrainSeconds`, `backlogRowsAtEnd` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes), and the rows it had to catch up on (unprocessed outbox rows plus orders in `PendingStock`) |
-| `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` in a run with `--no-sustained` |
+| `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` unless the run had `--sustained` |
 | `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
 
 ## Fairness notes

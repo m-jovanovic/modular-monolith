@@ -26,7 +26,7 @@ SKIP_BUILD=0
 PUBLISH=0
 COOLDOWN=10
 WEIGHTS=""
-SUSTAINED=1
+SUSTAINED=0
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
 SUSTAINED_PROBES=6
@@ -61,7 +61,7 @@ Options:
   --sustained-p99 MS      p99 latency limit a sustained rate must stay under (default: $SUSTAINED_P99_MS)
   --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
-  --no-sustained          skip the sustained phase (saves 8 minutes or more per runtime)
+  --sustained             also search for the rate the runtime holds (off by default; 9 minutes or more per runtime)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
   --db-cpus N         CPU quota of PostgreSQL (default: $BENCH_DB_CPUS)
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
     --sustained-p99) SUSTAINED_P99_MS="$2"; shift 2 ;;
     --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
-    --no-sustained) SUSTAINED=0; shift ;;
+    --sustained) SUSTAINED=1; shift ;;
     --label) LABEL="$2"; shift 2 ;;
     --api-cpus) BENCH_API_CPUS="$2"; shift 2 ;;
     --db-cpus) BENCH_DB_CPUS="$2"; shift 2 ;;
@@ -578,9 +578,14 @@ jq -s \
     runtimes: (. | sort_by(-.capacity.rps)) }' $result_files > "$RUN_DIR/results.json"
 
 log "results: $RUN_DIR/results.json"
-jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (if .sustained != null and .sustained.keptUp then (.sustained.rps|floor) else "-" end),
-    (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
-  | awk 'BEGIN{printf "%-12s %12s %16s %16s %12s\n","runtime","max req/s","sustained req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %16s %12s\n",$1,$2,$3,$4,$5}'
+if [ "$SUSTAINED" -eq 1 ]; then
+  jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (if .sustained != null and .sustained.keptUp then (.sustained.rps|floor) else "-" end),
+      (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
+    | awk 'BEGIN{printf "%-12s %12s %16s %16s %12s\n","runtime","max req/s","sustained req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %16s %12s\n",$1,$2,$3,$4,$5}'
+else
+  jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
+    | awk 'BEGIN{printf "%-12s %12s %16s %12s\n","runtime","max req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %12s\n",$1,$2,$3,$4}'
+fi
 
 if [ "$PUBLISH" -eq 1 ]; then
   cp "$RUN_DIR/results.json" "$BENCH_DIR/results/latest.json"
