@@ -5,6 +5,7 @@ One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescrip
 ```sh
 benchmarks/run.sh --publish                      # all runtimes, default profile (about 5 minutes each plus image builds)
 benchmarks/run.sh --runtimes rust,go             # a subset
+benchmarks/compile.sh                            # only the compile times
 benchmarks/run.sh --help                         # every option
 ```
 
@@ -14,7 +15,7 @@ It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. U
 
 For each runtime the script:
 
-1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it).
+1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it), and measures the compile times while nothing else runs (see [Compile times](#compile-times), `--no-compile` skips them).
 2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). PostgreSQL gets `max_wal_size=16GB` so the write load does not force a checkpoint every 20 seconds. A new PostgreSQL also has no finished WAL segments to reuse, so under load it would create one every second or so (16 MB of zeros written and synced while commits wait), which a server that has been running for a while does not do. So before anything is measured the harness writes 8 GB of segments once per runtime (`--wal-gb`) and PostgreSQL keeps them for reuse (`min_wal_size=8GB`). The runtime container gets an open-file limit of 16,384, because Docker's default soft limit of 1,024 is below the connections a sustained probe can open and only some runtimes raise it themselves. No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
 3. Records the startup time to the first `200` from `/ready`, the image size and idle memory.
 4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
@@ -39,6 +40,30 @@ The search starts with six 30-second probes (`--sustained-probe`) that bisect be
 The search and each hold start from the seeded data set: the database is dropped and created again in the same PostgreSQL, the runtime is started as a new process, and both are seeded and warmed up. Without that, a hold would also be measured against the rows the capacity phase and any failed hold left behind, and every paged list (which counts its matching rows) would be slower than in the attempt before.
 
 `sustained.rps` is the throughput measured during the last hold and `sustained.keptUp` says whether that hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is its arrival rate in user actions per second (an action is about 1.2 requests on average). `sustained.holds` and `sustained.probes` list every hold and probe with its rate, throughput, p99, backlog rows when the load stopped, drain time and the limits it missed (`latency`, `backlog`, `dropped`, `errors`), which shows what limits the runtime: its request path or its saga.
+
+## Compile times
+
+`benchmarks/compile.sh` measures how long each runtime takes to build, inside the toolchain image of its own Dockerfile (the first `FROM`), with every core of the machine. `run.sh` calls it for each runtime before it starts the stack; it also runs on its own and needs only Docker and `jq`. The checkout is mounted read-only and everything is built in a scratch volume, so nothing in your working tree changes.
+
+Two times per runtime, each the median of three builds (`--runs`, `--compile-runs` in `run.sh`). Dependencies are downloaded first and the download is never timed, so the network is not part of a number.
+
+| Runtime | Clean build: what the Dockerfile ships, from sources only | Rebuild after a change: what a developer repeats |
+| --- | --- | --- |
+| `dotnet` | `dotnet publish -c Release`, analyzers on, compiler server stopped first | `dotnet build` (Debug) |
+| `rust` | `cargo build --release` of the API binary and every dependency crate | `cargo build` (dev profile) |
+| `go` | `go build -trimpath -ldflags="-s -w"` with an empty build cache, so the standard library and every dependency compile too | `go build` |
+| `java` | `mvn package` without tests (compile and the executable jar) | `mvn compile` |
+| `typescript` | `tsc -p tsconfig.build.json` | `tsc --noEmit`, the type check (the dev server strips types without checking them) |
+| `python` | `python -m compileall` over the package | `python -m compileall`, which recompiles the changed file |
+
+The change is the same for every runtime: one new declaration appended to the place-order use case of the Orders module. It is a declaration and not a comment, so every compiler has something new to emit and no build cache can answer for it. The first development build is not timed, because it is the state a developer is already in.
+
+How to read them:
+
+- The clean build is what CI or a fresh clone pays, and for Rust and Go it includes compiling every dependency from source, while .NET and Java link against precompiled packages. That is how those ecosystems work, not an artifact of the measurement.
+- Python has no build step. The number is the bytecode compilation the interpreter would otherwise do on first import, measured ahead of time so there is something comparable in kind.
+- Java's times include Maven's own start-up, as they do for a developer at the command line. An IDE's incremental compiler is faster for every runtime and is not what is measured.
+- Build times scale with cores far more than the request benchmark does. Compare runs from the same machine only.
 
 ## Load from a second machine
 
@@ -93,6 +118,7 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 | `backlogDrainSeconds`, `backlogRowsAtEnd` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes), and the rows it had to catch up on (unprocessed outbox rows plus orders in `PendingStock`) |
 | `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` unless the run had `--sustained` |
 | `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
+| `compile.cleanSeconds`, `compile.incrementalSeconds` | Median clean build and median rebuild after a one-declaration change, in seconds. `compile` also has every run (`cleanRuns`, `incrementalRuns`), the commands, the changed file and the toolchain image; it is `null` with `--no-compile` |
 
 ## Fairness notes
 
