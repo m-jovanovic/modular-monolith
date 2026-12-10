@@ -325,6 +325,50 @@ sustained_record() {
      backlogRowsAtEnd: $backlogRows, backlogDrainSeconds: $drain, keptUp: ($missed | length == 0), missed: $missed}' "$1"
 }
 
+# Starts a fresh PostgreSQL and the runtime on empty volumes. READY_MS is the time to the first 200 from /ready.
+start_stack() {
+  local runtime="$1" t0
+  log "$runtime: starting a fresh PostgreSQL"
+  $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+  $COMPOSE up -d --wait postgres >/dev/null
+  psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null
+
+  log "$runtime: starting the runtime"
+  t0="$(now_ms)"
+  $COMPOSE up -d --no-deps api >/dev/null
+  until api_get /ready >/dev/null 2>&1; do
+    if [ $(( $(now_ms) - t0 )) -gt 300000 ]; then
+      log "$runtime: not ready after 300s"; $COMPOSE logs --tail 50 api; return 1
+    fi
+    sleep 0.2
+  done
+  READY_MS=$(( $(now_ms) - t0 ))
+}
+
+# Seeds the data set through the public API and warms the runtime up, unmeasured.
+seed_and_warm_up() {
+  local runtime="$1" user
+  log "$runtime: seeding the data set"
+  for user in admin warehouse; do
+    api_post /api/users/register "{\"email\":\"$user@bench.local\",\"password\":\"Bench!Password123\",\"firstName\":\"Bench\",\"lastName\":\"$user\"}" >/dev/null
+  done
+  psql_q "UPDATE users.user_roles SET role_name = 'Admin' WHERE user_id = (SELECT id FROM users.users WHERE email = 'admin@bench.local');
+          UPDATE users.user_roles SET role_name = 'WarehouseOperator' WHERE user_id = (SELECT id FROM users.users WHERE email = 'warehouse@bench.local');" >/dev/null
+  rm -f "$SCRATCH/seed.json"
+  run_k6 seed.js
+  [ -s "$SCRATCH/seed.json" ] || { log "$runtime: seeding failed"; return 1; }
+
+  log "$runtime: warm-up ($WARMUP)"
+  run_k6 workload.js -e PHASE=warmup -e WARMUP_DURATION="$WARMUP" -e WEIGHTS="$WEIGHTS" >/dev/null
+  wait_for_drain >/dev/null
+}
+
+# The search and every hold start from the seeded data set, so no rate is measured against the rows an
+# earlier phase or a failed hold left behind.
+fresh_data_set() {
+  start_stack "$1" && seed_and_warm_up "$1"
+}
+
 # Finds the highest arrival rate the runtime keeps up with and measures it into $out/sustained.json.
 # The capacity phase gives the ceiling: its closed loop runs the runtime flat out, where latency is whatever the
 # queue makes it and the saga falls behind. Short probes bisect between zero and that ceiling to find where to
@@ -339,7 +383,7 @@ measure_sustained() {
   # A short probe builds less backlog than the hold does, so it gets less time to clear it.
   probe_drain="$(jq -n --argjson d "$SUSTAINED_DRAIN" '[$d, 1] | min')"
   : > "$probes"; : > "$holds"
-  wait_for_drain 600 >/dev/null
+  fresh_data_set "$runtime" || return 1
   for i in $(seq 1 "$SUSTAINED_PROBES"); do
     rate=$(( (lo + hi) / 2 ))
     [ "$rate" -gt "$lo" ] || break
@@ -356,6 +400,7 @@ measure_sustained() {
   rate="$lo"
   while [ "$rate" -gt 0 ] && [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ]; do
     attempt=$(( attempt + 1 ))
+    fresh_data_set "$runtime" || return 1
     log "$runtime: sustained phase ($rate/s for $SUSTAINED_DURATION, attempt $attempt)"
     measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION" || return 1
     drain="$(jq .backlogDrainSeconds "$out/sustained.json")"
@@ -363,7 +408,6 @@ measure_sustained() {
     sustained_record "$out/sustained.json" "$rate" "$drain" "$(jq .backlogRowsAtEnd "$out/sustained.json")" "$missed" >> "$holds"
     if [ "$missed" = "[]" ]; then kept_up=true; break; fi
     log "  did not keep up (missed $(echo "$missed" | jq -r 'join(", ")'))"
-    wait_for_drain 600 >/dev/null
     [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ] || break
     rate="$(jq -n --argjson rate "$rate" --argjson drain "$drain" --argjson missed "$missed" --slurpfile hold "$out/sustained.json" '
       $hold[0].durationSeconds as $t
@@ -379,7 +423,7 @@ measure_sustained() {
 }
 
 bench_runtime() {
-  local runtime="$1" out="$RUN_DIR/$runtime" t0 ready_ms idle_samples arch image_bytes user_json
+  local runtime="$1" out="$RUN_DIR/$runtime" ready_ms idle_samples arch image_bytes
   mkdir -p "$out"
   export BENCH_RUNTIME="$runtime"
 
@@ -389,21 +433,8 @@ bench_runtime() {
   fi
   image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")"
 
-  log "$runtime: starting a fresh PostgreSQL"
-  $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
-  $COMPOSE up -d --wait postgres >/dev/null
-  psql_q "CREATE SCHEMA IF NOT EXISTS bench; CREATE EXTENSION IF NOT EXISTS pg_stat_statements SCHEMA bench;" >/dev/null
-
-  log "$runtime: starting the runtime"
-  t0="$(now_ms)"
-  $COMPOSE up -d --no-deps api >/dev/null
-  until api_get /ready >/dev/null 2>&1; do
-    if [ $(( $(now_ms) - t0 )) -gt 300000 ]; then
-      log "$runtime: not ready after 300s"; $COMPOSE logs --tail 50 api; return 1
-    fi
-    sleep 0.2
-  done
-  ready_ms=$(( $(now_ms) - t0 ))
+  start_stack "$runtime" || return 1
+  ready_ms="$READY_MS"
   arch="$(api_get /api/system/architecture)"
   log "$runtime: ready in ${ready_ms}ms ($(echo "$arch" | jq -r .runtime))"
 
@@ -411,19 +442,7 @@ bench_runtime() {
   idle_samples="$out/samples-idle.ndjson"; : > "$idle_samples"
   start_sampler "$idle_samples"; sleep 5; stop_sampler
 
-  log "$runtime: seeding the data set"
-  for user in admin warehouse; do
-    api_post /api/users/register "{\"email\":\"$user@bench.local\",\"password\":\"Bench!Password123\",\"firstName\":\"Bench\",\"lastName\":\"$user\"}" >/dev/null
-  done
-  psql_q "UPDATE users.user_roles SET role_name = 'Admin' WHERE user_id = (SELECT id FROM users.users WHERE email = 'admin@bench.local');
-          UPDATE users.user_roles SET role_name = 'WarehouseOperator' WHERE user_id = (SELECT id FROM users.users WHERE email = 'warehouse@bench.local');" >/dev/null
-  rm -f "$SCRATCH/seed.json"
-  run_k6 seed.js
-  [ -s "$SCRATCH/seed.json" ] || { log "$runtime: seeding failed"; return 1; }
-
-  log "$runtime: warm-up ($WARMUP)"
-  run_k6 workload.js -e PHASE=warmup -e WARMUP_DURATION="$WARMUP" -e WEIGHTS="$WEIGHTS" >/dev/null
-  wait_for_drain >/dev/null
+  seed_and_warm_up "$runtime" || return 1
 
   log "$runtime: steady phase ($RATE req/s for $DURATION)"
   measure_phase "$runtime" steady "$out"

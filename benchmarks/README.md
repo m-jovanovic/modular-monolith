@@ -3,7 +3,7 @@
 One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
 
 ```sh
-benchmarks/run.sh --publish                      # all runtimes, default profile (12 to 20 minutes each plus image builds)
+benchmarks/run.sh --publish                      # all runtimes, default profile (12 to 22 minutes each plus image builds)
 benchmarks/run.sh --no-sustained                 # without the sustained phase (about 4 minutes each)
 benchmarks/run.sh --runtimes rust,go             # a subset
 benchmarks/run.sh --help                         # every option
@@ -22,7 +22,7 @@ For each runtime the script:
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
 6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
 7. **Capacity phase**: virtual users with no think time for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime reaches when it is run flat out.
-8. **Sustained phase**: the highest arrival rate the runtime keeps up with, found by a search and confirmed by holding it for 2 minutes (see below).
+8. **Sustained phase**: the highest arrival rate the runtime keeps up with, found by a search and confirmed by holding it for 2 minutes (see below). The search and every hold start on a fresh PostgreSQL with the data set seeded again and a new warm-up.
 9. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 
 ## Max and sustained throughput
@@ -38,7 +38,9 @@ The sustained phase reports the rate the runtime could hold indefinitely. A run 
 
 The search starts with six 30-second probes (`--sustained-probe`) that bisect between zero and the capacity phase's rate; a probe has to clear its smaller backlog within 1 second. The best rate is then held for 2 minutes (`--sustained-duration`, 5 minutes in the published run) with the same measurements as the other phases. The hold is what counts: a saga that keeps up for 30 seconds can still fall behind over minutes. A hold that does not keep up is repeated at a lower rate, four attempts at most. When the backlog was the limit, the failed hold shows how much the saga got through (rate × duration / (duration + drain time)), and the next attempt runs 5% under that; otherwise it runs 10% lower.
 
-`sustained.rps` is the throughput measured during the last hold and `sustained.keptUp` says whether that hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is its arrival rate in user actions per second (an action is 1.04 requests on average). `sustained.holds` and `sustained.probes` list every hold and probe with its rate, throughput, p99, backlog rows when the load stopped, drain time and the limits it missed (`latency`, `backlog`, `dropped`, `errors`), which shows what limits the runtime: its request path or its saga.
+The search and each hold start from the seeded data set: PostgreSQL and the runtime are started again on empty volumes, seeded and warmed up. Without that, a hold would also be measured against the rows the capacity phase and any failed hold left behind, and every paged list (which counts its matching rows) would be slower than in the attempt before.
+
+`sustained.rps` is the throughput measured during the last hold and `sustained.keptUp` says whether that hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is its arrival rate in user actions per second (an action is about 1.2 requests on average). `sustained.holds` and `sustained.probes` list every hold and probe with its rate, throughput, p99, backlog rows when the load stopped, drain time and the limits it missed (`latency`, `backlog`, `dropped`, `errors`), which shows what limits the runtime: its request path or its saga.
 
 ## Load from a second machine
 
@@ -71,11 +73,13 @@ k6 on the Mac stays under 2 of its 10 cores, so the load generator is never the 
 | 10% | Check stock | `GET /api/inventory/stock`, `/stock/{productId}` |
 | 25% | Signed-in buyer: profile, order history, order detail, overview, shipments | `GET /api/users/me`, `/api/orders`, `/api/orders/{id}`, `/api/orders/overview`, `/api/shipments` |
 | 10% | Place an order with 1–3 lines and an `Idempotency-Key`; one in ten is retried with the same key and must return the same order | `POST /api/orders` |
-| 3.5% | Warehouse: dispatch and deliver pending shipments, restock | `GET /api/shipments`, `POST .../dispatch`, `.../deliver`, `.../restock` |
+| 3.5% | Warehouse: take one customer's open shipments and dispatch (2%) or deliver (1%) all of them, up to 25; restock | `GET /api/shipments`, `POST .../dispatch`, `.../deliver`, `.../restock` |
 | 2% | Cancel an order, update a profile | `POST /api/orders/{id}/cancel`, `PUT /api/users/me/profile` |
 | 0.7% | Sign in and register (Argon2id hashing) | `POST /api/users/login`, `/register` |
 
-Every order fans out through the outbox, the event bus and the inbox: Inventory reserves stock under `FOR UPDATE` row locks, Orders confirms, Shipments creates a shipment, and dispatching commits the stock. A `409` from a cancel, dispatch or delivery that lost a race is counted as expected; any other unexpected status is an error.
+Every order fans out through the outbox, the event bus and the inbox: Inventory reserves stock under `FOR UPDATE` row locks, Orders confirms, Shipments creates a shipment, dispatching commits the stock and marks the order shipped, and delivery completes it.
+
+The mix is balanced: a warehouse action handles a customer's whole queue, so shipments are dispatched and delivered as fast as orders are placed and every order runs through its full lifecycle. The pending and dispatched queues stay short however long a phase runs, which is what lets the sustained phase measure a steady state. With those extra requests an action is about 1.2 requests on average, roughly three quarters reads and one quarter writes. A `409` from a cancel, dispatch or delivery that lost a race is counted as expected; any other unexpected status is an error.
 
 ## What is reported
 

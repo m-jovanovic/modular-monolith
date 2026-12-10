@@ -1,7 +1,8 @@
 // The measured workload: a B2B storefront day compressed into one request mix.
 // Anonymous shoppers browse and search the catalog and check stock, signed-in buyers look at their orders
 // and place new ones with an Idempotency-Key (some retried, as a flaky client would), and warehouse staff
-// dispatch and deliver shipments, which drives the full outbox -> event bus -> inbox saga in the background.
+// dispatch and deliver shipments as fast as orders come in, which drives the full outbox -> event bus ->
+// inbox saga in the background and takes every order through its whole lifecycle.
 //
 // PHASE selects the executor:
 //   warmup    constant VUs, not recorded (lets JITs and connection pools settle)
@@ -33,7 +34,8 @@ const SCENARIOS = {
   sustained: { executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION, preAllocatedVUs: 500, maxVUs: 2000 },
 };
 
-// Weighted user actions. Roughly 80% reads and 20% writes, including Argon2id logins.
+// Weighted user actions. A warehouse action dispatches or delivers every open shipment of one customer, so
+// requests come out at roughly three quarters reads and one quarter writes, including Argon2id logins.
 const ACTIONS = [
   ['browseCatalog', 22],
   ['browseFiltered', 6],
@@ -200,20 +202,24 @@ const handlers = {
     http.post(`${BASE_URL}/api/users/register`, JSON.stringify({ email: `${uuid()}@bench.local`, password: seed.password, firstName: 'New', lastName: 'Buyer' }),
       { headers: headers(), tags: { name: 'POST /api/users/register' }, responseCallback: http.expectedStatuses(201) });
   },
+  // The warehouse works through one customer's open shipments at a time, so shipments are dispatched and
+  // delivered as fast as orders come in and the open queues stay short however long the run is. The list is
+  // read in that customer's scope because the staff list has no customer filter.
   dispatchShipment() {
-    const list = get('/api/shipments?status=Pending&page=1&pageSize=10', 'GET /api/shipments', seed.warehouseToken);
-    const items = list.status === 200 ? list.json('items') : [];
-    if (!items || items.length === 0) return;
-    const shipment = pick(items);
-    http.post(`${BASE_URL}/api/shipments/${shipment.id}/dispatch`, JSON.stringify({ carrier: pick(['DHL', 'UPS', 'FedEx']) }),
-      { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/dispatch' }, responseCallback: okOrConflict });
+    const list = get('/api/shipments?status=Pending&page=1&pageSize=25', 'GET /api/shipments', customer().c.token);
+    const items = (list.status === 200 && list.json('items')) || [];
+    items.forEach((shipment) => {
+      http.post(`${BASE_URL}/api/shipments/${shipment.id}/dispatch`, JSON.stringify({ carrier: pick(['DHL', 'UPS', 'FedEx']) }),
+        { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/dispatch' }, responseCallback: okOrConflict });
+    });
   },
   deliverShipment() {
-    const list = get('/api/shipments?status=Dispatched&page=1&pageSize=10', 'GET /api/shipments', seed.warehouseToken);
-    const items = list.status === 200 ? list.json('items') : [];
-    if (!items || items.length === 0) return;
-    http.post(`${BASE_URL}/api/shipments/${pick(items).id}/deliver`, null,
-      { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/deliver' }, responseCallback: okOrConflict });
+    const list = get('/api/shipments?status=Dispatched&page=1&pageSize=25', 'GET /api/shipments', customer().c.token);
+    const items = (list.status === 200 && list.json('items')) || [];
+    items.forEach((shipment) => {
+      http.post(`${BASE_URL}/api/shipments/${shipment.id}/deliver`, null,
+        { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/deliver' }, responseCallback: okOrConflict });
+    });
   },
   restock() {
     http.post(`${BASE_URL}/api/inventory/stock/${pick(productIds)}/restock`, JSON.stringify({ quantity: 500, reference: 'Supplier delivery' }),
