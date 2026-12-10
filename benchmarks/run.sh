@@ -336,7 +336,6 @@ sustained_record() {
      backlogRowsAtEnd: $backlogRows, backlogDrainSeconds: $drain, keptUp: ($missed | length == 0), missed: $missed}' "$1"
 }
 
-# Starts a fresh PostgreSQL and the runtime on empty volumes. READY_MS is the time to the first 200 from /ready.
 # A new PostgreSQL has no finished WAL segments to reuse, so under load it creates one every second or so:
 # 16 MB of zeros written and synced while every commit waits, and twice the WAL bytes on the disk. A server
 # that has been running for a while renames old segments instead. So the segments are written once here,
@@ -352,7 +351,8 @@ start_database() {
     || { log "$runtime: could not prepare PostgreSQL's WAL"; return 1; }
 }
 
-# An empty database in the running PostgreSQL and a new runtime process.
+# An empty database in the running PostgreSQL and a new runtime process. READY_MS is the time to the first 200
+# from /ready.
 start_stack() {
   local runtime="$1" t0
   log "$runtime: creating an empty database"
