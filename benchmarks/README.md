@@ -3,7 +3,7 @@
 One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
 
 ```sh
-benchmarks/run.sh --publish                      # all runtimes, default profile (about 12 minutes each plus image builds)
+benchmarks/run.sh --publish                      # all runtimes, default profile (12 to 20 minutes each plus image builds)
 benchmarks/run.sh --no-sustained                 # without the sustained phase (about 4 minutes each)
 benchmarks/run.sh --runtimes rust,go             # a subset
 benchmarks/run.sh --help                         # every option
@@ -22,7 +22,7 @@ For each runtime the script:
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
 6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
 7. **Capacity phase**: virtual users with no think time for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime reaches when it is run flat out.
-8. **Sustained phase**: the highest arrival rate the runtime keeps up with, found by a search and then held for 2 minutes (see below).
+8. **Sustained phase**: the highest arrival rate the runtime keeps up with, found by a search and confirmed by holding it for 2 minutes (see below).
 9. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 
 ## Max and sustained throughput
@@ -36,9 +36,9 @@ The sustained phase reports the rate the runtime could hold indefinitely. A run 
 - k6 could start at least 99.9% of the iterations on time (it never ran out of virtual users waiting for responses),
 - the saga backlog left when the load stops clears within 5 seconds (`--sustained-drain`), which means it was flat during the run and not growing.
 
-The search bisects between zero and the capacity phase's rate with six 30-second probes (`--sustained-probe`; a probe has to clear its smaller backlog within 2 seconds). The best rate is then held for 2 minutes (`--sustained-duration`, 5 minutes in the published run) with the same measurements as the other phases. If the hold does not keep up, it is repeated 5% lower, three attempts at most.
+The search starts with six 30-second probes (`--sustained-probe`) that bisect between zero and the capacity phase's rate; a probe has to clear its smaller backlog within 1 second. The best rate is then held for 2 minutes (`--sustained-duration`, 5 minutes in the published run) with the same measurements as the other phases. The hold is what counts: a saga that keeps up for 30 seconds can still fall behind over minutes. A hold that does not keep up is repeated at a lower rate, four attempts at most. When the backlog was the limit, the failed hold shows how much the saga got through (rate × duration / (duration + drain time)), and the next attempt runs 5% under that; otherwise it runs 10% lower.
 
-`sustained.rps` is the throughput measured during the hold and `sustained.keptUp` says whether the hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is the arrival rate in user actions per second (an action is 1.04 requests on average), `sustained.verdict` names the limit that was missed (`latency`, `backlog`, `dropped`, `errors`, or `none` when no probe passed), and `sustained.probes` lists every probe with its rate, p99, backlog drain time and verdict, which shows what limits the runtime: its request path or its saga.
+`sustained.rps` is the throughput measured during the last hold and `sustained.keptUp` says whether that hold passed; read `rps` as the sustained rate only when `keptUp` is `true`. `sustained.targetRate` is its arrival rate in user actions per second (an action is 1.04 requests on average). `sustained.holds` and `sustained.probes` list every hold and probe with its rate, throughput, p99, backlog rows when the load stopped, drain time and the limits it missed (`latency`, `backlog`, `dropped`, `errors`), which shows what limits the runtime: its request path or its saga.
 
 ## Load from a second machine
 
@@ -88,8 +88,8 @@ Every order fans out through the outbox, the event bus and the inbox: Inventory 
 | `api.cpuCoresAvg`, `api.cpuCoresPeak`, `cpuMsPerRequest` | Runtime CPU from the container's cumulative CPU counter |
 | `api.memoryMiBAvg`, `api.memoryMiBPeak` | Runtime working set (usage minus inactive file cache, as `docker stats` reports it) |
 | `db.*` | PostgreSQL CPU and memory, transactions and statements per second, statements, rows read, rows written and database time per HTTP request, buffer cache hit ratio |
-| `backlogDrainSeconds` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes) |
-| `sustained.keptUp`, `targetRate`, `verdict`, `attempts`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` in a run with `--no-sustained` |
+| `backlogDrainSeconds`, `backlogRowsAtEnd` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes), and the rows it had to catch up on (unprocessed outbox rows plus orders in `PendingStock`) |
+| `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` in a run with `--no-sustained` |
 | `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
 
 ## Fairness notes

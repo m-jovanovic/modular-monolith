@@ -30,6 +30,7 @@ SUSTAINED=1
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
 SUSTAINED_PROBES=6
+SUSTAINED_ATTEMPTS=4
 SUSTAINED_P99_MS=100
 SUSTAINED_DRAIN=5
 K6_HOST=""
@@ -57,7 +58,7 @@ Options:
   --sustained-probe D     length of each probe of the search for that rate (default: $SUSTAINED_PROBE)
   --sustained-p99 MS      p99 latency limit a sustained rate must stay under (default: $SUSTAINED_P99_MS)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
-  --no-sustained          skip the sustained phase (saves about 8 minutes per runtime)
+  --no-sustained          skip the sustained phase (saves 8 minutes or more per runtime)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
   --db-cpus N         CPU quota of PostgreSQL (default: $BENCH_DB_CPUS)
@@ -208,11 +209,16 @@ BACKLOG_SQL="SELECT (SELECT count(*) FROM orders.orders WHERE status = 'PendingS
 
 # Seconds until every placed order has left PendingStock and every outbox is empty; null when that takes
 # longer than the limit (first argument, 300 seconds by default). Callers capture stdout, so the log goes to stderr.
+# The backlog it starts from (rows, null when the query failed) is left in $SCRATCH/backlog-rows.
 wait_for_drain() {
-  local limit="${1:-300}" start backlog
+  local limit="${1:-300}" start backlog first=1
   start="$(now_ms)"
   while :; do
-    backlog="$(psql_q "$BACKLOG_SQL" 2>/dev/null || echo 1)"
+    backlog="$(psql_q "$BACKLOG_SQL" 2>/dev/null || echo unknown)"
+    if [ "$first" -eq 1 ]; then
+      first=0
+      case "$backlog" in ''|*[!0-9]*) echo null ;; *) echo "$backlog" ;; esac > "$SCRATCH/backlog-rows"
+    fi
     if [ "$backlog" = "0" ]; then break; fi
     if [ $(( $(now_ms) - start )) -gt $(( limit * 1000 )) ]; then
       log "  backlog did not drain within ${limit}s ($backlog left)" >&2; echo "null"; return
@@ -249,7 +255,7 @@ run_k6() {
 
 # Measures one phase into $out/$phase.json. The arrival rate and the duration default to the run's profile.
 measure_phase() {
-  local runtime="$1" phase="$2" out="$3" rate="${4:-$RATE}" duration="${5:-$DURATION}" samples before after drain phase_started
+  local runtime="$1" phase="$2" out="$3" rate="${4:-$RATE}" duration="${5:-$DURATION}" samples before after drain backlog_rows phase_started
   samples="$out/samples-$phase.ndjson"
   : > "$samples"
   psql_q "SELECT bench.pg_stat_statements_reset()" >/dev/null
@@ -263,6 +269,7 @@ measure_phase() {
   after="$(psql_q "$DB_STATS_SQL")"
   # Timed from the moment the load stops, before anything else is collected.
   drain="$(wait_for_drain)"
+  backlog_rows="$(cat "$SCRATCH/backlog-rows")"
   [ -s "$SCRATCH/k6-$phase.json" ] || { log "$runtime: the $phase phase produced no summary"; return 1; }
   cp "$SCRATCH/k6-$phase.json" "$out/k6-$phase.json"
   # Keep the runtime's warnings and errors from this phase next to the results, for diagnosing failures.
@@ -273,17 +280,18 @@ measure_phase() {
   else
     rm -f "$out/api-$phase.log"
   fi
-  log "  $phase: async backlog drained in ${drain}s"
+  log "  $phase: async backlog of $backlog_rows rows drained in ${drain}s"
   jq -n \
     --slurpfile k6 "$out/k6-$phase.json" \
     --argjson api "$(summarize_samples "$samples" api)" \
     --argjson db "$(summarize_samples "$samples" db)" \
     --argjson before "$before" --argjson after "$after" \
-    --argjson drain "$drain" '
+    --argjson drain "$drain" --argjson backlogRows "$backlog_rows" '
     ($k6[0]) as $k
     | ($after | with_entries(.value = (.value - ($before[.key] // 0)))) as $d
     | $k + {
         backlogDrainSeconds: $drain,
+        backlogRowsAtEnd: $backlogRows,
         api: $api,
         db: ($db + {
           transactionsPerSecond: ($d.xactCommit / $k.durationSeconds),
@@ -300,28 +308,37 @@ measure_phase() {
       }' > "$out/$phase.json"
 }
 
-# "ok" when a sustained run kept up, otherwise the first limit it missed. Arguments: a k6 summary, the
+# The limits a sustained run missed, as a JSON array (empty when it kept up). Arguments: a k6 summary, the
 # seconds the backlog took to clear after it (or null) and the limit for that.
-sustained_verdict() {
-  jq -r --argjson drain "$2" --argjson drainLimit "$3" --argjson p99 "$SUSTAINED_P99_MS" '
-    if .failedRate > 0.001 or .checksFailed > 0 then "errors"
-    elif .latencyMs.p99 > $p99 then "latency"
-    elif .droppedIterations > .iterations * 0.001 then "dropped"
-    elif $drain == null or $drain > $drainLimit then "backlog"
-    else "ok" end' "$1"
+sustained_missed() {
+  jq -c --argjson drain "$2" --argjson drainLimit "$3" --argjson p99 "$SUSTAINED_P99_MS" '
+    [ (if .failedRate > 0.001 or .checksFailed > 0 then "errors" else empty end),
+      (if .latencyMs.p99 > $p99 then "latency" else empty end),
+      (if .droppedIterations > .iterations * 0.001 then "dropped" else empty end),
+      (if $drain == null or $drain > $drainLimit then "backlog" else empty end) ]' "$1"
+}
+
+# One line of the search's record: what was asked for, what came out and which limits were missed.
+sustained_record() {
+  jq -c --argjson rate "$2" --argjson drain "$3" --argjson backlogRows "$4" --argjson missed "$5" '
+    {targetRate: $rate, rps, p99: .latencyMs.p99, max: .latencyMs.max, failedRate, droppedIterations,
+     backlogRowsAtEnd: $backlogRows, backlogDrainSeconds: $drain, keptUp: ($missed | length == 0), missed: $missed}' "$1"
 }
 
 # Finds the highest arrival rate the runtime keeps up with and measures it into $out/sustained.json.
 # The capacity phase gives the ceiling: its closed loop runs the runtime flat out, where latency is whatever the
-# queue makes it and the saga falls behind. Short probes bisect between zero and that ceiling, then the best
-# rate is held for the full duration; a hold that fails is repeated 5% lower, three attempts at most.
+# queue makes it and the saga falls behind. Short probes bisect between zero and that ceiling to find where to
+# start. That rate is then held for the full duration, because a saga that keeps up for 30 seconds can still fall
+# behind over minutes. A hold that fails is repeated lower, four attempts at most: when the backlog was the problem
+# the hold itself shows how much the saga got through (rate x duration / (duration + drain)), and the next attempt
+# runs 5% under that; otherwise it runs 10% lower.
 measure_sustained() {
-  local runtime="$1" out="$2" summary="$SCRATCH/k6-sustained.json" probes="$out/probes.ndjson"
-  local lo=0 hi rate drain verdict probe_drain i attempt=0
+  local runtime="$1" out="$2" summary="$SCRATCH/k6-sustained.json" probes="$out/probes.ndjson" holds="$out/holds.ndjson"
+  local lo=0 hi rate drain missed probe_drain i attempt=0 kept_up=false
   hi="$(jq '.iterations / .durationSeconds | floor' "$out/capacity.json")"
   # A short probe builds less backlog than the hold does, so it gets less time to clear it.
-  probe_drain="$(jq -n --argjson d "$SUSTAINED_DRAIN" '[$d, 2] | min')"
-  : > "$probes"
+  probe_drain="$(jq -n --argjson d "$SUSTAINED_DRAIN" '[$d, 1] | min')"
+  : > "$probes"; : > "$holds"
   wait_for_drain 600 >/dev/null
   for i in $(seq 1 "$SUSTAINED_PROBES"); do
     rate=$(( (lo + hi) / 2 ))
@@ -330,29 +347,34 @@ measure_sustained() {
     run_k6 workload.js -e PHASE=sustained -e RATE="$rate" -e DURATION="$SUSTAINED_PROBE" -e WEIGHTS="$WEIGHTS" >/dev/null
     drain="$(wait_for_drain 600)"
     [ -s "$summary" ] || { log "$runtime: the sustained probe at $rate/s produced no summary"; return 1; }
-    verdict="$(sustained_verdict "$summary" "$drain" "$probe_drain")"
-    jq -c --argjson rate "$rate" --argjson drain "$drain" --arg verdict "$verdict" \
-      '{targetRate: $rate, rps, p99: .latencyMs.p99, failedRate, droppedIterations, backlogDrainSeconds: $drain, verdict: $verdict}' "$summary" >> "$probes"
-    log "  probe at $rate/s: $verdict (p99 $(jq '.latencyMs.p99 * 100 | floor / 100' "$summary") ms, backlog drained in ${drain}s)"
-    if [ "$verdict" = ok ]; then lo="$rate"; else hi="$rate"; fi
+    missed="$(sustained_missed "$summary" "$drain" "$probe_drain")"
+    sustained_record "$summary" "$rate" "$drain" "$(cat "$SCRATCH/backlog-rows")" "$missed" >> "$probes"
+    log "  probe at $rate/s: $(echo "$missed" | jq -r 'if length == 0 then "kept up" else "missed " + join(", ") end') (p99 $(jq '.latencyMs.p99 * 100 | floor / 100' "$summary") ms, backlog drained in ${drain}s)"
+    if [ "$missed" = "[]" ]; then lo="$rate"; else hi="$rate"; fi
   done
 
-  rate="$lo"; verdict="none"
-  while [ "$rate" -gt 0 ] && [ "$attempt" -lt 3 ]; do
+  rate="$lo"
+  while [ "$rate" -gt 0 ] && [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ]; do
     attempt=$(( attempt + 1 ))
-    log "$runtime: sustained phase ($rate/s for $SUSTAINED_DURATION)"
+    log "$runtime: sustained phase ($rate/s for $SUSTAINED_DURATION, attempt $attempt)"
     measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION" || return 1
-    verdict="$(sustained_verdict "$out/sustained.json" "$(jq .backlogDrainSeconds "$out/sustained.json")" "$SUSTAINED_DRAIN")"
-    [ "$verdict" != ok ] || break
-    log "  did not keep up ($verdict)"
+    drain="$(jq .backlogDrainSeconds "$out/sustained.json")"
+    missed="$(sustained_missed "$out/sustained.json" "$drain" "$SUSTAINED_DRAIN")"
+    sustained_record "$out/sustained.json" "$rate" "$drain" "$(jq .backlogRowsAtEnd "$out/sustained.json")" "$missed" >> "$holds"
+    if [ "$missed" = "[]" ]; then kept_up=true; break; fi
+    log "  did not keep up (missed $(echo "$missed" | jq -r 'join(", ")'))"
     wait_for_drain 600 >/dev/null
-    [ "$attempt" -lt 3 ] || break
-    rate=$(( rate * 95 / 100 ))
+    [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ] || break
+    rate="$(jq -n --argjson rate "$rate" --argjson drain "$drain" --argjson missed "$missed" --slurpfile hold "$out/sustained.json" '
+      $hold[0].durationSeconds as $t
+      | if ($missed | index("backlog")) == null then $rate * 0.9
+        elif $drain == null then $rate * 0.5
+        else [$rate * 0.95 * $t / ($t + $drain), $rate * 0.95] | min end | floor')"
   done
   # No probe passed: there is no measurement, only the probes that failed.
   [ -s "$out/sustained.json" ] || echo '{"phase": "sustained"}' > "$out/sustained.json"
-  jq --argjson rate "$rate" --arg verdict "$verdict" --argjson attempts "$attempt" --slurpfile probes "$probes" \
-    '. + {targetRate: $rate, keptUp: ($verdict == "ok"), verdict: $verdict, attempts: $attempts, probes: $probes}' \
+  jq --argjson rate "$rate" --argjson keptUp "$kept_up" --slurpfile probes "$probes" --slurpfile holds "$holds" \
+    '. + {targetRate: $rate, keptUp: $keptUp, missed: ($holds[-1].missed // null), holds: $holds, probes: $probes}' \
     "$out/sustained.json" > "$out/sustained.json.tmp" && mv "$out/sustained.json.tmp" "$out/sustained.json"
 }
 
@@ -420,7 +442,7 @@ bench_runtime() {
     --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile sustained "$out/sustained.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
       idleMemoryMiB: ($idle.memoryMiBAvg // null), steady: $steady[0], capacity: $capacity[0], sustained: $sustained[0] }' > "$out/result.json"
-  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/sustained.json" "$out/probes.ndjson"
+  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
