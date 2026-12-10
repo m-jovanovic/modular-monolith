@@ -16,7 +16,7 @@ It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. U
 For each runtime the script:
 
 1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it).
-2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
+2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). PostgreSQL gets `max_wal_size=8GB` so the write load does not force a checkpoint every 20 seconds, and the runtime container gets an open-file limit of 16,384, because Docker's default soft limit of 1,024 is below the connections a sustained probe can open and only some runtimes raise it themselves. No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
 3. Records the startup time to the first `200` from `/ready`, the image size and idle memory.
 4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.

@@ -20,6 +20,9 @@ services:
       - effective_cache_size=1536MB
       - -c
       - work_mem=8MB
+      # The write load fills the default 1GB of WAL every 20 seconds, and each forced checkpoint stalls commits.
+      - -c
+      - max_wal_size=8GB
     environment:
       POSTGRES_DB: modular_monolith
       POSTGRES_USER: modular_monolith
@@ -64,6 +67,12 @@ services:
       # Worker processes for the TypeScript and Python runtimes (one per API core); the others ignore it.
       Server__Workers: "${BENCH_API_WORKERS:-1}"
       OTEL_SERVICE_NAME: ModularMonolith.Api
+    # Docker's default soft limit of 1024 open files is below the connections a sustained probe can open.
+    # Some runtimes raise their own limit at startup and some do not, so all get the same one here.
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
     expose:
       - "8080"
 
