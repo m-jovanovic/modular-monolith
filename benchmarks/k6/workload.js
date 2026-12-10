@@ -6,7 +6,9 @@
 // PHASE selects the executor:
 //   warmup    constant VUs, not recorded (lets JITs and connection pools settle)
 //   steady    open model at a fixed arrival rate: latency, CPU and memory at the same load for every runtime
-//   capacity  closed model, VUs with no think time: the most throughput the runtime sustains
+//   capacity  closed model, VUs with no think time: the most throughput the runtime reaches
+//   sustained open model at the arrival rate run.sh is probing or holding: the most throughput the runtime
+//             keeps up with (latency in bounds and the saga backlog flat), so it could go on indefinitely
 import http from 'k6/http';
 import { check } from 'k6';
 import { SharedArray } from 'k6/data';
@@ -26,6 +28,9 @@ const SCENARIOS = {
   warmup: { executor: 'constant-vus', vus: Number(__ENV.WARMUP_VUS || 16), duration: __ENV.WARMUP_DURATION || '30s' },
   steady: { executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION, preAllocatedVUs: 100, maxVUs: 1000 },
   capacity: { executor: 'constant-vus', vus: VUS, duration: DURATION },
+  // Enough VUs that the arrival rate is never limited by k6 while latency is inside the limit; when the
+  // runtime falls behind, k6 runs out of VUs and reports the iterations it could not start as dropped.
+  sustained: { executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION, preAllocatedVUs: 500, maxVUs: 2000 },
 };
 
 // Weighted user actions. Roughly 80% reads and 20% writes, including Argon2id logins.
