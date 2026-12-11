@@ -27,6 +27,8 @@ PUBLISH=0
 COOLDOWN=10
 WEIGHTS=""
 SUSTAINED=0
+COMPILE=1
+COMPILE_RUNS=3
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
 SUSTAINED_PROBES=6
@@ -62,6 +64,8 @@ Options:
   --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
   --sustained             also search for the rate the runtime holds (off by default; 9 minutes or more per runtime)
+  --no-compile        skip the compile times (benchmarks/compile.sh; a few minutes per runtime, most for Rust)
+  --compile-runs N    builds per compile time, the median is reported (default: $COMPILE_RUNS)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
   --db-cpus N         CPU quota of PostgreSQL (default: $BENCH_DB_CPUS)
@@ -91,6 +95,8 @@ while [ $# -gt 0 ]; do
     --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
     --sustained) SUSTAINED=1; shift ;;
+    --no-compile) COMPILE=0; shift ;;
+    --compile-runs) COMPILE_RUNS="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
     --api-cpus) BENCH_API_CPUS="$2"; shift 2 ;;
     --db-cpus) BENCH_DB_CPUS="$2"; shift 2 ;;
@@ -465,6 +471,17 @@ bench_runtime() {
   fi
   image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")"
 
+  # Compile times come first, while nothing else runs on the machine. A failure here costs only this number.
+  echo null > "$out/compile.json"
+  if [ "$COMPILE" -eq 1 ]; then
+    if "$BENCH_DIR/compile.sh" --runtimes "$runtime" --runs "$COMPILE_RUNS" --json "$out/compile-all.json" >/dev/null; then
+      jq --arg id "$runtime" '.[$id]' "$out/compile-all.json" > "$out/compile.json"
+    else
+      log "$runtime: compile times could not be measured"
+    fi
+    rm -f "$out/compile-all.json"
+  fi
+
   start_database "$runtime" || return 1
   start_stack "$runtime" || return 1
   ready_ms="$READY_MS"
@@ -491,10 +508,12 @@ bench_runtime() {
   jq -n \
     --arg id "$runtime" --argjson arch "$arch" --argjson readyMs "$ready_ms" --argjson imageBytes "$image_bytes" \
     --argjson idle "$(summarize_samples "$idle_samples" api)" \
-    --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile sustained "$out/sustained.json" '
+    --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile sustained "$out/sustained.json" \
+    --slurpfile compile "$out/compile.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
-      idleMemoryMiB: ($idle.memoryMiBAvg // null), steady: $steady[0], capacity: $capacity[0], sustained: $sustained[0] }' > "$out/result.json"
-  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson"
+      idleMemoryMiB: ($idle.memoryMiBAvg // null), compile: $compile[0],
+      steady: $steady[0], capacity: $capacity[0], sustained: $sustained[0] }' > "$out/result.json"
+  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
@@ -583,8 +602,9 @@ if [ "$SUSTAINED" -eq 1 ]; then
       (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
     | awk 'BEGIN{printf "%-12s %12s %16s %16s %12s\n","runtime","max req/s","sustained req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %16s %12s\n",$1,$2,$3,$4,$5}'
 else
-  jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
-    | awk 'BEGIN{printf "%-12s %12s %16s %12s\n","runtime","max req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %12s\n",$1,$2,$3,$4}'
+  jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor),
+      (.compile.cleanSeconds // "-"), (.compile.incrementalSeconds // "-")] | @tsv' "$RUN_DIR/results.json" \
+    | awk 'BEGIN{printf "%-12s %12s %16s %12s %15s %15s\n","runtime","max req/s","p99 @steady ms","memory MiB","clean build s","rebuild s"} {printf "%-12s %12s %16s %12s %15s %15s\n",$1,$2,$3,$4,$5,$6}'
 fi
 
 if [ "$PUBLISH" -eq 1 ]; then
