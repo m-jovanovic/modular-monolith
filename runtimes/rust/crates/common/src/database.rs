@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, Notify};
 
 use crate::domain::{AppError, AppResult, DomainEventEnvelope};
 use crate::telemetry::current_trace_parent;
@@ -314,34 +314,30 @@ where
     }
 }
 
-#[derive(Clone)]
+/// Wakes a module's outbox workers after a commit that wrote outbox rows.
+///
+/// A pulse wakes one waiting worker. With none waiting it is remembered (once), so the next worker
+/// that goes idle polls again instead of missing rows committed while every worker was busy.
+#[derive(Clone, Default)]
 pub struct OutboxWakeupSignal {
-    sender: mpsc::Sender<()>,
-    receiver: Arc<Mutex<mpsc::Receiver<()>>>,
-}
-
-impl Default for OutboxWakeupSignal {
-    fn default() -> Self {
-        Self::new()
-    }
+    notify: Arc<Notify>,
 }
 
 impl OutboxWakeupSignal {
     pub fn new() -> Self {
-        let (sender, receiver) = mpsc::channel(1);
-        Self {
-            sender,
-            receiver: Arc::new(Mutex::new(receiver)),
-        }
+        Self::default()
     }
 
     pub fn pulse(&self) {
-        let _ = self.sender.try_send(());
+        self.notify.notify_one();
+    }
+
+    pub async fn wait(&self) {
+        self.notify.notified().await;
     }
 
     pub async fn wait_or_timeout(&self, fallback: Duration) {
-        let mut guard = self.receiver.lock().await;
-        let _ = tokio::time::timeout(fallback, guard.recv()).await;
+        let _ = tokio::time::timeout(fallback, self.notify.notified()).await;
     }
 }
 
@@ -425,5 +421,31 @@ mod tests {
         wakeup.wait_or_timeout(Duration::from_secs(1)).await;
         assert!(start.elapsed() < Duration::from_millis(500));
         wakeup.wait_or_timeout(Duration::from_millis(5)).await;
+    }
+
+    #[tokio::test]
+    async fn a_wakeup_pulse_wakes_one_waiting_worker() {
+        let wakeup = OutboxWakeupSignal::new();
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (wakeup, woken) = (wakeup.clone(), Arc::clone(&woken));
+                tokio::spawn(async move {
+                    wakeup.wait().await;
+                    woken.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        // On this single-threaded test runtime a yield runs every other task until it waits again.
+        tokio::task::yield_now().await;
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        for expected in 1..=3 {
+            wakeup.pulse();
+            tokio::task::yield_now().await;
+            assert_eq!(woken.load(Ordering::SeqCst), expected);
+        }
+        for waiter in waiters {
+            waiter.await.unwrap();
+        }
     }
 }

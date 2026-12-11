@@ -114,7 +114,7 @@ public sealed class User : Entity
         FirstName = trimmedFirst;
         LastName = trimmedLast;
 
-        Raise(new UserProfileUpdatedDomainEvent(Id, FirstName, LastName));
+        Raise(new UserProfileUpdatedDomainEvent(Id, Email, FirstName, LastName));
         return Result.Success();
     }
 

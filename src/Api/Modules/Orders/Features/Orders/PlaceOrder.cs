@@ -73,7 +73,7 @@ internal sealed class PlaceOrderCommandHandler(
 
             // The user-registered event may create the same customer at the same moment, so insert idempotently
             // and read back whichever row won.
-            await db.UpsertCustomerAsync(fallback, updateName: false, cancellationToken);
+            await db.InsertCustomerIfMissingAsync(fallback, cancellationToken);
             customer = await db.GetCustomerAsync(command.CustomerId, cancellationToken)
                 ?? throw new InvalidOperationException($"Customer {command.CustomerId} vanished after it was inserted.");
         }

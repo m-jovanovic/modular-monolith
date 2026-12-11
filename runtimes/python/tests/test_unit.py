@@ -21,10 +21,11 @@ from modular_monolith.common.config import (
     AppSettings,
     _parse_bool,
     _parse_int,
+    effective_outbox_workers,
     is_known_insecure_jwt_secret,
     parse_database_dsn,
 )
-from modular_monolith.common.database import ActiveUnitOfWorkScope, qualified_table, where_clause
+from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
@@ -106,6 +107,7 @@ from modular_monolith.modules.orders.features.mark_order_fulfilment_started impo
 )
 from modular_monolith.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
 from modular_monolith.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
+from modular_monolith.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
 from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
 from modular_monolith.modules.shipments.contracts import (
     ShipmentDeliveredIntegrationEvent,
@@ -128,9 +130,16 @@ from modular_monolith.modules.shipments.features.create_shipment_for_order impor
 from modular_monolith.modules.shipments.features.start_shipment_picking import (
     ShipmentFulfilmentStartedDomainEventHandler,
 )
-from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
-from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
+from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent
+from modular_monolith.modules.users.domain import (
+    Role,
+    User,
+    UserErrors,
+    UserProfileUpdatedDomainEvent,
+    UserRegisteredDomainEvent,
+)
 from modular_monolith.modules.users.features.register_user import UserRegisteredDomainEventHandler
+from modular_monolith.modules.users.features.update_user_profile import UserProfileUpdatedDomainEventHandler
 
 
 @dataclass(frozen=True)
@@ -607,7 +616,126 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 self.assertEqual(server_ctx.trace_id, child_ctx.trace_id)
 
 
+class ParallelSagaSettingsTests(unittest.TestCase):
+    _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
+
+    def test_outbox_pool_guard_keeps_claimed_batches_to_half_the_pool(self) -> None:
+        # (configured, pool limit of this process, modules with an outbox) -> workers per module
+        cases = {
+            (4, 64, 5): 4,  # the default on the benchmark's 64 connections
+            (8, 64, 5): 6,
+            (6, 64, 5): 6,
+            (4, 10, 5): 1,  # one of six worker processes
+            (4, 20, 5): 2,
+            (4, 29, 5): 2,
+            (4, 1, 5): 1,
+            (1, 64, 5): 1,
+            (0, 64, 5): 1,
+            (-3, 64, 5): 1,
+            (100, 64, 1): 32,
+        }
+        for (configured, pool_max, modules), expected in cases.items():
+            with self.subTest(configured=configured, pool_max=pool_max, modules=modules):
+                self.assertEqual(expected, effective_outbox_workers(configured, pool_max, modules))
+
+    def test_settings_default_to_four_and_treat_values_below_one_as_one(self) -> None:
+        with patch.dict(os.environ, self._DEV, clear=True):
+            cfg = AppSettings.from_env()
+        self.assertEqual((4, 4), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+        with patch.dict(
+            os.environ, {**self._DEV, "Outbox__Workers": "8", "EventBus__ConsumerConcurrency": "2"}, clear=True
+        ):
+            cfg = AppSettings.from_env()
+        self.assertEqual((8, 2), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+        with patch.dict(
+            os.environ, {**self._DEV, "Outbox__Workers": "0", "EventBus__ConsumerConcurrency": "-5"}, clear=True
+        ):
+            cfg = AppSettings.from_env()
+        self.assertEqual((1, 1), (cfg.outbox_workers, cfg.event_bus_consumer_concurrency))
+
+    def test_the_guard_uses_the_pool_of_one_worker_process_and_startup_logs_a_limited_number(self) -> None:
+        from modular_monolith.api import main as api_main
+        from modular_monolith.api import server as api_server
+
+        def _start(env: dict[str, str]) -> int:
+            """Runs the entry point without serving and returns the workers the modules are built with."""
+            with (
+                patch.dict(os.environ, {**self._DEV, **env}, clear=True),
+                patch("uvicorn.run"),
+                patch.object(api_main, "create_app"),
+            ):
+                api_server.run()
+                return AppSettings.from_env().outbox_workers_per_module
+
+        # A single process owns all 64 connections and gets the configured 4 without a log line.
+        with self.assertNoLogs("modular_monolith.outbox", level="INFO"):
+            self.assertEqual(4, _start({}))
+        # Six worker processes get 10 connections each, which leaves room for one worker per module.
+        with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
+            self.assertEqual(1, _start({"Server__Workers": "6"}))
+        self.assertEqual(1, len(logs.output))
+        self.assertIn("Outbox__Workers=4 is limited to 1 per module", logs.output[0])
+        with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
+            self.assertEqual(6, _start({"Outbox__Workers": "16"}))
+        self.assertIn("Outbox__Workers=16 is limited to 6 per module", logs.output[0])
+
+    def test_modules_are_built_with_the_guarded_number_of_workers(self) -> None:
+        from modular_monolith.api.main import create_app
+
+        class _StopBuilding(Exception):
+            pass
+
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "3"}, clear=True):
+            cfg = AppSettings.from_env()
+        self.assertEqual((21, 2), (cfg.pool_size_per_worker, cfg.outbox_workers_per_module))
+        with (
+            patch("modular_monolith.api.main.build_catalog_module", side_effect=_StopBuilding) as build_catalog,
+            self.assertRaises(_StopBuilding),
+        ):
+            create_app(cfg)
+        outbox_options = build_catalog.call_args.args[-1]
+        self.assertEqual(2, outbox_options.workers)
+
+
 class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wakeup_signal_wakes_one_idle_waiter_per_pulse_and_keeps_one_pulse(self) -> None:
+        signal = WakeupSignal()
+        # With nobody waiting, pulses collapse into one that the next waiter takes without waiting.
+        signal.pulse()
+        signal.pulse()
+        self.assertTrue(await signal.wait(0))
+        self.assertFalse(await signal.wait(0))
+
+        woken: list[str] = []
+
+        async def _worker(name: str) -> None:
+            await signal.wait()
+            woken.append(name)
+
+        first, second = asyncio.create_task(_worker("first")), asyncio.create_task(_worker("second"))
+        await asyncio.sleep(0)  # both run up to their wait
+        signal.pulse()
+        await asyncio.wait_for(first, 5)
+        self.assertEqual(["first"], woken)
+        self.assertFalse(second.done())
+        self.assertTrue(signal.wake_idle())
+        await asyncio.wait_for(second, 5)
+        self.assertEqual(["first", "second"], woken)
+        # Waking an idle waiter keeps nothing when nobody is idle, unlike a pulse.
+        self.assertFalse(signal.wake_idle())
+        self.assertFalse(await signal.wait(0))
+
+        # A waiter that timed out or was cancelled is no longer idle: the next pulse is kept instead.
+        self.assertFalse(await signal.wait(0.001))
+        cancelled = asyncio.create_task(signal.wait())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        signal.pulse()
+        self.assertTrue(await signal.wait(0))
+
     async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
         cache = InMemoryCacheService()
         self.assertIsNone(await cache.get("missing"))
@@ -791,8 +919,14 @@ class DomainInvariantsTests(unittest.TestCase):
         user.update_profile("Elena", "Vance")
         self.assertEqual(0, len(user.domain_events))
 
-        user.update_profile("Augusta", "King")
+        user.update_profile(" Augusta ", "King")
         self.assertEqual(1, len(user.domain_events))
+        updated = user.domain_events[0]
+        self.assertIsInstance(updated, UserProfileUpdatedDomainEvent)
+        self.assertEqual(
+            (user.id, "admin@example.com", "Augusta", "King"),
+            (updated.user_id, updated.email, updated.first_name, updated.last_name),
+        )
 
         user.set_single_role(Role.CUSTOMER)
         self.assertEqual((Role.CUSTOMER,), user.roles)
@@ -952,8 +1086,7 @@ class DomainInvariantsTests(unittest.TestCase):
 
         cust = Customer.create(uuid4(), " BUYER@Example.COM ", " Liam ", " O'Connor ", now)
         self.assertEqual("Liam O'Connor", cust.full_name)
-        cust.update_name("William", "O'Connor")
-        self.assertEqual("William O'Connor", cust.full_name)
+        self.assertEqual("buyer@example.com", cust.email)
 
         empty_order = Order.create(uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD", [], now)
         self.assertEqual(OrderErrors.EMPTY_ITEMS, empty_order.error)
@@ -976,10 +1109,6 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertRegex(order.order_number, r"^ORD-\d{8}-[0-9A-F]{12}$")
         self.assertIsNone(order.idempotency_key)
         self.assertEqual(Decimal("2500.00"), order.total_amount)
-        self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
-
-        # Delivered from PENDING_STOCK is a no-op
-        order.mark_delivered(now)
         self.assertEqual(OrderStatus.PENDING_STOCK, order.status)
 
         order.confirm_stock(now)
@@ -1068,6 +1197,134 @@ class DomainInvariantsTests(unittest.TestCase):
         order.mark_delivered(now)
         self.assertEqual(OrderStatus.DELIVERED, order.status)
 
+    @staticmethod
+    def _pending_order() -> Order:
+        return Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada Lovelace",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
+            utc_now=utc_now(),
+        ).value
+
+    def test_order_delivered_before_dispatched_still_gets_carrier_and_tracking_code(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        delivered_at = placed + timedelta(minutes=1)
+        dispatched_at = placed + timedelta(minutes=2)
+        order.confirm_stock(placed)
+        order.clear_domain_events()
+
+        order.mark_delivered(delivered_at)
+        self.assertEqual((OrderStatus.DELIVERED, None, None), (order.status, order.carrier, order.tracking_code))
+
+        order.mark_shipped("DHL Express", "TRK-LATE", dispatched_at)
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "DHL Express", "TRK-LATE", dispatched_at),
+            (order.status, order.carrier, order.tracking_code, order.updated_at_utc),
+        )
+        self.assertEqual((), order.domain_events)
+
+    def test_order_delivered_while_pending_stock_then_dispatched_then_stock_confirmed_stays_delivered(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        delivered_at = placed + timedelta(minutes=1)
+        dispatched_at = placed + timedelta(minutes=2)
+
+        order.mark_delivered(delivered_at)
+        self.assertEqual((OrderStatus.DELIVERED, delivered_at), (order.status, order.updated_at_utc))
+
+        order.mark_shipped("UPS", "TRK-1", dispatched_at)
+        # The late order-stock-reserved and a late order-stock-rejected change nothing any more.
+        order.confirm_stock(placed + timedelta(minutes=3))
+        order.reject_no_stock("late", placed + timedelta(minutes=3))
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "UPS", "TRK-1", None, dispatched_at),
+            (order.status, order.carrier, order.tracking_code, order.rejection_reason, order.updated_at_utc),
+        )
+
+    def test_order_redelivered_dispatch_after_delivered_keeps_the_first_carrier_and_tracking_code(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        dispatched_at = placed + timedelta(minutes=1)
+        delivered_at = placed + timedelta(minutes=2)
+        order.confirm_stock(placed)
+
+        order.mark_shipped("DHL Express", "TRK-FIRST", dispatched_at)
+        self.assertEqual(OrderStatus.SHIPPED, order.status)
+        order.mark_delivered(delivered_at)
+        order.mark_shipped("UPS", "TRK-SECOND", placed + timedelta(minutes=3))
+        order.mark_delivered(placed + timedelta(minutes=4))
+
+        self.assertEqual(
+            (OrderStatus.DELIVERED, "DHL Express", "TRK-FIRST", delivered_at),
+            (order.status, order.carrier, order.tracking_code, order.updated_at_utc),
+        )
+
+    def test_order_fulfilment_started_while_pending_stock_blocks_cancel_and_survives_stock_confirmation(self) -> None:
+        order = self._pending_order()
+        placed = order.updated_at_utc
+        started_at = placed + timedelta(minutes=1)
+        confirmed_at = placed + timedelta(minutes=2)
+        order.clear_domain_events()
+
+        order.mark_fulfilment_started(started_at)
+        self.assertEqual(
+            (OrderStatus.PENDING_STOCK, started_at, started_at),
+            (order.status, order.fulfilment_started_at_utc, order.updated_at_utc),
+        )
+
+        refused = order.cancel("too late", confirmed_at)
+        self.assertEqual(OrderErrors.FULFILMENT_STARTED, refused.error)
+        self.assertEqual((OrderStatus.PENDING_STOCK, None), (order.status, order.cancellation_reason))
+
+        order.confirm_stock(confirmed_at)
+        self.assertEqual((OrderStatus.CONFIRMED, started_at), (order.status, order.fulfilment_started_at_utc))
+
+        order.mark_fulfilment_started(placed + timedelta(minutes=3))
+        self.assertEqual((started_at, confirmed_at), (order.fulfilment_started_at_utc, order.updated_at_utc))
+        self.assertEqual((), order.domain_events)
+
+    def test_order_fulfilment_started_after_dispatch_or_delivery_is_ignored(self) -> None:
+        for finish in (Order.mark_delivered, lambda o, at: o.mark_shipped("UPS", "TRK-1", at)):
+            order = self._pending_order()
+            closed_at = order.updated_at_utc + timedelta(minutes=1)
+            finish(order, closed_at)
+
+            order.mark_fulfilment_started(closed_at + timedelta(minutes=1))
+            self.assertEqual((None, closed_at), (order.fulfilment_started_at_utc, order.updated_at_utc))
+
+    def test_cancelled_and_stock_rejected_orders_ignore_every_shipment_event(self) -> None:
+        cancelled = self._pending_order()
+        closed_at = cancelled.updated_at_utc + timedelta(minutes=1)
+        self.assertTrue(cancelled.cancel("changed my mind", closed_at).is_success)
+        rejected = self._pending_order()
+        rejected.reject_no_stock("No stock", closed_at)
+
+        for order, status in ((cancelled, OrderStatus.CANCELLED), (rejected, OrderStatus.STOCK_REJECTED)):
+            order.clear_domain_events()
+            later = closed_at + timedelta(minutes=1)
+            order.mark_fulfilment_started(later)
+            order.mark_shipped("UPS", "TRK-1", later)
+            order.mark_delivered(later)
+            order.mark_shipped("UPS", "TRK-1", later)
+            self.assertEqual(
+                (status, None, None, None, closed_at),
+                (
+                    order.status,
+                    order.carrier,
+                    order.tracking_code,
+                    order.fulfilment_started_at_utc,
+                    order.updated_at_utc,
+                ),
+            )
+            self.assertEqual((), order.domain_events)
+
 
 class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
     async def test_integration_and_domain_event_handlers_raise_modular_monolith_exception_on_failure(self) -> None:
@@ -1152,6 +1409,10 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                 UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
             )
         with self.assertRaises(AppException):
+            await UserProfileUpdatedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                UserProfileUpdatedIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
+            )
+        with self.assertRaises(AppException):
             await OrderStockReservedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
             )
@@ -1190,6 +1451,34 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         # Reference error helpers
         self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)
         self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
+
+    async def test_profile_updated_integration_event_carries_the_users_email(self) -> None:
+        user = User.create("Ada@Example.com", "Ada", "Byron", "HASH", Role.CUSTOMER, utc_now()).value
+        user.clear_domain_events()
+        user.update_profile("Ada", "Lovelace")
+        domain_event = user.domain_events[0]
+
+        bus = _RecordingEventBus()
+        await UserProfileUpdatedDomainEventHandler(bus).handle(domain_event)  # type: ignore[arg-type]
+
+        self.assertEqual(
+            [
+                UserProfileUpdatedIntegrationEvent(
+                    id=domain_event.id,
+                    occurred_on_utc=domain_event.occurred_on_utc,
+                    user_id=user.id,
+                    email="ada@example.com",
+                    first_name="Ada",
+                    last_name="Lovelace",
+                )
+            ],
+            bus.events,
+        )
+        # The same property name as the email of the user-registered event.
+        registered = UserRegisteredIntegrationEvent(uuid4(), utc_now(), user.id, user.email, "Ada", "Byron")
+        payload = encode(bus.events[0])
+        self.assertEqual("ada@example.com", payload["email"])
+        self.assertEqual(set(encode(registered)), set(payload))
 
 
 class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
@@ -1334,13 +1623,22 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
 
 
-def _in_memory_bus(attempts: int = 3) -> Any:
+def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
     return create_event_bus(
         EventBusConfig(
             transport="InMemory",
-            options=EventBusOptions(channel_capacity=32, max_delivery_attempts=attempts, initial_retry_delay_ms=5),
+            options=EventBusOptions(
+                channel_capacity=32,
+                max_delivery_attempts=attempts,
+                initial_retry_delay_ms=5,
+                consumer_concurrency=consumer_concurrency,
+            ),
         )
     )
+
+
+def _sample_event(order_number: str) -> SampleOrderPlacedIntegrationEvent:
+    return SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number=order_number)
 
 
 class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
@@ -1422,6 +1720,104 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], diagnostics.dead_letters())
         finally:
             await bus.stop()
+
+    async def test_consumer_concurrency_handles_deliveries_of_one_subscription_together(self) -> None:
+        concurrency = 4
+        runtime = _in_memory_bus(attempts=2, consumer_concurrency=concurrency)
+        bus, diagnostics = runtime.bus, runtime.diagnostics
+        # The barrier opens only when `concurrency` handlers are inside the handler at the same time.
+        all_inside = asyncio.Barrier(concurrency)
+        release = {name: asyncio.Event() for name in ("A", "B", "C", "POISON", "LATE-1", "LATE-2")}
+        first_four = {"A", "B", "C", "POISON"}
+        in_flight = peak = 0
+
+        async def _handler(ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                if ev.order_number in first_four:
+                    first_four.remove(ev.order_number)  # the retry of POISON does not wait again
+                    await all_inside.wait()
+                await release[ev.order_number].wait()
+                if ev.order_number == "POISON":
+                    raise RuntimeError("Downstream schema unavailable")
+            finally:
+                in_flight -= 1
+
+        runtime.subscriptions.subscribe(
+            SampleOrderPlacedIntegrationEvent, "orders.parallel", "ParallelHandler", _handler
+        )
+        await bus.start()
+        try:
+            publishes = {name: asyncio.create_task(bus.publish(_sample_event(name))) for name in sorted(first_four)}
+            async with asyncio.timeout(5):
+                while in_flight < concurrency or all_inside.n_waiting:
+                    await asyncio.sleep(0)
+            self.assertEqual(concurrency, peak)
+
+            # Two more wait in the subscription's one queue, because every consumer is busy.
+            publishes |= {name: asyncio.create_task(bus.publish(_sample_event(name))) for name in ("LATE-1", "LATE-2")}
+            async with asyncio.timeout(5):
+                while await bus.pending_count("orders.parallel") < 2:
+                    await asyncio.sleep(0)
+            snap = await diagnostics.snapshot()
+            self.assertEqual((concurrency, 2), (snap.active_in_flight, snap.subscriptions[0].pending_messages))
+            self.assertFalse(any(task.done() for task in publishes.values()))
+
+            # Each publish completes when its own delivery is handled, whatever the others are doing.
+            release["B"].set()
+            await asyncio.wait_for(publishes["B"], 5)
+            self.assertEqual(["B"], [name for name, task in publishes.items() if task.done()])
+
+            # A dead-lettered delivery fails its own publish and no other.
+            release["POISON"].set()
+            with (
+                self.assertLogs("modular_monolith.event_bus", level="WARNING"),
+                self.assertRaisesRegex(RuntimeError, "dead-lettered event"),
+            ):
+                await asyncio.wait_for(publishes["POISON"], 5)
+            self.assertEqual({"B", "POISON"}, {name for name, task in publishes.items() if task.done()})
+
+            for name in ("A", "C", "LATE-1", "LATE-2"):
+                release[name].set()
+                await asyncio.wait_for(publishes[name], 5)
+            self.assertTrue(await diagnostics.wait_for_idle(3.0))
+            snap = await diagnostics.snapshot()
+            self.assertEqual(concurrency, peak)
+            self.assertEqual(
+                (6, 5, 1, 1), (snap.total_published, snap.total_delivered, snap.total_retried, snap.total_dead_lettered)
+            )
+            self.assertEqual((0, 0), (snap.active_in_flight, snap.subscriptions[0].pending_messages))
+            self.assertEqual(["orders.parallel"], [d.subscription_name for d in diagnostics.dead_letters()])
+        finally:
+            for gate in release.values():
+                gate.set()
+            await bus.stop()
+
+    async def test_consumer_concurrency_of_one_handles_one_delivery_at_a_time_in_publish_order(self) -> None:
+        # Values below 1 mean 1.
+        runtime = _in_memory_bus(attempts=1, consumer_concurrency=0)
+        handled: list[str] = []
+        in_flight = peak = 0
+
+        async def _handler(ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0)  # give another delivery the chance to overlap
+            handled.append(ev.order_number)
+            in_flight -= 1
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders.serial", "SerialHandler", _handler)
+        await runtime.bus.start()
+        try:
+            names = [f"ORD-{index:02d}" for index in range(20)]
+            await asyncio.wait_for(asyncio.gather(*(runtime.bus.publish(_sample_event(name)) for name in names)), 5)
+            self.assertEqual(names, handled)
+            self.assertEqual(1, peak)
+        finally:
+            await runtime.bus.stop()
 
     async def test_wait_for_idle_returns_false_when_handler_still_in_flight(self) -> None:
         runtime = _in_memory_bus(attempts=1)

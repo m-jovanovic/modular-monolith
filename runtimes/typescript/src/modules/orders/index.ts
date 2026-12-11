@@ -122,7 +122,6 @@ export function registerOrdersModule(deps: {
     pool: deps.pool,
     schemaName: ORDERS_SCHEMA,
     subscriptions: deps.subscriptions,
-    db,
     upsertCustomerHandler,
     confirmOrderStockHandler,
     rejectOrderStockHandler,
@@ -183,7 +182,6 @@ export function registerOrdersInboxSubscriptions(deps: {
   pool: PgPool;
   schemaName: string;
   subscriptions: EventBusSubscriptions;
-  db: OrdersDb;
   upsertCustomerHandler: UpsertCustomerCommandHandler;
   confirmOrderStockHandler: ConfirmOrderStockCommandHandler;
   rejectOrderStockHandler: RejectOrderStockCommandHandler;
@@ -204,7 +202,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "UserProfileUpdatedIntegrationEvent",
     name: "orders.user-profile-updated",
-    handler: createOrdersUserProfileUpdatedIntegrationEventHandler(deps.db),
+    handler: createOrdersUserProfileUpdatedIntegrationEventHandler(deps.upsertCustomerHandler),
   });
 
   subscribeIdempotent<OrderStockReservedIntegrationEvent>(deps.subscriptions, {

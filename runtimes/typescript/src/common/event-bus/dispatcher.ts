@@ -10,12 +10,15 @@ export interface EventBusOptions {
   readonly channelCapacity: number;
   readonly maxDeliveryAttempts: number;
   readonly initialRetryDelayMs: number;
+  /** Deliveries of one subscription handled at the same time (EventBus__ConsumerConcurrency). */
+  readonly consumerConcurrency: number;
 }
 
 export const DEFAULT_EVENT_BUS_OPTIONS: EventBusOptions = {
   channelCapacity: 1024,
   maxDeliveryAttempts: 3,
   initialRetryDelayMs: 75,
+  consumerConcurrency: 4,
 };
 
 export interface DeadLetterItem {
@@ -49,6 +52,7 @@ export class SubscriptionDispatcher {
       channelCapacity: options.channelCapacity ?? DEFAULT_EVENT_BUS_OPTIONS.channelCapacity,
       maxDeliveryAttempts: Math.max(1, options.maxDeliveryAttempts ?? DEFAULT_EVENT_BUS_OPTIONS.maxDeliveryAttempts),
       initialRetryDelayMs: Math.max(0, options.initialRetryDelayMs ?? DEFAULT_EVENT_BUS_OPTIONS.initialRetryDelayMs),
+      consumerConcurrency: Math.max(1, Math.floor(options.consumerConcurrency ?? DEFAULT_EVENT_BUS_OPTIONS.consumerConcurrency)),
     };
   }
 

@@ -103,6 +103,7 @@ internal sealed class UserProfileUpdatedDomainEventHandler(IEventBus eventBus)
                 domainEvent.Id,
                 domainEvent.OccurredOnUtc,
                 domainEvent.UserId,
+                domainEvent.Email,
                 domainEvent.FirstName,
                 domainEvent.LastName),
             cancellationToken);

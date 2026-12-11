@@ -1,20 +1,30 @@
+using ModularMonolith.Common;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
-using ModularMonolith.Modules.Orders.Database;
-using ModularMonolith.Modules.Orders.Domain.Customers;
 using ModularMonolith.Modules.Users.Contracts;
 
 namespace ModularMonolith.Modules.Orders.Features.Customers;
 
 internal sealed class UserProfileUpdatedIntegrationEventHandler(
-    OrdersDb db)
+    UpsertCustomerCommandHandler handler)
     : IntegrationEventHandler<UserProfileUpdatedIntegrationEvent>
 {
-    public override Task Handle(
+    public override async Task Handle(
         UserProfileUpdatedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default) =>
-        db.UpdateCustomerNameAsync(
-            integrationEvent.UserId,
-            integrationEvent.FirstName.Trim(),
-            integrationEvent.LastName.Trim(),
+        CancellationToken cancellationToken = default)
+    {
+        Result result = await handler.Handle(
+            new UpsertCustomerCommand(
+                integrationEvent.UserId,
+                integrationEvent.Email,
+                integrationEvent.FirstName,
+                integrationEvent.LastName,
+                integrationEvent.OccurredOnUtc),
             cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new AppException(nameof(UpsertCustomerCommand), result.Error);
+        }
+    }
 }

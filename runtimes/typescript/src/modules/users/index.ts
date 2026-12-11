@@ -158,6 +158,7 @@ export function createUsersOutboxSerializer(): OutboxSerializerRegistry {
     eventType: "Users.UserProfileUpdatedDomainEvent",
     occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
     userId: String(raw["userId"]),
+    email: String(raw["email"]),
     firstName: String(raw["firstName"]),
     lastName: String(raw["lastName"]),
   }));

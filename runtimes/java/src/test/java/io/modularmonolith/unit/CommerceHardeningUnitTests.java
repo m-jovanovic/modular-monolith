@@ -63,6 +63,107 @@ class CommerceHardeningUnitTests {
     }
 
     @Test
+    void deliveredBeforeDispatchedEndsDeliveredWithCarrierAndTrackingCode() {
+        Order order = newOrder(null);
+        order.confirmStock(NOW);
+        Instant delivered = NOW.plusSeconds(60);
+        order.markDelivered(delivered);
+        assertEquals(OrderStatus.Delivered, order.status());
+        assertNull(order.carrier());
+        assertEquals(delivered, order.updatedAtUtc());
+
+        Instant dispatched = NOW.plusSeconds(120);
+        order.markShipped("DHL", "TRK-1", dispatched);
+        assertEquals(OrderStatus.Delivered, order.status());
+        assertEquals("DHL", order.carrier());
+        assertEquals("TRK-1", order.trackingCode());
+        assertEquals(dispatched, order.updatedAtUtc());
+        assertEquals(1, order.domainEvents().size(), "Only the placement event: saga transitions raise none.");
+    }
+
+    @Test
+    void deliveredWhilePendingStockThenDispatchedThenStockConfirmedEndsDelivered() {
+        Order order = newOrder(null);
+        Instant delivered = NOW.plusSeconds(60);
+        order.markDelivered(delivered);
+        assertEquals(OrderStatus.Delivered, order.status());
+        assertEquals(delivered, order.updatedAtUtc());
+
+        Instant dispatched = NOW.plusSeconds(120);
+        order.markShipped("UPS", "1Z-9", dispatched);
+        order.confirmStock(NOW.plusSeconds(180));
+        order.rejectNoStock("late", NOW.plusSeconds(180));
+        assertEquals(OrderStatus.Delivered, order.status());
+        assertEquals("UPS", order.carrier());
+        assertEquals("1Z-9", order.trackingCode());
+        assertNull(order.rejectionReason());
+        assertEquals(dispatched, order.updatedAtUtc());
+    }
+
+    @Test
+    void redeliveredDispatchAfterDeliveredKeepsTheFirstCarrierAndTrackingCode() {
+        Order order = newOrder(null);
+        order.confirmStock(NOW);
+        order.markShipped("DHL", "TRK-1", NOW.plusSeconds(60));
+        assertEquals(OrderStatus.Shipped, order.status());
+        Instant delivered = NOW.plusSeconds(120);
+        order.markDelivered(delivered);
+        order.markShipped("FedEx", "FDX-2", NOW.plusSeconds(180));
+        order.markDelivered(NOW.plusSeconds(240));
+        assertEquals(OrderStatus.Delivered, order.status());
+        assertEquals("DHL", order.carrier());
+        assertEquals("TRK-1", order.trackingCode());
+        assertEquals(delivered, order.updatedAtUtc());
+    }
+
+    @Test
+    void fulfilmentStartedWhilePendingStockLocksCancellationAndSurvivesStockConfirmation() {
+        Order order = newOrder(null);
+        Instant picked = NOW.plusSeconds(60);
+        order.markFulfilmentStarted(picked);
+        assertEquals(OrderStatus.PendingStock, order.status());
+        assertEquals(picked, order.fulfilmentStartedAtUtc());
+        assertEquals(picked, order.updatedAtUtc());
+
+        var refused = order.cancel("Changed my mind", picked.plusSeconds(30));
+        assertTrue(refused.isFailure());
+        assertEquals(OrderErrors.FULFILMENT_STARTED, refused.error());
+        assertEquals(OrderStatus.PendingStock, order.status());
+
+        Instant confirmed = picked.plusSeconds(60);
+        order.confirmStock(confirmed);
+        assertEquals(OrderStatus.Confirmed, order.status());
+        assertEquals(picked, order.fulfilmentStartedAtUtc());
+
+        order.markFulfilmentStarted(picked.plusSeconds(120));
+        assertEquals(picked, order.fulfilmentStartedAtUtc());
+        assertEquals(confirmed, order.updatedAtUtc());
+    }
+
+    @Test
+    void cancelledAndStockRejectedOrdersIgnoreShipmentEvents() {
+        Order cancelled = newOrder(null);
+        Instant closed = NOW.plusSeconds(60);
+        assertTrue(cancelled.cancel("No longer needed", closed).isSuccess());
+        Order rejected = newOrder(null);
+        rejected.rejectNoStock("Out of stock", closed);
+
+        for (Order order : List.of(cancelled, rejected)) {
+            OrderStatus status = order.status();
+            order.markFulfilmentStarted(closed.plusSeconds(60));
+            order.markShipped("DHL", "TRK-1", closed.plusSeconds(120));
+            order.markDelivered(closed.plusSeconds(180));
+            assertEquals(status, order.status());
+            assertNull(order.fulfilmentStartedAtUtc());
+            assertNull(order.carrier());
+            assertNull(order.trackingCode());
+            assertEquals(closed, order.updatedAtUtc());
+        }
+        assertEquals(OrderStatus.Cancelled, cancelled.status());
+        assertEquals(OrderStatus.StockRejected, rejected.status());
+    }
+
+    @Test
     void shipmentsAnnounceFulfilmentOnceWhenTheyLeavePending() {
         Shipment picked = newShipment();
         assertTrue(SHIPMENT_NUMBER.matcher(picked.shipmentNumber()).matches(), picked.shipmentNumber());

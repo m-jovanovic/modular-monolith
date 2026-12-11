@@ -46,6 +46,13 @@ func NewProductDiscontinuedIntegrationEventHandler(handler *MarkStockDiscontinue
 	return &ProductDiscontinuedIntegrationEventHandler{handler: handler}
 }
 
-func (h *ProductDiscontinuedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt catcontracts.ProductDiscontinuedIntegrationEvent) error {
+func (h *ProductDiscontinuedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt catcontracts.ProductDiscontinuedIntegrationEvent) error {
+	if err := database.LockProduct(ctx, tx, evt.ProductID); err != nil {
+		return err
+	}
+	// Recorded even when there is no stock item yet: product-published may be handled after this event.
+	if err := database.RecordDiscontinuation(ctx, tx, evt.ProductID); err != nil {
+		return err
+	}
 	return h.handler.Handle(ctx, MarkStockDiscontinuedCommand{ProductID: evt.ProductID})
 }

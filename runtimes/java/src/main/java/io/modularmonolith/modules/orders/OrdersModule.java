@@ -59,7 +59,7 @@ public final class OrdersModule {
             Clock clock,
             OrdersDb uow) {
         this.upsertCustomerHandler = new UpsertCustomerCommandHandler(clock, uow);
-        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(uow);
+        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(clock, uow);
         this.placeOrderHandler = new PlaceOrderCommandHandler(catalogPublicApi, clock, uow);
         this.cancelOrderHandler = new CancelOrderCommandHandler(clock, uow);
         this.confirmStockHandler = new ConfirmOrderStockCommandHandler(clock, uow);
@@ -76,8 +76,8 @@ public final class OrdersModule {
         return upsertCustomerHandler.handle(cmd);
     }
 
-    public Result<Void> updateCustomerName(UUID customerId, String firstName, String lastName) {
-        return updateCustomerProfileHandler.handle(new UpdateCustomerProfileCommand(customerId, firstName, lastName));
+    public Result<Void> updateCustomerProfile(UpdateCustomerProfileCommand cmd) {
+        return updateCustomerProfileHandler.handle(cmd);
     }
 
     public Result<UUID> placeOrder(PlaceOrderCommand cmd) {

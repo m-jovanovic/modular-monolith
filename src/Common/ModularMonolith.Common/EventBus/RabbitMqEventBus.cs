@@ -20,6 +20,7 @@ namespace ModularMonolith.Common.EventBus;
 /// </list>
 /// Messages are camelCase JSON with <c>message_id</c>, <c>type</c> = topic and a W3C <c>traceparent</c> header.
 /// Publishing waits for the broker's publisher confirm; consumers ack only after the inbox handler committed.
+/// Each queue is consumed with prefetch and handler concurrency <see cref="EventBusOptions.ConsumerConcurrency"/>.
 /// </summary>
 public sealed class RabbitMqEventBus(
     EventBusSubscriptions subscriptions,
@@ -30,10 +31,11 @@ public sealed class RabbitMqEventBus(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RabbitMqOptions _options = options.Value.RabbitMq;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
-    private readonly SemaphoreSlim _publishLock = new(1, 1);
+    private readonly SemaphoreSlim _topologyLock = new(1, 1);
     private readonly ConcurrentDictionary<string, int> _unacked = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentBag<IChannel> _idlePublishChannels = [];
     private IConnection? _connection;
-    private IChannel? _publishChannel;
+    private IChannel? _topologyChannel;
 
     public string TransportName => "rabbitmq";
 
@@ -68,34 +70,34 @@ public sealed class RabbitMqEventBus(
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(integrationEvent, eventType, JsonOptions);
 
         await EnsureConnectedAsync(cancellationToken);
-        await _publishLock.WaitAsync(cancellationToken);
+        IChannel channel = await RentPublishChannelAsync(cancellationToken);
         try
         {
             // Publisher confirms are enabled, so this throws unless the broker persisted the message.
-            await _publishChannel!.BasicPublishAsync(_options.Exchange, topic, mandatory: false, properties, body, cancellationToken);
+            await channel.BasicPublishAsync(_options.Exchange, topic, mandatory: false, properties, body, cancellationToken);
         }
         finally
         {
-            _publishLock.Release();
+            _idlePublishChannels.Add(channel);
         }
     }
 
     public async ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default)
     {
         int unacked = _unacked.GetValueOrDefault(subscriptionName);
-        if (_publishChannel is not { IsOpen: true } channel)
+        if (_topologyChannel is not { IsOpen: true } channel)
         {
             return unacked;
         }
 
-        await _publishLock.WaitAsync(cancellationToken);
+        await _topologyLock.WaitAsync(cancellationToken);
         try
         {
             return unacked + (int)await channel.MessageCountAsync(subscriptionName, cancellationToken);
         }
         finally
         {
-            _publishLock.Release();
+            _topologyLock.Release();
         }
     }
 
@@ -115,10 +117,18 @@ public sealed class RabbitMqEventBus(
             }
         }
 
+        // One channel per subscription: the broker hands it up to ConsumerConcurrency unacked deliveries and the
+        // client runs that many handlers at the same time. Each delivery is acked once its own handler committed.
+        ushort concurrency = (ushort)Math.Min(options.Value.EffectiveConsumerConcurrency, ushort.MaxValue);
         foreach (EventBusSubscription subscription in subscriptions.All)
         {
-            IChannel channel = await _connection!.CreateChannelAsync(cancellationToken: stoppingToken);
-            await channel.BasicQosAsync(0, Math.Max((ushort)1, _options.PrefetchCount), global: false, stoppingToken);
+            IChannel channel = await _connection!.CreateChannelAsync(
+                new CreateChannelOptions(
+                    publisherConfirmationsEnabled: false,
+                    publisherConfirmationTrackingEnabled: false,
+                    consumerDispatchConcurrency: concurrency),
+                stoppingToken);
+            await channel.BasicQosAsync(0, concurrency, global: false, stoppingToken);
 
             AsyncEventingBasicConsumer consumer = new(channel);
             consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, subscription, delivery, stoppingToken);
@@ -126,9 +136,10 @@ public sealed class RabbitMqEventBus(
         }
 
         logger.LogInformation(
-            "RabbitMQ event bus consuming {SubscriptionCount} subscriptions on exchange {Exchange}.",
+            "RabbitMQ event bus consuming {SubscriptionCount} subscriptions on exchange {Exchange}, {ConsumerConcurrency} consumer(s) each.",
             subscriptions.All.Length,
-            _options.Exchange);
+            _options.Exchange,
+            concurrency);
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -142,10 +153,15 @@ public sealed class RabbitMqEventBus(
 
     public override void Dispose()
     {
-        _publishChannel?.Dispose();
+        foreach (IChannel channel in _idlePublishChannels)
+        {
+            channel.Dispose();
+        }
+
+        _topologyChannel?.Dispose();
         _connection?.Dispose();
         _connectLock.Dispose();
-        _publishLock.Dispose();
+        _topologyLock.Dispose();
         base.Dispose();
     }
 
@@ -203,9 +219,31 @@ public sealed class RabbitMqEventBus(
         return default;
     }
 
+    /// <summary>
+    /// A channel carries one publish at a time, and a publish waits for the broker's confirm. So that concurrent
+    /// publishers (the outbox workers) do not queue behind each other, each takes an idle channel, or opens one:
+    /// there are never more channels than publishers at the same time.
+    /// </summary>
+    private async ValueTask<IChannel> RentPublishChannelAsync(CancellationToken cancellationToken)
+    {
+        while (_idlePublishChannels.TryTake(out IChannel? idle))
+        {
+            if (idle.IsOpen)
+            {
+                return idle;
+            }
+
+            await idle.DisposeAsync();
+        }
+
+        return await _connection!.CreateChannelAsync(
+            new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
+            cancellationToken);
+    }
+
     private async Task EnsureConnectedAsync(CancellationToken cancellationToken)
     {
-        if (_publishChannel is { IsOpen: true })
+        if (_topologyChannel is { IsOpen: true })
         {
             return;
         }
@@ -213,7 +251,7 @@ public sealed class RabbitMqEventBus(
         await _connectLock.WaitAsync(cancellationToken);
         try
         {
-            if (_publishChannel is { IsOpen: true })
+            if (_topologyChannel is { IsOpen: true })
             {
                 return;
             }
@@ -226,13 +264,11 @@ public sealed class RabbitMqEventBus(
             };
 
             _connection ??= await factory.CreateConnectionAsync(cancellationToken);
-            IChannel channel = await _connection.CreateChannelAsync(
-                new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
-                cancellationToken);
+            IChannel channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
             // Publish only after every subscription queue exists, so no event is routed to nowhere.
             await DeclareTopologyAsync(channel, cancellationToken);
-            _publishChannel = channel;
+            _topologyChannel = channel;
         }
         finally
         {

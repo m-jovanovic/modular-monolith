@@ -20,9 +20,15 @@ import io.modularmonolith.common.outbox.OutboxSerializer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -156,6 +162,148 @@ class RabbitMqEventBusTests {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void oneQueueIsConsumedConcurrentlyUpToThePrefetchAndEveryDeliveryIsSettledOnItsOwn() throws Exception {
+        int concurrency = 4;
+        int messages = 2 * concurrency;
+        String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
+        String exchange = prefix + "-events";
+        String queue = prefix + ".parallel";
+        List<String> handled = new CopyOnWriteArrayList<>();
+        CountDownLatch prefetchInFlight = new CountDownLatch(concurrency);
+        CountDownLatch release = new CountDownLatch(1);
+
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "ParallelHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> {
+                    prefetchInFlight.countDown();
+                    try {
+                        if (!release.await(30, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("The test never released this delivery.");
+                        }
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                    if (event.payload().equals("poison")) {
+                        throw new IllegalStateException("always fails");
+                    }
+                    handled.add(event.payload());
+                }));
+
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 1, concurrency));
+        RabbitMqEventBus bus = new RabbitMqEventBus(
+                new RabbitMqOptions(BROKER_URL, exchange, concurrency), subscriptions, dispatcher,
+                OutboxSerializer.createObjectMapper());
+        EventBusDiagnostics diagnostics = new EventBusDiagnostics(bus, subscriptions, dispatcher);
+
+        quietly(SubscriptionDispatcher.class, () -> {
+            try (ExecutorService publishers = Executors.newVirtualThreadPerTaskExecutor()) {
+                bus.start();
+                // Concurrent publishers: each one waits for the broker's confirm of its own message.
+                List<Future<?>> published = new ArrayList<>();
+                for (int i = 0; i < messages; i++) {
+                    String payload = i == 0 ? "poison" : "message-" + i;
+                    published.add(publishers.submit(() -> bus.publish(
+                            new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), payload))));
+                }
+                for (Future<?> confirmed : published) {
+                    confirmed.get(15, TimeUnit.SECONDS);
+                }
+
+                // The broker hands out exactly the prefetch, and all of those are handled at the same time.
+                assertTrue(prefetchInFlight.await(15, TimeUnit.SECONDS));
+                assertEquals(concurrency, dispatcher.inFlight());
+                assertEquals(messages - concurrency, bus.pendingCount(queue));
+                assertTrue(handled.isEmpty());
+
+                release.countDown();
+                long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+                while ((handled.size() < messages - 1 || diagnostics.deadLetters().isEmpty())
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(50);
+                }
+                assertEquals(messages - 1, handled.size());
+                assertEquals(messages - 1, handled.stream().distinct().count());
+                assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(10)));
+                assertEquals(messages - 1L, diagnostics.snapshot().totalDelivered());
+                assertEquals(1L, diagnostics.snapshot().totalDeadLettered());
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            } finally {
+                bus.close();
+            }
+        });
+
+        // Closing returns unacked messages to the queue, so an empty queue means every delivery was acked,
+        // and only the failed one was rejected into the dead-letter queue.
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setUri(BROKER_URL);
+        if (factory.getVirtualHost().isEmpty()) {
+            factory.setVirtualHost("/");
+        }
+        try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel()) {
+            awaitMessageCount(channel, queue + ".dead-letter", 1);
+            assertEquals(0, channel.messageCount(queue));
+            channel.queueDelete(queue);
+            channel.queueDelete(queue + ".dead-letter");
+            channel.exchangeDelete(exchange);
+            channel.exchangeDelete(exchange + ".dead-letter");
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void failedPublishDropsItsChannelSoTheNextPublishStartsClean() throws Exception {
+        String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
+        String exchange = prefix + "-events";
+        String queue = prefix + ".publish";
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "PublishHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> delivered.add(event.payload())));
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 1, 1));
+        RabbitMqEventBus bus = new RabbitMqEventBus(
+                new RabbitMqOptions(BROKER_URL, exchange, 1), subscriptions, dispatcher,
+                OutboxSerializer.createObjectMapper());
+
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setUri(BROKER_URL);
+        if (factory.getVirtualHost().isEmpty()) {
+            factory.setVirtualHost("/");
+        }
+        try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel()) {
+            bus.start();
+            bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "before"));
+
+            // Publishing to a missing exchange makes the broker close the publisher's channel.
+            channel.exchangeDelete(exchange);
+            assertThrows(RuntimeException.class,
+                    () -> bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "lost")));
+
+            channel.exchangeDeclare(exchange, "topic", true);
+            channel.queueBind(queue, exchange, EventBusSubscriptions.buildTopicName(RabbitProbeIntegrationEvent.class));
+            bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "after"));
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+            while (delivered.size() < 2 && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+            }
+            assertEquals(List.of("before", "after"), delivered);
+
+            bus.close();
+            channel.queueDelete(queue);
+            channel.queueDelete(queue + ".dead-letter");
+            channel.exchangeDelete(exchange);
+            channel.exchangeDelete(exchange + ".dead-letter");
+        } finally {
+            bus.close();
+        }
+    }
+
+    @Test
     void unreachableBrokerKeepsRetryingInTheBackgroundUntilClosed() {
         EventBusSubscriptions subscriptions = new EventBusSubscriptions();
         subscriptions.subscribe(RabbitProbeIntegrationEvent.class, "offline.probe", "OfflineHandler",
@@ -178,11 +326,11 @@ class RabbitMqEventBusTests {
         RabbitMqOptions defaults = RabbitMqOptions.defaults();
         assertEquals("amqp://guest:guest@localhost:5672/", defaults.connectionString());
         assertEquals("integration-events", defaults.exchange());
-        assertEquals(1, defaults.prefetchCount());
+        assertEquals(4, defaults.consumerConcurrency());
         RabbitMqOptions trimmed = new RabbitMqOptions(" amqp://broker:5672/ ", " events ", 0);
         assertEquals("amqp://broker:5672/", trimmed.connectionString());
         assertEquals("events", trimmed.exchange());
-        assertEquals(1, trimmed.prefetchCount());
+        assertEquals(1, trimmed.consumerConcurrency());
     }
 
     private static void awaitMessageCount(Channel channel, String queue, long expected) throws Exception {

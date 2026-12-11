@@ -17,6 +17,7 @@ import (
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
+	userscontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 )
 
 // TestWarehouseLoginAndPagingEdgeCases covers the guard rails that the main flow never reaches:
@@ -387,6 +388,267 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		if stock(first) != 0 || stock(second) != 0 {
 			t.Fatalf("expected the reservation to be released once, got %d and %d", stock(first), stock(second))
 		}
+		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
+			t.Fatalf("expected no dead letters, got %+v", dead)
+		}
+	})
+
+	// Shipment events are not handled in the order they were raised, and Orders may not have handled the
+	// stock reservation yet when they arrive.
+	t.Run("OrdersToleratesShipmentEventsInAnyOrder", func(t *testing.T) {
+		publish := func(evt eventbus.IntegrationEvent) {
+			t.Helper()
+			if err := app.Bus.Publish(ctx, evt); err != nil {
+				t.Fatalf("publish %T: %v", evt, err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+		}
+		expectOrder := func(orderID uuid.UUID, status, carrier, trackingCode string, fulfilmentStarted bool) time.Time {
+			t.Helper()
+			var gotStatus, gotCarrier, gotTrackingCode string
+			var gotFulfilmentStarted bool
+			var updatedAt time.Time
+			if err := pool.QueryRow(ctx,
+				`SELECT status, COALESCE(carrier, ''), COALESCE(tracking_code, ''), fulfilment_started_at_utc IS NOT NULL, updated_at_utc
+				 FROM orders.orders WHERE id = $1`, orderID).Scan(&gotStatus, &gotCarrier, &gotTrackingCode, &gotFulfilmentStarted, &updatedAt); err != nil {
+				t.Fatalf("read order: %v", err)
+			}
+			if gotStatus != status || gotCarrier != carrier || gotTrackingCode != trackingCode || gotFulfilmentStarted != fulfilmentStarted {
+				t.Fatalf("expected order %s/%q/%q/fulfilment started %t, got %s/%q/%q/%t",
+					status, carrier, trackingCode, fulfilmentStarted, gotStatus, gotCarrier, gotTrackingCode, gotFulfilmentStarted)
+			}
+			return updatedAt
+		}
+		placeConfirmedOrder := func() uuid.UUID {
+			t.Helper()
+			orderID, err := uuid.Parse(w.placeOrder(w.productID))
+			if err != nil {
+				t.Fatalf("place order: %v", err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+			expectOrder(orderID, "Confirmed", "", "", false)
+			return orderID
+		}
+		now := time.Now().UTC()
+		shipmentID := uuid.New()
+		delivered := func(orderID uuid.UUID) shpcontracts.ShipmentDeliveredIntegrationEvent {
+			return shpcontracts.ShipmentDeliveredIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID, DeliveredAtUTC: now}
+		}
+		dispatched := func(orderID uuid.UUID, carrier, trackingCode string) shpcontracts.ShipmentDispatchedIntegrationEvent {
+			return shpcontracts.ShipmentDispatchedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID, Carrier: carrier, TrackingCode: trackingCode}
+		}
+
+		// Delivered is handled before dispatched: the carrier and tracking code still reach the order, once.
+		orderID := placeConfirmedOrder()
+		publish(delivered(orderID))
+		deliveredAt := expectOrder(orderID, "Delivered", "", "", false)
+		publish(dispatched(orderID, "DHL", "TRK-LATE-1"))
+		if updatedAt := expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false); !updatedAt.After(deliveredAt) {
+			t.Fatalf("expected the late dispatch to move the updated timestamp past %s, got %s", deliveredAt, updatedAt)
+		}
+		publish(dispatched(orderID, "FedEx", "TRK-OTHER"))
+		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false)
+
+		// Picking, delivery and dispatch are handled while the order is still PendingStock in Orders.
+		orderID = placeConfirmedOrder()
+		exec("UPDATE orders.orders SET status = 'PendingStock' WHERE id = $1", orderID)
+		publish(shpcontracts.ShipmentFulfilmentStartedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID})
+		expectOrder(orderID, "PendingStock", "", "", true)
+		expect(http.MethodPost, "/api/orders/"+orderID.String()+"/cancel", w.buyer, map[string]string{"reason": "Changed my mind"}, http.StatusConflict, "Orders.FulfilmentStarted")
+		publish(delivered(orderID))
+		expectOrder(orderID, "Delivered", "", "", true)
+		publish(dispatched(orderID, "DHL", "TRK-LATE-2"))
+		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-2", true)
+		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
+			t.Fatalf("expected no dead letters, got %+v", dead)
+		}
+	})
+
+	// product-discontinued may be handled before product-published: Inventory remembers it, so the stock item
+	// ends up exactly as the in-order sequence leaves it.
+	t.Run("InventoryToleratesProductEventsInAnyOrder", func(t *testing.T) {
+		publish := func(evt eventbus.IntegrationEvent) {
+			t.Helper()
+			if err := app.Bus.Publish(ctx, evt); err != nil {
+				t.Fatalf("publish %T: %v", evt, err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+		}
+		now := time.Now().UTC()
+		published := func(productID uuid.UUID, sku string) catcontracts.ProductPublishedIntegrationEvent {
+			return catcontracts.ProductPublishedIntegrationEvent{
+				ID: uuid.New(), OccurredAtUTC: now, ProductID: productID, SKU: sku, Name: "Any order",
+				UnitPrice: domain.MustMoney("12.50"), Currency: "USD",
+			}
+		}
+		discontinued := func(productID uuid.UUID) catcontracts.ProductDiscontinuedIntegrationEvent {
+			return catcontracts.ProductDiscontinuedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ProductID: productID}
+		}
+		count := func(sql string, args ...any) int {
+			t.Helper()
+			var n int
+			if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+			return n
+		}
+		// stockState is the stock item and its movements as text (booleans as t/f), without ids and timestamps.
+		stockState := func(productID uuid.UUID) string {
+			t.Helper()
+			var state string
+			if err := pool.QueryRow(ctx, `
+				SELECT concat_ws(' ', 'onHand', s.quantity_on_hand, 'reserved', s.quantity_reserved, 'threshold', s.reorder_threshold,
+				                 'discontinued', s.is_discontinued, 'movements',
+				                 (SELECT string_agg(concat_ws(':', m.movement_type, m.quantity_delta, m.reference, m.stock_item_id = s.id), ',')
+				                  FROM inventory.stock_movements m WHERE m.product_id = s.product_id))
+				FROM inventory.stock_items s WHERE s.product_id = $1`, productID).Scan(&state); err != nil {
+				t.Fatalf("read stock item %s: %v", productID, err)
+			}
+			return state
+		}
+
+		// The demo opening stock is keyed by SKU and a SKU has one stock item. The demo product with this SKU
+		// is a draft, so the SKU is free; each case below releases it for the next one.
+		const sku = "EDG-NPU-MINI"
+		releaseSKU := func() {
+			exec("DELETE FROM inventory.stock_movements WHERE sku = $1", sku)
+			exec("DELETE FROM inventory.stock_items WHERE sku = $1", sku)
+		}
+
+		// In order: published, then discontinued.
+		inOrder := uuid.New()
+		publish(published(inOrder, sku))
+		publish(discontinued(inOrder))
+		want := "onHand 15 reserved 0 threshold 5 discontinued t movements InitialStock:15:Opening stock:t"
+		if got := stockState(inOrder); got != want {
+			t.Fatalf("in order: expected %q, got %q", want, got)
+		}
+
+		// Discontinued first: nothing to flag yet, but the product is remembered.
+		releaseSKU()
+		swapped := uuid.New()
+		publish(discontinued(swapped))
+		if items := count("SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 0 {
+			t.Fatalf("expected no stock item before the product is published, got %d", items)
+		}
+		if tombstones := count("SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
+			t.Fatalf("expected the discontinued product to be recorded once, got %d", tombstones)
+		}
+		publish(published(swapped, sku))
+		if got := stockState(swapped); got != want {
+			t.Fatalf("discontinued before published: expected %q, got %q", want, got)
+		}
+
+		// Both events again (new events for the same product): still one flagged stock item and one movement.
+		publish(discontinued(swapped))
+		publish(discontinued(swapped))
+		publish(published(swapped, sku))
+		if got := stockState(swapped); got != want {
+			t.Fatalf("after repeats: expected %q, got %q", want, got)
+		}
+		if items := count("SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 1 {
+			t.Fatalf("expected exactly one stock item, got %d", items)
+		}
+		if tombstones := count("SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
+			t.Fatalf("expected one record of the discontinued product, got %d", tombstones)
+		}
+		expect(http.MethodPost, "/api/inventory/stock/"+swapped.String()+"/restock", w.warehouse, map[string]any{"quantity": 1},
+			http.StatusBadRequest, "Inventory.DiscontinuedProduct")
+
+		// A product that was never discontinued is provisioned active, as before.
+		releaseSKU()
+		active := uuid.New()
+		publish(published(active, sku))
+		if got, wantActive := stockState(active), strings.Replace(want, "discontinued t", "discontinued f", 1); got != wantActive {
+			t.Fatalf("published only: expected %q, got %q", wantActive, got)
+		}
+		releaseSKU()
+		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
+			t.Fatalf("expected no dead letters, got %+v", dead)
+		}
+	})
+
+	// The two Users events of one user may be handled in either order, and so may two profile updates: the
+	// customer keeps the profile of the event that occurred last.
+	t.Run("OrdersCustomerProjectionKeepsTheNewestProfile", func(t *testing.T) {
+		publish := func(evt eventbus.IntegrationEvent) {
+			t.Helper()
+			if err := app.Bus.Publish(ctx, evt); err != nil {
+				t.Fatalf("publish %T: %v", evt, err)
+			}
+			flushAllOutboxesAndBus(t, ctx, app)
+		}
+		t1 := time.Now().UTC().Truncate(time.Microsecond)
+		t2, t3 := t1.Add(time.Second), t1.Add(2*time.Second)
+		registered := func(userID uuid.UUID, at time.Time, email, firstName, lastName string) userscontracts.UserRegisteredIntegrationEvent {
+			return userscontracts.UserRegisteredIntegrationEvent{ID: uuid.New(), OccurredAtUTC: at, UserID: userID, Email: email, FirstName: firstName, LastName: lastName}
+		}
+		updated := func(userID uuid.UUID, at time.Time, email, firstName, lastName string) userscontracts.UserProfileUpdatedIntegrationEvent {
+			return userscontracts.UserProfileUpdatedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: at, UserID: userID, Email: email, FirstName: firstName, LastName: lastName}
+		}
+		expectCustomer := func(userID uuid.UUID, email, firstName, lastName string, profileUpdatedAt *time.Time) time.Time {
+			t.Helper()
+			var gotEmail, gotFirstName, gotLastName string
+			var gotProfileUpdatedAt *time.Time
+			var createdAt time.Time
+			if err := pool.QueryRow(ctx,
+				"SELECT email, first_name, last_name, profile_updated_at_utc, created_at_utc FROM orders.customers WHERE id = $1",
+				userID).Scan(&gotEmail, &gotFirstName, &gotLastName, &gotProfileUpdatedAt, &createdAt); err != nil {
+				t.Fatalf("read customer %s: %v", userID, err)
+			}
+			sameTime := (gotProfileUpdatedAt == nil) == (profileUpdatedAt == nil) &&
+				(profileUpdatedAt == nil || gotProfileUpdatedAt.Equal(*profileUpdatedAt))
+			if gotEmail != email || gotFirstName != firstName || gotLastName != lastName || !sameTime {
+				t.Fatalf("expected customer %s/%s/%s updated at %v, got %s/%s/%s updated at %v",
+					email, firstName, lastName, profileUpdatedAt, gotEmail, gotFirstName, gotLastName, gotProfileUpdatedAt)
+			}
+			return createdAt
+		}
+
+		// Registered, then updated: the update wins.
+		inOrder := uuid.New()
+		publish(registered(inOrder, t1, "in-order@example.com", "Ada", "Early"))
+		createdAt := expectCustomer(inOrder, "in-order@example.com", "Ada", "Early", &t1)
+		publish(updated(inOrder, t2, "in-order@example.com", "Ada", "Later"))
+		if again := expectCustomer(inOrder, "in-order@example.com", "Ada", "Later", &t2); !again.Equal(createdAt) {
+			t.Fatalf("expected the update to keep created_at_utc %s, got %s", createdAt, again)
+		}
+
+		// Updated before registered: the update creates the customer from its own email, normalised like a
+		// registration, and the older registration changes nothing.
+		swapped := uuid.New()
+		publish(updated(swapped, t2, "  Swapped@Example.COM ", " Grace ", " Later "))
+		expectCustomer(swapped, "swapped@example.com", "Grace", "Later", &t2)
+		publish(registered(swapped, t1, "swapped@example.com", "Grace", "Early"))
+		expectCustomer(swapped, "swapped@example.com", "Grace", "Later", &t2)
+
+		// Two updates in reverse: the newer one stays.
+		reversed := uuid.New()
+		publish(registered(reversed, t1, "reversed@example.com", "Lin", "First"))
+		publish(updated(reversed, t3, "reversed@example.com", "Lin", "Third"))
+		publish(updated(reversed, t2, "reversed@example.com", "Lin", "Second"))
+		expectCustomer(reversed, "reversed@example.com", "Lin", "Third", &t3)
+
+		// The same event delivered again, and another event with the same timestamp and values: unchanged.
+		newest := updated(reversed, t3, "reversed@example.com", "Lin", "Third")
+		publish(newest)
+		publish(newest)
+		expectCustomer(reversed, "reversed@example.com", "Lin", "Third", &t3)
+
+		// The row that order placement inserts for a customer it does not know yet has no profile timestamp,
+		// so the registration replaces its placeholder name.
+		var buyerID uuid.UUID
+		if err := pool.QueryRow(ctx, "SELECT id FROM orders.customers WHERE email = 'buyer@example.com'").Scan(&buyerID); err != nil {
+			t.Fatalf("read the buyer: %v", err)
+		}
+		exec("DELETE FROM orders.customers WHERE id = $1", buyerID)
+		if orderID := w.placeOrder(w.productID); orderID == "" {
+			t.Fatal("expected the order to be placed with a fallback customer")
+		}
+		flushAllOutboxesAndBus(t, ctx, app)
+		expectCustomer(buyerID, "buyer@example.com", "buyer", "", nil)
+		publish(registered(buyerID, t1, "buyer@example.com", "Riley", "Buyer"))
+		expectCustomer(buyerID, "buyer@example.com", "Riley", "Buyer", &t1)
 		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
 			t.Fatalf("expected no dead letters, got %+v", dead)
 		}

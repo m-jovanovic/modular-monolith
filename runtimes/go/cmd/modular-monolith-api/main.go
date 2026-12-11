@@ -75,6 +75,9 @@ var demoPersonas = []demoPersona{
 	},
 }
 
+// outboxModuleCount is the number of modules that run an outbox (Users, Catalog, Inventory, Orders, Shipments).
+const outboxModuleCount = 5
+
 type App struct {
 	Handler     http.Handler
 	Pool        *pgxpool.Pool
@@ -108,6 +111,7 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 		ChannelCapacity:     cfg.EventBusChannelCapacity,
 		MaxDeliveryAttempts: cfg.EventBusMaxDeliveryAttempts,
 		InitialRetryDelayMs: cfg.EventBusInitialRetryDelayMs,
+		ConsumerConcurrency: cfg.EventBusConsumerConcurrency,
 	}, tracer)
 	bus, err := eventbus.New(cfg, subs, dispatcher, tracer)
 	if err != nil {
@@ -115,6 +119,11 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	}
 	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
 	outboxOpts := outbox.OptionsFrom(cfg)
+	outboxOpts.Workers = outbox.EffectiveWorkers(cfg.OutboxWorkers, int(pool.Config().MaxConns), outboxModuleCount)
+	if outboxOpts.Workers != cfg.OutboxWorkers {
+		slog.Info("outbox workers per module limited by the connection pool",
+			"configured", cfg.OutboxWorkers, "effective", outboxOpts.Workers, "poolMaxConnections", pool.Config().MaxConns)
+	}
 
 	usersMod := users.New(pool, cfg.AuthMode, hasher, jwtMgr, clock, cache, bus, tracer, outboxOpts)
 	catMod := catalog.New(pool, clock, bus, tracer, outboxOpts)

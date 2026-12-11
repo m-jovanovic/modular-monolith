@@ -10,6 +10,7 @@ import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
@@ -75,7 +76,7 @@ public class UsersModuleConfiguration {
 
     @Bean(destroyMethod = "close")
     public OutboxProcessor usersOutboxWorker(
-            AppEnvironmentConfig config,
+            OutboxOptions outboxOptions,
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxWakeupSignal usersOutboxSignal,
@@ -90,7 +91,7 @@ public class UsersModuleConfiguration {
                 usersOutboxSignal,
                 outboxSerializer,
                 activityTracker,
-                config.outboxOptions(),
+                outboxOptions,
                 usersFacade.domainEventHandlers());
     }
 

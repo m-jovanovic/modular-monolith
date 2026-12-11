@@ -62,12 +62,14 @@ import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
+import io.modularmonolith.modules.users.domain.users.UserProfileUpdatedDomainEvent;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.GetUser.GetCurrentUserEndpoint;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserEndpoint;
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileEndpoint;
+import io.modularmonolith.modules.users.features.UpdateUserProfile.UserProfileUpdatedDomainEventHandler;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -91,6 +93,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DomainAndFacadeUnitTests {
@@ -294,6 +297,24 @@ class DomainAndFacadeUnitTests {
     }
 
     @Test
+    void profileUpdatedEventsCarryTheUsersEmailAndTheTimeOfTheUpdate() {
+        User user = User.create(" Buyer@Example.com ", "Liam", "Buyer", "hash", Role.CUSTOMER, NOW).value();
+        Instant updatedAt = NOW.plusSeconds(60);
+        assertTrue(user.updateProfile("Liam", "Seller", updatedAt).isSuccess());
+        UserProfileUpdatedDomainEvent raised = user.domainEvents().stream()
+                .filter(UserProfileUpdatedDomainEvent.class::isInstance)
+                .map(UserProfileUpdatedDomainEvent.class::cast)
+                .findFirst().orElseThrow();
+        assertEquals("buyer@example.com", raised.email());
+        assertEquals(updatedAt, raised.occurredOnUtc());
+
+        IEventBus bus = mock(IEventBus.class);
+        new UserProfileUpdatedDomainEventHandler(bus).handle(raised);
+        verify(bus).publish(new UserProfileUpdatedIntegrationEvent(
+                raised.id(), updatedAt, user.id(), "buyer@example.com", "Liam", "Seller"));
+    }
+
+    @Test
     void integrationEventHandlersThrowAppExceptionOnFailureAndSystemGuardsDetectIssues() throws Exception {
         // Inventory handlers failure paths
         InventoryReadQueries invRead = mock(InventoryReadQueries.class);
@@ -323,7 +344,7 @@ class DomainAndFacadeUnitTests {
         // Orders handlers failure paths
         OrdersModule ordFacade = mock(OrdersModule.class);
         when(ordFacade.upsertCustomer(any())).thenReturn(fail);
-        when(ordFacade.updateCustomerName(any(), anyString(), anyString())).thenReturn(fail);
+        when(ordFacade.updateCustomerProfile(any())).thenReturn(fail);
         when(ordFacade.confirmStock(any())).thenReturn(fail);
         when(ordFacade.rejectStock(any(), anyString())).thenReturn(fail);
         when(ordFacade.markShipped(any(), anyString(), anyString())).thenReturn(fail);
@@ -332,10 +353,9 @@ class DomainAndFacadeUnitTests {
         assertThrows(AppException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
                 .handle(new io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(AppException.class, () -> new UserProfileUpdatedIntegrationEventHandler(
-                        cmd -> ordFacade.updateCustomerName(cmd.customerId(), cmd.firstName(), cmd.lastName()))
+        assertThrows(AppException.class, () -> new UserProfileUpdatedIntegrationEventHandler(ordFacade::updateCustomerProfile)
                 .handle(new io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent(
-                        UUID.randomUUID(), NOW, UUID.randomUUID(), "A", "B")));
+                        UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
         assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(
                         cmd -> ordFacade.confirmStock(cmd.orderId()))
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",

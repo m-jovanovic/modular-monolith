@@ -79,7 +79,7 @@ func (u *User) UpdateProfile(firstName, lastName string, now time.Time) domain.R
 	}
 	u.FirstName = tf
 	u.LastName = tl
-	u.Raise(NewUserProfileUpdatedDomainEvent(u.ID, u.FirstName, u.LastName, now))
+	u.Raise(NewUserProfileUpdatedDomainEvent(u.ID, u.Email, u.FirstName, u.LastName, now))
 	return domain.SuccessUnit()
 }
 

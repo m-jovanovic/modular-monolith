@@ -255,26 +255,38 @@ export class Order extends Entity {
     if (this.props.fulfilmentStartedAtUtc !== null) {
       return;
     }
+    // PendingStock is accepted: a shipment exists only after stock was reserved, so the stock event is just late.
+    if (this.props.status !== "PendingStock" && this.props.status !== "Confirmed") {
+      return;
+    }
     this.props.fulfilmentStartedAtUtc = utcNow;
     this.props.updatedAtUtc = utcNow;
   }
 
   public markShipped(carrier: string, trackingCode: string, utcNow: Date): void {
-    if (
-      this.props.status === "Cancelled" ||
-      this.props.status === "StockRejected" ||
-      this.props.status === "Delivered"
-    ) {
+    if (this.props.status === "Cancelled" || this.props.status === "StockRejected") {
       return;
     }
-    this.props.status = "Shipped";
+    if (this.props.status === "Delivered") {
+      // Delivered was handled before dispatched: keep the status, take the carrier and tracking code once.
+      if (this.props.carrier !== null) {
+        return;
+      }
+    } else {
+      this.props.status = "Shipped";
+    }
     this.props.carrier = carrier;
     this.props.trackingCode = trackingCode;
     this.props.updatedAtUtc = utcNow;
   }
 
   public markDelivered(utcNow: Date): void {
-    if (this.props.status !== "Shipped" && this.props.status !== "Confirmed") {
+    // PendingStock and Confirmed are accepted: the stock or dispatched event of a delivered shipment is just late.
+    if (
+      this.props.status !== "PendingStock" &&
+      this.props.status !== "Confirmed" &&
+      this.props.status !== "Shipped"
+    ) {
       return;
     }
     this.props.status = "Delivered";

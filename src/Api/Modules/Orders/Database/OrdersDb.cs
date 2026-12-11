@@ -17,31 +17,43 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
     public Task<Customer?> GetCustomerAsync(Guid customerId, CancellationToken cancellationToken) =>
         session.QuerySingleOrDefaultAsync<Customer>(
-            "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = @customerId",
+            """
+            SELECT id, email, first_name, last_name, created_at_utc, profile_updated_at_utc
+            FROM orders.customers
+            WHERE id = @customerId
+            """,
             new { customerId },
             cancellationToken);
 
-    /// <summary>Inserts the customer, or with <paramref name="updateName"/> refreshes the name of an existing one.</summary>
-    public Task UpsertCustomerAsync(Customer customer, bool updateName, CancellationToken cancellationToken) =>
+    /// <summary>
+    /// Inserts the fallback customer of an order placement unless the customer already exists. Its
+    /// <c>profile_updated_at_utc</c> stays null, so any Users event replaces it.
+    /// </summary>
+    public Task InsertCustomerIfMissingAsync(Customer customer, CancellationToken cancellationToken) =>
         session.ExecuteAsync(
-            updateName
-                ? """
-                  INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-                  VALUES (@Id, @Email, @FirstName, @LastName, @CreatedAtUtc)
-                  ON CONFLICT (id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name
-                  """
-                : """
-                  INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-                  VALUES (@Id, @Email, @FirstName, @LastName, @CreatedAtUtc)
-                  ON CONFLICT (id) DO NOTHING
-                  """,
+            """
+            INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+            VALUES (@Id, @Email, @FirstName, @LastName, @CreatedAtUtc)
+            ON CONFLICT (id) DO NOTHING
+            """,
             new { customer.Id, customer.Email, customer.FirstName, customer.LastName, customer.CreatedAtUtc },
             cancellationToken);
 
-    public Task UpdateCustomerNameAsync(Guid customerId, string firstName, string lastName, CancellationToken cancellationToken) =>
+    /// <summary>
+    /// Writes the profile a Users event carries. Events are handled in any order, so the row keeps the profile of
+    /// the newest event: an older one changes nothing, and a fallback row (no timestamp) is always replaced.
+    /// </summary>
+    public Task UpsertCustomerProfileAsync(Customer customer, CancellationToken cancellationToken) =>
         session.ExecuteAsync(
-            "UPDATE orders.customers SET first_name = @firstName, last_name = @lastName WHERE id = @customerId",
-            new { customerId, firstName, lastName },
+            """
+            INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+            VALUES (@Id, @Email, @FirstName, @LastName, @CreatedAtUtc, @ProfileUpdatedAtUtc)
+            ON CONFLICT (id) DO UPDATE
+            SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+                profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+            WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc
+            """,
+            new { customer.Id, customer.Email, customer.FirstName, customer.LastName, customer.CreatedAtUtc, customer.ProfileUpdatedAtUtc },
             cancellationToken);
 
     public Task<Order?> GetForUpdateAsync(Guid orderId, CancellationToken cancellationToken) =>

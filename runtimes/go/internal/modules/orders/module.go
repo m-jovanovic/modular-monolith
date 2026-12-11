@@ -52,7 +52,7 @@ func New(
 		features.NewUserRegisteredIntegrationEventHandler(features.NewUpsertCustomerHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.user-profile-updated", "UserProfileUpdatedIntegrationEventHandler",
-		features.NewUserProfileUpdatedIntegrationEventHandler(features.NewUpdateCustomerProfileHandler(db)).Handle)
+		features.NewUserProfileUpdatedIntegrationEventHandler(features.NewUpsertCustomerHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.order-stock-reserved", "OrderStockReservedIntegrationEventHandler",
 		features.NewOrderStockReservedIntegrationEventHandler(features.NewConfirmOrderStockHandler(db, clock)).Handle)

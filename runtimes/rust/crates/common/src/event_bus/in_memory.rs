@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 use super::{EventBus, RawIntegrationEvent, Subscription, SubscriptionDispatcher, Subscriptions};
@@ -21,12 +21,14 @@ struct Channel {
     pending: Arc<AtomicUsize>,
 }
 
-/// One bounded `tokio::sync::mpsc` queue per subscription, routed by topic in O(1). Publishing waits
-/// until every subscriber's handler committed, so a failure keeps the outbox row for a retry.
+/// One bounded `tokio::sync::mpsc` queue per subscription, routed by topic in O(1), read by
+/// `concurrency` competing consumers. Publishing waits until every subscriber's handler committed,
+/// so a failure keeps the outbox row for a retry.
 pub struct InMemoryEventBus {
     subscriptions: Arc<Subscriptions>,
     dispatcher: Arc<SubscriptionDispatcher>,
     capacity: usize,
+    concurrency: usize,
     routes: OnceLock<HashMap<String, Vec<Channel>>>,
     consumers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -36,11 +38,13 @@ impl InMemoryEventBus {
         subscriptions: Arc<Subscriptions>,
         dispatcher: Arc<SubscriptionDispatcher>,
         capacity: usize,
+        concurrency: usize,
     ) -> Self {
         Self {
             subscriptions,
             dispatcher,
             capacity: capacity.max(16),
+            concurrency: concurrency.max(1),
             routes: OnceLock::new(),
             consumers: Mutex::new(Vec::new()),
         }
@@ -115,18 +119,27 @@ impl EventBus for InMemoryEventBus {
         let mut routes: HashMap<String, Vec<Channel>> = HashMap::new();
         let mut consumers = Vec::new();
         for subscription in self.subscriptions.freeze() {
-            let (sender, mut receiver) = mpsc::channel::<Delivery>(self.capacity);
+            let (sender, receiver) = mpsc::channel::<Delivery>(self.capacity);
+            let receiver = Arc::new(AsyncMutex::new(receiver));
             let pending = Arc::new(AtomicUsize::new(0));
-            let dispatcher = Arc::clone(&self.dispatcher);
-            let sub = Arc::clone(&subscription);
-            let queued = Arc::clone(&pending);
-            consumers.push(tokio::spawn(async move {
-                while let Some(delivery) = receiver.recv().await {
-                    queued.fetch_sub(1, Ordering::SeqCst);
-                    let delivered = dispatcher.deliver(&sub, delivery.event, "in-memory").await;
-                    let _ = delivery.receipt.send(delivered);
-                }
-            }));
+            for _ in 0..self.concurrency {
+                let receiver = Arc::clone(&receiver);
+                let dispatcher = Arc::clone(&self.dispatcher);
+                let sub = Arc::clone(&subscription);
+                let queued = Arc::clone(&pending);
+                consumers.push(tokio::spawn(async move {
+                    loop {
+                        // The lock is held only while waiting for the next delivery, never while
+                        // handling one, so the consumers handle deliveries side by side.
+                        let Some(delivery) = receiver.lock().await.recv().await else {
+                            break;
+                        };
+                        queued.fetch_sub(1, Ordering::SeqCst);
+                        let delivered = dispatcher.deliver(&sub, delivery.event, "in-memory").await;
+                        let _ = delivery.receipt.send(delivered);
+                    }
+                }));
+            }
             routes
                 .entry(subscription.topic_name.clone())
                 .or_default()

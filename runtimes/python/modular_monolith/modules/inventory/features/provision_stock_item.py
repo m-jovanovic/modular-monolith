@@ -26,18 +26,23 @@ class ProvisionStockItemCommandHandler:
         self._db = db
 
     async def handle(self, command: ProvisionStockItemCommand) -> Result[None]:
+        await self._db.lock_product(command.product_id)
         existing = await self._db.get_by_product_id(command.product_id)
         if existing is not None:
             return Result.success()
 
+        now = self._clock()
         item, movement = StockItem.provision(
             product_id=command.product_id,
             sku=command.sku,
             product_name=command.product_name,
             initial_quantity=command.initial_quantity,
             reorder_threshold=command.reorder_threshold,
-            utc_now=self._clock(),
+            utc_now=now,
         )
+        # `product-discontinued` was handled first: the item starts out discontinued.
+        if await self._db.is_product_discontinued(command.product_id):
+            item.mark_discontinued(now)
         self._db.insert_stock_item(item)
         if movement is not None:
             self._db.insert_movement(movement)

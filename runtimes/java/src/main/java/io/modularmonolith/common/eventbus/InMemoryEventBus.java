@@ -19,8 +19,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * In-process transport: one bounded {@link LinkedBlockingQueue} per subscription, routed by topic (no
- * broadcast). {@link #publish} returns once every subscriber handled the event; a dead-lettered delivery
- * fails the publish and the outbox message stays pending for a later retry.
+ * broadcast), read by {@code EventBus__ConsumerConcurrency} consumers. {@link #publish} returns once every
+ * subscriber handled the event; a dead-lettered delivery fails the publish and the outbox message stays
+ * pending for a later retry.
  */
 public final class InMemoryEventBus implements IEventBus {
     private static final Logger LOG = LoggerFactory.getLogger(InMemoryEventBus.class);
@@ -31,16 +32,26 @@ public final class InMemoryEventBus implements IEventBus {
     private final EventBusSubscriptions subscriptions;
     private final SubscriptionDispatcher dispatcher;
     private final int channelCapacity;
+    private final int consumerConcurrency;
     private final Map<String, LinkedBlockingQueue<Envelope>> queues = new HashMap<>();
     private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final List<Thread> workers = new ArrayList<>();
 
-    public InMemoryEventBus(EventBusSubscriptions subscriptions, SubscriptionDispatcher dispatcher, int channelCapacity) {
+    public InMemoryEventBus(
+            EventBusSubscriptions subscriptions,
+            SubscriptionDispatcher dispatcher,
+            int channelCapacity,
+            int consumerConcurrency) {
         this.subscriptions = Objects.requireNonNull(subscriptions, "subscriptions");
         this.dispatcher = Objects.requireNonNull(dispatcher, "dispatcher");
         this.channelCapacity = Math.max(16, channelCapacity);
+        this.consumerConcurrency = Math.max(1, consumerConcurrency);
+    }
+
+    public InMemoryEventBus(EventBusSubscriptions subscriptions, SubscriptionDispatcher dispatcher, int channelCapacity) {
+        this(subscriptions, dispatcher, channelCapacity, EventBusOptions.DEFAULT_CONSUMER_CONCURRENCY);
     }
 
     @Override
@@ -56,11 +67,14 @@ public final class InMemoryEventBus implements IEventBus {
         for (Subscription subscription : subscriptions.freeze()) {
             LinkedBlockingQueue<Envelope> queue = new LinkedBlockingQueue<>(channelCapacity);
             queues.put(subscription.name(), queue);
-            workers.add(Thread.ofVirtual()
-                    .name("event-bus-" + subscription.name())
-                    .start(() -> consume(subscription, queue)));
+            for (int consumer = 0; consumer < consumerConcurrency; consumer++) {
+                workers.add(Thread.ofVirtual()
+                        .name("event-bus-" + subscription.name() + "-" + consumer)
+                        .start(() -> consume(subscription, queue)));
+            }
         }
-        LOG.info("In-memory event bus started with {} subscriptions.", queues.size());
+        LOG.info("In-memory event bus started with {} subscriptions and {} consumers each.",
+                queues.size(), consumerConcurrency);
     }
 
     @Override

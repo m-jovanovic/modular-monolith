@@ -1,10 +1,11 @@
 //! Dispatches a module's `<schema>.outbox_messages` rows to its domain event handlers.
 //!
-//! Batches are claimed with `FOR UPDATE SKIP LOCKED`, so several instances can poll the same schema
-//! without running a handler twice. A failed row is retried after `retry_delay_seconds` until it
-//! reaches `max_attempts`; then it stays parked with its last error. Only `<EventName>.v1` rows are
-//! dispatched; anything else is a failure. Processed outbox rows and inbox records older than
-//! `retention_days` are deleted in batches about once an hour, so the tables stay bounded.
+//! Batches are claimed with `FOR UPDATE SKIP LOCKED`, so several workers (and several instances) can
+//! poll the same schema without running a handler twice. A failed row is retried after
+//! `retry_delay_seconds` until it reaches `max_attempts`; then it stays parked with its last error.
+//! Only `<EventName>.v1` rows are dispatched; anything else is a failure. Processed outbox rows and
+//! inbox records older than `retention_days` are deleted in batches about once an hour, so the tables
+//! stay bounded.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -34,6 +35,8 @@ pub struct OutboxOptions {
     pub retry_delay_seconds: i64,
     /// Processed outbox rows and inbox records older than this are deleted; zero or less keeps them.
     pub retention_days: i32,
+    /// Competing workers per module in this process, after the host applied [`effective_workers`].
+    pub workers: usize,
 }
 
 impl Default for OutboxOptions {
@@ -42,8 +45,22 @@ impl Default for OutboxOptions {
             max_attempts: 10,
             retry_delay_seconds: 30,
             retention_days: 7,
+            workers: 4,
         }
     }
+}
+
+/// The number of outbox workers a module may run: `configured`, capped by the connection pool.
+///
+/// A worker keeps its connection for the whole batch while the handlers it waits for need
+/// connections of their own, so the batches of all modules together may hold at most half the pool.
+pub fn effective_workers(
+    configured: usize,
+    pool_max_connections: u32,
+    module_count: usize,
+) -> usize {
+    let pool_share = pool_max_connections as usize / (2 * module_count.max(1));
+    configured.clamp(1, pool_share.max(1))
 }
 
 const RETENTION_BATCH_SIZE: i64 = 1000;
@@ -154,6 +171,7 @@ impl OutboxProcessor {
                 max_attempts: options.max_attempts.max(1),
                 retry_delay_seconds: options.retry_delay_seconds.max(0),
                 retention_days: options.retention_days,
+                workers: options.workers.max(1),
             },
             span_sink,
             busy: AtomicUsize::new(0),
@@ -164,34 +182,47 @@ impl OutboxProcessor {
         self.busy.load(Ordering::SeqCst) > 0
     }
 
-    /// Polls on every commit that wrote outbox rows, and every 2 s as a fallback.
-    pub fn spawn(self: &Arc<Self>) -> JoinHandle<()> {
-        let processor = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut next_purge = tokio::time::Instant::now();
-            loop {
-                if let Err(error) = processor.process_pending().await {
-                    tracing::warn!(context = processor.context_name, %error, "Outbox cycle failed; will retry");
-                }
-                if tokio::time::Instant::now() >= next_purge {
-                    next_purge = tokio::time::Instant::now() + RETENTION_INTERVAL;
-                    match processor.purge_expired().await {
-                        Ok(0) => {}
-                        Ok(purged) => {
-                            tracing::info!(
-                                context = processor.context_name,
-                                purged,
-                                "Purged expired outbox and inbox messages"
-                            );
-                        }
-                        Err(error) => {
-                            tracing::warn!(context = processor.context_name, %error, "Purging expired messages failed");
-                        }
+    /// Starts the module's workers. A commit that wrote outbox rows wakes one idle worker, and a
+    /// worker that claims a full batch wakes one more, so the busy workers follow the backlog. Only
+    /// the first worker also polls every 2 s as a fallback and purges expired rows; the others wait
+    /// for a wake-up, so idle workers add no database load.
+    pub fn spawn(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
+        (0..self.options.workers)
+            .map(|index| {
+                let processor = Arc::clone(self);
+                tokio::spawn(async move { processor.run(index == 0).await })
+            })
+            .collect()
+    }
+
+    async fn run(&self, polls_on_timer: bool) {
+        let mut next_purge = tokio::time::Instant::now();
+        loop {
+            if let Err(error) = self.process_pending().await {
+                tracing::warn!(context = self.context_name, %error, "Outbox cycle failed; will retry");
+            }
+            if !polls_on_timer {
+                self.wakeup.wait().await;
+                continue;
+            }
+            if tokio::time::Instant::now() >= next_purge {
+                next_purge = tokio::time::Instant::now() + RETENTION_INTERVAL;
+                match self.purge_expired().await {
+                    Ok(0) => {}
+                    Ok(purged) => {
+                        tracing::info!(
+                            context = self.context_name,
+                            purged,
+                            "Purged expired outbox and inbox messages"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(context = self.context_name, %error, "Purging expired messages failed");
                     }
                 }
-                processor.wakeup.wait_or_timeout(FALLBACK_POLL).await;
             }
-        })
+            self.wakeup.wait_or_timeout(FALLBACK_POLL).await;
+        }
     }
 
     /// Deletes processed outbox messages and inbox records older than `retention_days`, in batches.
@@ -244,6 +275,11 @@ impl OutboxProcessor {
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        // A full batch means more rows are probably due, so one more worker starts claiming while
+        // this one dispatches.
+        if rows.len() == BATCH_SIZE as usize && self.options.workers > 1 {
+            self.wakeup.pulse();
+        }
 
         // What succeeded is written once for the whole batch after the loop, instead of two statements
         // per message. It commits with the batch either way.
@@ -411,5 +447,38 @@ impl OutboxProcessor {
                 "Outbox message failed; retrying"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_workers_are_capped_by_half_the_pool_shared_between_the_modules() {
+        // (configured, pool max connections, modules) -> workers per module
+        let cases = [
+            ((4, 64, 5), 4),
+            ((8, 64, 5), 6),
+            ((6, 64, 5), 6),
+            ((2, 64, 5), 2),
+            ((1, 64, 5), 1),
+            ((4, 39, 5), 3),
+            ((4, 10, 5), 1),
+            ((4, 5, 5), 1),
+            ((4, 0, 5), 1),
+            ((0, 64, 5), 1),
+            ((4, 64, 1), 4),
+            ((64, 64, 1), 32),
+            ((4, 64, 0), 4),
+        ];
+        for ((configured, pool_max_connections, module_count), expected) in cases {
+            assert_eq!(
+                effective_workers(configured, pool_max_connections, module_count),
+                expected,
+                "configured {configured}, pool {pool_max_connections}, modules {module_count}"
+            );
+        }
+        assert_eq!(OutboxOptions::default().workers, 4);
     }
 }

@@ -271,6 +271,8 @@ ${authEnvBlock}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
       EventBus__MaxDeliveryAttempts: \${EVENTBUS_MAX_DELIVERY_ATTEMPTS:-3}
       EventBus__InitialRetryDelayMs: \${EVENTBUS_INITIAL_RETRY_DELAY_MS:-75}
+      EventBus__ConsumerConcurrency: \${EVENTBUS_CONSUMER_CONCURRENCY:-4}
+      Outbox__Workers: \${OUTBOX_WORKERS:-4}
       Cors__AllowedOrigins__0: "http://localhost:\${WEB_PORT:-3000}"
       Cors__AllowedOrigins__1: "http://127.0.0.1:\${WEB_PORT:-3000}"
       Cors__AllowedOrigins__2: "http://localhost:5173"
@@ -397,6 +399,9 @@ EVENTBUS_RABBITMQ_CONNECTION_STRING=amqp://guest:guest@rabbitmq:5672/
 EVENTBUS_CHANNEL_CAPACITY=1024
 EVENTBUS_MAX_DELIVERY_ATTEMPTS=3
 EVENTBUS_INITIAL_RETRY_DELAY_MS=75
+# Concurrent deliveries per subscription and outbox workers per module; 1 and 1 keep strict event order.
+EVENTBUS_CONSUMER_CONCURRENCY=4
+OUTBOX_WORKERS=4
 ${
   includeUi
     ? `

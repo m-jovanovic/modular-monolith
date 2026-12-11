@@ -1,21 +1,24 @@
-import { OrdersDb } from "../database/orders-db.js";
+import { AppError } from "../../../common/kernel.js";
 import type { IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import type { UserProfileUpdatedIntegrationEvent } from "../../users/contracts/index.js";
+import type { UpsertCustomerCommandHandler } from "./upsert-customer.js";
 
 export function createOrdersUserProfileUpdatedIntegrationEventHandler(
-  db: OrdersDb,
+  handler: UpsertCustomerCommandHandler,
 ): IIntegrationEventHandler<UserProfileUpdatedIntegrationEvent> {
   return {
     handlerTypeName: "UserProfileUpdatedIntegrationEventHandler",
     async handle(integrationEvent: UserProfileUpdatedIntegrationEvent): Promise<void> {
-      await db.runInTransaction(async (tx) => {
-        const existing = await tx.getCustomer(integrationEvent.userId);
-        if (!existing) {
-          return;
-        }
-        existing.updateName(integrationEvent.firstName, integrationEvent.lastName);
-        await tx.updateCustomer(existing);
+      const res = await handler.handle({
+        customerId: integrationEvent.userId,
+        email: integrationEvent.email,
+        firstName: integrationEvent.firstName,
+        lastName: integrationEvent.lastName,
+        profileUpdatedAtUtc: integrationEvent.occurredOnUtc,
       });
+      if (res.isFailure) {
+        throw new AppError("UpsertCustomerCommand", res.error);
+      }
     },
   };
 }

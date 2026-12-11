@@ -7,7 +7,7 @@ import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
-import java.util.Optional;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -20,7 +20,8 @@ public final class UpsertCustomer {
             UUID customerId,
             String email,
             String firstName,
-            String lastName) {
+            String lastName,
+            Instant occurredOnUtc) {
     }
 
     public static final class UpsertCustomerCommandHandler {
@@ -33,16 +34,10 @@ public final class UpsertCustomer {
         }
         public Result<Void> handle(UpsertCustomerCommand cmd) {
             return uow.inTransaction(() -> {
-                Optional<Customer> opt = uow.getCustomerById(cmd.customerId());
-                if (opt.isEmpty()) {
-                    Customer created = Customer.create(
-                            cmd.customerId(), cmd.email(), cmd.firstName(), cmd.lastName(), clock.utcNow());
-                    uow.insert(created);
-                } else {
-                    Customer existing = opt.get();
-                    existing.updateName(cmd.firstName(), cmd.lastName());
-                    uow.update(existing);
-                }
+                // A profile update handled before this event is newer and is kept.
+                uow.upsertProfile(
+                        Customer.create(cmd.customerId(), cmd.email(), cmd.firstName(), cmd.lastName(), clock.utcNow()),
+                        cmd.occurredOnUtc());
                 return Result.success();
             });
         }
@@ -64,7 +59,7 @@ public final class UpsertCustomer {
         @Override
         public void handle(UserRegisteredIntegrationEvent ev) {
             Result<Void> r = handler.apply(new UpsertCustomerCommand(
-                    ev.userId(), ev.email(), ev.firstName(), ev.lastName()));
+                    ev.userId(), ev.email(), ev.firstName(), ev.lastName(), ev.occurredOnUtc()));
             if (r.isFailure()) {
                 throw new AppException("UpsertCustomerCommand", r.error());
             }

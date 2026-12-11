@@ -23,11 +23,7 @@ func New(cfg common.Config, subs *Subscriptions, dispatcher *Dispatcher, tracer 
 	case "", "InMemory":
 		return NewInMemoryBus(subs, dispatcher, tracer), nil
 	case "RabbitMq":
-		return NewRabbitMQBus(RabbitMQOptions{
-			URL:           cfg.RabbitMQURL,
-			Exchange:      cfg.RabbitMQExchange,
-			PrefetchCount: cfg.RabbitMQPrefetchCount,
-		}, subs, dispatcher, tracer), nil
+		return NewRabbitMQBus(RabbitMQOptions{URL: cfg.RabbitMQURL, Exchange: cfg.RabbitMQExchange}, subs, dispatcher, tracer), nil
 	default:
 		return nil, fmt.Errorf("unknown event bus transport %q", cfg.EventBusTransport)
 	}

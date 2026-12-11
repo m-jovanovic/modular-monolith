@@ -47,6 +47,8 @@ export interface AppConfig {
     readonly maxAttempts: number;
     readonly retryDelaySeconds: number;
     readonly retentionDays: number;
+    /** Outbox__Workers: outbox workers per module in one process, before the connection pool guard. */
+    readonly workers: number;
   };
   readonly rateLimiting: {
     readonly authPermitLimit: number;
@@ -283,17 +285,18 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       channelCapacity: Math.max(16, parseIntOrDefault(env["EventBus__ChannelCapacity"], 1024)),
       maxDeliveryAttempts: Math.max(1, parseIntOrDefault(env["EventBus__MaxDeliveryAttempts"], 3)),
       initialRetryDelayMs: Math.max(0, parseIntOrDefault(env["EventBus__InitialRetryDelayMs"], 75)),
+      consumerConcurrency: Math.max(1, parseIntOrDefault(env["EventBus__ConsumerConcurrency"], 4)),
       transport: parseTransport(env["EventBus__Transport"]),
       rabbitMq: {
         connectionString: env["EventBus__RabbitMq__ConnectionString"] ?? "amqp://guest:guest@localhost:5672/",
         exchange: env["EventBus__RabbitMq__Exchange"] ?? "integration-events",
-        prefetchCount: Math.max(1, parseIntOrDefault(env["EventBus__RabbitMq__PrefetchCount"], 1)),
       },
     },
     outbox: {
       maxAttempts: Math.max(1, parseIntOrDefault(env["Outbox__MaxAttempts"], 10)),
       retryDelaySeconds: Math.max(0, parseIntOrDefault(env["Outbox__RetryDelaySeconds"], 30)),
       retentionDays: parseIntOrDefault(env["Outbox__RetentionDays"], 7),
+      workers: Math.max(1, parseIntOrDefault(env["Outbox__Workers"], 4)),
     },
     rateLimiting: {
       authPermitLimit: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthPermitLimit"], 20)),

@@ -22,6 +22,9 @@ class UsersDb(ModuleDatabase):
         WHERE u.id = %s
     """
 
+    # A separate statement: the select above outer-joins the roles, which a plain FOR UPDATE cannot lock.
+    _USER_LOCK_BY_ID = "SELECT id FROM users.users WHERE id = %s FOR UPDATE"
+
     _USER_SELECT_BY_IDENTITY = """
         SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
                ur.role_name
@@ -86,6 +89,12 @@ class UsersDb(ModuleDatabase):
             await cur.execute(self._USER_SELECT_BY_ID, (user_id,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
+
+    async def get_user_for_update(self, user_id: UUID) -> User | None:
+        """The user under a row lock: a concurrent change of the same user waits for this transaction."""
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(self._USER_LOCK_BY_ID, (user_id,))
+        return await self.get_user(user_id)
 
     async def get_user_by_identity_id(self, identity_id: str) -> User | None:
         scope = self.require_scope()

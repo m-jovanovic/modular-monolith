@@ -39,22 +39,29 @@ func (h *UpdateUserProfileHandler) Handle(ctx context.Context, cmd UpdateUserPro
 		return domain.FailureUnit(verr), nil
 	}
 
-	user, err := h.db.GetByID(ctx, cmd.UserID)
+	res := domain.SuccessUnit()
+	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
+		user, err := h.db.GetByID(txCtx, cmd.UserID)
+		if err != nil {
+			return err
+		}
+		if user == nil {
+			res = domain.FailureUnit(usersdomain.ErrUserNotFound(cmd.UserID))
+			return nil
+		}
+
+		// The clock is read while the user's row is locked, so two updates of one user get event timestamps
+		// in commit order and subscribers can keep the newest profile.
+		res = user.UpdateProfile(cmd.FirstName, cmd.LastName, h.clock.NowUTC())
+		if res.IsFailure() {
+			return nil
+		}
+		return h.db.SaveUser(txCtx, user)
+	})
 	if err != nil {
 		return domain.Result[struct{}]{}, err
 	}
-	if user == nil {
-		return domain.FailureUnit(usersdomain.ErrUserNotFound(cmd.UserID)), nil
-	}
-
-	res := user.UpdateProfile(cmd.FirstName, cmd.LastName, h.clock.NowUTC())
-	if res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveUser(ctx, user); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return res, nil
 }
 
 type UserProfileUpdatedDomainEventHandler struct {
@@ -70,6 +77,7 @@ func (h *UserProfileUpdatedDomainEventHandler) Handle(ctx context.Context, evt u
 		ID:            evt.ID,
 		OccurredAtUTC: evt.OccurredAtUTC,
 		UserID:        evt.UserID,
+		Email:         evt.Email,
 		FirstName:     evt.FirstName,
 		LastName:      evt.LastName,
 	})

@@ -154,6 +154,11 @@ impl AppConfig {
                     &["EventBus__InitialRetryDelayMs"],
                     75,
                 ),
+                consumer_concurrency: read_at_least_one(
+                    &lookup,
+                    "EventBus__ConsumerConcurrency",
+                    4,
+                ),
             },
             rabbitmq: RabbitMqOptions {
                 connection_string: read_non_empty(
@@ -163,11 +168,6 @@ impl AppConfig {
                 .unwrap_or(rabbit_defaults.connection_string),
                 exchange: read_non_empty(&lookup, &["EventBus__RabbitMq__Exchange"])
                     .unwrap_or(rabbit_defaults.exchange),
-                prefetch_count: read_parsed(
-                    &lookup,
-                    &["EventBus__RabbitMq__PrefetchCount"],
-                    rabbit_defaults.prefetch_count,
-                ),
             },
         };
         let outbox_defaults = OutboxOptions::default();
@@ -187,6 +187,7 @@ impl AppConfig {
                 &["Outbox__RetentionDays"],
                 outbox_defaults.retention_days,
             ),
+            workers: read_at_least_one(&lookup, "Outbox__Workers", outbox_defaults.workers),
         };
         let auth_rate_limit_permits = read_parsed(&lookup, &["RateLimiting__AuthPermitLimit"], 20);
         let auth_rate_limit_window_seconds =
@@ -350,6 +351,17 @@ where
         .unwrap_or(default_val)
 }
 
+/// A count of workers or consumers: a value below 1 means 1.
+fn read_at_least_one<F>(lookup: &F, key: &str, default_val: usize) -> usize
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match read_non_empty(lookup, &[key]).map(|s| s.parse::<i64>()) {
+        Some(Ok(value)) => usize::try_from(value.max(1)).unwrap_or(usize::MAX),
+        _ => default_val,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -386,6 +398,8 @@ mod tests {
         assert_eq!(default_cfg.event_bus.options.channel_capacity, 1024);
         assert_eq!(default_cfg.event_bus.options.max_delivery_attempts, 3);
         assert_eq!(default_cfg.event_bus.options.initial_retry_delay_ms, 75);
+        assert_eq!(default_cfg.event_bus.options.consumer_concurrency, 4);
+        assert_eq!(default_cfg.outbox.workers, 4);
         assert_eq!(default_cfg.outbox.max_attempts, 10);
         assert_eq!(default_cfg.outbox.retry_delay_seconds, 30);
         assert_eq!(default_cfg.auth_rate_limit_permits, 20);
@@ -408,7 +422,8 @@ mod tests {
                 "EventBus__RabbitMq__ConnectionString",
                 "amqp://u:p@rabbit:5672/%2f",
             ),
-            ("EventBus__RabbitMq__PrefetchCount", "4"),
+            ("EventBus__ConsumerConcurrency", "8"),
+            ("Outbox__Workers", "2"),
             ("Outbox__MaxAttempts", "4"),
             ("Outbox__RetryDelaySeconds", "0"),
             ("RateLimiting__AuthPermitLimit", "5"),
@@ -432,8 +447,9 @@ mod tests {
             custom_cfg.event_bus.rabbitmq.connection_string,
             "amqp://u:p@rabbit:5672/%2f"
         );
-        assert_eq!(custom_cfg.event_bus.rabbitmq.prefetch_count, 4);
+        assert_eq!(custom_cfg.event_bus.options.consumer_concurrency, 8);
         assert_eq!(custom_cfg.event_bus.rabbitmq.exchange, "integration-events");
+        assert_eq!(custom_cfg.outbox.workers, 2);
         assert_eq!(custom_cfg.outbox.max_attempts, 4);
         assert_eq!(custom_cfg.outbox.retry_delay_seconds, 0);
         assert_eq!(custom_cfg.auth_rate_limit_permits, 5);
@@ -441,6 +457,25 @@ mod tests {
             custom_cfg.allowed_origins,
             vec!["https://console.example.com"]
         );
+    }
+
+    #[test]
+    fn worker_and_consumer_counts_below_one_mean_one() {
+        let counts = |workers: &str, concurrency: &str| {
+            let cfg = AppConfig::from_lookup(map_lookup(&[
+                ("ASPNETCORE_ENVIRONMENT", "Development"),
+                ("Outbox__Workers", workers),
+                ("EventBus__ConsumerConcurrency", concurrency),
+            ]))
+            .expect("valid config");
+            (
+                cfg.outbox.workers,
+                cfg.event_bus.options.consumer_concurrency,
+            )
+        };
+        assert_eq!(counts("0", "-3"), (1, 1));
+        assert_eq!(counts("1", "16"), (1, 16));
+        assert_eq!(counts("many", ""), (4, 4));
     }
 
     #[test]

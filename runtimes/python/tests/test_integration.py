@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -11,7 +12,7 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -100,6 +101,16 @@ def _order_fulfilment_started(order_id: str) -> bool:
             "SELECT fulfilment_started_at_utc IS NOT NULL FROM orders.orders WHERE id = %s", (order_id,)
         ).fetchone()
     return bool(row and row[0])
+
+
+def _customer_projection(user_id: str) -> tuple[Any, ...] | None:
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        return conn.execute(
+            "SELECT email, first_name, last_name, profile_updated_at_utc FROM orders.customers WHERE id = %s",
+            (user_id,),
+        ).fetchone()
 
 
 def _dispatched_event_count(shipment_id: str) -> int:
@@ -484,6 +495,10 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         r_me2 = self.client.get("/api/users/me", headers=user_headers)
         self.assertEqual("Augusta", r_me2.json()["firstName"])
+        projected = _poll_until(lambda: row if (row := _customer_projection(user_id)) and row[1] == "Augusta" else None)
+        self.assertIsNotNone(projected, "The profile update did not reach the Orders customer projection.")
+        self.assertEqual((r_me2.json()["email"], "Augusta", "Lovelace"), projected[:3])
+        self.assertIsNotNone(projected[3])
 
         # Role management RBAC + validation + invalid role + 404 + success + cache invalidation
         self.assertEqual(
@@ -1613,6 +1628,786 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
+    """Several outbox workers on one module. The rows live in a schema of their own (a copy of the users
+    outbox tables), so the workers under test claim nothing another test left behind. It has no inbox
+    tables, so retention is off."""
+
+    SCHEMA = "outbox_workers_test"
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import ModuleDatabase, create_async_pool
+        from modular_monolith.modules.users.database.migrations import apply_users_migrations
+
+        self.pool = create_async_pool(TEST_DB_URL, 16)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_users_migrations(self.pool)
+        async with self.pool.connection() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {self.SCHEMA} CASCADE")
+            await conn.execute(f"CREATE SCHEMA {self.SCHEMA}")
+            for table in ("outbox_messages", "outbox_message_consumers"):
+                await conn.execute(f"CREATE TABLE {self.SCHEMA}.{table} (LIKE users.{table} INCLUDING ALL)")
+        self.addAsyncCleanup(self._drop_schema)
+        self.db = ModuleDatabase(self.pool, "OutboxWorkersTest", self.SCHEMA, "OutboxWorkersTestDbContext")
+
+    async def _drop_schema(self) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {self.SCHEMA} CASCADE")
+
+    async def _stage(self, events: list[Any]) -> None:
+        """Inserts the events as outbox rows, one millisecond apart in list order."""
+        from modular_monolith.common.database import outbox_wire_name
+        from modular_monolith.common.serialization import encode
+
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany(
+                f"INSERT INTO {self.SCHEMA}.outbox_messages (id, type, content, occurred_on_utc) "
+                "VALUES (%s, %s, %s::jsonb, '2000-01-01'::timestamptz + make_interval(secs => %s))",
+                [
+                    (ev.id, outbox_wire_name(type(ev)), json.dumps(encode(ev)), index / 1000)
+                    for index, ev in enumerate(events)
+                ],
+            )
+
+    async def _bookkeeping(self) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"SELECT COUNT(*) FILTER (WHERE processed_on_utc IS NOT NULL) AS processed, "
+                f"COALESCE(SUM(attempt_count), 0) AS attempts, "
+                f"(SELECT COUNT(*) FROM {self.SCHEMA}.outbox_message_consumers) AS receipts "
+                f"FROM {self.SCHEMA}.outbox_messages"
+            )
+            return dict(await cur.fetchone())
+
+    async def _until_processed(self, count: int) -> None:
+        async with asyncio.timeout(30):
+            while (await self._bookkeeping())["processed"] < count:
+                await asyncio.sleep(0.01)
+
+    async def test_several_workers_dispatch_every_message_exactly_once_and_in_parallel(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        total, workers = 200, 4
+        handled: dict[int, int] = {}
+        overlapped = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _handler(ev: _StepDomainEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                if in_flight >= 2:
+                    overlapped.set()
+                # No dispatch finishes before two of them are in flight together.
+                await asyncio.wait_for(overlapped.wait(), 20)
+                handled[ev.sequence] = handled.get(ev.sequence, 0) + 1
+            finally:
+                in_flight -= 1
+
+        self.db.on(_StepDomainEvent, "Step", _handler)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=workers))
+        await outbox.start()
+        await outbox.start()  # idempotent start
+        try:
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual({index: 1 for index in range(total)}, handled)
+        self.assertEqual({"processed": total, "attempts": 0, "receipts": total}, await self._bookkeeping())
+        self.assertGreaterEqual(peak, 2)
+        self.assertLessEqual(peak, workers)
+        self.assertFalse(outbox.is_busy)
+
+    async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        total = 60  # more than two batches
+        runtime = create_event_bus(
+            EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1))
+        )
+        handled: list[int] = []
+        in_flight = peak = 0
+
+        async def _publish(ev: _StepDomainEvent) -> None:
+            await runtime.bus.publish(_StepIntegrationEvent(ev.id, ev.occurred_on_utc, ev.sequence))
+
+        async def _subscriber(ev: _StepIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            # A real handler waits for PostgreSQL here, which is where another delivery could overtake it.
+            async with self.pool.connection() as conn:
+                await conn.execute("SELECT 1")
+            handled.append(ev.sequence)
+            in_flight -= 1
+
+        self.db.on(_StepDomainEvent, "Publish", _publish)
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, "outbox-workers-test.step", "StepHandler", _subscriber)
+        await runtime.bus.start()
+        self.addAsyncCleanup(runtime.bus.stop)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1))
+        await outbox.start()
+        try:
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual(list(range(total)), handled)
+        self.assertEqual(1, peak)
+        self.assertEqual({"processed": total, "attempts": 0, "receipts": total}, await self._bookkeeping())
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class OrderSagaOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
+    """The Orders saga handlers against PostgreSQL, fed shipment events in an order the saga never raised them in."""
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
+        from modular_monolith.modules.orders.database.orders_db import OrdersDb
+
+        self.pool = create_async_pool(TEST_DB_URL, 2)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_orders_migrations(self.pool)
+        self.db = OrdersDb(self.pool)
+
+    async def _place_order(self) -> UUID:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.modules.orders.domain import Order, OrderLineSnapshot
+
+        order = Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada Lovelace",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
+            utc_now=utc_now(),
+        ).value
+        # No order-placed outbox row: the other modules must not start a saga for this order.
+        order.clear_domain_events()
+        async with self.db.transaction_scope():
+            self.db.insert_order(order)
+            await self.db.save_changes()
+        return order.id
+
+    async def _row(self, order_id: UUID) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT status, carrier, tracking_code, fulfilment_started_at_utc, updated_at_utc "
+                "FROM orders.orders WHERE id = %s",
+                (order_id,),
+            )
+            return dict(await cur.fetchone())
+
+    async def test_dispatched_after_delivered_persists_carrier_and_tracking_code(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.inventory.contracts import OrderStockReservedIntegrationEvent
+        from modular_monolith.modules.orders.features.confirm_order_stock import (
+            ConfirmOrderStockCommandHandler,
+            OrderStockReservedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_delivered import (
+            MarkOrderDeliveredCommandHandler,
+            ShipmentDeliveredIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_fulfilment_started import (
+            MarkOrderFulfilmentStartedCommandHandler,
+            ShipmentFulfilmentStartedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_shipped import (
+            MarkOrderShippedCommandHandler,
+            ShipmentDispatchedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.shipments.contracts import (
+            ShipmentDeliveredIntegrationEvent,
+            ShipmentDispatchedIntegrationEvent,
+            ShipmentFulfilmentStartedIntegrationEvent,
+        )
+
+        fulfilment_started = ShipmentFulfilmentStartedIntegrationEventHandler(
+            MarkOrderFulfilmentStartedCommandHandler(system_clock, self.db)
+        )
+        delivered = ShipmentDeliveredIntegrationEventHandler(MarkOrderDeliveredCommandHandler(system_clock, self.db))
+        dispatched = ShipmentDispatchedIntegrationEventHandler(MarkOrderShippedCommandHandler(system_clock, self.db))
+        stock_reserved = OrderStockReservedIntegrationEventHandler(
+            ConfirmOrderStockCommandHandler(system_clock, self.db)
+        )
+        order_id = await self._place_order()
+        shipment_id = uuid4()
+
+        async def _handle(handler: Any, event: Any) -> dict[str, Any]:
+            async with self.db.transaction_scope():
+                await handler.handle(event)
+            return await self._row(order_id)
+
+        # Every shipment event overtakes order-stock-reserved, and delivered overtakes dispatched.
+        after_start = await _handle(
+            fulfilment_started,
+            ShipmentFulfilmentStartedIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id),
+        )
+        self.assertEqual("PendingStock", after_start["status"])
+        self.assertIsNotNone(after_start["fulfilment_started_at_utc"])
+        self.assertEqual(after_start["fulfilment_started_at_utc"], after_start["updated_at_utc"])
+
+        after_delivery = await _handle(
+            delivered,
+            ShipmentDeliveredIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id, utc_now()),
+        )
+        self.assertEqual(
+            ("Delivered", None, None),
+            (after_delivery["status"], after_delivery["carrier"], after_delivery["tracking_code"]),
+        )
+        self.assertGreater(after_delivery["updated_at_utc"], after_start["updated_at_utc"])
+
+        after_dispatch = await _handle(
+            dispatched,
+            ShipmentDispatchedIntegrationEvent(
+                uuid4(), utc_now(), shipment_id, "SHP-1", order_id, "DHL Express", "TRK-LATE"
+            ),
+        )
+        self.assertEqual(
+            ("Delivered", "DHL Express", "TRK-LATE", after_start["fulfilment_started_at_utc"]),
+            (
+                after_dispatch["status"],
+                after_dispatch["carrier"],
+                after_dispatch["tracking_code"],
+                after_dispatch["fulfilment_started_at_utc"],
+            ),
+        )
+        self.assertGreater(after_dispatch["updated_at_utc"], after_delivery["updated_at_utc"])
+
+        # A redelivered dispatch with other values and the late order-stock-reserved change nothing.
+        await _handle(
+            dispatched,
+            ShipmentDispatchedIntegrationEvent(uuid4(), utc_now(), shipment_id, "SHP-1", order_id, "UPS", "TRK-OTHER"),
+        )
+        final = await _handle(
+            stock_reserved,
+            OrderStockReservedIntegrationEvent(
+                uuid4(), utc_now(), order_id, "ORD-1", "Ada", "1 Main", "London", "UK", "N1", ()
+            ),
+        )
+        self.assertEqual(after_dispatch, final)
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
+    """The Inventory handlers of `product-published` and `product-discontinued` against PostgreSQL, in both orders."""
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
+        from modular_monolith.modules.inventory.database.migrations import apply_inventory_migrations
+        from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock
+        from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
+            MarkStockDiscontinuedCommandHandler,
+            ProductDiscontinuedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.inventory.features.provision_stock_item import (
+            ProductPublishedIntegrationEventHandler,
+            ProvisionStockItemCommandHandler,
+        )
+
+        self.pool = create_async_pool(TEST_DB_URL, 4)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_inventory_migrations(self.pool)
+        self.db = InventoryDb(self.pool)
+        self.provision = ProvisionStockItemCommandHandler(system_clock, self.db)
+        self.published = ProductPublishedIntegrationEventHandler(self.provision, DemoOpeningStock())
+        self.discontinued = ProductDiscontinuedIntegrationEventHandler(
+            MarkStockDiscontinuedCommandHandler(system_clock, self.db)
+        )
+
+    @staticmethod
+    def _sku(product_id: UUID) -> str:
+        return f"OOO-{product_id.hex[:12].upper()}"
+
+    async def _publish_with_opening_stock(self, product_id: UUID) -> None:
+        from modular_monolith.modules.inventory.features.provision_stock_item import ProvisionStockItemCommand
+
+        async with self.db.transaction_scope():
+            res = await self.provision.handle(
+                ProvisionStockItemCommand(product_id, self._sku(product_id), " Rack unit ", 7, 2)
+            )
+        self.assertTrue(res.is_success)
+
+    async def _publish(self, product_id: UUID) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.modules.catalog.contracts import ProductPublishedIntegrationEvent
+
+        async with self.db.transaction_scope():
+            await self.published.handle(
+                ProductPublishedIntegrationEvent(
+                    uuid4(), utc_now(), product_id, self._sku(product_id), "Rack unit", Decimal("10"), "USD"
+                )
+            )
+
+    async def _discontinue(self, product_id: UUID) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.modules.catalog.contracts import ProductDiscontinuedIntegrationEvent
+
+        async with self.db.transaction_scope():
+            await self.discontinued.handle(
+                ProductDiscontinuedIntegrationEvent(uuid4(), utc_now(), product_id, self._sku(product_id))
+            )
+
+    async def _state(self, product_id: UUID) -> dict[str, Any]:
+        """The product's stock items and movements without their ids and timestamps, and its tombstones."""
+        async with self.pool.connection() as conn:
+            items = await (
+                await conn.execute(
+                    "SELECT product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued "
+                    "FROM inventory.stock_items WHERE product_id = %s",
+                    (product_id,),
+                )
+            ).fetchall()
+            movements = await (
+                await conn.execute(
+                    "SELECT movement_type, quantity_delta, reference FROM inventory.stock_movements "
+                    "WHERE product_id = %s ORDER BY occurred_at_utc",
+                    (product_id,),
+                )
+            ).fetchall()
+            tombstones = await (
+                await conn.execute(
+                    "SELECT COUNT(*) AS n FROM inventory.discontinued_products WHERE product_id = %s", (product_id,)
+                )
+            ).fetchone()
+        return {
+            "items": [tuple(row.values()) for row in items],
+            "movements": [tuple(row.values()) for row in movements],
+            "tombstones": tombstones["n"],
+        }
+
+    async def test_published_then_discontinued_flags_the_stock_item(self) -> None:
+        product_id = uuid4()
+        await self._publish_with_opening_stock(product_id)
+        self.assertEqual([("Rack unit", 7, 0, 2, False)], (await self._state(product_id))["items"])
+
+        await self._discontinue(product_id)
+
+        self.assertEqual(
+            {
+                "items": [("Rack unit", 7, 0, 2, True)],
+                "movements": [("InitialStock", 7, "Opening stock")],
+                "tombstones": 1,
+            },
+            await self._state(product_id),
+        )
+
+    async def test_discontinued_before_published_ends_like_the_in_order_sequence(self) -> None:
+        in_order, swapped = uuid4(), uuid4()
+        await self._publish_with_opening_stock(in_order)
+        await self._discontinue(in_order)
+        expected = await self._state(in_order)
+
+        await self._discontinue(swapped)
+        self.assertEqual({"items": [], "movements": [], "tombstones": 1}, await self._state(swapped))
+        await self._publish_with_opening_stock(swapped)
+
+        self.assertEqual(expected, await self._state(swapped))
+        self.assertEqual([("Rack unit", 7, 0, 2, True)], expected["items"])
+        self.assertEqual([("InitialStock", 7, "Opening stock")], expected["movements"])
+
+        # The same through the published event handler: no opening stock, so no movement either.
+        empty = uuid4()
+        await self._discontinue(empty)
+        await self._publish(empty)
+        self.assertEqual(
+            {"items": [("Rack unit", 0, 0, 0, True)], "movements": [], "tombstones": 1}, await self._state(empty)
+        )
+
+    async def test_redelivered_events_leave_one_discontinued_stock_item(self) -> None:
+        product_id = uuid4()
+        await self._discontinue(product_id)
+        await self._discontinue(product_id)
+        await self._publish_with_opening_stock(product_id)
+        once = await self._state(product_id)
+
+        await self._publish_with_opening_stock(product_id)
+        await self._discontinue(product_id)
+
+        self.assertEqual(once, await self._state(product_id))
+        self.assertEqual(
+            {
+                "items": [("Rack unit", 7, 0, 2, True)],
+                "movements": [("InitialStock", 7, "Opening stock")],
+                "tombstones": 1,
+            },
+            once,
+        )
+
+    async def test_published_waits_for_a_discontinued_that_has_not_committed_yet(self) -> None:
+        product_id = uuid4()
+        discontinued = asyncio.Event()
+
+        async def _publish_once_discontinued() -> None:
+            await discontinued.wait()
+            await self._publish_with_opening_stock(product_id)
+
+        publish = asyncio.create_task(_publish_once_discontinued())
+        async with self.db.transaction_scope():
+            await self._discontinue(product_id)
+            discontinued.set()
+            # The tombstone is not committed yet; the published handler has to wait for the product lock.
+            async with self.pool.connection() as observer:
+                while True:
+                    cur = await observer.execute(
+                        "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                        "WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query LIKE %s",
+                        ("%pg_advisory_xact_lock%",),
+                    )
+                    if (await cur.fetchone())["n"] > 0:
+                        break
+                    self.assertFalse(publish.done(), "The published handler did not wait for the product lock.")
+                    await asyncio.sleep(0.01)
+            self.assertEqual([], (await self._state(product_id))["items"])
+
+        await publish
+        self.assertEqual(
+            {
+                "items": [("Rack unit", 7, 0, 2, True)],
+                "movements": [("InitialStock", 7, "Opening stock")],
+                "tombstones": 1,
+            },
+            await self._state(product_id),
+        )
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
+    """The Orders handlers of `user-registered` and `user-profile-updated` against PostgreSQL, fed the events
+    of one user in every order. The event timestamps are set by the test, never read from the clock."""
+
+    T1 = datetime(2026, 3, 1, 9, 0, 0, tzinfo=UTC)
+    T2 = T1 + timedelta(seconds=1)
+    T3 = T1 + timedelta(seconds=2)
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
+        from modular_monolith.modules.orders.database.orders_db import OrdersDb
+        from modular_monolith.modules.orders.features.update_customer_profile import (
+            UserProfileUpdatedIntegrationEventHandler,
+        )
+        from modular_monolith.modules.orders.features.upsert_customer import (
+            UpsertCustomerCommandHandler,
+            UserRegisteredIntegrationEventHandler,
+        )
+
+        self.pool = create_async_pool(TEST_DB_URL, 2)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_orders_migrations(self.pool)
+        self.db = OrdersDb(self.pool)
+        upsert = UpsertCustomerCommandHandler(system_clock, self.db)
+        self.registered_handler = UserRegisteredIntegrationEventHandler(upsert)
+        self.updated_handler = UserProfileUpdatedIntegrationEventHandler(upsert)
+        self.user_id = uuid4()
+        self.email = f"{self.user_id.hex}@example.com"
+
+    def _registered(self, at: datetime, first_name: str, last_name: str) -> Any:
+        from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
+
+        return UserRegisteredIntegrationEvent(uuid4(), at, self.user_id, self.email, first_name, last_name)
+
+    def _updated(self, at: datetime, first_name: str, last_name: str) -> Any:
+        from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent
+
+        return UserProfileUpdatedIntegrationEvent(uuid4(), at, self.user_id, self.email, first_name, last_name)
+
+    async def _row(self) -> tuple[Any, ...] | None:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT email, first_name, last_name, profile_updated_at_utc, created_at_utc "
+                "FROM orders.customers WHERE id = %s",
+                (self.user_id,),
+            )
+            row = await cur.fetchone()
+        return tuple(row.values()) if row is not None else None
+
+    async def _handle(self, event: Any) -> tuple[Any, ...] | None:
+        """Handles the event in its own transaction and returns the customer row without `created_at_utc`."""
+        from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
+
+        handler = self.registered_handler if isinstance(event, UserRegisteredIntegrationEvent) else self.updated_handler
+        async with self.db.transaction_scope():
+            await handler.handle(event)
+        row = await self._row()
+        return row[:4] if row is not None else None
+
+    async def test_registered_then_profile_updated_holds_the_updated_name(self) -> None:
+        self.assertEqual(
+            (self.email, "Ada", "Byron", self.T1), await self._handle(self._registered(self.T1, "Ada", "Byron"))
+        )
+        self.assertEqual(
+            (self.email, "Ada", "Lovelace", self.T2), await self._handle(self._updated(self.T2, " Ada ", " Lovelace "))
+        )
+
+    async def test_profile_updated_before_registered_keeps_the_updated_name(self) -> None:
+        self.assertIsNone(await self._row())
+        update = self._updated(self.T2, " Ada ", " Lovelace ")
+        update = dataclasses.replace(update, email=f"  {self.email.upper()} ")
+
+        # No customer row yet: the update creates it from the event, normalised like a registration.
+        self.assertEqual((self.email, "Ada", "Lovelace", self.T2), await self._handle(update))
+        self.assertEqual(
+            (self.email, "Ada", "Lovelace", self.T2), await self._handle(self._registered(self.T1, "Ada", "Byron"))
+        )
+
+    async def test_older_profile_update_does_not_replace_a_newer_one(self) -> None:
+        await self._handle(self._registered(self.T1, "Ada", "Byron"))
+        self.assertEqual(
+            (self.email, "Ada", "King", self.T3), await self._handle(self._updated(self.T3, "Ada", "King"))
+        )
+        self.assertEqual(
+            (self.email, "Ada", "King", self.T3), await self._handle(self._updated(self.T2, "Ada", "Lovelace"))
+        )
+
+    async def test_registered_replaces_the_fallback_row_of_order_placement(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.catalog.contracts import ProductSnapshot
+        from modular_monolith.modules.orders.domain import Customer, OrderPlacedDomainEvent
+        from modular_monolith.modules.orders.features.place_order import (
+            PlaceOrderCommand,
+            PlaceOrderCommandHandler,
+            PlaceOrderLineRequest,
+        )
+
+        class _OneProductCatalog:
+            async def get_active_products_by_ids(self, product_ids: Any) -> dict[UUID, ProductSnapshot]:
+                return {pid: ProductSnapshot(pid, "SKU-1", "Item", Decimal("50"), "USD", 100) for pid in product_ids}
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        self.db.on(OrderPlacedDomainEvent, "Test", _published)
+        place = PlaceOrderCommandHandler(_OneProductCatalog(), system_clock, self.db)
+        async with self.db.transaction_scope() as scope:
+            placed = await place.handle(
+                PlaceOrderCommand(
+                    customer_id=self.user_id,
+                    fallback_email=self.email,
+                    recipient_name="A. Recipient",
+                    shipping_street="1 Main",
+                    shipping_city="London",
+                    shipping_country="UK",
+                    shipping_postal_code="N1",
+                    items=(PlaceOrderLineRequest(uuid4(), 1),),
+                )
+            )
+            self.assertTrue(placed.is_success)
+            # No order-placed outbox row: the other modules must not start a saga for this order.
+            await scope.conn.execute(
+                "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s", (str(placed.value),)
+            )
+        fallback = await self._row()
+        assert fallback is not None
+        self.assertEqual((self.email, "A. Recipient", "", None), fallback[:4])
+
+        # Older than the fallback row itself, and still it replaces the placeholder name.
+        registered = await self._handle(self._registered(self.T1, "Ada", "Byron"))
+        self.assertEqual((self.email, "Ada", "Byron", self.T1), registered)
+        after = await self._row()
+        assert after is not None
+        self.assertEqual(fallback[4], after[4], "created_at_utc is kept")
+
+        # A placement that read no customer just before the registration committed inserts its fallback late.
+        async with self.db.transaction_scope():
+            self.db.insert_fallback_customer(Customer.create(self.user_id, "other@example.com", "Late", "", utc_now()))
+            await self.db.save_changes()
+        self.assertEqual(after, await self._row())
+
+    async def test_the_same_event_handled_twice_changes_nothing(self) -> None:
+        registered = self._registered(self.T1, "Ada", "Byron")
+        first = await self._handle(registered)
+        created = await self._row()
+        self.assertEqual(first, await self._handle(registered))
+        self.assertEqual(created, await self._row())
+
+        updated = self._updated(self.T2, "Ada", "Lovelace")
+        first = await self._handle(updated)
+        self.assertEqual((self.email, "Ada", "Lovelace", self.T2), first)
+        self.assertEqual(first, await self._handle(updated))
+        # Redelivered after the newer event: still the newer profile.
+        self.assertEqual(first, await self._handle(registered))
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_profile_update_stamps_its_event_while_it_holds_the_user_row_lock(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.modules.users.database.migrations import apply_users_migrations
+        from modular_monolith.modules.users.database.users_db import UsersDb
+        from modular_monolith.modules.users.domain import UserProfileUpdatedDomainEvent
+        from modular_monolith.modules.users.features.update_user_profile import (
+            UpdateUserProfileCommand,
+            UpdateUserProfileCommandHandler,
+        )
+
+        pool = create_async_pool(TEST_DB_URL, 4)
+        await pool.open(wait=True)
+        self.addAsyncCleanup(pool.close)
+        await apply_users_migrations(pool)
+        db = UsersDb(pool)
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        db.on(UserProfileUpdatedDomainEvent, "Test", _published)
+        user_id = uuid4()
+        email = f"{user_id.hex}@example.com"
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, "
+                "created_at_utc) VALUES (%s, %s, 'Ada', 'Byron', NULL, %s, TRUE, now())",
+                (user_id, email, str(user_id)),
+            )
+        self.addAsyncCleanup(self._delete_user, pool, user_id)
+
+        class _Rollback(Exception):
+            pass
+
+        stamped: list[tuple[str, datetime]] = []
+
+        async def _update_profile() -> None:
+            # Rolled back after reading its outbox row, so no event of this test is ever dispatched.
+            async with db.transaction_scope() as scope:
+                res = await UpdateUserProfileCommandHandler(db).handle(
+                    UpdateUserProfileCommand(user_id, "Ada", "Lovelace")
+                )
+                self.assertTrue(res.is_success)
+                cur = await scope.conn.execute(
+                    "SELECT content->>'email' AS email, occurred_on_utc FROM users.outbox_messages "
+                    "WHERE type = 'UserProfileUpdatedDomainEvent.v1' AND content->>'userId' = %s",
+                    (str(user_id),),
+                )
+                stamped.extend(tuple(row.values()) for row in await cur.fetchall())
+                raise _Rollback
+
+        # Another transaction holds the user's row, as a concurrent profile update would.
+        async with pool.connection() as holder, holder.transaction():
+            await holder.execute("SELECT id FROM users.users WHERE id = %s FOR UPDATE", (user_id,))
+            update = asyncio.create_task(_update_profile())
+            async with pool.connection() as observer:
+                while True:
+                    cur = await observer.execute(
+                        "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                        "WHERE NOT l.granted AND a.query LIKE %s",
+                        ("%users.users%",),
+                    )
+                    if (await cur.fetchone())["n"] > 0:
+                        break
+                    self.assertFalse(update.done(), "The profile update did not wait for the user's row lock.")
+                    await asyncio.sleep(0.01)
+            released_at = utc_now()
+
+        with self.assertRaises(_Rollback):
+            await update
+        self.assertEqual(1, len(stamped))
+        self.assertEqual(email, stamped[0][0])
+        self.assertGreaterEqual(stamped[0][1], released_at)
+
+    @staticmethod
+    async def _delete_user(pool: Any, user_id: UUID) -> None:
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM users.users WHERE id = %s", (user_id,))
+
+
+@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
+class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        concurrency, total = 3, 9
+        run = uuid4().hex[:8]
+        subscription = f"rabbitmq-concurrency-test.{run}"
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport="RabbitMq",
+                options=EventBusOptions(max_delivery_attempts=1, consumer_concurrency=concurrency),
+                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"concurrency-test-{run}"),
+            )
+        )
+        # The barrier opens only for `concurrency` handlers that are inside the handler at the same time.
+        together = asyncio.Barrier(concurrency)
+        handled: list[int] = []
+        all_handled = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _handler(ev: _StepIntegrationEvent) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                await together.wait()
+                handled.append(ev.sequence)
+                if len(handled) == total:
+                    all_handled.set()
+            finally:
+                in_flight -= 1
+
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, subscription, "StepHandler", _handler)
+        await runtime.bus.start()
+        try:
+            # Concurrent publishers share the one confirm channel.
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(runtime.bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), index)) for index in range(total))
+                ),
+                15,
+            )
+            await asyncio.wait_for(all_handled.wait(), 15)
+            self.assertEqual(list(range(total)), sorted(handled))
+            # The prefetch count caps what the broker hands out, so never more than `concurrency` at once.
+            self.assertEqual(concurrency, peak)
+            self.assertTrue(await runtime.diagnostics.wait_for_idle(10))
+            snap = await runtime.diagnostics.snapshot()
+            self.assertEqual((total, total, 0), (snap.total_published, snap.total_delivered, snap.total_dead_lettered))
+            self.assertEqual(0, snap.subscriptions[0].pending_messages)
+        finally:
+            await runtime.bus.stop()
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
         from modular_monolith.api.main import _seed_demo_workspace
@@ -1853,7 +2648,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             retry_db.on(UserProfileUpdatedDomainEvent, "First", _first)
             retry_db.on(UserProfileUpdatedDomainEvent, "Second", _second)
             retry_outbox = OutboxProcessor(retry_db, OutboxOptions(max_attempts=3, retry_delay_seconds=0))
-            retried = UserProfileUpdatedDomainEvent(user_id=uuid4(), first_name="A", last_name="B")
+            retried = UserProfileUpdatedDomainEvent(user_id=uuid4(), email="a@b.io", first_name="A", last_name="B")
             async with pool.connection() as conn:
                 await conn.execute(
                     "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) "
@@ -1907,7 +2702,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
 
             wrapped = idempotent(inv_db, "inventory.test-idempotent", _inner)
-            ev = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
+            ev = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "a@b.io", "A", "B")
             await asyncio.gather(wrapped(ev), wrapped(ev))
             await wrapped(ev)
             self.assertEqual(1, calls)
@@ -1922,7 +2717,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                     raise RuntimeError("transient")
 
             flaky = idempotent(inv_db, "inventory.test-flaky", _flaky)
-            ev2 = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "A", "B")
+            ev2 = UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "a@b.io", "A", "B")
             with self.assertRaises(RuntimeError):
                 await flaky(ev2)
             await flaky(ev2)
@@ -2132,17 +2927,21 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
 
                 # Upsert existing customer updates name
                 cid = uuid4()
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First", "Last"))
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2"))
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First", "Last", utc_now()))
+                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2", utc_now()))
 
-                # Missing order no-ops & missing user profile update no-op
+                # Missing order no-ops; a profile update for a user Orders has not seen yet creates the customer
                 await ConfirmOrderStockCommandHandler(clock, orders_db).handle(uuid4())
                 await RejectOrderStockCommandHandler(clock, orders_db).handle(uuid4(), "none")
                 await MarkOrderShippedCommandHandler(clock, orders_db).handle(uuid4(), "UPS", "T1")
                 await MarkOrderDeliveredCommandHandler(clock, orders_db).handle(uuid4())
-                await UserProfileUpdatedIntegrationEventHandler(orders_db).handle(
-                    UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), uuid4(), "X", "Y")
+                unseen_user = uuid4()
+                await UserProfileUpdatedIntegrationEventHandler(upsert_cust).handle(
+                    UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), unseen_user, "x@y.io", "X", "Y")
                 )
+                unseen = await orders_db.get_customer(unseen_user)
+                assert unseen is not None
+                self.assertEqual(("x@y.io", "X Y"), (unseen.email, unseen.full_name))
 
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
             create_ship_h = CreateShipmentForOrderCommandHandler(clock, ship_db)

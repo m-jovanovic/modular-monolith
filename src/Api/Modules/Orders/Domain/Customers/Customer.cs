@@ -23,14 +23,27 @@ public sealed class Customer : Entity
 
     public DateTime CreatedAtUtc { get; private set; }
 
-    public static Customer Create(Guid id, string email, string firstName, string lastName, DateTime createdAtUtc) =>
+    /// <summary>
+    /// When the Users event this name came from occurred. Null while the row only holds the fallback written at
+    /// order placement, so any Users event replaces it and an older event never replaces a newer one.
+    /// </summary>
+    public DateTime? ProfileUpdatedAtUtc { get; private set; }
+
+    public static Customer Create(
+        Guid id,
+        string email,
+        string firstName,
+        string lastName,
+        DateTime createdAtUtc,
+        DateTime? profileUpdatedAtUtc = null) =>
         new()
         {
             Id = id,
             Email = email.Trim().ToLowerInvariant(),
             FirstName = firstName.Trim(),
             LastName = lastName.Trim(),
-            CreatedAtUtc = createdAtUtc
+            CreatedAtUtc = createdAtUtc,
+            ProfileUpdatedAtUtc = profileUpdatedAtUtc
         };
 
     public void UpdateName(string firstName, string lastName)

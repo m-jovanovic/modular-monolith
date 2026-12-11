@@ -116,7 +116,7 @@ public final class User extends Entity {
         }
         this.firstName = trimmedFirst;
         this.lastName = trimmedLast;
-        raise(new UserProfileUpdatedDomainEvent(this.id, this.firstName, this.lastName, occurredAtUtc));
+        raise(new UserProfileUpdatedDomainEvent(this.id, this.email, this.firstName, this.lastName, occurredAtUtc));
         return Result.success();
     }
 

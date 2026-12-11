@@ -10,10 +10,24 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createPgPool, type PgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import type { IDomainEvent } from "../src/common/domain/index.js";
+import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
-import { createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
+import { createShipmentDeliveredIntegrationEvent, createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
+import { createProductDiscontinuedIntegrationEvent, createProductPublishedIntegrationEvent } from "../src/modules/catalog/contracts/index.js";
+import { InventoryDb } from "../src/modules/inventory/database/inventory-db.js";
+import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/features/mark-stock-discontinued.js";
+import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
+import { OrdersDb } from "../src/modules/orders/database/orders-db.js";
+import { Customer } from "../src/modules/orders/domain/index.js";
+import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "../src/modules/orders/features/update-customer-profile.js";
+import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "../src/modules/orders/features/upsert-customer.js";
+import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
+import { UsersDb } from "../src/modules/users/database/users-db.js";
+import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 // Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
@@ -308,6 +322,232 @@ describe(
       assert.equal((await reqJson(runtime, "GET", "/api/inventory/movements", { token: buyerToken })).status, 403);
     });
 
+    it("a dispatched event handled after delivered still stores the carrier and tracking code", async () => {
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken,
+        body: { slug: `late-dispatch-${newUuid().slice(-8)}`, name: "Late dispatch" },
+      });
+      const product = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+        token: catalogToken,
+        body: {
+          categoryId: category.data.categoryId, sku: `LTD-${newUuid().slice(-12).toUpperCase()}`,
+          name: "Late dispatch", unitPrice: 10, currency: "USD", weightGrams: 100, publishImmediately: true,
+        },
+      });
+      assert.equal(product.status, 201);
+      await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, product.data.productId, 5, 1);
+      const placed = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          recipientName: "Dock", shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA",
+          shippingPostalCode: "78701", items: [{ productId: product.data.productId, quantity: 1 }],
+        },
+      });
+      assert.equal(placed.status, 201);
+      await drainAsyncPipeline(runtime);
+      const orderId = placed.data.orderId;
+
+      const stored = async () => {
+        const res = await runtime.pool.query<{ status: string; carrier: string | null; tracking_code: string | null; updated_at_utc: Date }>(
+          "SELECT status, carrier, tracking_code, updated_at_utc FROM orders.orders WHERE id = $1::uuid", [orderId],
+        );
+        const row = res.rows[0];
+        assert.ok(row, "Expected the order row");
+        return row;
+      };
+      const publish = async (event: IIntegrationEvent): Promise<void> => {
+        await runtime.eventBus.publish(event);
+        await drainAsyncPipeline(runtime);
+      };
+      const shipmentId = newUuid();
+      const dispatched = (carrier: string, trackingCode: string): IIntegrationEvent =>
+        createShipmentDispatchedIntegrationEvent({
+          id: newUuid(), occurredOnUtc: new Date(), shipmentId, shipmentNumber: "SHP-LATE", orderId, carrier, trackingCode,
+        });
+      assert.equal((await stored()).status, "Confirmed");
+
+      await publish(createShipmentDeliveredIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), shipmentId, shipmentNumber: "SHP-LATE", orderId, deliveredAtUtc: new Date(),
+      }));
+      const delivered = await stored();
+      assert.deepEqual([delivered.status, delivered.carrier, delivered.tracking_code], ["Delivered", null, null]);
+
+      await publish(dispatched("DHL", "TRK-LATE"));
+      const completed = await stored();
+      assert.deepEqual([completed.status, completed.carrier, completed.tracking_code], ["Delivered", "DHL", "TRK-LATE"]);
+      assert.ok(completed.updated_at_utc.getTime() >= delivered.updated_at_utc.getTime());
+
+      // A second dispatched event with other values does not replace the stored ones.
+      await publish(dispatched("UPS", "TRK-OTHER"));
+      const order = await reqJson<{ status: string; carrier: string | null; trackingCode: string | null }>(
+        runtime, "GET", `/api/orders/${orderId}`, { token: buyerToken },
+      );
+      assert.deepEqual([order.data.status, order.data.carrier, order.data.trackingCode], ["Delivered", "DHL", "TRK-LATE"]);
+      assert.equal((await stored()).updated_at_utc.getTime(), completed.updated_at_utc.getTime());
+    });
+
+    it("a stock item ends up discontinued whichever of published and discontinued is handled first", async () => {
+      const db = new InventoryDb(runtime.pool, new OutboxWakeupSignal());
+      const provision = new ProvisionStockItemCommandHandler({ db, clock: () => new Date() });
+      const discontinue = new MarkStockDiscontinuedCommandHandler({ db, clock: () => new Date() });
+      const published = async (productId: string, sku: string): Promise<void> => {
+        const res = await provision.handle({ productId, sku, productName: "Any order", initialQuantity: 7, reorderThreshold: 2 });
+        assert.equal(res.isSuccess, true);
+      };
+      const discontinued = async (productId: string): Promise<void> => {
+        assert.equal((await discontinue.handle({ productId })).isSuccess, true);
+      };
+      const stored = async (productId: string) => {
+        const items = await runtime.pool.query(
+          `SELECT quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued
+           FROM inventory.stock_items WHERE product_id = $1::uuid`, [productId],
+        );
+        const movements = await runtime.pool.query(
+          `SELECT movement_type, quantity_delta, reference
+           FROM inventory.stock_movements WHERE product_id = $1::uuid`, [productId],
+        );
+        return { items: items.rows, movements: movements.rows };
+      };
+      const sku = (): string => `ANY-${newUuid().slice(-12).toUpperCase()}`;
+
+      // In order: published, then discontinued.
+      const inOrder = newUuid();
+      await published(inOrder, sku());
+      await discontinued(inOrder);
+      const expected = await stored(inOrder);
+      assert.deepEqual(expected, {
+        items: [{ quantity_on_hand: 7, quantity_reserved: 0, reorder_threshold: 2, is_discontinued: true }],
+        movements: [{ movement_type: "InitialStock", quantity_delta: 7, reference: "Opening stock" }],
+      });
+
+      // Reversed: discontinued finds no stock item, published provisions it already flagged.
+      const reversed = newUuid();
+      await discontinued(reversed);
+      assert.deepEqual(await stored(reversed), { items: [], movements: [] });
+      await published(reversed, sku());
+      assert.deepEqual(await stored(reversed), expected);
+
+      // Discontinued handled twice and published handled again after both: still one flagged stock item.
+      const repeated = newUuid();
+      const repeatedSku = sku();
+      await discontinued(repeated);
+      await discontinued(repeated);
+      await published(repeated, repeatedSku);
+      await published(repeated, repeatedSku);
+      await discontinued(repeated);
+      assert.deepEqual(await stored(repeated), expected);
+      const tombstones = await runtime.pool.query(
+        "SELECT product_id FROM inventory.discontinued_products WHERE product_id = ANY($1::uuid[])", [[inOrder, reversed, repeated]],
+      );
+      assert.equal(tombstones.rows.length, 3);
+
+      // Both at once: the per-product lock makes one of them see what the other wrote.
+      const raced = Array.from({ length: 12 }, () => ({ productId: newUuid(), sku: sku() }));
+      await Promise.all(raced.flatMap((p) => [discontinued(p.productId), published(p.productId, p.sku)]));
+      const flagged = await runtime.pool.query<{ is_discontinued: boolean }>(
+        "SELECT is_discontinued FROM inventory.stock_items WHERE product_id = ANY($1::uuid[])", [raced.map((p) => p.productId)],
+      );
+      assert.deepEqual(flagged.rows.map((r) => r.is_discontinued), raced.map(() => true));
+
+      // The same through the bus and the inbox: the discontinued event is delivered before the published one.
+      const viaBus = newUuid();
+      const busSku = sku();
+      await runtime.eventBus.publish(createProductDiscontinuedIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), productId: viaBus, sku: busSku,
+      }));
+      await drainAsyncPipeline(runtime);
+      await runtime.eventBus.publish(createProductPublishedIntegrationEvent({
+        id: newUuid(), occurredOnUtc: new Date(), productId: viaBus, sku: busSku, name: "Any order", unitPrice: 10, currency: "USD",
+      }));
+      await drainAsyncPipeline(runtime);
+      const stock = await reqJson<{ isDiscontinued: boolean; quantityOnHand: number }>(
+        runtime, "GET", `/api/inventory/stock/${viaBus}`, { token: warehouseToken },
+      );
+      assert.deepEqual([stock.status, stock.data.isDiscontinued, stock.data.quantityOnHand], [200, true, 0]);
+      const restock = await reqJson(runtime, "POST", `/api/inventory/stock/${viaBus}/restock`, {
+        token: warehouseToken, body: { quantity: 5, reference: "Should fail" },
+      });
+      assert.equal(restock.status, 400);
+    });
+
+    it("the customer projection keeps the newest profile whichever Users event is handled first", async () => {
+      const upsert = new UpsertCustomerCommandHandler({
+        db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()),
+        clock: () => new Date(),
+      });
+      const registeredHandler = createOrdersUserRegisteredIntegrationEventHandler(upsert);
+      const profileUpdatedHandler = createOrdersUserProfileUpdatedIntegrationEventHandler(upsert);
+      const t1 = new Date("2026-12-10T10:00:00.001Z");
+      const t2 = new Date("2026-12-10T10:00:00.002Z");
+      const t3 = new Date("2026-12-10T10:00:00.003Z");
+      const registered = (userId: string, email: string, firstName: string, at: Date) =>
+        createUserRegisteredIntegrationEvent({ id: newUuid(), occurredOnUtc: at, userId, email, firstName, lastName: "Hopper" });
+      const profileUpdated = (userId: string, email: string, firstName: string, at: Date) =>
+        createUserProfileUpdatedIntegrationEvent({ id: newUuid(), occurredOnUtc: at, userId, email, firstName, lastName: "Hopper" });
+      const stored = async (userId: string) => {
+        const res = await runtime.pool.query<{ email: string; first_name: string; profile_updated_at_utc: Date | null; created_at_utc: Date }>(
+          "SELECT email, first_name, last_name, created_at_utc, profile_updated_at_utc FROM orders.customers WHERE id = $1::uuid", [userId],
+        );
+        return res.rows;
+      };
+      const profile = async (userId: string) =>
+        (await stored(userId)).map((r) => [r.email, r.first_name, r.profile_updated_at_utc?.toISOString() ?? null]);
+      const newUser = (): { id: string; email: string } => {
+        const id = newUuid();
+        return { id, email: `any-order-${id.slice(-12)}@example.com` };
+      };
+
+      // Registered (t1), then profile-updated (t2): the updated name.
+      const inOrder = newUser();
+      await registeredHandler.handle(registered(inOrder.id, inOrder.email, "Grace", t1));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Grace", t1.toISOString()]]);
+      await profileUpdatedHandler.handle(profileUpdated(inOrder.id, inOrder.email, "Admiral", t2));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Admiral", t2.toISOString()]]);
+
+      // Profile-updated (t2) first, with no customer row: the row is created from the event, normalised like a
+      // registration, and the older registration (t1) does not bring the old name back.
+      const reversed = newUser();
+      await profileUpdatedHandler.handle(profileUpdated(reversed.id, `  ${reversed.email.toUpperCase()} `, " Admiral ", t2));
+      assert.deepEqual(await profile(reversed.id), [[reversed.email, "Admiral", t2.toISOString()]]);
+      await registeredHandler.handle(registered(reversed.id, reversed.email, "Grace", t1));
+      assert.deepEqual(await profile(reversed.id), [[reversed.email, "Admiral", t2.toISOString()]]);
+
+      // Two profile updates in reverse: t3, then the older t2.
+      const swapped = newUser();
+      await registeredHandler.handle(registered(swapped.id, swapped.email, "Grace", t1));
+      await profileUpdatedHandler.handle(profileUpdated(swapped.id, swapped.email, "Rear Admiral", t3));
+      await profileUpdatedHandler.handle(profileUpdated(swapped.id, swapped.email, "Admiral", t2));
+      assert.deepEqual(await profile(swapped.id), [[swapped.email, "Rear Admiral", t3.toISOString()]]);
+
+      // The row order placement inserts for a customer it does not know yet has no profile timestamp,
+      // so the registration replaces its name.
+      const fallback = newUser();
+      await new OrdersDb(runtime.pool, new OutboxWakeupSignal()).runInTransaction((tx) =>
+        tx.insertCustomer(Customer.create({
+          id: fallback.id, email: fallback.email, firstName: "any-order", lastName: "", createdAtUtc: new Date(),
+        })),
+      );
+      assert.deepEqual(await profile(fallback.id), [[fallback.email, "any-order", null]]);
+      await registeredHandler.handle(registered(fallback.id, fallback.email, "Grace", t1));
+      assert.deepEqual(await profile(fallback.id), [[fallback.email, "Grace", t1.toISOString()]]);
+
+      // The same event handled twice leaves the row as it was.
+      const again = profileUpdated(inOrder.id, inOrder.email, "Admiral", t2);
+      const before = await stored(inOrder.id);
+      await profileUpdatedHandler.handle(again);
+      await profileUpdatedHandler.handle(again);
+      assert.deepEqual(await stored(inOrder.id), before);
+      // Another event of the same millisecond, handled later, wins.
+      await profileUpdatedHandler.handle(profileUpdated(inOrder.id, inOrder.email, "Commodore", t2));
+      assert.deepEqual(await profile(inOrder.id), [[inOrder.email, "Commodore", t2.toISOString()]]);
+      const registeredAgain = registered(fallback.id, fallback.email, "Grace", t1);
+      const beforeRegistered = await stored(fallback.id);
+      await registeredHandler.handle(registeredAgain);
+      await registeredHandler.handle(registeredAgain);
+      assert.deepEqual(await stored(fallback.id), beforeRegistered);
+    });
+
     it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {
       const path = "/api/inventory/purchase-orders";
       const token = warehouseToken;
@@ -591,6 +831,21 @@ describe(
       assert.equal(me2.data.firstName, "Admiral");
       assert.equal(me2.data.lastName, "Hopper");
 
+      // The profile-updated event carries the user's email, and Orders stores its name under the event's time.
+      const profileEvents = await runtime.pool.query<{ content: { email: string; occurredOnUtc: string } }>(
+        "SELECT content FROM orders.inbox_messages WHERE type = 'user-profile-updated' AND content->>'userId' = $1", [newUserId],
+      );
+      assert.equal(profileEvents.rows.length, 1);
+      const profileEvent = profileEvents.rows[0]?.content;
+      assert.equal(profileEvent?.email, uniqueEmail);
+      const projected = await runtime.pool.query(
+        "SELECT email, first_name, last_name, profile_updated_at_utc FROM orders.customers WHERE id = $1::uuid", [newUserId],
+      );
+      assert.deepEqual(projected.rows, [{
+        email: uniqueEmail, first_name: "Admiral", last_name: "Hopper",
+        profile_updated_at_utc: new Date(profileEvent?.occurredOnUtc ?? ""),
+      }]);
+
       // GET /api/users: forbidden for Customer, allowed for Admin
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 403);
       const allUsers = await reqJson<{ items: Array<{ id: string }>; pageSize: number }>(runtime, "GET", "/api/users", {
@@ -663,6 +918,60 @@ describe(
         204,
       );
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 200);
+    });
+
+    it("a profile update reads the clock for its event under the user's row lock", async () => {
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { email: `lock-${newUuid().slice(-12)}@example.com`, password: "Demo!User123", firstName: "Grace", lastName: "Hopper" },
+      });
+      assert.equal(registration.status, 201);
+      const userId = registration.data.userId;
+      await drainAsyncPipeline(runtime);
+
+      let rowLockHeld = true;
+      const clockReadsUnderForeignLock: boolean[] = [];
+      const updateProfile = new UpdateUserProfileCommandHandler({
+        db: new UsersDb(runtime.pool, new OutboxWakeupSignal()),
+        clock: () => {
+          clockReadsUnderForeignLock.push(rowLockHeld);
+          return new Date();
+        },
+      });
+
+      // Another transaction holds the row, as a concurrent update of the same user would.
+      const holder = await runtime.pool.connect();
+      let pending: Promise<unknown> | undefined;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT id FROM users.users WHERE id = $1::uuid FOR UPDATE", [userId]);
+        pending = updateProfile.handle({ userId, firstName: "Admiral", lastName: "Hopper" });
+
+        const deadline = Date.now() + 10_000;
+        for (;;) {
+          const waiting = await runtime.pool.query(
+            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%users.users%' AND pid <> pg_backend_pid()",
+          );
+          if (waiting.rows.length > 0) {
+            break;
+          }
+          assert.ok(Date.now() < deadline, "Expected the profile update to wait for the user's row lock");
+        }
+        assert.deepEqual(clockReadsUnderForeignLock, [], "The clock was read before the row lock was taken");
+        rowLockHeld = false;
+        await holder.query("COMMIT");
+        const result = (await pending) as { isSuccess: boolean };
+        assert.equal(result.isSuccess, true);
+        assert.deepEqual(clockReadsUnderForeignLock, [false]);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await pending?.catch(() => undefined);
+      }
+      await drainAsyncPipeline(runtime);
+      const projected = await runtime.pool.query<{ first_name: string }>(
+        "SELECT first_name FROM orders.customers WHERE id = $1::uuid", [userId],
+      );
+      assert.deepEqual(projected.rows, [{ first_name: "Admiral" }]);
     });
 
     it("Catalog & Inventory modules cover categories, product lifecycle, pricing, stock, restock, adjust, low-stock & movements", async () => {
@@ -2065,6 +2374,352 @@ describe(
         await oidcRuntime.shutdown();
         setSpanExporter(prevExporter);
         mockIdp.close();
+      }
+    });
+  },
+);
+
+describe(
+  "Outbox workers and consumer concurrency (integration)",
+  { skip: TEST_DATABASE_URL.length === 0 },
+  () => {
+    // A scratch schema with the two outbox tables, so the application's own workers never see these rows.
+    const SCHEMA = "outbox_workers_test";
+    let pool: PgPool;
+
+    interface ProbeDomainEvent extends IDomainEvent {
+      readonly seq: number;
+    }
+    interface ProbeIntegrationEvent extends IIntegrationEvent {
+      readonly eventTypeName: "OutboxProbeIntegrationEvent";
+      readonly seq: number;
+    }
+
+    interface Gate {
+      readonly promise: Promise<void>;
+      readonly open: () => void;
+    }
+    function gate(): Gate {
+      let open!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { promise, open };
+    }
+    /** Fails the test instead of hanging when a latch is never released. */
+    function within<T>(promise: Promise<T>, what: string, ms = 20_000): Promise<T> {
+      let timer!: NodeJS.Timeout;
+      const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
+      });
+      return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+    }
+
+    /**
+     * Resolves `allIdle` once that many workers found nothing to claim and went to wait for a wake-up.
+     * It also puts the fallback poll out of reach, so only a pulse or a full batch can wake a worker.
+     */
+    class ProbeSignal extends OutboxWakeupSignal {
+      public readonly allIdle = gate();
+      private waits = 0;
+
+      public constructor(private readonly workers: number) {
+        super();
+      }
+
+      public override waitForSignalOrTimeout(): Promise<void> {
+        this.waits += 1;
+        if (this.waits === this.workers) {
+          this.allIdle.open();
+        }
+        return super.waitForSignalOrTimeout(60 * 60 * 1000);
+      }
+    }
+
+    function probeProcessor(signal: OutboxWakeupSignal, handle: (ev: ProbeDomainEvent) => Promise<void>): ModuleOutboxProcessor {
+      const serializer = new OutboxSerializerRegistry();
+      serializer.register("Test.OutboxProbeDomainEvent", (raw) => ({
+        id: String(raw["id"]),
+        eventType: "Test.OutboxProbeDomainEvent",
+        occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+        seq: Number(raw["seq"]),
+      }));
+      return new ModuleOutboxProcessor({
+        pool,
+        schemaName: SCHEMA,
+        contextName: "OutboxProbe",
+        signal,
+        serializer,
+        activityTracker: new OutboxActivityTracker(),
+        handlers: [
+          {
+            handlerName: "Test.OutboxProbeDomainEventHandler",
+            eventType: "Test.OutboxProbeDomainEvent",
+            handle: (ev) => handle(ev as ProbeDomainEvent),
+          },
+        ],
+        options: { maxAttempts: 3, retryDelaySeconds: 0, retentionDays: 0 },
+      });
+    }
+
+    /** Writes `count` pending messages whose occurred_on_utc follows their sequence number. */
+    async function insertProbeMessages(count: number): Promise<string[]> {
+      const ids = Array.from({ length: count }, () => newUuid());
+      const occurredOnUtc = new Date().toISOString();
+      await pool.query(
+        `INSERT INTO ${SCHEMA}.outbox_messages (id, type, content, occurred_on_utc)
+         SELECT m.id, 'OutboxProbeDomainEvent.v1',
+                jsonb_build_object('id', m.id, 'occurredOnUtc', $2::text, 'seq', m.seq - 1),
+                $2::timestamptz + (m.seq * interval '1 millisecond')
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id, seq)`,
+        [ids, occurredOnUtc],
+      );
+      return ids;
+    }
+
+    before(async () => {
+      pool = createPgPool({ connectionString: TEST_DATABASE_URL }, 16);
+      await pool.query(
+        `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
+         CREATE SCHEMA ${SCHEMA};
+         CREATE TABLE ${SCHEMA}.outbox_message_consumers (
+             outbox_message_id uuid NOT NULL,
+             name character varying(500) NOT NULL,
+             CONSTRAINT pk_outbox_message_consumers PRIMARY KEY (outbox_message_id, name)
+         );
+         CREATE TABLE ${SCHEMA}.outbox_messages (
+             id uuid NOT NULL,
+             type character varying(300) NOT NULL,
+             content jsonb NOT NULL,
+             trace_parent character varying(128),
+             occurred_on_utc timestamp with time zone NOT NULL,
+             processed_on_utc timestamp with time zone,
+             error character varying(2000),
+             attempt_count integer NOT NULL DEFAULT 0,
+             next_attempt_on_utc timestamp with time zone,
+             CONSTRAINT pk_outbox_messages PRIMARY KEY (id)
+         );`,
+      );
+    });
+
+    after(async () => {
+      await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+      await pool.end();
+    });
+
+    it("several outbox workers dispatch 200 messages exactly once each, side by side", async () => {
+      const workers = 4;
+      const messages = 200;
+      const handledCount = new Map<string, number>();
+      const twoInFlight = gate();
+      const allHandled = gate();
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const signal = new ProbeSignal(workers);
+      const processor = probeProcessor(signal, async (ev) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight >= 2) {
+          twoInFlight.open();
+        }
+        try {
+          // Every dispatch waits here until two workers are dispatching at the same moment.
+          await within(twoInFlight.promise, "a second worker to dispatch alongside the first");
+        } finally {
+          inFlight -= 1;
+        }
+        handledCount.set(ev.id, (handledCount.get(ev.id) ?? 0) + 1);
+        if (handledCount.size === messages) {
+          allHandled.open();
+        }
+      });
+
+      processor.start(workers);
+      try {
+        await within(signal.allIdle.promise, "every worker to go idle on the empty outbox");
+        const ids = await insertProbeMessages(messages);
+        // One pulse wakes one worker; the others join because each full batch wakes one more.
+        signal.pulse();
+        await within(allHandled.promise, `${messages} messages to be dispatched`);
+        await processor.stop();
+
+        assert.ok(maxInFlight >= 2 && maxInFlight <= workers, `expected 2..${workers} dispatches in flight, saw ${maxInFlight}`);
+        assert.deepEqual([...handledCount.keys()].sort(), [...ids].sort());
+        assert.ok([...handledCount.values()].every((count) => count === 1), "every message is dispatched exactly once");
+        const rows = await pool.query<{ processed: number; retried: number; consumers: number }>(
+          `SELECT (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_messages
+                    WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NOT NULL AND error IS NULL) AS processed,
+                  (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_messages
+                    WHERE id = ANY($1::uuid[]) AND attempt_count > 0) AS retried,
+                  (SELECT COUNT(*)::int FROM ${SCHEMA}.outbox_message_consumers
+                    WHERE outbox_message_id = ANY($1::uuid[])) AS consumers`,
+          [ids],
+        );
+        assert.deepEqual(rows.rows[0], { processed: messages, retried: 0, consumers: messages });
+      } finally {
+        twoInFlight.open();
+        await processor.stop();
+      }
+    });
+
+    it("one outbox worker and ConsumerConcurrency 1 handle events in outbox order", async () => {
+      const messages = 60;
+      const { bus, subscriptions } = createEventBus({
+        transport: "InMemory",
+        rabbitMq: { connectionString: "", exchange: "integration-events" },
+        channelCapacity: 16,
+        maxDeliveryAttempts: 1,
+        initialRetryDelayMs: 0,
+        consumerConcurrency: 1,
+      });
+      const dispatched: number[] = [];
+      const handled: number[] = [];
+      const allHandled = gate();
+      let inFlight = 0;
+      let maxInFlight = 0;
+      subscriptions.subscribe<ProbeIntegrationEvent>({
+        eventTypeName: "OutboxProbeIntegrationEvent",
+        name: "outbox-probe.ordered",
+        handler: {
+          handlerTypeName: "OrderedProbeConsumer",
+          async handle(ev: ProbeIntegrationEvent) {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            // A database round trip gives a later delivery every chance to overtake this one.
+            await pool.query("SELECT 1");
+            handled.push(ev.seq);
+            inFlight -= 1;
+            if (handled.length === messages) {
+              allHandled.open();
+            }
+          },
+        },
+      });
+
+      const signal = new ProbeSignal(1);
+      const processor = probeProcessor(signal, async (ev) => {
+        dispatched.push(ev.seq);
+        await bus.publish<ProbeIntegrationEvent>({
+          id: ev.id,
+          eventTypeName: "OutboxProbeIntegrationEvent",
+          occurredOnUtc: ev.occurredOnUtc,
+          seq: ev.seq,
+        });
+      });
+
+      await bus.start();
+      processor.start(1);
+      try {
+        await within(signal.allIdle.promise, "the worker to go idle on the empty outbox");
+        await insertProbeMessages(messages);
+        signal.pulse();
+        await within(allHandled.promise, `${messages} events to be handled`);
+        await processor.stop();
+
+        const inOrder = Array.from({ length: messages }, (_, seq) => seq);
+        assert.deepEqual(dispatched, inOrder);
+        assert.deepEqual(handled, inOrder);
+        assert.equal(maxInFlight, 1);
+      } finally {
+        await processor.stop();
+        await bus.stop();
+      }
+    });
+
+    it(
+      "a RabbitMQ queue hands ConsumerConcurrency deliveries to the handler at a time",
+      { skip: TEST_TRANSPORT_ENV["EventBus__Transport"]!.toLowerCase() !== "rabbitmq" },
+      async () => {
+        const concurrency = 3;
+        const messages = concurrency + 2;
+        const runId = newUuid().slice(-12);
+        const subscriptionName = `outbox-probe.prefetch-${runId}`;
+        const { bus, subscriptions, diagnostics } = createEventBus({
+          transport: "RabbitMq",
+          rabbitMq: {
+            connectionString: TEST_TRANSPORT_ENV["EventBus__RabbitMq__ConnectionString"]!,
+            exchange: `outbox-probe-${runId}`,
+          },
+          channelCapacity: 16,
+          maxDeliveryAttempts: 1,
+          initialRetryDelayMs: 0,
+          consumerConcurrency: concurrency,
+        });
+        const slotsBusy = gate();
+        const release = gate();
+        const allHandled = gate();
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let handled = 0;
+        subscriptions.subscribe<ProbeIntegrationEvent>({
+          eventTypeName: "OutboxProbeIntegrationEvent",
+          name: subscriptionName,
+          handler: {
+            handlerTypeName: "PrefetchProbeConsumer",
+            async handle() {
+              inFlight += 1;
+              maxInFlight = Math.max(maxInFlight, inFlight);
+              if (inFlight === concurrency) {
+                slotsBusy.open();
+              }
+              await release.promise;
+              inFlight -= 1;
+              handled += 1;
+              if (handled === messages) {
+                allHandled.open();
+              }
+            },
+          },
+        });
+
+        await bus.start();
+        try {
+          for (let seq = 0; seq < messages; seq += 1) {
+            await bus.publish<ProbeIntegrationEvent>({
+              id: newUuid(),
+              eventTypeName: "OutboxProbeIntegrationEvent",
+              occurredOnUtc: new Date(),
+              seq,
+            });
+          }
+          await within(slotsBusy.promise, `${concurrency} deliveries of one queue in flight together`);
+          // The broker holds back the rest: unacked deliveries here plus the messages still ready in the queue.
+          assert.equal(inFlight, concurrency);
+          assert.equal(await bus.pendingCount(subscriptionName), messages);
+
+          release.open();
+          await within(allHandled.promise, "every delivery to be handled");
+          assert.equal(maxInFlight, concurrency);
+          assert.equal(await diagnostics.waitForIdle(5000), true);
+          assert.equal(await bus.pendingCount(subscriptionName), 0, "every delivery was acked on its own");
+        } finally {
+          release.open();
+          await bus.stop();
+        }
+      },
+    );
+
+    it("the pool guard follows the connections of this process", async () => {
+      const env = {
+        ...TEST_TRANSPORT_ENV,
+        DATABASE_URL: TEST_DATABASE_URL,
+        ASPNETCORE_ENVIRONMENT: "Development",
+        Database__SeedDemoData: "false",
+      };
+      // A single process owns all 64 connections and runs the configured 4 workers per module.
+      const single = await bootstrapModularMonolithApp(loadAppConfig(env));
+      try {
+        assert.equal(single.outboxWorkers, 4);
+      } finally {
+        await single.shutdown();
+      }
+      // One of six worker processes owns 10 connections, which leaves room for one worker per module.
+      const shared = await bootstrapModularMonolithApp(loadAppConfig({ ...env, Server__Workers: "6" }));
+      try {
+        assert.equal(shared.outboxWorkers, 1);
+      } finally {
+        await shared.shutdown();
       }
     });
   },

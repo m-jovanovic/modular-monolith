@@ -60,6 +60,11 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if r := u.UpdateProfile("Elena", "Kowalski", now); r.IsFailure() || len(u.DomainEvents()) != 1 {
 		t.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
 	}
+	// The event carries the user's email and the time of the update, for subscribers that keep the newest profile.
+	profileUpdated, ok := u.DomainEvents()[0].(usersdomain.UserProfileUpdatedDomainEvent)
+	if !ok || profileUpdated.Email != "admin@example.com" || profileUpdated.LastName != "Kowalski" || !profileUpdated.OccurredAtUTC.Equal(now) {
+		t.Fatalf("unexpected profile-updated event: %+v", u.DomainEvents()[0])
+	}
 
 	u.SetSingleRole(usersdomain.RoleCatalogManager)
 	if len(u.Roles) != 1 || u.Roles[0] != usersdomain.RoleCatalogManager {
@@ -333,12 +338,6 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 		t.Fatalf("unexpected order number or total: %+v", ord)
 	}
 
-	// MarkDelivered from PendingStock is no-op
-	ord.MarkDelivered(now)
-	if ord.Status != orddomain.OrderStatusPendingStock {
-		t.Fatal("expected MarkDelivered from PendingStock to be a no-op")
-	}
-
 	ord.ConfirmStock(now)
 	ord.ConfirmStock(now)             // idempotent no-op when not PendingStock
 	ord.RejectNoStock("ignored", now) // no-op when not PendingStock
@@ -355,6 +354,10 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	rejOrd.MarkShipped("DHL", "TRK-1", now) // no-op for rejected
 	if rejOrd.Status != orddomain.OrderStatusStockRejected {
 		t.Fatal("expected MarkShipped on rejected order to be no-op")
+	}
+	rejOrd.MarkDelivered(now) // no-op for rejected
+	if rejOrd.Status != orddomain.OrderStatusStockRejected {
+		t.Fatal("expected MarkDelivered on rejected order to be no-op")
 	}
 
 	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, nil, now).Value()
@@ -437,6 +440,147 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if ord.Status != orddomain.OrderStatusDelivered {
 		t.Fatalf("expected Delivered order status, got %s", ord.Status)
 	}
+}
+
+// TestOrderToleratesShipmentEventsInAnyOrder covers the saga transitions when shipment events are handled
+// out of order, or before Orders handled the stock reservation.
+func TestOrderToleratesShipmentEventsInAnyOrder(t *testing.T) {
+	placedAt := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	later := placedAt.Add(time.Hour)
+	latest := placedAt.Add(2 * time.Hour)
+	newOrder := func(t *testing.T) *orddomain.Order {
+		t.Helper()
+		res := orddomain.CreateOrder(
+			uuid.New(), "Liam O'Connor", "", "buyer@example.com", "742 Evergreen Terrace", "Austin", "USA", "78701", "USD",
+			[]orddomain.OrderLineSnapshot{{ProductID: uuid.New(), SKU: "OPT-QSFP-DD", ProductName: "Transceiver", Quantity: 1, UnitPrice: domain.MustMoney("390.00")}},
+			nil, placedAt,
+		)
+		if res.IsFailure() {
+			t.Fatalf("CreateOrder failed: %v", res.Error())
+		}
+		order := res.Value()
+		order.ClearDomainEvents()
+		return order
+	}
+	expectState := func(t *testing.T, order *orddomain.Order, status orddomain.OrderStatus, carrier, trackingCode string, updatedAt time.Time) {
+		t.Helper()
+		if order.Status != status {
+			t.Fatalf("expected status %s, got %s", status, order.Status)
+		}
+		if carrier == "" {
+			if order.Carrier != nil || order.TrackingCode != nil {
+				t.Fatalf("expected no carrier and no tracking code, got %v and %v", order.Carrier, order.TrackingCode)
+			}
+		} else if order.Carrier == nil || *order.Carrier != carrier || order.TrackingCode == nil || *order.TrackingCode != trackingCode {
+			t.Fatalf("expected carrier %s and tracking code %s, got %v and %v", carrier, trackingCode, order.Carrier, order.TrackingCode)
+		}
+		if !order.UpdatedAtUTC.Equal(updatedAt) {
+			t.Fatalf("expected updated timestamp %s, got %s", updatedAt, order.UpdatedAtUTC)
+		}
+		if len(order.DomainEvents()) != 0 {
+			t.Fatalf("expected no domain events, got %d", len(order.DomainEvents()))
+		}
+	}
+
+	t.Run("DeliveredThenDispatched", func(t *testing.T) {
+		order := newOrder(t)
+		order.ConfirmStock(placedAt)
+		order.MarkDelivered(later)
+		expectState(t, order, orddomain.OrderStatusDelivered, "", "", later)
+		order.MarkShipped("DHL", "TRK-1", latest)
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+	})
+
+	t.Run("DeliveredWhilePendingStockThenDispatchedThenStockConfirmed", func(t *testing.T) {
+		order := newOrder(t)
+		order.MarkDelivered(later)
+		expectState(t, order, orddomain.OrderStatusDelivered, "", "", later)
+		order.MarkShipped("DHL", "TRK-1", latest)
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+		order.ConfirmStock(latest.Add(time.Hour))
+		order.RejectNoStock("late", latest.Add(time.Hour))
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+		if order.RejectionReason != nil {
+			t.Fatalf("expected no rejection reason, got %q", *order.RejectionReason)
+		}
+	})
+
+	t.Run("DispatchedThenDeliveredThenDispatchedAgain", func(t *testing.T) {
+		order := newOrder(t)
+		order.ConfirmStock(placedAt)
+		order.MarkShipped("DHL", "TRK-1", later)
+		expectState(t, order, orddomain.OrderStatusShipped, "DHL", "TRK-1", later)
+		order.MarkDelivered(latest)
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+		order.MarkShipped("FedEx", "TRK-2", latest.Add(time.Hour))
+		order.MarkDelivered(latest.Add(time.Hour))
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+	})
+
+	t.Run("DispatchedWhilePendingStockThenDelivered", func(t *testing.T) {
+		order := newOrder(t)
+		order.MarkShipped("DHL", "TRK-1", later)
+		expectState(t, order, orddomain.OrderStatusShipped, "DHL", "TRK-1", later)
+		order.ConfirmStock(latest)
+		expectState(t, order, orddomain.OrderStatusShipped, "DHL", "TRK-1", later)
+		order.MarkDelivered(latest)
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+	})
+
+	t.Run("FulfilmentStartedWhilePendingStock", func(t *testing.T) {
+		order := newOrder(t)
+		order.MarkFulfilmentStarted(later)
+		if order.FulfilmentStartedAtUTC == nil || !order.FulfilmentStartedAtUTC.Equal(later) {
+			t.Fatalf("expected the fulfilment timestamp %s, got %v", later, order.FulfilmentStartedAtUTC)
+		}
+		expectState(t, order, orddomain.OrderStatusPendingStock, "", "", later)
+		if res := order.Cancel("Changed my mind", latest); !res.IsFailure() || res.Error().Code != orddomain.ErrFulfilmentStarted.Code {
+			t.Fatalf("expected the cancel to be refused with %s, got %+v", orddomain.ErrFulfilmentStarted.Code, res)
+		}
+		expectState(t, order, orddomain.OrderStatusPendingStock, "", "", later)
+		order.ConfirmStock(latest)
+		expectState(t, order, orddomain.OrderStatusConfirmed, "", "", latest)
+		order.MarkFulfilmentStarted(latest.Add(time.Hour))
+		if order.FulfilmentStartedAtUTC == nil || !order.FulfilmentStartedAtUTC.Equal(later) {
+			t.Fatalf("expected the fulfilment timestamp to stay %s, got %v", later, order.FulfilmentStartedAtUTC)
+		}
+		expectState(t, order, orddomain.OrderStatusConfirmed, "", "", latest)
+	})
+
+	t.Run("FulfilmentStartedIsIgnoredOnceShippedOrDelivered", func(t *testing.T) {
+		order := newOrder(t)
+		order.ConfirmStock(placedAt)
+		order.MarkShipped("DHL", "TRK-1", later)
+		order.MarkFulfilmentStarted(latest)
+		order.MarkDelivered(latest)
+		order.MarkFulfilmentStarted(latest.Add(time.Hour))
+		if order.FulfilmentStartedAtUTC != nil {
+			t.Fatalf("expected no fulfilment timestamp, got %s", order.FulfilmentStartedAtUTC)
+		}
+		expectState(t, order, orddomain.OrderStatusDelivered, "DHL", "TRK-1", latest)
+	})
+
+	t.Run("CancelledAndStockRejectedIgnoreShipmentEvents", func(t *testing.T) {
+		cancelled := newOrder(t)
+		if res := cancelled.Cancel("Changed my mind", later); res.IsFailure() {
+			t.Fatalf("Cancel failed: %v", res.Error())
+		}
+		cancelled.ClearDomainEvents()
+		rejected := newOrder(t)
+		rejected.RejectNoStock("no stock", later)
+		for status, order := range map[orddomain.OrderStatus]*orddomain.Order{
+			orddomain.OrderStatusCancelled:     cancelled,
+			orddomain.OrderStatusStockRejected: rejected,
+		} {
+			order.MarkFulfilmentStarted(latest)
+			order.MarkShipped("DHL", "TRK-1", latest)
+			order.MarkDelivered(latest)
+			if order.FulfilmentStartedAtUTC != nil {
+				t.Fatalf("%s: expected no fulfilment timestamp, got %s", status, order.FulfilmentStartedAtUTC)
+			}
+			expectState(t, order, status, "", "", later)
+		}
+	})
 }
 
 func TestIntegrationEventContractAccessors(t *testing.T) {

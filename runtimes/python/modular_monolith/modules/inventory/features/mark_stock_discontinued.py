@@ -20,6 +20,10 @@ class MarkStockDiscontinuedCommandHandler:
         self._db = db
 
     async def handle(self, command: MarkStockDiscontinuedCommand) -> Result[None]:
+        await self._db.lock_product(command.product_id)
+        # Recorded even without a stock item: this event can arrive before `product-published`, and the
+        # provisioning that follows must then create the item as discontinued.
+        await self._db.record_discontinuation(command.product_id)
         item = await self._db.get_by_product_id(command.product_id)
         if item is None:
             return Result.success()

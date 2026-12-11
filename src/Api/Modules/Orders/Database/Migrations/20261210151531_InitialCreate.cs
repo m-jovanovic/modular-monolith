@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace ModularMonolith.Modules.Orders.Database.Migrations;
 
 /// <inheritdoc />
-public partial class _20261208151228_InitialCreate : Migration
+public partial class _20261210151531_InitialCreate : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -23,7 +23,8 @@ public partial class _20261208151228_InitialCreate : Migration
                 email = table.Column<string>(type: "character varying(256)", maxLength: 256, nullable: false),
                 first_name = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
                 last_name = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
-                created_at_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
+                created_at_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                profile_updated_at_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true)
             },
             constraints: table =>
             {

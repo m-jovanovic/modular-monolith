@@ -12,6 +12,7 @@ type UserProfileUpdatedIntegrationEvent struct {
 	ID            uuid.UUID `json:"id"`
 	OccurredAtUTC time.Time `json:"occurredOnUtc"`
 	UserID        uuid.UUID `json:"userId"`
+	Email         string    `json:"email"`
 	FirstName     string    `json:"firstName"`
 	LastName      string    `json:"lastName"`
 }

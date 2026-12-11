@@ -470,6 +470,80 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
     }
 
     [Fact]
+    public async Task ShipmentDispatchedHandledAfterDelivered_PersistsCarrierAndTrackingCodeOnTheDeliveredOrder()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+
+        using HttpClient adminClient = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient buyerClient = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        using HttpClient warehouseClient = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
+
+        CategoryResponse[] categories =
+            (await adminClient.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;
+
+        HttpResponseMessage createResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
+        {
+            categoryId = categories[0].Id,
+            sku = $"OOO-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+            name = "Out-of-order Patch Panel",
+            description = "Shipment events handled out of order",
+            unitPrice = 90.00m,
+            currency = "USD",
+            weightGrams = 900,
+            publishImmediately = true
+        });
+        createResp.EnsureSuccessStatusCode();
+        CreatedProductDto product = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
+
+        await factory.WaitForAsyncProcessingAsync();
+        await warehouseClient.StockAsync(product.ProductId, 3, 1);
+
+        HttpResponseMessage orderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
+        {
+            recipientName = "Liam O'Connor",
+            shippingStreet = "800 Congress Ave",
+            shippingCity = "Austin",
+            shippingCountry = "USA",
+            shippingPostalCode = "78701",
+            items = new[] { new { productId = product.ProductId, quantity = 1 } }
+        });
+        orderResp.EnsureSuccessStatusCode();
+        CreatedOrderDto placed = (await orderResp.Content.ReadFromJsonAsync<CreatedOrderDto>())!;
+
+        await factory.WaitForAsyncProcessingAsync();
+        Assert.Equal("Confirmed", (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!.Status);
+
+        // The Orders handlers of shipment-delivered and shipment-dispatched, run in the order a parallel saga can
+        // deliver them: delivered first.
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        MarkOrderDeliveredCommandHandler markDelivered = scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>();
+        MarkOrderShippedCommandHandler markShipped = scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>();
+
+        Assert.True((await markDelivered.Handle(new MarkOrderDeliveredCommand(placed.OrderId))).IsSuccess);
+        OrderResponse delivered = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!;
+        Assert.Equal("Delivered", delivered.Status);
+        Assert.Null(delivered.Carrier);
+        Assert.Null(delivered.TrackingCode);
+
+        Assert.True((await markShipped.Handle(new MarkOrderShippedCommand(placed.OrderId, "DHL", "TRK-LATE-1"))).IsSuccess);
+        OrderResponse withTracking = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!;
+        Assert.Equal("Delivered", withTracking.Status);
+        Assert.Equal("DHL", withTracking.Carrier);
+        Assert.Equal("TRK-LATE-1", withTracking.TrackingCode);
+        Assert.True(withTracking.UpdatedAtUtc > delivered.UpdatedAtUtc);
+
+        // A redelivered dispatch with other values is acknowledged without a write.
+        Assert.True((await markShipped.Handle(new MarkOrderShippedCommand(placed.OrderId, "UPS", "TRK-OTHER"))).IsSuccess);
+        OrderResponse afterRedelivery = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{placed.OrderId}"))!;
+        Assert.Equal("Delivered", afterRedelivery.Status);
+        Assert.Equal("DHL", afterRedelivery.Carrier);
+        Assert.Equal("TRK-LATE-1", afterRedelivery.TrackingCode);
+        Assert.Equal(withTracking.UpdatedAtUtc, afterRedelivery.UpdatedAtUtc);
+
+        await factory.WaitForAsyncProcessingAsync();
+    }
+
+    [Fact]
     public async Task ExternalOidcIdentityProvisioning_AutoCreatesLocalUserWithNonGuidSub_AndResolvesAppPermissions()
     {
         await factory.WaitForAsyncProcessingAsync();

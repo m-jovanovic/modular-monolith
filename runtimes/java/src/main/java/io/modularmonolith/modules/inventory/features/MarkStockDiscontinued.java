@@ -29,6 +29,9 @@ public final class MarkStockDiscontinued {
         }
         public Result<Void> handle(MarkStockDiscontinuedCommand cmd) {
             return uow.inTransaction(() -> {
+                uow.lockProduct(cmd.productId());
+                // Recorded even without a stock item: product-published may be handled after this event.
+                uow.recordDiscontinuedProduct(cmd.productId());
                 Optional<StockItem> opt = uow.getByProductId(cmd.productId());
                 if (opt.isEmpty()) {
                     return Result.success();

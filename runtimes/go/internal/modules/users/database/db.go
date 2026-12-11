@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
@@ -19,6 +20,11 @@ type DB struct {
 
 func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
+}
+
+// ExecuteInTx runs fn in one transaction, so GetByID locks the row it reads and SaveUser commits with it.
+func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
 
 func (s *DB) ExistsByEmail(ctx context.Context, email string) (bool, error) {
@@ -52,16 +58,23 @@ func (s *DB) GetByIdentityID(ctx context.Context, identityID string) (*usersdoma
 	return s.loadUser(ctx, sql, identityID)
 }
 
-// loadUser reads the user and then its roles on one pooled connection.
+// loadUser reads the user and then its roles on one connection: the ambient transaction's, with the user row
+// locked FOR UPDATE, or else a pooled one.
 func (s *DB) loadUser(ctx context.Context, query string, arg any) (*usersdomain.User, error) {
+	if tx, _, ok := common.AmbientTx(ctx); ok {
+		return scanUser(ctx, tx.Conn(), query+" FOR UPDATE", arg)
+	}
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Release()
+	return scanUser(ctx, conn.Conn(), query, arg)
+}
 
+func scanUser(ctx context.Context, conn *pgx.Conn, query string, arg any) (*usersdomain.User, error) {
 	var u usersdomain.User
-	err = conn.QueryRow(ctx, query, arg).Scan(
+	err := conn.QueryRow(ctx, query, arg).Scan(
 		&u.ID,
 		&u.Email,
 		&u.FirstName,
@@ -145,51 +158,43 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 }
 
 func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		// The user, its roles and its outbox events go in one batch: one round trip.
+		batch := &pgx.Batch{}
+		const updateSQL = `
+			UPDATE users.users
+			SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
+			WHERE id = $1`
+		batch.Queue(
+			updateSQL,
+			user.ID,
+			user.Email,
+			user.FirstName,
+			user.LastName,
+			user.PasswordHash,
+			user.IdentityID,
+			user.IsActive,
+		)
 
-	// The user, its roles and its outbox events go in one batch: one round trip.
-	batch := &pgx.Batch{}
-	const updateSQL = `
-		UPDATE users.users
-		SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
-		WHERE id = $1`
-	batch.Queue(
-		updateSQL,
-		user.ID,
-		user.Email,
-		user.FirstName,
-		user.LastName,
-		user.PasswordHash,
-		user.IdentityID,
-		user.IsActive,
-	)
+		const deleteRolesSQL = `DELETE FROM users.user_roles WHERE user_id = $1`
+		batch.Queue(deleteRolesSQL, user.ID)
 
-	const deleteRolesSQL = `DELETE FROM users.user_roles WHERE user_id = $1`
-	batch.Queue(deleteRolesSQL, user.ID)
+		const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`
+		for _, r := range user.Roles {
+			batch.Queue(insertRoleSQL, user.ID, string(r))
+		}
 
-	const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`
-	for _, r := range user.Roles {
-		batch.Queue(insertRoleSQL, user.ID, string(r))
-	}
-
-	events := user.DomainEvents()
-	if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-		return err
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	user.ClearDomainEvents()
-	if len(events) > 0 {
-		s.signal.Notify()
-	}
-	return nil
+		events := user.DomainEvents()
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+		user.ClearDomainEvents()
+		if len(events) > 0 {
+			afterCommit(func() { s.signal.Notify() })
+		}
+		return nil
+	})
 }

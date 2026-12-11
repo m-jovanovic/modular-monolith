@@ -21,8 +21,45 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
     public sealed record PongIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
         : IntegrationEvent(Id, OccurredOnUtc);
 
+    public sealed record GatedIntegrationEvent(Guid Id, DateTime OccurredOnUtc, int Number)
+        : IntegrationEvent(Id, OccurredOnUtc);
+
     public sealed class Probe
     {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _insideGate;
+        private int _maxInsideGate;
+
+        public int InsideGate => Volatile.Read(ref _insideGate);
+
+        public int MaxInsideGate => Volatile.Read(ref _maxInsideGate);
+
+        public ConcurrentBag<int> Gated { get; } = [];
+
+        public void OpenGate() => _gate.TrySetResult();
+
+        /// <summary>Keeps the delivery inside its handler, unacked, until the test opens the gate.</summary>
+        public async Task PassGateAsync(int number, CancellationToken cancellationToken)
+        {
+            int inside = Interlocked.Increment(ref _insideGate);
+            int max;
+            while ((max = Volatile.Read(ref _maxInsideGate)) < inside && Interlocked.CompareExchange(ref _maxInsideGate, inside, max) != max)
+            {
+                // Another delivery raised the maximum first; compare again.
+            }
+
+            try
+            {
+                await _gate.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _insideGate);
+            }
+
+            Gated.Add(number);
+        }
+
         public ConcurrentBag<string> Received { get; } = [];
 
         public ConcurrentBag<Guid> Pongs { get; } = [];
@@ -62,6 +99,12 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             probe.Pongs.Add(integrationEvent.Id);
             return Task.CompletedTask;
         }
+    }
+
+    public sealed class GatedHandler(Probe probe) : IntegrationEventHandler<GatedIntegrationEvent>
+    {
+        public override Task Handle(GatedIntegrationEvent integrationEvent, CancellationToken cancellationToken = default) =>
+            probe.PassGateAsync(integrationEvent.Number, cancellationToken);
     }
 
     public Task InitializeAsync() => _rabbitMq.StartAsync();
@@ -111,6 +154,46 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task RabbitMqTransport_HandlesUpToConsumerConcurrencyDeliveriesOfOneQueueAtTheSameTime()
+    {
+        const int concurrency = 4;
+        const int messages = concurrency + 2;
+        Probe probe = new();
+        using IHost host = BuildHost(probe, concurrency);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+
+            // Concurrent publishers share the transport, like the outbox workers of several modules do.
+            await Task.WhenAll(Enumerable.Range(0, messages).Select(number =>
+                bus.PublishAsync(new GatedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, number))));
+
+            // The gate is closed: the prefetch lets exactly `concurrency` deliveries in, the rest wait in the queue.
+            Assert.True(await WaitUntilAsync(() => probe.InsideGate == concurrency));
+            Assert.Equal((uint)(messages - concurrency), await CountQueueAsync("tests.gated"));
+            Assert.Equal(messages, await bus.GetPendingCountAsync("tests.gated"));
+            Assert.Equal(concurrency, probe.InsideGate);
+
+            probe.OpenGate();
+            Assert.True(await WaitUntilAsync(() => probe.Gated.Count == messages));
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(10)));
+
+            Assert.Equal(Enumerable.Range(0, messages), probe.Gated.Order());
+            Assert.Equal(concurrency, probe.MaxInsideGate);
+            Assert.Equal(0, await bus.GetPendingCountAsync("tests.gated"));
+            Assert.Empty(diagnostics.GetDeadLetters());
+            Assert.Equal(messages, (await diagnostics.GetSnapshotAsync()).TotalDelivered);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
     private async Task<uint> CountQueueAsync(string queue)
     {
         ConnectionFactory factory = new() { Uri = new Uri(_rabbitMq.GetConnectionString()) };
@@ -129,7 +212,7 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         return condition();
     }
 
-    private IHost BuildHost(Probe probe)
+    private IHost BuildHost(Probe probe, int? consumerConcurrency = null)
     {
         ConfigurationBuilder configuration = new();
         configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -138,7 +221,8 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             ["EventBus:RabbitMq:ConnectionString"] = _rabbitMq.GetConnectionString(),
             ["EventBus:RabbitMq:Exchange"] = "tests",
             ["EventBus:MaxDeliveryAttempts"] = "2",
-            ["EventBus:InitialRetryDelayMs"] = "10"
+            ["EventBus:InitialRetryDelayMs"] = "10",
+            ["EventBus:ConsumerConcurrency"] = consumerConcurrency?.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
 
         HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
@@ -147,9 +231,11 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         builder.Services.AddScoped<PingHandler>();
         builder.Services.AddScoped<FailingPingHandler>();
         builder.Services.AddScoped<PongHandler>();
+        builder.Services.AddScoped<GatedHandler>();
         builder.Services.AddSingleton(EventBusSubscription.Create<PingIntegrationEvent, PingHandler>("tests.ping"));
         builder.Services.AddSingleton(EventBusSubscription.Create<PingIntegrationEvent, FailingPingHandler>("tests.failing-ping"));
         builder.Services.AddSingleton(EventBusSubscription.Create<PongIntegrationEvent, PongHandler>("tests.pong"));
+        builder.Services.AddSingleton(EventBusSubscription.Create<GatedIntegrationEvent, GatedHandler>("tests.gated"));
         builder.Services.AddEventBus(configuration.Build());
         return builder.Build();
     }

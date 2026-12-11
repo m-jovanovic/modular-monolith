@@ -22,7 +22,16 @@ public sealed class EventBusOptions
 
     public int InitialRetryDelayMs { get; set; } = 75;
 
+    /// <summary>
+    /// Deliveries of one subscription handled at the same time (the RabbitMQ prefetch). 1 handles a subscription's
+    /// events strictly in the order they were published.
+    /// </summary>
+    public int ConsumerConcurrency { get; set; } = 4;
+
     public RabbitMqOptions RabbitMq { get; set; } = new();
+
+    /// <summary><see cref="ConsumerConcurrency"/>, where values below 1 mean 1.</summary>
+    public int EffectiveConsumerConcurrency => Math.Max(1, ConsumerConcurrency);
 
     public bool UsesRabbitMq =>
         string.Equals(Transport, EventBusTransports.RabbitMq, StringComparison.OrdinalIgnoreCase);
@@ -34,9 +43,6 @@ public sealed class RabbitMqOptions
 
     /// <summary>Durable topic exchange that integration events are published to (routing key = topic).</summary>
     public string Exchange { get; set; } = "integration-events";
-
-    /// <summary>Unacked messages per subscription. 1 keeps per-subscription ordering and exact pending counts.</summary>
-    public ushort PrefetchCount { get; set; } = 1;
 }
 
 public static class EventBusTelemetry

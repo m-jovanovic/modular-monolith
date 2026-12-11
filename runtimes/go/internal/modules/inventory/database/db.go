@@ -350,3 +350,24 @@ func RecordCancellation(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) error
 	_, err := tx.Exec(ctx, "INSERT INTO inventory.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", orderID)
 	return err
 }
+
+// LockProduct serializes the product-published and product-discontinued handlers of one product inside the
+// ambient transaction, so each sees what the other wrote whichever is handled first.
+func LockProduct(ctx context.Context, tx pgx.Tx, productID uuid.UUID) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", productID)
+	return err
+}
+
+// WasProductDiscontinued reports whether a product-discontinued event was already recorded for the product.
+func WasProductDiscontinued(ctx context.Context, tx pgx.Tx, productID uuid.UUID) (bool, error) {
+	var discontinued bool
+	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM inventory.discontinued_products WHERE product_id = $1)", productID).Scan(&discontinued)
+	return discontinued, err
+}
+
+// RecordDiscontinuation remembers a discontinued product so a late product-published event provisions its
+// stock item as discontinued.
+func RecordDiscontinuation(ctx context.Context, tx pgx.Tx, productID uuid.UUID) error {
+	_, err := tx.Exec(ctx, "INSERT INTO inventory.discontinued_products (product_id) VALUES ($1) ON CONFLICT (product_id) DO NOTHING", productID)
+	return err
+}

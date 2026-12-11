@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use crate::orders::domain::{Customer, Order, OrderErrors, OrderItem, OrderStatus};
+use chrono::{DateTime, Utc};
 use modular_monolith_common::database::insert_outbox_events;
 use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
@@ -51,64 +52,44 @@ impl OrdersDb {
         }))
     }
 
-    pub async fn insert_customer(&self, customer: &Customer) -> AppResult<()> {
-        let sql = r#"INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-                     VALUES ($1, $2, $3, $4, $5)
-                     ON CONFLICT (id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name"#;
-
-        if let Some(shared) = try_active_module_tx("orders") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            sqlx::query(sql)
-                .bind(customer.id)
-                .bind(&customer.email)
-                .bind(&customer.first_name)
-                .bind(&customer.last_name)
-                .bind(customer.created_at_utc)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Orders.CustomerInsertFailed", e.to_string()))?;
-            return Ok(());
-        }
-
-        sqlx::query(sql)
+    /// Writes the customer projection from a Users event. The newest profile wins: an event older
+    /// than the stored one changes nothing, so the events may be handled in any order. A row that
+    /// order placement inserted (no profile timestamp) is always replaced.
+    pub async fn upsert_customer(
+        &self,
+        customer: &Customer,
+        profile_updated_at_utc: DateTime<Utc>,
+    ) -> AppResult<()> {
+        let sql = r#"INSERT INTO orders.customers AS c (id, email, first_name, last_name, created_at_utc, profile_updated_at_utc)
+                     VALUES ($1, $2, $3, $4, $5, $6)
+                     ON CONFLICT (id) DO UPDATE
+                     SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+                         profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
+                     WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc"#;
+        let query = sqlx::query(sql)
             .bind(customer.id)
             .bind(&customer.email)
             .bind(&customer.first_name)
             .bind(&customer.last_name)
             .bind(customer.created_at_utc)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| AppError::failure("Orders.CustomerInsertFailed", e.to_string()))?;
-        Ok(())
-    }
+            .bind(profile_updated_at_utc);
 
-    pub async fn update_customer(&self, customer: &Customer) -> AppResult<()> {
-        let sql = "UPDATE orders.customers SET first_name = $2, last_name = $3 WHERE id = $1";
         if let Some(shared) = try_active_module_tx("orders") {
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
                 .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            sqlx::query(sql)
-                .bind(customer.id)
-                .bind(&customer.first_name)
-                .bind(&customer.last_name)
+            query
                 .execute(&mut **tx)
                 .await
-                .map_err(|e| AppError::failure("Orders.CustomerUpdateFailed", e.to_string()))?;
+                .map_err(|e| AppError::failure("Orders.CustomerUpsertFailed", e.to_string()))?;
             return Ok(());
         }
 
-        sqlx::query(sql)
-            .bind(customer.id)
-            .bind(&customer.first_name)
-            .bind(&customer.last_name)
+        query
             .execute(&self.pool)
             .await
-            .map_err(|e| AppError::failure("Orders.CustomerUpdateFailed", e.to_string()))?;
+            .map_err(|e| AppError::failure("Orders.CustomerUpsertFailed", e.to_string()))?;
         Ok(())
     }
 

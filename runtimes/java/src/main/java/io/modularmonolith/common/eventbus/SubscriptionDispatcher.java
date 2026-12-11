@@ -131,13 +131,13 @@ public final class SubscriptionDispatcher {
     }
 
     private void recordDeadLetter(Subscription subscription, IIntegrationEvent event, int attempts, Exception ex) {
-        DeadLetterKey key = new DeadLetterKey(event.id(), subscription.name());
-        // A redelivery that fails again keeps the existing id, so it stays stable for replay.
-        StoredDeadLetter existing = deadLetters.get(key);
-        UUID id = existing != null ? existing.item().id() : Uuids.newUuid();
         String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-        DeadLetterItem item = new DeadLetterItem(
-                id, event.id(), subscription.topicName(), subscription.name(), message, attempts, Instant.now());
-        deadLetters.put(key, new StoredDeadLetter(item, subscription, event));
+        // A redelivery that fails again keeps the existing id, so it stays stable for replay.
+        deadLetters.compute(new DeadLetterKey(event.id(), subscription.name()), (key, existing) -> {
+            UUID id = existing != null ? existing.item().id() : Uuids.newUuid();
+            DeadLetterItem item = new DeadLetterItem(
+                    id, event.id(), subscription.topicName(), subscription.name(), message, attempts, Instant.now());
+            return new StoredDeadLetter(item, subscription, event);
+        });
     }
 }

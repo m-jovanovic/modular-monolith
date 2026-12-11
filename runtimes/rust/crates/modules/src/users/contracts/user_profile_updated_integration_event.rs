@@ -11,6 +11,7 @@ pub struct UserProfileUpdatedIntegrationEvent {
     #[serde(with = "iso_utc")]
     pub occurred_on_utc: DateTime<Utc>,
     pub user_id: Uuid,
+    pub email: String,
     pub first_name: String,
     pub last_name: String,
 }

@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ModularMonolith.Modules.Orders.Database.Migrations;
 
 [DbContext(typeof(OrdersDbContext))]
-[Migration("20261208151228_InitialCreate")]
-partial class _20261208151228_InitialCreate
+[Migration("20261210151531_InitialCreate")]
+partial class _20261210151531_InitialCreate
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -183,6 +183,10 @@ partial class _20261208151228_InitialCreate
                     .HasMaxLength(100)
                     .HasColumnType("character varying(100)")
                     .HasColumnName("last_name");
+
+                b.Property<DateTime?>("ProfileUpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("profile_updated_at_utc");
 
                 b.HasKey("Id")
                     .HasName("pk_customers");

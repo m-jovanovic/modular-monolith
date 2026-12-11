@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -236,6 +237,43 @@ class DomainEventRoute:
     handlers: tuple[tuple[str, DomainEventHandler], ...]
 
 
+class WakeupSignal:
+    """Tells a module's outbox workers that there are rows to claim, one worker at a time."""
+
+    def __init__(self) -> None:
+        self._idle: deque[asyncio.Future[None]] = deque()
+        self._pending = False
+
+    def pulse(self) -> None:
+        """Rows were committed: wakes one idle worker, not all of them. With no idle worker the pulse is
+        kept (one, not a count), so the next worker to wait returns at once instead of waiting for the
+        fallback poll."""
+        if not self.wake_idle():
+            self._pending = True
+
+    def wake_idle(self) -> bool:
+        """Wakes one idle worker when there is one; nothing is kept otherwise."""
+        if not self._idle:
+            return False
+        self._idle.popleft().set_result(None)
+        return True
+
+    async def wait(self, timeout: float | None = None) -> bool:
+        """Returns True on a pulse and False when `timeout` seconds passed without one."""
+        if self._pending:
+            self._pending = False
+            return True
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._idle.append(waiter)
+        try:
+            await asyncio.wait([waiter], timeout=timeout)
+        finally:
+            # Timed out or cancelled: this worker is no longer idle. A pulsed waiter was already removed.
+            if not waiter.done():
+                self._idle.remove(waiter)
+        return waiter.done()
+
+
 class ModuleDatabase:
     """A module's unit of work over its own schema, like an EF Core DbContext: one transaction per scope,
     staged writes, tracked aggregates, and their domain events written to `<schema>.outbox_messages`
@@ -246,7 +284,7 @@ class ModuleDatabase:
         self.module_name = module_name
         self.schema_name = schema_name
         self.db_context_name = db_context_name
-        self.wakeup = asyncio.Event()
+        self.wakeup = WakeupSignal()
         self._outbox_table = qualified_table(schema_name, "outbox_messages")
         self._scope_var: ContextVar[ActiveUnitOfWorkScope | None] = ContextVar(
             f"modular_monolith_uow_{schema_name}", default=None
@@ -288,7 +326,7 @@ class ModuleDatabase:
                 self._scope_var.reset(token)
 
             if scope.wrote_outbox:
-                self.wakeup.set()
+                self.wakeup.pulse()
 
     @asynccontextmanager
     async def read_connection(self) -> AsyncIterator[Any]:

@@ -1,7 +1,9 @@
 mod fault_injection;
 mod hardening;
+mod projection_order;
 mod supplier_receiving;
 
+use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +24,8 @@ use modular_monolith_common::database::verify_zero_public_schema_tables;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::DomainEventEnvelope;
+use modular_monolith_common::event_bus::create_event_bus;
+use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBusConfig;
 use modular_monolith_common::event_bus::EventBusOptions;
 use modular_monolith_common::event_bus::EventBusTransport;
@@ -73,6 +77,7 @@ use reqwest::Client;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Barrier, Semaphore};
 use uuid::Uuid;
 
 static DB_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
@@ -116,18 +121,19 @@ fn default_test_config(database_url: String) -> AppConfig {
                 channel_capacity: 256,
                 max_delivery_attempts: 2,
                 initial_retry_delay_ms: 10,
+                consumer_concurrency: 4,
             },
             rabbitmq: RabbitMqOptions {
                 connection_string: env::var("APP_TEST_RABBITMQ_URL")
                     .unwrap_or_else(|_| RabbitMqOptions::default().connection_string),
                 exchange: RabbitMqOptions::default().exchange,
-                prefetch_count: 1,
             },
         },
         outbox: OutboxOptions {
             max_attempts: 10,
             retry_delay_seconds: 0,
             retention_days: 7,
+            workers: 4,
         },
         auth_rate_limit_permits: 10_000,
         auth_rate_limit_window_seconds: 60,
@@ -1844,6 +1850,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     server_handle.abort();
     otlp_handle.abort();
     app.shutdown().await;
+    app.pool.close().await;
 }
 
 async fn spawn_mock_oidc_idp() -> (
@@ -2103,6 +2110,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     server_handle.abort();
     app.shutdown().await;
+    app.pool.close().await;
 
     // Test OIDC with auto_provision = false rejects unknown external identity
     let mut no_jit_cfg = default_test_config(test_db_url().unwrap());
@@ -2145,6 +2153,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     no_jit_handle.abort();
     no_jit_app.shutdown().await;
+    no_jit_app.pool.close().await;
     idp_handle.abort();
 }
 
@@ -2406,6 +2415,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         "direct@example.com",
         "Direct",
         "Buyer",
+        Utc::now(),
     )
     .await
     .expect("insert customer outside tx");
@@ -2416,6 +2426,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         "direct@example.com",
         "Direct2",
         "Buyer2",
+        Utc::now(),
     )
     .await
     .expect("update customer outside tx");
@@ -2664,6 +2675,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             max_attempts: 2,
             retry_delay_seconds: 0,
             retention_days: 7,
+            workers: 1,
         },
         Some(sink.clone()),
     );
@@ -2714,4 +2726,258 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let unhealthy_json: Value = unhealthy_resp.json().await.unwrap();
     assert_eq!(unhealthy_json["status"], "Unhealthy");
     server_handle.abort();
+}
+
+/// How long an outbox test waits for something that must happen before it fails.
+const OUTBOX_WAIT: Duration = Duration::from_secs(20);
+
+/// Builds the app for its schemas, stops its own outbox workers and empties the Users outbox, so
+/// only the processor a test starts claims rows there.
+async fn app_with_idle_users_outbox(mut cfg: AppConfig) -> ModularMonolithApp {
+    cfg.seed_demo_data = false;
+    let app = build_app(cfg).await.expect("build app");
+    app.shutdown().await;
+    sqlx::query("DELETE FROM users.outbox_messages WHERE processed_on_utc IS NULL")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app
+}
+
+/// Commits `count` Users outbox rows of `event_type`, one millisecond apart, and returns their ids
+/// in outbox order.
+async fn insert_users_outbox_rows(pool: &sqlx::PgPool, event_type: &str, count: i64) -> Vec<Uuid> {
+    let first = Utc::now() - chrono::Duration::minutes(5);
+    let events: Vec<DomainEventEnvelope> = (0..count)
+        .map(|n| {
+            DomainEventEnvelope::new(
+                event_type,
+                first + chrono::Duration::milliseconds(n),
+                &json!({ "sequence": n }),
+            )
+        })
+        .collect();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(insert_outbox_events(&mut tx, "users", &events)
+        .await
+        .unwrap());
+    tx.commit().await.unwrap();
+    events.iter().map(|event| event.id).collect()
+}
+
+/// Waits until the workers committed the bookkeeping of every row in `ids`.
+async fn wait_until_processed(pool: &sqlx::PgPool, ids: &[Uuid]) {
+    let deadline = Instant::now() + OUTBOX_WAIT;
+    loop {
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND processed_on_utc IS NULL",
+        )
+        .bind(ids)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if pending == 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{pending} outbox rows are still pending"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once() {
+    const WORKERS: usize = 4;
+    const MESSAGES: usize = 200;
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+    let mut cfg = default_test_config(db_url);
+    // More than the pool allows: the host starts six workers per module instead (64 / (2 * 5)).
+    cfg.outbox.workers = 64;
+    let app = app_with_idle_users_outbox(cfg).await;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen: Arc<Mutex<HashMap<Uuid, usize>>> = Arc::default();
+    let handled = Arc::new(Semaphore::new(0));
+    // The first call of every worker waits here for the others. A worker dispatches its batch one
+    // message at a time, so the barrier only opens when all workers are dispatching at once.
+    let all_dispatching = Arc::new(Barrier::new(WORKERS));
+    let mut routes = OutboxRoutes::default();
+    let (route_calls, route_seen, route_handled) =
+        (Arc::clone(&calls), Arc::clone(&seen), Arc::clone(&handled));
+    routes.on(
+        "SyntheticParallelEvent",
+        "ParallelHandler",
+        move |id, _at, _ev: Value| {
+            let (calls, seen, handled) = (
+                Arc::clone(&route_calls),
+                Arc::clone(&route_seen),
+                Arc::clone(&route_handled),
+            );
+            let all_dispatching = Arc::clone(&all_dispatching);
+            async move {
+                if calls.fetch_add(1, Ordering::SeqCst) < WORKERS {
+                    tokio::time::timeout(OUTBOX_WAIT, all_dispatching.wait())
+                        .await
+                        .map_err(|_| {
+                            AppError::failure("Test.Outbox", "the workers did not overlap")
+                        })?;
+                }
+                *seen.lock().unwrap().entry(id).or_default() += 1;
+                handled.add_permits(1);
+                Ok(())
+            }
+        },
+    );
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 0,
+            retention_days: 7,
+            workers: WORKERS,
+        },
+        None,
+    ));
+    let workers = processor.spawn();
+    assert_eq!(workers.len(), WORKERS);
+
+    // One commit pulses once: the woken worker claims a full batch and wakes the next one.
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticParallelEvent", MESSAGES as i64).await;
+    wakeup.pulse();
+    let all_handled = tokio::time::timeout(OUTBOX_WAIT, handled.acquire_many(MESSAGES as u32))
+        .await
+        .expect("every message is handled");
+    drop(all_handled);
+    wait_until_processed(&app.pool, &ids).await;
+    for worker in &workers {
+        worker.abort();
+    }
+
+    let (retried, receipts): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND attempt_count > 0), \
+                (SELECT COUNT(*) FROM users.outbox_message_consumers WHERE outbox_message_id = ANY($1))",
+    )
+    .bind(&ids)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(retried, 0);
+    assert_eq!(receipts, MESSAGES as i64);
+    assert_eq!(calls.load(Ordering::SeqCst), MESSAGES);
+    app.pool.close().await;
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), MESSAGES);
+    assert!(ids.iter().all(|id| seen.get(id) == Some(&1)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
+    // More than two batches.
+    const MESSAGES: usize = 60;
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    let runtime = create_event_bus(
+        EventBusConfig {
+            transport: EventBusTransport::InMemory,
+            options: EventBusOptions {
+                channel_capacity: 16,
+                max_delivery_attempts: 1,
+                initial_retry_delay_ms: 10,
+                consumer_concurrency: 1,
+            },
+            rabbitmq: RabbitMqOptions::default(),
+        },
+        None,
+    );
+    let order: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+    let handled = Arc::new(Semaphore::new(0));
+    let (subscriber_order, subscriber_handled) = (Arc::clone(&order), Arc::clone(&handled));
+    runtime
+        .subscriptions
+        .subscribe::<UserRegisteredIntegrationEvent, _, _>(
+            "test.ordered-user-registered",
+            "Ordered",
+            move |event| {
+                let (order, handled) = (
+                    Arc::clone(&subscriber_order),
+                    Arc::clone(&subscriber_handled),
+                );
+                async move {
+                    // Recorded after giving way, so two deliveries handled at once could swap.
+                    tokio::task::yield_now().await;
+                    order.lock().unwrap().push(event.id);
+                    handled.add_permits(1);
+                    Ok(())
+                }
+            },
+        );
+    runtime.bus.start().await.unwrap();
+
+    let mut routes = OutboxRoutes::default();
+    let bus = Arc::clone(&runtime.bus);
+    routes.on(
+        "SyntheticOrderedEvent",
+        "OrderedHandler",
+        move |id, occurred_on_utc, _ev: Value| {
+            let bus = Arc::clone(&bus);
+            async move {
+                publish_integration_event(
+                    bus.as_ref(),
+                    &UserRegisteredIntegrationEvent {
+                        id,
+                        occurred_on_utc,
+                        user_id: Uuid::now_v7(),
+                        email: "ordered@example.com".into(),
+                        first_name: "Or".into(),
+                        last_name: "Dered".into(),
+                    },
+                )
+                .await
+            }
+        },
+    );
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 0,
+            retention_days: 7,
+            workers: 1,
+        },
+        None,
+    ));
+    let workers = processor.spawn();
+    assert_eq!(workers.len(), 1);
+
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticOrderedEvent", MESSAGES as i64).await;
+    wakeup.pulse();
+    let all_handled = tokio::time::timeout(OUTBOX_WAIT, handled.acquire_many(MESSAGES as u32))
+        .await
+        .expect("every event is handled");
+    drop(all_handled);
+    wait_until_processed(&app.pool, &ids).await;
+    workers[0].abort();
+    runtime.bus.stop().await;
+    app.pool.close().await;
+
+    assert_eq!(*order.lock().unwrap(), ids);
 }

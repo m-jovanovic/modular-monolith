@@ -9,10 +9,12 @@ public record UserProfileUpdatedDomainEvent(
         UUID id,
         Instant occurredOnUtc,
         UUID userId,
+        String email,
         String firstName,
         String lastName) implements IDomainEvent {
 
-    public UserProfileUpdatedDomainEvent(UUID userId, String firstName, String lastName, Instant occurredOnUtc) {
-        this(Uuids.newUuid(), occurredOnUtc, userId, firstName, lastName);
+    public UserProfileUpdatedDomainEvent(
+            UUID userId, String email, String firstName, String lastName, Instant occurredOnUtc) {
+        this(Uuids.newUuid(), occurredOnUtc, userId, email, firstName, lastName);
     }
 }

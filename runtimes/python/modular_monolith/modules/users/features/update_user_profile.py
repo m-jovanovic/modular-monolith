@@ -42,10 +42,12 @@ class UpdateUserProfileCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        user = await self._db.get_user(command.user_id)
+        user = await self._db.get_user_for_update(command.user_id)
         if user is None:
             return Result.failure(UserErrors.not_found(command.user_id))
 
+        # The profile-updated event takes its timestamp here, under the row lock, so two updates of one user
+        # are stamped in the order they commit. Consumers keep the profile with the newest timestamp.
         res = user.update_profile(command.first_name, command.last_name)
         if res.is_failure:
             return res
@@ -65,6 +67,7 @@ class UserProfileUpdatedDomainEventHandler:
                 id=domain_event.id,
                 occurred_on_utc=domain_event.occurred_on_utc,
                 user_id=domain_event.user_id,
+                email=domain_event.email,
                 first_name=domain_event.first_name,
                 last_name=domain_event.last_name,
             )

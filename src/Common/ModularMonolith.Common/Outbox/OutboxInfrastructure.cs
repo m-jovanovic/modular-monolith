@@ -68,6 +68,49 @@ public sealed class OutboxOptions
     /// tables and the event payloads they hold do not grow forever. Zero or less keeps them indefinitely.
     /// </summary>
     public int RetentionDays { get; set; } = 7;
+
+    /// <summary>
+    /// Outbox workers per module in this process, competing through <c>FOR UPDATE SKIP LOCKED</c>. Capped by
+    /// <see cref="OutboxWorkerCount"/> so claimed batches cannot take the whole connection pool. 1 dispatches a
+    /// module's messages strictly in outbox order.
+    /// </summary>
+    public int Workers { get; set; } = 4;
+}
+
+/// <summary>
+/// The outbox workers each module runs in this process. A worker holds its connection for the whole batch while
+/// the handlers it waits for need connections of their own, so the configured number is capped at half the pool
+/// divided by the number of modules.
+/// </summary>
+public sealed class OutboxWorkerCount
+{
+    public OutboxWorkerCount(
+        NpgsqlDataSource dataSource,
+        IEnumerable<RegisteredModuleSchema> modules,
+        IOptions<OutboxOptions> options,
+        ILogger<OutboxWorkerCount> logger)
+    {
+        int configured = options.Value.Workers;
+        int poolMax = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString).MaxPoolSize;
+        int moduleCount = modules.Count();
+        Value = Effective(configured, poolMax, moduleCount);
+
+        if (Value != configured)
+        {
+            logger.LogInformation(
+                "Outbox runs {Workers} worker(s) per module instead of the configured {Configured}: the pool allows {PoolMax} connections for {ModuleCount} modules.",
+                Value,
+                configured,
+                poolMax,
+                moduleCount);
+        }
+    }
+
+    public int Value { get; }
+
+    /// <summary><c>min(configured, max(1, floor(poolMax / (2 * moduleCount))))</c>, never below 1.</summary>
+    public static int Effective(int configured, int poolMax, int moduleCount) =>
+        Math.Min(Math.Max(1, configured), Math.Max(1, poolMax / (2 * Math.Max(1, moduleCount))));
 }
 
 /// <summary>Deletes processed outbox messages and inbox records past the retention window, in small batches.</summary>
@@ -146,6 +189,10 @@ public sealed class OutboxMessageConsumerConfiguration : IEntityTypeConfiguratio
     }
 }
 
+/// <summary>
+/// Wakes a module's outbox workers. The channel holds at most one pulse and each pulse is read by one worker, so
+/// a pulse wakes one idle worker (or the next one to become idle), never all of them.
+/// </summary>
 public sealed class OutboxWakeupSignal<TDbContext>
     where TDbContext : DbContext
 {
@@ -153,11 +200,14 @@ public sealed class OutboxWakeupSignal<TDbContext>
         new BoundedChannelOptions(1)
         {
             FullMode = BoundedChannelFullMode.DropWrite,
-            SingleReader = true,
+            SingleReader = false,
             SingleWriter = false
         });
 
     public void Pulse() => _channel.Writer.TryWrite(true);
+
+    public async ValueTask WaitForSignalAsync(CancellationToken cancellationToken) =>
+        await _channel.Reader.ReadAsync(cancellationToken);
 
     public async ValueTask WaitForSignalOrTimeoutAsync(TimeSpan fallbackInterval, CancellationToken cancellationToken)
     {
@@ -286,8 +336,9 @@ public sealed class OutboxActivityTracker
 }
 
 /// <summary>
-/// Polls one module's outbox. Rows are claimed with <c>FOR UPDATE SKIP LOCKED</c> inside a transaction, so any
-/// number of instances can run side by side without dispatching the same message twice. A failed message is
+/// Polls one module's outbox with <see cref="OutboxWorkerCount"/> workers. Rows are claimed with
+/// <c>FOR UPDATE SKIP LOCKED</c> inside a transaction, so any number of workers and instances can run side by side
+/// without dispatching the same message twice. Each worker dispatches its batch in claim order. A failed message is
 /// retried after <see cref="OutboxOptions.RetryDelaySeconds"/> until <see cref="OutboxOptions.MaxAttempts"/>.
 /// </summary>
 internal sealed class ModuleOutboxProcessor<TDbContext>(
@@ -297,6 +348,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     OutboxWakeupSignal<TDbContext> signal,
     OutboxSerializerRegistry serializerRegistry,
     OutboxActivityTracker activityTracker,
+    OutboxWorkerCount workerCount,
     IOptions<OutboxOptions> options,
     ILogger<ModuleOutboxProcessor<TDbContext>> logger) : BackgroundService
     where TDbContext : DbContext
@@ -320,6 +372,16 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     {
         await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken);
 
+        await Task.WhenAll(Enumerable.Range(0, workerCount.Value).Select(worker => RunWorkerAsync(worker, stoppingToken)));
+    }
+
+    /// <summary>
+    /// A commit pulses the signal and wakes one idle worker. A worker that claims a full batch wakes one more
+    /// before it dispatches, so the number of busy workers follows the backlog. Only the first worker also polls
+    /// on a timer (and purges), so idle workers add no database load.
+    /// </summary>
+    private async Task RunWorkerAsync(int worker, CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -343,8 +405,15 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                     typeof(TDbContext).Name);
             }
 
-            await PurgeExpiredMessagesAsync(stoppingToken);
-            await signal.WaitForSignalOrTimeoutAsync(TimeSpan.FromSeconds(FallbackPollSeconds), stoppingToken);
+            if (worker == 0)
+            {
+                await PurgeExpiredMessagesAsync(stoppingToken);
+                await signal.WaitForSignalOrTimeoutAsync(TimeSpan.FromSeconds(FallbackPollSeconds), stoppingToken);
+            }
+            else
+            {
+                await signal.WaitForSignalAsync(stoppingToken);
+            }
         }
     }
 
@@ -387,6 +456,12 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                         ClaimSql,
                         new { _options.MaxAttempts },
                         cancellationToken);
+
+                    if (messages.Count == BatchSize && workerCount.Value > 1)
+                    {
+                        // More may be waiting behind a full batch: let one more worker claim while this one dispatches.
+                        signal.Pulse();
+                    }
 
                     BatchOutcome outcome = new();
                     foreach (OutboxMessage message in messages)

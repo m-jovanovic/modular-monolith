@@ -8,7 +8,8 @@ using Microsoft.Extensions.Options;
 namespace ModularMonolith.Common.EventBus;
 
 /// <summary>
-/// Default transport: one bounded <see cref="Channel{T}"/> per subscription, routed by topic in O(1).
+/// Default transport: one bounded <see cref="Channel{T}"/> per subscription, routed by topic in O(1), read by
+/// <see cref="EventBusOptions.ConsumerConcurrency"/> consumers.
 /// <see cref="PublishAsync{TIntegrationEvent}"/> completes only after every subscriber handled the event, so a
 /// dead-lettered delivery fails the publish and the outbox row stays pending for a later retry.
 /// </summary>
@@ -18,6 +19,7 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
     private readonly SubscriptionDispatcher _dispatcher;
     private readonly ILogger<InMemoryEventBus> _logger;
     private readonly FrozenDictionary<string, Channel<Delivery>> _channels;
+    private readonly int _consumerConcurrency;
 
     public InMemoryEventBus(
         EventBusSubscriptions subscriptions,
@@ -29,13 +31,15 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
         _dispatcher = dispatcher;
         _logger = logger;
 
+        _consumerConcurrency = options.Value.EffectiveConsumerConcurrency;
+
         int capacity = Math.Max(16, options.Value.ChannelCapacity);
         _channels = subscriptions.All.ToFrozenDictionary(
             s => s.Name,
             _ => Channel.CreateBounded<Delivery>(new BoundedChannelOptions(capacity)
             {
                 FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
+                SingleReader = _consumerConcurrency == 1,
                 SingleWriter = false
             }),
             StringComparer.OrdinalIgnoreCase);
@@ -81,10 +85,14 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "In-memory event bus started with {SubscriptionCount} subscriptions.",
-            _subscriptions.All.Length);
+            "In-memory event bus started with {SubscriptionCount} subscriptions, {ConsumerConcurrency} consumer(s) each.",
+            _subscriptions.All.Length,
+            _consumerConcurrency);
 
-        return Task.WhenAll(_subscriptions.All.Select(subscription => ConsumeAsync(subscription, stoppingToken)));
+        return Task.WhenAll(
+            from subscription in _subscriptions.All
+            from _ in Enumerable.Range(0, _consumerConcurrency)
+            select ConsumeAsync(subscription, stoppingToken));
     }
 
     private async Task ConsumeAsync(EventBusSubscription subscription, CancellationToken stoppingToken)

@@ -9,12 +9,13 @@ import { logger } from "../logger.js";
 export interface RabbitMqOptions {
   readonly connectionString: string;
   readonly exchange: string;
-  readonly prefetchCount: number;
 }
 
 /**
  * Publishes to a durable topic exchange (routing key = topic) and consumes one durable queue per
  * subscription. A delivery that exhausts its attempts is nacked into the subscription's dead-letter queue.
+ * The prefetch is `consumerConcurrency`: the broker hands a queue that many unacked messages, each one is
+ * handled as it arrives and acked on its own once its handler finished.
  */
 export class RabbitMqEventBus implements IEventBus {
   public readonly transportName = "rabbitmq";
@@ -123,6 +124,10 @@ export class RabbitMqEventBus implements IEventBus {
           await this.consume(connection, sub);
         }
         logger.info(`RabbitMQ event bus consuming ${this.subscriptions.all().length} subscriptions on exchange ${this.options.exchange}.`);
+        // stop() found no connection to close when it ran while this was still connecting.
+        if (this.stopping) {
+          await connection.close().catch(() => undefined);
+        }
         await closed;
         this.connection = null;
         this.publishChannel = null;
@@ -154,7 +159,7 @@ export class RabbitMqEventBus implements IEventBus {
 
   private async consume(connection: ChannelModel, sub: EventBusSubscription): Promise<void> {
     const channel = await connection.createChannel();
-    await channel.prefetch(Math.max(1, this.options.prefetchCount));
+    await channel.prefetch(this.dispatcher.options.consumerConcurrency);
     const { consumerTag } = await channel.consume(sub.name, (msg: ConsumeMessage | null) => {
       if (msg === null) {
         return;

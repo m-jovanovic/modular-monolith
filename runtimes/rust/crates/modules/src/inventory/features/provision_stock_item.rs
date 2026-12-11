@@ -1,4 +1,5 @@
 use crate::catalog::contracts::ProductPublishedIntegrationEvent;
+use crate::inventory::database::lock_product_and_track_discontinuation;
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::StockItem;
 use crate::inventory::features::demo_opening_stock::DemoOpeningStock;
@@ -18,18 +19,27 @@ impl ProvisionStockItemHandler {
         initial_quantity: i32,
         reorder_threshold: i32,
     ) -> AppResult<()> {
-        if db.get_by_product_id(product_id).await?.is_some() {
-            return Ok(());
-        }
-        let (item, movement) = StockItem::provision(
-            product_id,
-            sku,
-            product_name,
-            initial_quantity,
-            reorder_threshold,
-            clock.utc_now(),
-        );
-        db.insert_provisioned_stock(&item, movement.as_ref()).await
+        db.in_tx(async {
+            let discontinued = lock_product_and_track_discontinuation(product_id, false).await?;
+            if db.get_by_product_id(product_id).await?.is_some() {
+                return Ok(());
+            }
+            let utc_now = clock.utc_now();
+            let (mut item, movement) = StockItem::provision(
+                product_id,
+                sku,
+                product_name,
+                initial_quantity,
+                reorder_threshold,
+                utc_now,
+            );
+            if discontinued {
+                // `product-discontinued` was handled before this event.
+                item.mark_discontinued(utc_now);
+            }
+            db.insert_provisioned_stock(&item, movement.as_ref()).await
+        })
+        .await
     }
 }
 

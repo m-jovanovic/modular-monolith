@@ -150,19 +150,22 @@ public sealed class SubscriptionDispatcher(
         Exception exception)
     {
         // A redelivery that fails again updates the existing entry, so its id stays stable for replay.
-        Guid id = _deadLetters.TryGetValue((integrationEvent.Id, subscription.Name), out StoredDeadLetter? existing)
-            ? existing.Item.Id
-            : Guid.CreateVersion7();
-        DeadLetterItem item = new(
-            id,
-            integrationEvent.Id,
-            subscription.TopicName,
-            subscription.Name,
-            exception.Message,
-            attempts,
-            DateTime.UtcNow);
+        _deadLetters.AddOrUpdate(
+            (integrationEvent.Id, subscription.Name),
+            _ => Store(Guid.CreateVersion7()),
+            (_, existing) => Store(existing.Item.Id));
 
-        _deadLetters[(integrationEvent.Id, subscription.Name)] = new StoredDeadLetter(item, subscription, integrationEvent);
+        StoredDeadLetter Store(Guid id) => new(
+            new DeadLetterItem(
+                id,
+                integrationEvent.Id,
+                subscription.TopicName,
+                subscription.Name,
+                exception.Message,
+                attempts,
+                DateTime.UtcNow),
+            subscription,
+            integrationEvent);
     }
 
     private sealed record StoredDeadLetter(DeadLetterItem Item, EventBusSubscription Subscription, IIntegrationEvent Event);

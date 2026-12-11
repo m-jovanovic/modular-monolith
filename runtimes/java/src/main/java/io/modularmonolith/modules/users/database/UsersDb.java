@@ -54,10 +54,11 @@ public final class UsersDb {
     public boolean isOidcAuthMode() {
         return config.isOidcMode();
     }
+    /** Loads the user for a change and locks its row until the transaction ends. */
     public Optional<User> getById(UUID id) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ?",
+                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ? FOR UPDATE OF u",
                 id);
         return toDomainUser(rows);
     }

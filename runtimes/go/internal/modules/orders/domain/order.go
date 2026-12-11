@@ -163,9 +163,10 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 	return domain.SuccessUnit()
 }
 
-// MarkFulfilmentStarted records that the warehouse started picking a confirmed order.
+// MarkFulfilmentStarted records that the warehouse started picking the order.
 func (o *Order) MarkFulfilmentStarted(now time.Time) {
-	if o.Status != OrderStatusConfirmed || o.FulfilmentStartedAtUTC != nil {
+	// A shipment exists only after stock was reserved, so picking can start before Orders handles the reservation.
+	if (o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed) || o.FulfilmentStartedAtUTC != nil {
 		return
 	}
 	ts := now.UTC()
@@ -174,19 +175,27 @@ func (o *Order) MarkFulfilmentStarted(now time.Time) {
 }
 
 func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {
-	if o.Status == OrderStatusCancelled || o.Status == OrderStatusStockRejected || o.Status == OrderStatusDelivered {
+	if o.Status == OrderStatusCancelled || o.Status == OrderStatusStockRejected {
 		return
+	}
+	if o.Status == OrderStatusDelivered {
+		// The dispatched event can arrive after the delivered one: keep Delivered, but record the carrier once.
+		if o.Carrier != nil {
+			return
+		}
+	} else {
+		o.Status = OrderStatusShipped
 	}
 	c := carrier
 	t := trackingCode
-	o.Status = OrderStatusShipped
 	o.Carrier = &c
 	o.TrackingCode = &t
 	o.UpdatedAtUTC = now.UTC()
 }
 
 func (o *Order) MarkDelivered(now time.Time) {
-	if o.Status != OrderStatusShipped && o.Status != OrderStatusConfirmed {
+	// The delivered event can arrive before the stock-reserved one, so PendingStock is accepted too.
+	if o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed && o.Status != OrderStatusShipped {
 		return
 	}
 	o.Status = OrderStatusDelivered

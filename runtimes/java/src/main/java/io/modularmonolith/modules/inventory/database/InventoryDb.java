@@ -162,6 +162,22 @@ public final class InventoryDb {
                 rs.getTimestamp("updated_at_utc").toInstant());
     }
 
+    // ---- Discontinued products ----
+
+    /** Serialises the product-published and product-discontinued handlers of one product. */
+    public void lockProduct(UUID productId) {
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
+                rs -> { }, productId);
+    }
+    public boolean isProductDiscontinued(UUID productId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM inventory.discontinued_products WHERE product_id = ?)", Boolean.class, productId));
+    }
+    public void recordDiscontinuedProduct(UUID productId) {
+        jdbc.update("INSERT INTO inventory.discontinued_products (product_id) VALUES (?) ON CONFLICT (product_id) DO NOTHING",
+                productId);
+    }
+
     // ---- StockReservation ----
 
     public void lockOrder(UUID orderId) {

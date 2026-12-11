@@ -48,12 +48,17 @@ impl UpdateUserProfileHandler {
         v.max_len(&cmd.last_name, 100, "LastName");
         v.finish()?;
 
-        let Some(mut user) = db.get_by_id(cmd.user_id).await? else {
-            return Err(UserErrors::not_found(cmd.user_id));
-        };
-        user.update_profile(&cmd.first_name, &cmd.last_name, clock.utc_now())?;
-        let events = user.take_domain_events();
-        db.update(&user, &events).await
+        db.in_tx(async {
+            let Some(mut user) = db.get_by_id_for_update(cmd.user_id).await? else {
+                return Err(UserErrors::not_found(cmd.user_id));
+            };
+            // Read under the row lock, so two updates of one user are stamped in commit order:
+            // the Orders customer projection keeps the profile with the newest timestamp.
+            user.update_profile(&cmd.first_name, &cmd.last_name, clock.utc_now())?;
+            let events = user.take_domain_events();
+            db.update(&user, &events).await
+        })
+        .await
     }
 }
 
@@ -72,6 +77,7 @@ impl UserProfileUpdatedDomainEventHandler {
                 id: event_id,
                 occurred_on_utc,
                 user_id: ev.user_id,
+                email: ev.email,
                 first_name: ev.first_name,
                 last_name: ev.last_name,
             },
@@ -111,5 +117,70 @@ pub(crate) async fn update_profile(
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => api_problem(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use modular_monolith_common::event_bus::RawIntegrationEvent;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingBus {
+        published: Mutex<Vec<RawIntegrationEvent>>,
+    }
+
+    #[async_trait]
+    impl EventBus for RecordingBus {
+        fn transport_name(&self) -> &'static str {
+            "recording"
+        }
+
+        async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
+            self.published.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        async fn start(&self) -> AppResult<()> {
+            Ok(())
+        }
+
+        async fn stop(&self) {}
+
+        async fn pending_count(&self, _subscription_name: &str) -> usize {
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_updated_integration_event_carries_the_email() {
+        let bus = RecordingBus::default();
+        let (event_id, user_id, occurred_on_utc) = (Uuid::now_v7(), Uuid::now_v7(), Utc::now());
+
+        UserProfileUpdatedDomainEventHandler::handle(
+            &bus,
+            event_id,
+            occurred_on_utc,
+            UserProfileUpdatedDomainEvent {
+                user_id,
+                email: "liam@example.com".into(),
+                first_name: "Liam".into(),
+                last_name: "Vance".into(),
+            },
+        )
+        .await
+        .expect("published");
+
+        let published = bus.published.lock().unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].topic_name, "user-profile-updated");
+        assert_eq!(published[0].occurred_on_utc, occurred_on_utc);
+        let payload = &published[0].payload;
+        assert_eq!(payload["userId"], user_id.to_string());
+        assert_eq!(payload["email"], "liam@example.com");
+        assert_eq!(payload["firstName"], "Liam");
+        assert_eq!(payload["lastName"], "Vance");
     }
 }

@@ -132,7 +132,9 @@ impl OrdersModule {
             "UserProfileUpdatedIntegrationEventHandler",
             move |event: UserProfileUpdatedIntegrationEvent| {
                 let m = Arc::clone(&m);
-                async move { UserProfileUpdatedIntegrationEventHandler::handle(&m.db, event).await }
+                async move {
+                    UserProfileUpdatedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                }
             },
         );
         let m = Arc::clone(self);

@@ -113,7 +113,7 @@ class PlaceOrderCommandHandler:
                 last_name="",
                 created_at_utc=now,
             )
-            self._db.insert_customer(customer)
+            self._db.insert_fallback_customer(customer)
 
         # Consolidate duplicate product lines while preserving insertion order
         consolidated: dict[UUID, int] = {}

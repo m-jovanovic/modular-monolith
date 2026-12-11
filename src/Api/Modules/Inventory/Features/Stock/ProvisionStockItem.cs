@@ -28,32 +28,40 @@ internal sealed class ProvisionStockItemCommandHandler(
             return validationError;
         }
 
-        if (await db.StockItemExistsAsync(command.ProductId, cancellationToken))
-        {
-            return Result.Success();
-        }
-
-        (int openingQuantity, int reorderThreshold) = demoOpeningStock.For(command.Sku);
-        (StockItem item, StockMovement? initialMovement) = StockItem.Provision(
-            command.ProductId,
-            command.Sku,
-            command.ProductName,
-            openingQuantity,
-            reorderThreshold,
-            timeProvider.GetUtcNow().UtcDateTime);
-
-        await db.Session.InTransactionAsync(
+        return await db.Session.InTransactionAsync(
             async () =>
             {
-                // A concurrent provisioning of the same product wins the insert; then there is nothing to record.
+                await db.LockProductAsync(command.ProductId, cancellationToken);
+
+                if (await db.StockItemExistsAsync(command.ProductId, cancellationToken))
+                {
+                    return Result.Success();
+                }
+
+                DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
+                (int openingQuantity, int reorderThreshold) = demoOpeningStock.For(command.Sku);
+                (StockItem item, StockMovement? initialMovement) = StockItem.Provision(
+                    command.ProductId,
+                    command.Sku,
+                    command.ProductName,
+                    openingQuantity,
+                    reorderThreshold,
+                    utcNow);
+
+                // product-discontinued was handled before this event: provision the item already discontinued.
+                if (await db.WasProductDiscontinuedAsync(command.ProductId, cancellationToken))
+                {
+                    item.MarkDiscontinued(utcNow);
+                }
+
                 if (await db.TryInsertStockItemAsync(item, cancellationToken) && initialMovement is not null)
                 {
                     await db.InsertMovementsAsync([initialMovement], cancellationToken);
                 }
+
+                return Result.Success();
             },
             cancellationToken);
-
-        return Result.Success();
     }
 }
 

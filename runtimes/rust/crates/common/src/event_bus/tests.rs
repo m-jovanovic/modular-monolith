@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Barrier, Semaphore};
 use uuid::Uuid;
 
 use super::*;
@@ -76,11 +77,11 @@ fn config(transport: EventBusTransport, attempts: u32) -> EventBusConfig {
             channel_capacity: 32,
             max_delivery_attempts: attempts,
             initial_retry_delay_ms: 5,
+            consumer_concurrency: 1,
         },
         rabbitmq: RabbitMqOptions {
             connection_string: std::env::var("APP_TEST_RABBITMQ_URL").unwrap_or_default(),
             exchange: format!("test-{}", Uuid::now_v7()),
-            prefetch_count: 1,
         },
     }
 }
@@ -261,6 +262,200 @@ async fn wait_for_idle_returns_false_while_a_handler_runs() {
             .wait_for_idle(Duration::from_secs(2))
             .await
     );
+    runtime.bus.stop().await;
+}
+
+/// How long a test waits for something that must happen before it fails.
+const WAIT: Duration = Duration::from_secs(10);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_memory_handles_the_deliveries_of_one_subscription_concurrently() {
+    const CONCURRENCY: usize = 4;
+    let mut cfg = config(EventBusTransport::InMemory, 1);
+    cfg.options.consumer_concurrency = CONCURRENCY;
+    let runtime = create_event_bus(cfg, None);
+
+    // Opens only once every handler and the test are waiting at the same time.
+    let all_inside = Arc::new(Barrier::new(CONCURRENCY + 1));
+    let gates: Vec<Arc<Semaphore>> = (0..CONCURRENCY)
+        .map(|_| Arc::new(Semaphore::new(0)))
+        .collect();
+    let handler_barrier = Arc::clone(&all_inside);
+    let handler_gates = gates.clone();
+    runtime
+        .subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>(
+            "parallel.sample-alpha",
+            "Parallel",
+            move |event| {
+                let all_inside = Arc::clone(&handler_barrier);
+                let index: usize = event.value.parse().expect("event index");
+                let gate = Arc::clone(&handler_gates[index]);
+                async move {
+                    tokio::time::timeout(WAIT, all_inside.wait())
+                        .await
+                        .map_err(|_| "the handlers did not run at the same time")?;
+                    let _released = tokio::time::timeout(WAIT, gate.acquire())
+                        .await
+                        .map_err(|_| "the handler was never released")?;
+                    if index == 0 {
+                        return Err("poison".to_string());
+                    }
+                    Ok(())
+                }
+            },
+        );
+    runtime.bus.start().await.unwrap();
+
+    let mut publishes: Vec<_> = (0..CONCURRENCY)
+        .map(|index| {
+            let bus = Arc::clone(&runtime.bus);
+            tokio::spawn(async move {
+                publish_integration_event(bus.as_ref(), &alpha(&index.to_string())).await
+            })
+        })
+        .collect();
+    tokio::time::timeout(WAIT, all_inside.wait())
+        .await
+        .expect("every delivery is being handled at the same time");
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.active_in_flight, CONCURRENCY);
+    assert_eq!(snap.subscriptions[0].pending_messages, 0);
+
+    // Each publish returns when its own delivery is done, whatever the others are doing, and only
+    // the publish of the dead-lettered delivery fails.
+    for index in (0..CONCURRENCY).rev() {
+        gates[index].add_permits(1);
+        let result = tokio::time::timeout(WAIT, &mut publishes[index])
+            .await
+            .expect("the publish completes with its own delivery")
+            .unwrap();
+        if index == 0 {
+            assert_eq!(result.unwrap_err().code, "EventBus.DeadLettered");
+        } else {
+            result.expect("handled");
+        }
+        assert!(publishes[..index].iter().all(|p| !p.is_finished()));
+    }
+
+    assert!(runtime.diagnostics.wait_for_idle(WAIT).await);
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.total_published, CONCURRENCY as u64);
+    assert_eq!(snap.total_delivered, CONCURRENCY as u64 - 1);
+    assert_eq!(snap.total_dead_lettered, 1);
+    assert_eq!(snap.active_in_flight, 0);
+    assert_eq!(runtime.diagnostics.dead_letters().len(), 1);
+    runtime.bus.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_memory_keeps_further_deliveries_queued_while_every_consumer_is_busy() {
+    const CONCURRENCY: usize = 2;
+    const EVENTS: usize = 5;
+    let mut cfg = config(EventBusTransport::InMemory, 1);
+    cfg.options.consumer_concurrency = CONCURRENCY;
+    let runtime = create_event_bus(cfg, None);
+
+    let started = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let (handler_started, handler_release) = (Arc::clone(&started), Arc::clone(&release));
+    runtime
+        .subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>("busy.sample-alpha", "Busy", move |_| {
+            let (started, release) = (Arc::clone(&handler_started), Arc::clone(&handler_release));
+            async move {
+                started.add_permits(1);
+                let _released = tokio::time::timeout(WAIT, release.acquire())
+                    .await
+                    .map_err(|_| "the handler was never released")?;
+                Ok(())
+            }
+        });
+    runtime.bus.start().await.unwrap();
+
+    let publishes: Vec<_> = (0..EVENTS)
+        .map(|index| {
+            let bus = Arc::clone(&runtime.bus);
+            tokio::spawn(async move {
+                publish_integration_event(bus.as_ref(), &alpha(&index.to_string())).await
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + WAIT;
+    // A consumer takes a delivery off the queue before its handler starts, so wait for both.
+    while (runtime.bus.pending_count("busy.sample-alpha").await != EVENTS - CONCURRENCY
+        || started.available_permits() != CONCURRENCY)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::task::yield_now().await;
+    }
+    // Two are being handled, the rest wait in the subscription's queue.
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.subscriptions[0].pending_messages, EVENTS - CONCURRENCY);
+    assert_eq!(snap.active_in_flight, CONCURRENCY);
+    assert_eq!(started.available_permits(), CONCURRENCY);
+    assert!(publishes.iter().all(|p| !p.is_finished()));
+
+    release.add_permits(EVENTS);
+    for publish in publishes {
+        tokio::time::timeout(WAIT, publish)
+            .await
+            .expect("the publish completes")
+            .unwrap()
+            .expect("handled");
+    }
+    assert!(runtime.diagnostics.wait_for_idle(WAIT).await);
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.subscriptions[0].pending_messages, 0);
+    assert_eq!(snap.total_delivered, EVENTS as u64);
+    assert_eq!(started.available_permits(), EVENTS);
+    runtime.bus.stop().await;
+}
+
+/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rabbitmq_handles_the_deliveries_of_one_queue_concurrently() {
+    if std::env::var("APP_TEST_RABBITMQ_URL")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return;
+    }
+    const CONCURRENCY: usize = 3;
+    let mut cfg = config(EventBusTransport::RabbitMq, 1);
+    cfg.options.consumer_concurrency = CONCURRENCY;
+    let runtime = create_event_bus(cfg, None);
+    let name: &'static str =
+        Box::leak(format!("test-{}.parallel", Uuid::now_v7().simple()).into_boxed_str());
+
+    // Opens only once every handler and the test are waiting at the same time.
+    let all_inside = Arc::new(Barrier::new(CONCURRENCY + 1));
+    let handler_barrier = Arc::clone(&all_inside);
+    runtime
+        .subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>(name, "Parallel", move |_| {
+            let all_inside = Arc::clone(&handler_barrier);
+            async move {
+                tokio::time::timeout(WAIT, all_inside.wait())
+                    .await
+                    .map_err(|_| "the handlers did not run at the same time")?;
+                Ok(())
+            }
+        });
+    runtime.bus.start().await.unwrap();
+
+    for index in 0..CONCURRENCY {
+        publish_integration_event(runtime.bus.as_ref(), &alpha(&index.to_string()))
+            .await
+            .expect("publisher confirm");
+    }
+    tokio::time::timeout(WAIT, all_inside.wait())
+        .await
+        .expect("every delivery is being handled at the same time");
+    assert!(runtime.diagnostics.wait_for_idle(WAIT).await);
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.total_delivered, CONCURRENCY as u64);
+    assert_eq!(snap.total_dead_lettered, 0);
     runtime.bus.stop().await;
 }
 

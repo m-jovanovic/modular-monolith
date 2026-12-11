@@ -25,21 +25,32 @@ const (
 	maxErrorLength = 1900
 )
 
-// Options bound how often a failing message is retried and how long processed messages are kept.
+// Options bound how often a failing message is retried, how long processed messages are kept and how
+// many workers dispatch one module's outbox.
 type Options struct {
 	MaxAttempts int
 	RetryDelay  time.Duration
 	// RetentionDays deletes processed outbox rows and inbox records older than this; zero or less keeps them.
 	RetentionDays int
+	// Workers is the number of outbox workers per module; below 1 means 1.
+	Workers int
 }
 
-// OptionsFrom reads Outbox__MaxAttempts, Outbox__RetryDelaySeconds and Outbox__RetentionDays.
+// OptionsFrom reads Outbox__MaxAttempts, Outbox__RetryDelaySeconds, Outbox__RetentionDays and Outbox__Workers.
 func OptionsFrom(cfg common.Config) Options {
 	return Options{
 		MaxAttempts:   max(1, cfg.OutboxMaxAttempts),
 		RetryDelay:    time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
 		RetentionDays: cfg.OutboxRetentionDays,
+		Workers:       cfg.OutboxWorkers,
 	}
+}
+
+// EffectiveWorkers caps the configured workers per module so that claimed batches never hold more than
+// half of the connection pool: a worker keeps its connection for the whole batch while the handlers it
+// waits for need connections of their own.
+func EffectiveWorkers(configured, poolMax, moduleCount int) int {
+	return min(max(1, configured), max(1, poolMax/(2*max(1, moduleCount))))
 }
 
 const (
@@ -47,7 +58,9 @@ const (
 	retentionBatchSize = 1000
 )
 
-// Signal is a capacity-1 wakeup channel pulsed right after an outbox transaction commits.
+// Signal is a capacity-1 wakeup channel pulsed right after an outbox transaction commits. Every worker
+// of the module waits on it, so one pulse wakes one idle worker; a pulse nobody is waiting for stays
+// buffered for the next worker that becomes idle.
 type Signal struct {
 	ch chan struct{}
 }
@@ -177,6 +190,7 @@ type Processor struct {
 	handlers map[string][]Handler
 	tracer   *common.Telemetry
 	opts     Options
+	workers  int
 	busy     atomic.Int64
 
 	nextPurge time.Time
@@ -191,6 +205,7 @@ func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, han
 		handlers: handlers,
 		tracer:   tracer,
 		opts:     opts,
+		workers:  max(1, opts.Workers),
 	}
 }
 
@@ -198,15 +213,15 @@ func (p *Processor) IsBusy() bool {
 	return p.busy.Load() > 0
 }
 
-// Start drains pending messages on boot, then on every commit signal and every two seconds.
+// Start runs the module's outbox workers. The first one drains pending messages on boot, then on every
+// commit signal and every two seconds, and purges expired messages. The others have no timer: they wait
+// for the signal only, so an idle module still polls the database once every two seconds.
 func (p *Processor) Start(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		for {
-			if err := p.ProcessPending(ctx); err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "outbox processing failed", "module", p.module, "error", err)
-			}
+			p.drain(ctx)
 			if now := time.Now(); now.After(p.nextPurge) {
 				p.nextPurge = now.Add(retentionInterval)
 				if purged, err := p.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
@@ -223,6 +238,24 @@ func (p *Processor) Start(ctx context.Context) {
 			}
 		}
 	}()
+	for range p.workers - 1 {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-p.signal.ch:
+				}
+				p.drain(ctx)
+			}
+		}()
+	}
+}
+
+func (p *Processor) drain(ctx context.Context) {
+	if err := p.ProcessPending(ctx); err != nil && ctx.Err() == nil {
+		slog.ErrorContext(ctx, "outbox processing failed", "module", p.module, "error", err)
+	}
 }
 
 // PurgeExpired deletes processed outbox messages and inbox records older than RetentionDays, in batches.
@@ -285,6 +318,11 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 	})
 	if err != nil {
 		return false, err
+	}
+	// A full batch probably left messages behind: wake one more worker before dispatching this batch,
+	// so the number of busy workers grows with the backlog.
+	if len(batch) == batchSize && p.workers > 1 {
+		p.signal.Notify()
 	}
 
 	failed := 0

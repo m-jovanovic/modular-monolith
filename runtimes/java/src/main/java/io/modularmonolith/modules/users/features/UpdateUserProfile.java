@@ -56,6 +56,7 @@ public final class UpdateUserProfile {
                     return Result.failure(UserErrors.notFound(cmd.userId()));
                 }
                 User user = opt.get();
+                // The clock is read under the user's row lock, so two updates of one user get timestamps in commit order.
                 Result<Void> updated = user.updateProfile(cmd.firstName(), cmd.lastName(), clock.utcNow());
                 if (updated.isFailure()) {
                     return updated;
@@ -82,7 +83,7 @@ public final class UpdateUserProfile {
         @Override
         public void handle(UserProfileUpdatedDomainEvent ev) {
             eventBus.publish(new UserProfileUpdatedIntegrationEvent(
-                    ev.id(), ev.occurredOnUtc(), ev.userId(), ev.firstName(), ev.lastName()));
+                    ev.id(), ev.occurredOnUtc(), ev.userId(), ev.email(), ev.firstName(), ev.lastName()));
         }
     }
 

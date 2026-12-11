@@ -21,6 +21,8 @@ pub struct EventBusOptions {
     pub channel_capacity: usize,
     pub max_delivery_attempts: u32,
     pub initial_retry_delay_ms: u64,
+    /// Deliveries of one subscription handled at the same time; `1` handles them strictly in order.
+    pub consumer_concurrency: usize,
 }
 
 impl Default for EventBusOptions {
@@ -29,6 +31,7 @@ impl Default for EventBusOptions {
             channel_capacity: 1024,
             max_delivery_attempts: 3,
             initial_retry_delay_ms: 75,
+            consumer_concurrency: 4,
         }
     }
 }

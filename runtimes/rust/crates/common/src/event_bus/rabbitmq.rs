@@ -28,7 +28,6 @@ const TRANSPORT: &str = "rabbitmq";
 pub struct RabbitMqOptions {
     pub connection_string: String,
     pub exchange: String,
-    pub prefetch_count: u16,
 }
 
 impl Default for RabbitMqOptions {
@@ -36,7 +35,6 @@ impl Default for RabbitMqOptions {
         Self {
             connection_string: "amqp://guest:guest@localhost:5672/%2f".into(),
             exchange: "integration-events".into(),
-            prefetch_count: 1,
         }
     }
 }
@@ -50,6 +48,8 @@ struct Connected {
 
 struct Inner {
     options: RabbitMqOptions,
+    /// Prefetch and consumer loops per subscription queue.
+    concurrency: u16,
     subscriptions: Arc<Subscriptions>,
     dispatcher: Arc<SubscriptionDispatcher>,
     subs: OnceLock<Vec<Arc<Subscription>>>,
@@ -58,10 +58,6 @@ struct Inner {
     stopping: AtomicBool,
 }
 
-/// Publishes to a durable topic exchange (routing key = topic) and consumes one durable queue per
-/// subscription with manual acks. A delivery that exhausts its retries is nacked into the
-/// subscription's dead-letter queue (`<subscription>.dead-letter`). Publisher confirms are on, so a
-/// publish only succeeds once the broker has the message.
 /// Parses an AMQP URI. A bare trailing slash (`amqp://host:5672/`) means the default `/` virtual
 /// host, as the .NET, Go, Node and Python clients read it, not the empty virtual host.
 fn parse_connection_string(raw: &str) -> Result<AMQPUri, String> {
@@ -74,6 +70,11 @@ fn parse_connection_string(raw: &str) -> Result<AMQPUri, String> {
     Ok(uri)
 }
 
+/// Publishes to a durable topic exchange (routing key = topic) and consumes one durable queue per
+/// subscription with manual acks, handling up to `concurrency` deliveries of a queue at the same
+/// time (the prefetch). A delivery that exhausts its retries is nacked into the subscription's
+/// dead-letter queue (`<subscription>.dead-letter`). Publisher confirms are on, so a publish only
+/// succeeds once the broker has the message.
 pub struct RabbitMqEventBus {
     inner: Arc<Inner>,
     supervisor: StdMutex<Option<JoinHandle<()>>>,
@@ -84,10 +85,12 @@ impl RabbitMqEventBus {
         options: RabbitMqOptions,
         subscriptions: Arc<Subscriptions>,
         dispatcher: Arc<SubscriptionDispatcher>,
+        concurrency: usize,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 options,
+                concurrency: u16::try_from(concurrency.max(1)).unwrap_or(u16::MAX),
                 subscriptions,
                 dispatcher,
                 subs: OnceLock::new(),
@@ -164,13 +167,10 @@ impl Inner {
         for sub in self.subs() {
             let channel = connection.create_channel().await?;
             channel
-                .basic_qos(
-                    self.options.prefetch_count.max(1),
-                    BasicQosOptions::default(),
-                )
+                .basic_qos(self.concurrency, BasicQosOptions::default())
                 .await?;
             let tag = ShortString::from(format!("{}-{}", sub.name, Uuid::now_v7()));
-            let mut consumer = channel
+            let consumer = channel
                 .basic_consume(
                     sub.name.as_str().into(),
                     tag.clone(),
@@ -178,13 +178,23 @@ impl Inner {
                     FieldTable::default(),
                 )
                 .await?;
-            let inner = Arc::clone(self);
-            let sub = Arc::clone(sub);
-            tokio::spawn(async move {
-                while let Some(Ok(delivery)) = consumer.next().await {
-                    inner.handle(&sub, delivery).await;
-                }
-            });
+            // The loops share the one consumer and hold its lock only while waiting for the next
+            // delivery. Each acks its own delivery after handling it, and the prefetch lets the
+            // broker hand out one delivery per loop.
+            let consumer = Arc::new(Mutex::new(consumer));
+            for _ in 0..self.concurrency {
+                let inner = Arc::clone(self);
+                let sub = Arc::clone(sub);
+                let consumer = Arc::clone(&consumer);
+                tokio::spawn(async move {
+                    loop {
+                        let Some(Ok(delivery)) = consumer.lock().await.next().await else {
+                            break;
+                        };
+                        inner.handle(&sub, delivery).await;
+                    }
+                });
+            }
             consumers.push((channel, tag));
         }
 

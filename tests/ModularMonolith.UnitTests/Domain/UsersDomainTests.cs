@@ -51,7 +51,9 @@ public sealed class UsersDomainTests
         Assert.True(local.UpdateProfile(" Alicia ", " Jones ").IsSuccess);
         Assert.Equal("Alicia", local.FirstName);
         Assert.Equal("Jones", local.LastName);
-        Assert.Single(local.DomainEvents.OfType<UserProfileUpdatedDomainEvent>());
+        Assert.Equal(
+            ("alice@example.com", "Alicia", "Jones"),
+            local.DomainEvents.OfType<UserProfileUpdatedDomainEvent>().Select(e => (e.Email, e.FirstName, e.LastName)).Single());
 
         // SetSingleRole replaces role list
         local.SetSingleRole(Role.WarehouseOperator);

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 )
 
 func TestQualifiedTableRejectsUnsafeNames(t *testing.T) {
@@ -30,5 +31,27 @@ func TestEventBusTransportIsParsedCaseInsensitively(t *testing.T) {
 	t.Setenv("EventBus__Transport", "Kafka")
 	if _, err := common.LoadConfigFromEnv(); err == nil {
 		t.Fatal("expected an unknown transport to be rejected")
+	}
+}
+
+func TestSagaParallelismSettingsDefaultToFourAndAreReadFromTheEnvironment(t *testing.T) {
+	t.Setenv("ASPNETCORE_ENVIRONMENT", "Development")
+	t.Setenv("Authentication__Mode", "LocalJwt")
+	t.Setenv("Jwt__SecretKey", "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!")
+	t.Setenv("Outbox__Workers", "")
+	t.Setenv("EventBus__ConsumerConcurrency", "")
+	cfg, err := common.LoadConfigFromEnv()
+	if err != nil || cfg.OutboxWorkers != 4 || cfg.EventBusConsumerConcurrency != 4 {
+		t.Fatalf("expected both defaults to be 4, got %d and %d (err=%v)", cfg.OutboxWorkers, cfg.EventBusConsumerConcurrency, err)
+	}
+	if got := outbox.OptionsFrom(cfg).Workers; got != 4 {
+		t.Fatalf("outbox options carry %d workers, want 4", got)
+	}
+
+	t.Setenv("Outbox__Workers", "1")
+	t.Setenv("EventBus__ConsumerConcurrency", "8")
+	cfg, err = common.LoadConfigFromEnv()
+	if err != nil || cfg.OutboxWorkers != 1 || cfg.EventBusConsumerConcurrency != 8 {
+		t.Fatalf("expected 1 and 8, got %d and %d (err=%v)", cfg.OutboxWorkers, cfg.EventBusConsumerConcurrency, err)
 	}
 }
