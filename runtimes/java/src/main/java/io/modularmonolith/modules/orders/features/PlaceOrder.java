@@ -131,7 +131,7 @@ public final class PlaceOrder {
             // A retried request with the same key gets the order the first attempt placed.
             String key = (cmd.idempotencyKey() == null || cmd.idempotencyKey().isBlank()) ? null : cmd.idempotencyKey().trim();
             if (key != null) {
-                Optional<UUID> existing = uow.inTransaction(() -> uow.findOrderIdByIdempotencyKey(cmd.customerId(), key));
+                Optional<UUID> existing = uow.findOrderIdByIdempotencyKey(cmd.customerId(), key);
                 if (existing.isPresent()) {
                     return Result.success(existing.get());
                 }
@@ -143,7 +143,7 @@ public final class PlaceOrder {
                     throw e;
                 }
                 // A concurrent retry with the same key placed the order first.
-                return uow.inTransaction(() -> uow.findOrderIdByIdempotencyKey(cmd.customerId(), key))
+                return uow.findOrderIdByIdempotencyKey(cmd.customerId(), key)
                         .map(Result::success)
                         .orElseThrow(() -> e);
             }

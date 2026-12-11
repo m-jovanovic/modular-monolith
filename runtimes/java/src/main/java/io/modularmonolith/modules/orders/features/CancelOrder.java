@@ -53,7 +53,7 @@ public final class CancelOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Order> opt = uow.getOrderById(cmd.orderId());
+                Optional<Order> opt = uow.getOrderForUpdate(cmd.orderId());
                 if (opt.isEmpty() || (cmd.customerId() != null && !cmd.customerId().equals(opt.get().customerId()))) {
                     return Result.failure(OrderErrors.notFound(cmd.orderId()));
                 }

@@ -16,4 +16,6 @@ COPY --from=build /src/target/modular-monolith-api-java.jar /app/modular-monolit
 ENV PORT=8080
 EXPOSE 8080
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-jar", "/app/modular-monolith-api-java.jar"]
+# The JVM's default heap limit is a quarter of the container's memory, which leaves most of it unused while the
+# collector runs far more often than it has to. This process is the only one in the container.
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-jar", "/app/modular-monolith-api-java.jar"]

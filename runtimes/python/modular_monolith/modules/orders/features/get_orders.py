@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList
 from modular_monolith.common.web import problem_response, require_permission
@@ -34,8 +34,6 @@ class GetOrdersQueryHandler:
     _COUNT_SQL = """
         SELECT COUNT(*)::int AS cnt
         FROM orders.orders o
-        WHERE (%s::uuid IS NULL OR o.customer_id = %s::uuid)
-          AND (%s::text IS NULL OR o.status = %s::text)
     """
     _HEADS_SQL = """
         SELECT
@@ -58,8 +56,8 @@ class GetOrdersQueryHandler:
             o.created_at_utc,
             o.updated_at_utc
         FROM orders.orders o
-        WHERE (%s::uuid IS NULL OR o.customer_id = %s::uuid)
-          AND (%s::text IS NULL OR o.status = %s::text)
+    """
+    _PAGE_SQL = """
         ORDER BY o.created_at_utc DESC
         LIMIT %s OFFSET %s
     """
@@ -87,14 +85,22 @@ class GetOrdersQueryHandler:
         offset = (page - 1) * page_size
         status = query.status.strip() if query.status and query.status.strip() else None
 
-        filter_params = (query.customer_id, query.customer_id, status, status)
-        total = int(await self._db.fetch_val(self._COUNT_SQL, filter_params) or 0)
-        heads = await self._db.fetch_all(self._HEADS_SQL, (*filter_params, page_size, offset))
-        if not heads:
-            return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
+        filters: list[Query] = []
+        if query.customer_id is not None:
+            filters.append(("o.customer_id = %s::uuid", (query.customer_id,)))
+        if status is not None:
+            filters.append(("o.status = %s::text", (status,)))
+        where, filter_params = where_clause(filters)
+        async with self._db.session():
+            total, heads = await self._db.fetch_page(
+                (self._COUNT_SQL + where, filter_params),
+                (self._HEADS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
+            )
+            if not heads:
+                return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
 
-        order_ids = [h["id"] for h in heads]
-        item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_ids,))
+            order_ids = [h["id"] for h in heads]
+            item_rows = await self._db.fetch_all(self._ITEMS_SQL, (order_ids,))
         items_by_order: dict[UUID, list[OrderItemResponse]] = {}
         for r in item_rows:
             items_by_order.setdefault(r["order_id"], []).append(

@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::PagedList;
@@ -109,16 +110,26 @@ pub(crate) async fn query_search_products(
     let pattern = search_term.map(|s| format!("%{s}%"));
     let offset = (page - 1) * page_size;
 
+    let mut filters = Vec::new();
+    if category_id.is_some() {
+        filters.push("p.category_id = $1");
+    }
+    if status.is_some() {
+        filters.push("p.status = $2");
+    }
+    if pattern.is_some() {
+        filters.push("(p.name ILIKE $3 OR p.sku ILIKE $3)");
+    }
+    let filter = where_clause(&filters);
+
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL product columns.
-    let rows = sqlx::query(
+    let sql = format!(
         r#"SELECT t.total_count, p.*
         FROM (
             SELECT COUNT(*)::int AS total_count
             FROM catalog.products p
-            WHERE ($1::uuid IS NULL OR p.category_id = $1)
-              AND ($2::text IS NULL OR p.status = $2)
-              AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+            {filter}
         ) t
         LEFT JOIN (
             SELECT
@@ -136,22 +147,24 @@ pub(crate) async fn query_search_products(
                 p.updated_at_utc
             FROM catalog.products p
             JOIN catalog.categories c ON c.id = p.category_id
-            WHERE ($1::uuid IS NULL OR p.category_id = $1)
-              AND ($2::text IS NULL OR p.status = $2)
-              AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+            {filter}
             ORDER BY p.created_at_utc DESC
             LIMIT $4 OFFSET $5
         ) p ON true
-        ORDER BY p.created_at_utc DESC"#,
-    )
-    .bind(category_id)
-    .bind(status)
-    .bind(pattern.as_deref())
-    .bind(page_size as i64)
-    .bind(offset as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
+        ORDER BY p.created_at_utc DESC"#
+    );
+    // The best plan for a text search depends on the term (the trigram indexes for a selective one, a
+    // scan for a broad one), so a search is planned for its term instead of reusing a cached plan.
+    let rows = sqlx::query(&sql)
+        .persistent(pattern.is_none())
+        .bind(category_id)
+        .bind(status)
+        .bind(pattern.as_deref())
+        .bind(page_size as i64)
+        .bind(offset as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
 
     let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     let items = rows

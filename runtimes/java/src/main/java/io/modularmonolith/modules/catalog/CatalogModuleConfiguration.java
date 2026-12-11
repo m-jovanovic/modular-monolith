@@ -71,7 +71,7 @@ public class CatalogModuleConfiguration {
                 jdbcTemplate, outboxSerializer, catalogOutboxSignal, CatalogSchemaMigration.SCHEMA);
 
         return new CatalogModule(
-                new CatalogReadQueries(jdbcTemplate),
+                new CatalogReadQueries(jdbcTemplate, transactionTemplate),
                 dateTimeProvider,
                 new CatalogDb(jdbcTemplate, transactionTemplate, outboxSupport),
                 eventBus);

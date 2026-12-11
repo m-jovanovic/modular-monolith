@@ -62,9 +62,9 @@ public class CommonInfrastructureConfiguration {
             hc.setPassword(db.password());
         }
         hc.setDriverClassName("org.postgresql.Driver");
-        // pgjdbc server-prepares a statement after five runs, and PostgreSQL then switches to a generic plan that
-        // can't prune the optional filters (`? IS NULL OR column = ?`). Custom plans keep each call's plan specific.
-        hc.addDataSourceProperty("options", "-c plan_cache_mode=force_custom_plan");
+        // pgjdbc server-prepares a statement after five runs and keeps 256 of them per connection, and PostgreSQL
+        // (`plan_cache_mode = auto`) then reuses one cached plan unless per-call plans are estimated to run cheaper.
+        // Every query holds only the filters its caller set (see SqlFilters), so none needs a plan made per call.
         // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
         hc.setMaximumPoolSize(64);
         hc.setMinimumIdle(4);
@@ -97,7 +97,7 @@ public class CommonInfrastructureConfiguration {
         return new InMemoryCache();
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     public Argon2idPasswordHasher passwordHasher() {
         return new Argon2idPasswordHasher();
     }

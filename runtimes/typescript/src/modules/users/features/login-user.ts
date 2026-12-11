@@ -51,7 +51,7 @@ export class LoginUserCommandHandler {
     }
 
     const normalizedEmail = command.email.trim().toLowerCase();
-    const user = await this.deps.db.runInTransaction((tx) => tx.getUserByEmail(normalizedEmail));
+    const user = await this.deps.db.findUserByEmail(normalizedEmail);
 
     if (!user || !user.passwordHash) {
       await this.deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);

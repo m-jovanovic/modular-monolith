@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -15,9 +16,9 @@ func NewPgPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database config: %w", err)
 	}
-	// pgx caches prepared statements, so PostgreSQL would switch to generic plans that can't prune the
-	// optional filters (`$1 IS NULL OR column = $1`). Custom plans keep each call's plan specific.
-	poolCfg.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
+	// pgx prepares each distinct statement once per connection, and PostgreSQL's default plan_cache_mode
+	// lets it keep one plan per statement instead of planning every execution. No statement needs a plan
+	// made for its values: the list queries only contain the filters the caller set (see QueryFilter).
 	// All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
 	poolCfg.MaxConns = 64
 	poolCfg.MinConns = 2
@@ -30,6 +31,43 @@ func NewPgPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 	return pool, nil
+}
+
+// QueryFilter collects the conditions a list query applies and their arguments. A filter the caller did
+// not set stays out of the statement, so every statement has one plan that PostgreSQL can cache.
+// pgx requires exactly one argument per placeholder, so the two are built together.
+type QueryFilter struct {
+	conditions []string
+	args       []any
+}
+
+// Add appends a condition that takes no argument.
+func (f *QueryFilter) Add(condition string) {
+	f.conditions = append(f.conditions, condition)
+}
+
+// AddValue appends a condition and its argument. Every "$?" in the condition becomes the argument's placeholder.
+func (f *QueryFilter) AddValue(condition string, value any) {
+	f.args = append(f.args, value)
+	f.Add(strings.ReplaceAll(condition, "$?", "$"+strconv.Itoa(len(f.args))))
+}
+
+// Where returns "WHERE a AND b" for the conditions added, or nothing when there are none.
+func (f *QueryFilter) Where() string {
+	if len(f.conditions) == 0 {
+		return ""
+	}
+	return "WHERE " + strings.Join(f.conditions, " AND ")
+}
+
+// Placeholder returns the placeholder of the n-th argument (from 1) that follows the filter's own in Args.
+func (f *QueryFilter) Placeholder(n int) string {
+	return "$" + strconv.Itoa(len(f.args)+n)
+}
+
+// Args returns the filter's arguments followed by more, in placeholder order.
+func (f *QueryFilter) Args(more ...any) []any {
+	return append(append(make([]any, 0, len(f.args)+len(more)), f.args...), more...)
 }
 
 // VerifyZeroPublicSchemaTables fails startup if any BASE TABLE exists in PostgreSQL's public schema.

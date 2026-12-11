@@ -10,8 +10,6 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.contracts.ShipmentFulfilmentStartedIntegrationEvent;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
-import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentFulfilmentStartedDomainEvent;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,19 +40,7 @@ public final class StartShipmentPicking {
             if (err.isPresent()) {
                 return Result.failure(err.get());
             }
-            return uow.inTransaction(() -> {
-                Optional<Shipment> opt = uow.getById(cmd.shipmentId());
-                if (opt.isEmpty()) {
-                    return Result.failure(ShipmentErrors.notFound(cmd.shipmentId()));
-                }
-                Shipment s = opt.get();
-                Result<Void> r = s.startPicking(clock.utcNow());
-                if (r.isFailure()) {
-                    return r;
-                }
-                uow.update(s);
-                return Result.success();
-            });
+            return uow.change(cmd.shipmentId(), s -> s.startPicking(clock.utcNow()));
         }
     }
 

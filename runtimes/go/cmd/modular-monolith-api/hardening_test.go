@@ -15,12 +15,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
+	shpdatabase "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/database"
+	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
 
-// TestReviewHardening covers idempotent order placement, the cancel/dispatch race, message retention
-// and the customer permission set.
+// TestReviewHardening covers idempotent order placement, the cancel/dispatch race, concurrent shipment
+// transitions, message retention and the customer permission set.
 func TestReviewHardening(t *testing.T) {
 	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
 	if dbURL == "" {
@@ -148,6 +151,86 @@ func TestReviewHardening(t *testing.T) {
 		flushAllOutboxesAndBus(t, ctx, app)
 		if onHand, reserved := stockOf(productID); onHand != 2 || reserved != 0 {
 			t.Fatalf("expected 2 on hand and 0 reserved after dispatch, got %d/%d", onHand, reserved)
+		}
+	})
+
+	t.Run("ShipmentTransitionThatLosesARaceIsRefused", func(t *testing.T) {
+		productID := w.createProduct(4)
+		code, orderID := placeOrder(productID, "", 1)
+		if code != http.StatusCreated {
+			t.Fatalf("place order: %d", code)
+		}
+		flushAllOutboxesAndBus(t, ctx, app)
+		var shipmentID uuid.UUID
+		if err := pool.QueryRow(ctx, "SELECT id FROM shipments.shipments WHERE order_id = $1", orderID).Scan(&shipmentID); err != nil {
+			t.Fatalf("no shipment for the order: %v", err)
+		}
+		base := "/api/shipments/" + shipmentID.String()
+		raised := func(eventType string) int {
+			var count int
+			if err := pool.QueryRow(ctx,
+				"SELECT COUNT(*)::int FROM shipments.outbox_messages WHERE type = $1 AND content->>'shipmentId' = $2",
+				eventType+".v1", shipmentID.String()).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+
+		// Another request starts picking between this one's read and its write: the stale write must not land.
+		db := shpdatabase.NewDB(pool, outbox.NewSignal())
+		res, err := db.ChangeShipment(ctx, shipmentID, func(sh *shpdomain.Shipment) domain.Result[struct{}] {
+			if rec := doJSON(t, app.Handler, http.MethodPost, base+"/start-picking", w.warehouse, nil); rec.Code != http.StatusNoContent {
+				t.Errorf("start picking: %d %s", rec.Code, rec.Body.String())
+			}
+			return sh.MarkPacked(time.Now())
+		})
+		if err != nil || !res.IsFailure() || res.Error().Code != "Shipments.ChangedConcurrently" || res.Error().Type != domain.ErrorTypeConflict {
+			t.Fatalf("expected the 409 Shipments.ChangedConcurrently conflict, got %+v (%v)", res, err)
+		}
+		if count := raised(shpdomain.EventTypeShipmentFulfilmentStarted); count != 1 {
+			t.Fatalf("expected fulfilment to start once, got %d events", count)
+		}
+
+		// Several operators dispatch the same shipment at once: one wins and raises the event, the rest get 409.
+		codes := make([]int, 6)
+		var wg sync.WaitGroup
+		for i := range codes {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				codes[i] = doJSON(t, app.Handler, http.MethodPost, base+"/dispatch", w.warehouse, map[string]any{"carrier": "DHL"}).Code
+			}(i)
+		}
+		wg.Wait()
+		dispatched := 0
+		for _, code := range codes {
+			switch code {
+			case http.StatusNoContent:
+				dispatched++
+			case http.StatusConflict:
+			default:
+				t.Errorf("unexpected dispatch status %d", code)
+			}
+		}
+		if count := raised(shpdomain.EventTypeShipmentDispatched); dispatched != 1 || count != 1 {
+			t.Fatalf("expected one dispatch and one event, got %d dispatches (%v) and %d events", dispatched, codes, count)
+		}
+		flushAllOutboxesAndBus(t, ctx, app)
+		if onHand, reserved := stockOf(productID); onHand != 3 || reserved != 0 {
+			t.Fatalf("expected 3 on hand and 0 reserved after one dispatch, got %d/%d", onHand, reserved)
+		}
+
+		// A transition whose write fails is an opaque server error, and it works again once the fault is gone.
+		installFaultFunction(t, ctx, pool, "shipments")
+		mustExec(t, ctx, pool, "CREATE TRIGGER zz_injected_fault BEFORE UPDATE ON shipments.shipments FOR EACH STATEMENT EXECUTE FUNCTION shipments.zz_injected_fault()")
+		rec := doJSON(t, app.Handler, http.MethodPost, base+"/deliver", w.warehouse, nil)
+		mustExec(t, ctx, pool, "DROP TRIGGER zz_injected_fault ON shipments.shipments")
+		mustExec(t, ctx, pool, "DROP FUNCTION shipments.zz_injected_fault()")
+		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), injectedFault) {
+			t.Fatalf("expected an opaque 500, got %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, app.Handler, http.MethodPost, base+"/deliver", w.warehouse, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("deliver: %d %s", rec.Code, rec.Body.String())
 		}
 	})
 

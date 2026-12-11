@@ -4,10 +4,21 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator;
 import org.bouncycastle.crypto.params.Argon2Parameters;
 
-public final class Argon2idPasswordHasher {
+/**
+ * Argon2id password hashing. One hash is pure computation over about 19 MiB for tens of milliseconds, and a virtual
+ * thread is never preempted, so on the request's virtual thread it would hold a carrier thread for that long while
+ * other requests wait. Hashes therefore run on a few platform threads that the operating system schedules; the
+ * calling virtual thread parks until the result is ready. The pool size also caps the memory that concurrent
+ * sign-ins and registrations can take.
+ */
+public final class Argon2idPasswordHasher implements AutoCloseable {
     private static final int ARGON2_VERSION = Argon2Parameters.ARGON2_VERSION_13; // 19
     private static final int ARGON2_MEMORY_KIB = 19_456;
     private static final int ARGON2_ITERATIONS = 2;
@@ -24,6 +35,9 @@ public final class Argon2idPasswordHasher {
     private static final Base64.Decoder B64_DECODER = Base64.getDecoder();
 
     private final SecureRandom secureRandom = new SecureRandom();
+    private final ExecutorService hashingThreads = Executors.newFixedThreadPool(
+            Math.max(1, Runtime.getRuntime().availableProcessors() / 2),
+            Thread.ofPlatform().daemon().name("argon2id-", 0).factory());
 
     public String hash(String password) {
         byte[] salt = new byte[SALT_BYTES];
@@ -32,8 +46,8 @@ public final class Argon2idPasswordHasher {
     }
 
     public String hashWithSalt(String password, byte[] salt) {
-        byte[] derived = deriveArgon2id(
-                password, salt, ARGON2_VERSION, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM, HASH_BYTES);
+        byte[] derived = onHashingThread(() -> deriveArgon2id(
+                password, salt, ARGON2_VERSION, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM, HASH_BYTES));
         return CANONICAL_PREFIX + B64_NO_PAD.encodeToString(salt) + "$" + B64_NO_PAD.encodeToString(derived);
     }
 
@@ -41,11 +55,20 @@ public final class Argon2idPasswordHasher {
         if (password == null || encodedHash == null || encodedHash.isBlank()) {
             return false;
         }
-        return verifyArgon2id(password, encodedHash);
+        return onHashingThread(() -> verifyArgon2id(password, encodedHash));
     }
 
     public void verifyDummy(String password) {
-        verifyArgon2id(password != null ? password : "", DUMMY_HASH);
+        onHashingThread(() -> verifyArgon2id(password != null ? password : "", DUMMY_HASH));
+    }
+
+    private <T> T onHashingThread(Supplier<T> work) {
+        return CompletableFuture.supplyAsync(work, hashingThreads).join();
+    }
+
+    @Override
+    public void close() {
+        hashingThreads.shutdown();
     }
 
     private static boolean verifyArgon2id(String password, String phc) {

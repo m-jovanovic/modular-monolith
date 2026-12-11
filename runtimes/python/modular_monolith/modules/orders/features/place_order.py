@@ -79,7 +79,7 @@ class PlaceOrderCommandHandler:
         # A retried request with the same key gets the order the first attempt placed.
         key = command.idempotency_key.strip() if command.idempotency_key and command.idempotency_key.strip() else None
         if key is not None:
-            existing = await self._find_by_idempotency_key(command.customer_id, key)
+            existing = await self._db.find_order_id_by_idempotency_key(command.customer_id, key)
             if existing is not None:
                 return Result.success(existing)
 
@@ -90,14 +90,10 @@ class PlaceOrderCommandHandler:
             if key is None or not is_idempotency_key_conflict(exc):
                 raise
             # A concurrent retry with the same key placed the order first.
-            existing = await self._find_by_idempotency_key(command.customer_id, key)
+            existing = await self._db.find_order_id_by_idempotency_key(command.customer_id, key)
             if existing is None:
                 raise
             return Result.success(existing)
-
-    async def _find_by_idempotency_key(self, customer_id: UUID, key: str) -> UUID | None:
-        async with self._db.transaction_scope():
-            return await self._db.find_order_id_by_idempotency_key(customer_id, key)
 
     async def _place(self, command: PlaceOrderCommand, idempotency_key: str | None) -> Result[UUID]:
         now = self._clock()

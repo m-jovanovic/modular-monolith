@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.web import format_utc, problem_response, require_permission
 from modular_monolith.modules.shipments.domain import ShipmentErrors
@@ -91,7 +91,6 @@ class GetShipmentByIdQueryHandler:
             s.dispatched_at_utc,
             s.delivered_at_utc
         FROM shipments.shipments s
-        WHERE s.id = %s AND (%s::uuid IS NULL OR s.customer_id = %s)
     """
     _ITEMS_SQL = """
         SELECT
@@ -109,10 +108,16 @@ class GetShipmentByIdQueryHandler:
         self._db = db
 
     async def handle(self, shipment_id: UUID, customer_id: UUID | None = None) -> Result[ShipmentResponse]:
-        head = await self._db.fetch_one(self._HEAD_SQL, (shipment_id, customer_id, customer_id))
-        if head is None:
+        filters: list[Query] = [("s.id = %s", (shipment_id,))]
+        if customer_id is not None:
+            filters.append(("s.customer_id = %s", (customer_id,)))
+        where, head_params = where_clause(filters)
+        head_rows, item_rows = await self._db.fetch_batch(
+            (self._HEAD_SQL + where, head_params), (self._ITEMS_SQL, (shipment_id,))
+        )
+        if not head_rows:
             return Result.failure(ShipmentErrors.not_found(shipment_id))
-        item_rows = await self._db.fetch_all(self._ITEMS_SQL, (shipment_id,))
+        head = head_rows[0]
         items = [
             ShipmentItemResponse(
                 id=r["id"],

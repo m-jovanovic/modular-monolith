@@ -124,6 +124,9 @@ class AppSettings:
     trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
     # Server__Workers: uvicorn worker processes. One process runs on one core; production runs one per core.
     workers: int = 1
+    # Server__AccessLog: uvicorn's per-request log line. Off by default: the gateway keeps the access log, and
+    # formatting and writing a line per request costs more than routing it.
+    access_log: bool = False
 
     @property
     def pool_size_per_worker(self) -> int:
@@ -232,6 +235,7 @@ class AppSettings:
             port=port,
             database_dsn=dsn,
             workers=max(1, _parse_int(_env("Server__Workers") or "1", 1)),
+            access_log=_parse_bool(_env("Server__AccessLog"), False),
             apply_migrations_on_startup=apply_migrations,
             seed_demo_data=is_dev and auth_mode.lower() == "localjwt" and seed_demo,
             auth_mode=auth_mode,

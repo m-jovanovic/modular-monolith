@@ -70,15 +70,43 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 		FROM orders.orders o
 		WHERE o.id = $1`
 
+	const itemsSQL = `
+		SELECT oi.id, oi.product_id, oi.sku, oi.product_name, oi.quantity, oi.unit_price::float8, oi.line_total::float8
+		FROM orders.order_items oi
+		WHERE oi.order_id = $1
+		ORDER BY oi.sku ASC`
+
 	var oid, cid uuid.UUID
 	var r OrderResponse
 	var createdAt, updatedAt time.Time
-	err := h.pool.QueryRow(ctx, headSQL, id).Scan(
-		&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
-		&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-		&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
-		&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
-	)
+	items := make([]OrderItemResponse, 0)
+
+	// The order and its lines go in one batch: one pooled connection and one round trip.
+	batch := &pgx.Batch{}
+	batch.Queue(headSQL, id).QueryRow(func(row pgx.Row) error {
+		return row.Scan(
+			&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
+			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+			&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
+			&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
+		)
+	})
+	batch.Queue(itemsSQL, id).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var iid, pid uuid.UUID
+			var it OrderItemResponse
+			if err := rows.Scan(&iid, &pid, &it.SKU, &it.ProductName, &it.Quantity, &it.UnitPrice, &it.LineTotal); err != nil {
+				return err
+			}
+			it.ID = iid.String()
+			it.ProductID = pid.String()
+			it.UnitPrice = domain.RoundMoney(it.UnitPrice)
+			it.LineTotal = domain.RoundMoney(it.LineTotal)
+			items = append(items, it)
+		}
+		return nil
+	})
+	err := h.pool.SendBatch(ctx, batch).Close()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Failure[OrderResponse](orddomain.ErrOrderNotFound(id)), nil
 	}
@@ -90,35 +118,6 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	r.TotalAmount = domain.RoundMoney(r.TotalAmount)
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-
-	const itemsSQL = `
-		SELECT oi.id, oi.product_id, oi.sku, oi.product_name, oi.quantity, oi.unit_price::float8, oi.line_total::float8
-		FROM orders.order_items oi
-		WHERE oi.order_id = $1
-		ORDER BY oi.sku ASC`
-
-	rows, err := h.pool.Query(ctx, itemsSQL, id)
-	if err != nil {
-		return domain.Result[OrderResponse]{}, err
-	}
-	defer rows.Close()
-
-	items := make([]OrderItemResponse, 0)
-	for rows.Next() {
-		var iid, pid uuid.UUID
-		var it OrderItemResponse
-		if err := rows.Scan(&iid, &pid, &it.SKU, &it.ProductName, &it.Quantity, &it.UnitPrice, &it.LineTotal); err != nil {
-			return domain.Result[OrderResponse]{}, err
-		}
-		it.ID = iid.String()
-		it.ProductID = pid.String()
-		it.UnitPrice = domain.RoundMoney(it.UnitPrice)
-		it.LineTotal = domain.RoundMoney(it.LineTotal)
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return domain.Result[OrderResponse]{}, err
-	}
 	r.Items = items
 	if query.CustomerID != nil && r.CustomerID != query.CustomerID.String() {
 		return domain.Failure[OrderResponse](orddomain.ErrOrderNotFound(id)), nil

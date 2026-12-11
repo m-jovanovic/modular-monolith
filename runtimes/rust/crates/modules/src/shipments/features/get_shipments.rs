@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::iso_utc_opt;
 use modular_monolith_common::domain::AppError;
@@ -119,18 +120,34 @@ impl GetShipmentsHandler {
     ) -> AppResult<PagedList<ShipmentResponse>> {
         let clean_status = status.map(str::trim).filter(|s| !s.is_empty());
         let (page, page_size, offset) = normalize_paging(page, page_size);
-        let total_count: i64 = sqlx::query_scalar(
+        let mut filters = Vec::new();
+        if clean_status.is_some() {
+            filters.push("s.status = $1");
+        }
+        if owner.is_some() {
+            filters.push("s.customer_id = $2");
+        }
+        let filter = where_clause(&filters);
+
+        // The count, the page and its lines run on one connection: three statements in a row from the
+        // pool would queue for a connection three times.
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+        let count_sql = format!(
             r#"SELECT COUNT(*)
             FROM shipments.shipments s
-            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)"#,
-        )
-        .bind(clean_status)
-        .bind(owner)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+            {filter}"#
+        );
+        let total_count: i64 = sqlx::query_scalar(&count_sql)
+            .bind(clean_status)
+            .bind(owner)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
         let total_count = i32::try_from(total_count).unwrap_or(i32::MAX);
-        let heads = sqlx::query(
+        let page_sql = format!(
             r#"SELECT
                 s.id,
                 s.shipment_number,
@@ -148,17 +165,18 @@ impl GetShipmentsHandler {
                 s.dispatched_at_utc,
                 s.delivered_at_utc
             FROM shipments.shipments s
-            WHERE ($1::text IS NULL OR s.status = $1) AND ($2::uuid IS NULL OR s.customer_id = $2)
+            {filter}
             ORDER BY s.created_at_utc DESC, s.id DESC
-            LIMIT $3 OFFSET $4"#,
-        )
-        .bind(clean_status)
-        .bind(owner)
-        .bind(i64::from(page_size))
-        .bind(offset)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+            LIMIT $3 OFFSET $4"#
+        );
+        let heads = sqlx::query(&page_sql)
+            .bind(clean_status)
+            .bind(owner)
+            .bind(i64::from(page_size))
+            .bind(offset)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
 
         if heads.is_empty() {
             return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
@@ -178,9 +196,10 @@ impl GetShipmentsHandler {
             ORDER BY si.sku ASC"#,
         )
         .bind(&shipment_ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+        drop(conn);
 
         let mut items_by_shipment: HashMap<Uuid, Vec<ShipmentItemResponse>> = HashMap::new();
         for r in item_rows {

@@ -3,13 +3,16 @@ package io.modularmonolith.integration;
 import io.modularmonolith.api.ModularMonolithApplication;
 import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.ModuleSchemaMigration;
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
 import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
+import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
+import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
@@ -19,18 +22,28 @@ import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductSnapshot;
+import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
+import io.modularmonolith.modules.catalog.database.ProductRow;
 import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
+import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
+import io.modularmonolith.modules.inventory.database.StockItemRow;
+import io.modularmonolith.modules.inventory.database.StockMovementRow;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.CommitDispatchedStockCommand;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommand;
 import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.ReleaseOrderStockCommand;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockCommand;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockLine;
 import io.modularmonolith.modules.orders.OrdersModule;
+import io.modularmonolith.modules.orders.database.OrderRow;
+import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
 import io.modularmonolith.modules.shipments.ShipmentsModule;
+import io.modularmonolith.modules.shipments.database.ShipmentsDb;
+import io.modularmonolith.modules.shipments.database.ShipmentRow;
+import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
@@ -1127,6 +1140,199 @@ class FullStackIntegrationTests {
                 transactionTemplate, new OutboxWakeupSignal(), outboxSerializer, outboxTracker,
                 new OutboxOptions(2, 0, 0), List.of()).purgeExpired());
         jdbcTemplate.update("DELETE FROM orders.outbox_messages WHERE id = ?", freshOut);
+    }
+
+    @Test
+    @Order(11)
+    void shipmentTransitionsAreCompareAndSetSoALostRaceIsAConflict() throws Exception {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "CAS-" + UUID.randomUUID().toString().substring(0, 8),
+                "Compare-and-set part", BigDecimal.TEN, "USD", 10, 1);
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
+                authEntity(buyer, Map.of(
+                        "shippingStreet", "1 Race Rd",
+                        "shippingCity", "Austin",
+                        "shippingCountry", "USA",
+                        "shippingPostalCode", "78701",
+                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
+                JsonNode.class);
+        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
+        String orderId = placed.getBody().get("orderId").asString();
+        awaitAllMessagingIdle();
+        UUID shipmentId = findShipmentIdForOrder(warehouse, UUID.fromString(orderId));
+        assertNotNull(shipmentId);
+        // A redelivered reservation event finds the shipment and creates no second one.
+        assertEquals(shipmentId, shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(
+                UUID.fromString(orderId), UUID.randomUUID(), "ORD-CAS", "Recipient", "Street", "City", "US", "10000",
+                List.of())).value());
+
+        // Another request moves the shipment between this one's read and its write: the write must not land.
+        ShipmentsDb db = new ShipmentsDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "shipments"));
+        Result<Void> lost = db.change(shipmentId, shipment -> {
+            assertTrue(shipmentsFacade.startPicking(shipmentId).isSuccess());
+            return shipment.startPicking(Instant.now());
+        });
+        assertTrue(lost.isFailure());
+        assertEquals("Shipments.ChangedConcurrently", lost.error().code());
+        assertEquals(ErrorType.CONFLICT, lost.error().type());
+        assertEquals("Shipments.NotFound", db.change(UUID.randomUUID(), shipment -> Result.success()).error().code());
+        awaitAllMessagingIdle();
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM shipments.outbox_messages WHERE type LIKE '%FulfilmentStarted%' AND content::text LIKE ?",
+                Integer.class, "%" + shipmentId + "%"), "The losing request must not write a second event.");
+
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/pack",
+                HttpMethod.POST, authEntity(warehouse, null), Void.class).getStatusCode());
+
+        // Two dispatches of the same shipment at once: exactly one wins, the other is told about the conflict.
+        List<HttpStatus> statuses = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<ResponseEntity<String>> dispatch = () -> exchange(
+                    "/api/shipments/" + shipmentId + "/dispatch", HttpMethod.POST,
+                    authEntity(warehouse, Map.of("carrier", "DHL Express", "trackingCode", "DHL-CAS")), String.class);
+            for (var result : executor.invokeAll(java.util.Collections.nCopies(2, dispatch))) {
+                statuses.add(HttpStatus.valueOf(result.get().getStatusCode().value()));
+            }
+        }
+        statuses.sort(null);
+        assertEquals(List.of(HttpStatus.NO_CONTENT, HttpStatus.CONFLICT), statuses);
+        awaitAllMessagingIdle();
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM shipments.outbox_messages WHERE type LIKE '%ShipmentDispatched%' AND content::text LIKE ?",
+                Integer.class, "%" + shipmentId + "%"));
+        assertEquals("Shipped", exchange("/api/orders/" + orderId, HttpMethod.GET, authEntity(buyer, null),
+                JsonNode.class).getBody().get("status").asString());
+    }
+
+    @Test
+    @Order(12)
+    void readQueriesReturnTheSameRowsWithEachOptionalFilterSetOrLeftOut() {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        String sku = "FLT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        // On-hand stock at the reorder threshold, so the product is in the low-stock list.
+        UUID productId = createPublishedProduct(catalog, categoryId, sku, "Filter part", BigDecimal.TEN, "USD", 10, 10);
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
+                authEntity(buyer, Map.of(
+                        "shippingStreet", "1 Filter Rd",
+                        "shippingCity", "Austin",
+                        "shippingCountry", "USA",
+                        "shippingPostalCode", "78701",
+                        "items", List.of(Map.of("productId", productId, "quantity", 1)))),
+                JsonNode.class);
+        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
+        UUID orderId = UUID.fromString(placed.getBody().get("orderId").asString());
+        awaitAllMessagingIdle();
+        UUID customerId = jdbcTemplate.queryForObject(
+                "SELECT customer_id FROM orders.orders WHERE id = ?", UUID.class, orderId);
+        UUID shipmentId = jdbcTemplate.queryForObject(
+                "SELECT id FROM shipments.shipments WHERE order_id = ?", UUID.class, orderId);
+        UUID stranger = UUID.randomUUID();
+
+        // Each expectation states every filter in one fixed statement, where an unset one is a NULL parameter.
+        CatalogReadQueries catalogQueries = new CatalogReadQueries(jdbcTemplate, transactionTemplate);
+        for (UUID category : unsetAnd(categoryId)) {
+            for (String status : unsetAnd("Active")) {
+                for (String pattern : unsetAnd("%" + sku + "%")) {
+                    List<UUID> expected = jdbcTemplate.queryForList(
+                            "SELECT p.id FROM catalog.products p WHERE (CAST(? AS uuid) IS NULL OR p.category_id = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR p.status = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR p.name ILIKE ? OR p.sku ILIKE ?)",
+                            UUID.class, category, category, status, status, pattern, pattern, pattern);
+                    PagedList<ProductRow> found = catalogQueries.searchProducts(pattern, category, status, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ProductRow::id).toList());
+                    assertEquals(pattern == null ? found.totalCount() : 1, found.totalCount());
+                }
+            }
+        }
+        assertEquals(0, catalogQueries.searchProducts(null, stranger, null, 1, 100).totalCount());
+
+        OrdersReadQueries ordersQueries = new OrdersReadQueries(jdbcTemplate);
+        for (UUID customer : unsetAnd(customerId)) {
+            for (String status : unsetAnd("Confirmed")) {
+                List<UUID> expected = jdbcTemplate.queryForList(
+                        "SELECT id FROM orders.orders WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
+                                + "AND (CAST(? AS text) IS NULL OR status = ?)",
+                        UUID.class, customer, customer, status, status);
+                PagedList<OrderRow> found = ordersQueries.findOrders(customer, status, 1, 100);
+                assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderRow::id).toList());
+                assertTrue(expected.contains(orderId));
+                assertTrue(found.items().stream().allMatch(o -> customer == null || customer.equals(o.customerId())));
+                assertTrue(found.items().stream().allMatch(o -> status == null || status.equals(o.status())));
+            }
+            Integer orders = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*)::int FROM orders.orders WHERE CAST(? AS uuid) IS NULL OR customer_id = ?",
+                    Integer.class, customer, customer);
+            assertEquals(orders, ordersQueries.computeOverview(customer).totalOrders());
+        }
+        assertEquals(0, ordersQueries.findOrders(stranger, null, 1, 100).totalCount());
+        assertEquals(0, ordersQueries.computeOverview(stranger).totalOrders());
+        assertEquals(0, BigDecimal.ZERO.compareTo(ordersQueries.computeOverview(stranger).confirmedRevenue()));
+
+        ShipmentsReadQueries shipmentsQueries = new ShipmentsReadQueries(jdbcTemplate);
+        for (UUID customer : unsetAnd(customerId)) {
+            for (String status : unsetAnd("Pending")) {
+                List<UUID> expected = jdbcTemplate.queryForList(
+                        "SELECT id FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
+                                + "AND (CAST(? AS text) IS NULL OR status = ?)",
+                        UUID.class, customer, customer, status, status);
+                List<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, 100, 0);
+                assertSamePage(expected, shipmentsQueries.countShipments(status, customer),
+                        found.stream().map(ShipmentRow::id).toList());
+                assertTrue(expected.contains(shipmentId));
+                assertTrue(found.stream().allMatch(s -> status == null || status.equals(s.status())));
+            }
+            assertEquals(shipmentId, shipmentsQueries.findShipmentById(shipmentId, customer).orElseThrow().id());
+        }
+        assertEquals(0, shipmentsQueries.countShipments(null, stranger));
+        assertTrue(shipmentsQueries.findShipments(null, stranger, 100, 0).isEmpty());
+        assertTrue(shipmentsQueries.findShipmentById(shipmentId, stranger).isEmpty());
+        assertTrue(shipmentsQueries.findShipmentById(UUID.randomUUID(), null).isEmpty());
+
+        InventoryReadQueries inventoryQueries = new InventoryReadQueries(jdbcTemplate);
+        for (UUID product : unsetAnd(productId)) {
+            List<UUID> expected = jdbcTemplate.queryForList(
+                    "SELECT id FROM inventory.stock_movements WHERE CAST(? AS uuid) IS NULL OR product_id = ?",
+                    UUID.class, product, product);
+            List<StockMovementRow> found = inventoryQueries.findMovements(product, 200);
+            assertSamePage(expected, expected.size(), found.stream().map(StockMovementRow::id).toList());
+            assertEquals(Math.min(200, expected.size()), found.size());
+            assertTrue(found.stream().allMatch(m -> product == null || product.equals(m.productId())));
+        }
+        assertFalse(inventoryQueries.findMovements(productId, 200).isEmpty());
+        assertTrue(inventoryQueries.findMovements(stranger, 200).isEmpty());
+        for (boolean lowStockOnly : List.of(false, true)) {
+            List<UUID> expected = jdbcTemplate.queryForList(
+                    "SELECT id FROM inventory.stock_items WHERE NOT ? "
+                            + "OR ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)",
+                    UUID.class, lowStockOnly);
+            List<StockItemRow> found = inventoryQueries.findStockItems(lowStockOnly, 100, 0);
+            assertSamePage(expected, inventoryQueries.countStockItems(lowStockOnly),
+                    found.stream().map(StockItemRow::id).toList());
+            assertTrue(found.stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
+        }
+        assertTrue(inventoryQueries.countStockItems(true) >= 1);
+    }
+
+    private static <T> List<T> unsetAnd(T value) {
+        return java.util.Arrays.asList(null, value);
+    }
+
+    /** The first page (of at most 100 or 200 rows) holds only matching rows, and all of them when they fit. */
+    private static void assertSamePage(List<UUID> expected, int totalCount, List<UUID> page) {
+        assertEquals(expected.size(), totalCount);
+        assertTrue(expected.containsAll(page), "The page holds a row the filters exclude.");
+        assertEquals(page.size(), Set.copyOf(page).size());
+        if (expected.size() <= 100) {
+            assertEquals(expected.size(), page.size());
+        }
     }
 
     private static ReserveOrderStockCommand reserve(UUID orderId, UUID productId, int quantity) {

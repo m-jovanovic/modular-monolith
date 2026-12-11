@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -28,11 +29,18 @@ func NewGetUsersHandler(pool *pgxpool.Pool) *GetUsersHandler {
 func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (domain.Result[domain.PagedList[UserResponse]], error) {
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
 	var totalCount int
-	if err := h.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM users.users`).Scan(&totalCount); err != nil {
-		return domain.Result[domain.PagedList[UserResponse]]{}, err
-	}
-	list, err := queryUsersPage(ctx, h.pool, pageSize, offset)
-	if err != nil {
+	var list []UserResponse
+
+	// The count and the page go in one batch: one pooled connection and one round trip.
+	batch := &pgx.Batch{}
+	batch.Queue(`SELECT COUNT(*)::int FROM users.users`).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&totalCount)
+	})
+	batch.Queue(usersPageSQL, pageSize, offset).Query(func(rows pgx.Rows) (err error) {
+		list, err = readUsersPage(rows)
+		return err
+	})
+	if err := h.pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[UserResponse]]{}, err
 	}
 	return domain.Success(domain.NewPagedList(list, page, pageSize, totalCount)), nil
@@ -54,24 +62,19 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	}
 }
 
-func queryUsersPage(ctx context.Context, pool *pgxpool.Pool, limit, offset int) ([]UserResponse, error) {
-	const sql = `
-		SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
-		FROM (
-			SELECT id, email, first_name, last_name, is_active, created_at_utc
-			FROM users.users
-			ORDER BY created_at_utc DESC, id DESC
-			LIMIT $1 OFFSET $2
-		) u
-		LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-		ORDER BY u.created_at_utc DESC, u.id DESC`
+const usersPageSQL = `
+	SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
+	FROM (
+		SELECT id, email, first_name, last_name, is_active, created_at_utc
+		FROM users.users
+		ORDER BY created_at_utc DESC, id DESC
+		LIMIT $1 OFFSET $2
+	) u
+	LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+	ORDER BY u.created_at_utc DESC, u.id DESC`
 
-	rows, err := pool.Query(ctx, sql, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
+// readUsersPage folds the page's rows (one per user and role) into one response per user.
+func readUsersPage(rows pgx.Rows) ([]UserResponse, error) {
 	type agg struct {
 		resp  UserResponse
 		roles map[string]struct{}

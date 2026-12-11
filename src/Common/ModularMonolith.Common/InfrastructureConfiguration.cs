@@ -141,11 +141,17 @@ public static class InfrastructureConfiguration
             dataSourceBuilder.ConnectionStringBuilder.NoResetOnClose = true;
 
             // Prepare frequently used statements on each connection, like pgx, sqlx and pgjdbc do, so PostgreSQL
-            // skips parsing and analysis on every call. Plans stay custom: a generic plan can't prune the optional
-            // filters (`@p IS NULL OR column = @p`) that the list queries use.
+            // skips parsing and analysis on every call. Plans are left to its default (plan_cache_mode = auto): a
+            // prepared statement keeps one cached plan unless plans made for each call's values are estimated to
+            // run cheaper, and planning a point read costs more than executing it. No statement relies on a
+            // per-call plan, because the list queries put only the filters the caller set into their SQL (see
+            // SqlFilters.Where). The cache has to hold every statement a connection keeps using (the order
+            // workflow alone runs about 80, each module's outbox and inbox SQL counted once per schema, and every
+            // combination of list filters is a statement of its own): a smaller one keeps evicting statements and
+            // preparing them again.
             if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
             {
-                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 64;
+                dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 256;
             }
 
             // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
@@ -155,12 +161,6 @@ public static class InfrastructureConfiguration
                 dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
             }
 
-            string? options = dataSourceBuilder.ConnectionStringBuilder.Options;
-            if (options?.Contains("plan_cache_mode", StringComparison.Ordinal) != true)
-            {
-                dataSourceBuilder.ConnectionStringBuilder.Options =
-                    string.IsNullOrWhiteSpace(options) ? "-c plan_cache_mode=force_custom_plan" : $"{options} -c plan_cache_mode=force_custom_plan";
-            }
             return dataSourceBuilder.Build();
         });
 

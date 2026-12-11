@@ -1,8 +1,8 @@
 package io.modularmonolith.modules.inventory.database;
 
+import io.modularmonolith.common.SqlFilters;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,21 +14,29 @@ public final class InventoryReadQueries {
     public InventoryReadQueries(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
-    private static final String LOW_STOCK_FILTER =
-            " WHERE ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)";
+    private static SqlFilters stockItemFilters(boolean lowStockOnly) {
+        SqlFilters filters = new SqlFilters();
+        if (lowStockOnly) {
+            filters.and("((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)");
+        }
+        return filters;
+    }
 
     public int countStockItems(boolean lowStockOnly) {
+        SqlFilters filters = stockItemFilters(lowStockOnly);
+        // Passing the (empty) argument list makes this a prepared statement, which the driver can keep on the server.
         Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM inventory.stock_items" + (lowStockOnly ? LOW_STOCK_FILTER : ""), Integer.class);
+                "SELECT COUNT(*)::int FROM inventory.stock_items" + filters.where(), Integer.class, filters.args());
         return total == null ? 0 : total;
     }
 
     public List<StockItemRow> findStockItems(boolean lowStockOnly, int limit, int offset) {
+        SqlFilters filters = stockItemFilters(lowStockOnly);
         String sql = "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
                 + "FROM inventory.stock_items"
-                + (lowStockOnly ? LOW_STOCK_FILTER : "")
+                + filters.where()
                 + " ORDER BY sku ASC LIMIT ? OFFSET ?";
-        return jdbc.query(sql, (rs, n) -> mapStockItemRow(rs), limit, offset);
+        return jdbc.query(sql, (rs, n) -> mapStockItemRow(rs), filters.args(limit, offset));
     }
     public Optional<StockItemRow> findStockByProductId(UUID productId) {
         List<StockItemRow> rows = jdbc.query(
@@ -39,18 +47,14 @@ public final class InventoryReadQueries {
         return rows.stream().findFirst();
     }
     public List<StockMovementRow> findMovements(UUID productId, int limit) {
-        List<Object> params = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(
-                "SELECT id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc FROM inventory.stock_movements");
+        SqlFilters filters = new SqlFilters();
         if (productId != null) {
-            sql.append(" WHERE product_id = ?");
-            params.add(productId);
+            filters.and("product_id = ?", productId);
         }
-        sql.append(" ORDER BY occurred_at_utc DESC, sku ASC, movement_type ASC LIMIT ?");
-        params.add(limit);
 
         return jdbc.query(
-                sql.toString(),
+                "SELECT id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc FROM inventory.stock_movements"
+                        + filters.where() + " ORDER BY occurred_at_utc DESC, sku ASC, movement_type ASC LIMIT ?",
                 (rs, n) -> new StockMovementRow(
                         rs.getObject("id", UUID.class),
                         rs.getObject("product_id", UUID.class),
@@ -59,7 +63,7 @@ public final class InventoryReadQueries {
                         rs.getInt("quantity_delta"),
                         rs.getString("reference"),
                         rs.getTimestamp("occurred_at_utc").toInstant()),
-                params.toArray());
+                filters.args(limit));
     }
     public int countPurchaseOrders() {
         Integer total = jdbc.queryForObject("SELECT COUNT(*)::int FROM inventory.purchase_orders", Integer.class);

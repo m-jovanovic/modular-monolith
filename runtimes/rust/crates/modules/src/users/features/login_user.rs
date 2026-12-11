@@ -8,7 +8,7 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
 use modular_monolith_common::auth::issue_hs512_jwt;
-use modular_monolith_common::auth::verify_password;
+use modular_monolith_common::auth::verify_password_async;
 use modular_monolith_common::auth::AuthConfig;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Validator;
@@ -59,14 +59,16 @@ impl LoginUserHandler {
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
         let Some(user) = db.get_by_email(&normalized_email).await? else {
-            let _ = verify_password(&cmd.password, DUMMY_ARGON2ID_HASH);
+            let _ = verify_password_async(cmd.password, DUMMY_ARGON2ID_HASH.to_string()).await;
             return Err(UserErrors::invalid_credentials());
         };
         let Some(ref stored_hash) = user.password_hash else {
-            let _ = verify_password(&cmd.password, DUMMY_ARGON2ID_HASH);
+            let _ = verify_password_async(cmd.password, DUMMY_ARGON2ID_HASH.to_string()).await;
             return Err(UserErrors::invalid_credentials());
         };
-        if stored_hash.trim().is_empty() || !verify_password(&cmd.password, stored_hash) {
+        if stored_hash.trim().is_empty()
+            || !verify_password_async(cmd.password, stored_hash.clone()).await
+        {
             return Err(UserErrors::invalid_credentials());
         }
         if !user.is_active {

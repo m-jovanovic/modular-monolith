@@ -57,7 +57,7 @@ func (h *otlpLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *otlpLogHandler) Handle(ctx context.Context, r slog.Record) error {
-	if h.telemetry.exporting() {
+	if h.telemetry.Exporting() {
 		attrs := make(map[string]string, len(h.attrs)+r.NumAttrs())
 		for k, v := range h.attrs {
 			attrs[k] = v

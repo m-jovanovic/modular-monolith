@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 
@@ -27,30 +28,32 @@ internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
         CancellationToken cancellationToken = default)
     {
         int limit = Math.Clamp(query.Limit, 1, 200);
+        string where = SqlFilters.Where(query.ProductId is null ? null : "m.product_id = @ProductId");
+
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        const string sql =
-            """
-            SELECT
-                m.id AS Id,
-                m.product_id AS ProductId,
-                m.sku AS Sku,
-                m.movement_type AS MovementType,
-                m.quantity_delta AS QuantityDelta,
-                m.reference AS Reference,
-                m.occurred_at_utc AS OccurredAtUtc
-            FROM inventory.stock_movements m
-            WHERE (@ProductId IS NULL OR m.product_id = @ProductId)
-            ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
-            LIMIT @Limit
-            """;
-
         StockMovementResponse[] movements = (await connection.QueryAsync<StockMovementResponse>(
-            sql,
+            Sql(where),
             new { query.ProductId, Limit = limit })).ToArray();
 
         return Result.Success<IReadOnlyCollection<StockMovementResponse>>(movements);
     }
+
+    private static string Sql(string where) =>
+        $"""
+        SELECT
+            m.id AS Id,
+            m.product_id AS ProductId,
+            m.sku AS Sku,
+            m.movement_type AS MovementType,
+            m.quantity_delta AS QuantityDelta,
+            m.reference AS Reference,
+            m.occurred_at_utc AS OccurredAtUtc
+        FROM inventory.stock_movements m
+        {where}
+        ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
+        LIMIT @Limit
+        """;
 }
 
 internal static class GetStockMovementsEndpoint

@@ -182,8 +182,7 @@ class OrdersDb(ModuleDatabase):
 
     async def find_order_id_by_idempotency_key(self, customer_id: UUID, key: str) -> UUID | None:
         """The order this customer already placed with `key`, if any."""
-        scope = self.require_scope()
-        async with scope.conn.cursor() as cur:
+        async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT id FROM orders.orders WHERE customer_id = %s AND idempotency_key = %s",
                 (customer_id, key),

@@ -25,6 +25,24 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
         return _connection;
     }
 
+    /// <summary>
+    /// Hands the connection back to the pool; the next statement takes one again. Call it before work that needs
+    /// no database and takes long (hashing a password), so a pooled connection is not held idle meanwhile.
+    /// </summary>
+    public async ValueTask ReleaseConnectionAsync()
+    {
+        if (_transaction is not null)
+        {
+            throw new InvalidOperationException("The connection cannot be released inside a transaction.");
+        }
+
+        if (_connection is not null)
+        {
+            await _connection.DisposeAsync();
+            _connection = null;
+        }
+    }
+
     /// <summary>Runs <paramref name="work"/> in a transaction that commits only when it returns a success.</summary>
     public Task<Result> InTransactionAsync(Func<Task<Result>> work, CancellationToken cancellationToken) =>
         RunInTransactionAsync(work, result => result.IsSuccess, cancellationToken);

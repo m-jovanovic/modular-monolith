@@ -11,6 +11,7 @@ import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -70,14 +71,14 @@ public final class ReleaseOrderStock {
                 if (!resv.markReleased(now)) {
                     return Result.success();
                 }
+                List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());
                     if (item != null) {
-                        StockMovement mov = item.releaseReservation(line.quantity(), cmd.orderNumber(), now);
-                        uow.updateStockItem(item);
-                        uow.insertMovement(mov);
+                        movements.add(item.releaseReservation(line.quantity(), cmd.orderNumber(), now));
                     }
                 }
+                uow.saveStock(locked.values(), movements);
                 uow.updateReservation(resv);
                 return Result.success();
             });

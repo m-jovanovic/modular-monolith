@@ -16,4 +16,10 @@ public final class ShipmentErrors {
                 "Shipments.InvalidTransition",
                 "Cannot perform '" + action + "' when shipment is in status '" + current + "'.");
     }
+
+    public static DomainError changedConcurrently(UUID shipmentId) {
+        return DomainError.conflict(
+                "Shipments.ChangedConcurrently",
+                "Shipment '" + shipmentId + "' was changed by another request. Reload it and try again.");
+    }
 }

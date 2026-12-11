@@ -127,7 +127,9 @@ func (t *Telemetry) Enabled() bool {
 	return t.displayEndpoint != ""
 }
 
-func (t *Telemetry) exporting() bool {
+// Exporting reports whether an OTLP/HTTP endpoint is configured. Hot paths check it before they build span
+// names and attributes that would otherwise be thrown away.
+func (t *Telemetry) Exporting() bool {
 	return t != nil && t.baseURL != ""
 }
 
@@ -139,9 +141,10 @@ func (t *Telemetry) DisplayEndpoint() *string {
 	return &s
 }
 
-// Metrics returns the instrument registry. It is never nil, so callers can record unconditionally.
+// Metrics returns the instrument registry, or nil when nothing is exported. A nil registry ignores every
+// call, so callers can record unconditionally.
 func (t *Telemetry) Metrics() *Metrics {
-	if t == nil {
+	if !t.Exporting() {
 		return nil
 	}
 	return t.metrics
@@ -149,7 +152,7 @@ func (t *Telemetry) Metrics() *Metrics {
 
 // Start runs the export loop until ctx is cancelled, then flushes every signal once more.
 func (t *Telemetry) Start(ctx context.Context) {
-	if !t.exporting() {
+	if !t.Exporting() {
 		return
 	}
 	interval := t.metricInterval
@@ -210,7 +213,7 @@ func (t *Telemetry) RecordSpan(
 	errMsg string,
 ) string {
 	tid, pid, sid, childTP := GenerateChildOrRootTraceParent(parentTraceParent)
-	if !t.exporting() {
+	if !t.Exporting() {
 		return childTP
 	}
 

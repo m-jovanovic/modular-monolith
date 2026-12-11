@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
@@ -98,13 +99,74 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 			return nil
 		}
 
+		// The lines and the outbox events go in one batch: one round trip whatever the size of the shipment.
 		const itemSQL = `
 			INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity)
 			VALUES ($1, $2, $3, $4, $5, $6)`
+		batch := &pgx.Batch{}
 		for _, it := range sh.Items {
-			if _, err := tx.Exec(ctx, itemSQL, it.ID, it.ShipmentID, it.ProductID, it.SKU, it.ProductName, it.Quantity); err != nil {
-				return err
-			}
+			batch.Queue(itemSQL, it.ID, it.ShipmentID, it.ProductID, it.SKU, it.ProductName, it.Quantity)
+		}
+
+		events := sh.DomainEvents()
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+		sh.ClearDomainEvents()
+		if len(events) > 0 {
+			afterCommit(func() { s.signal.Notify() })
+		}
+		return nil
+	})
+}
+
+// ChangeShipment applies a warehouse transition with a compare-and-set on the status it read: the shipment is
+// read without a lock, and the write only lands if no other request moved it in the meantime. The request that
+// loses the race gets Shipments.ChangedConcurrently (409) instead of overwriting the winner and raising its
+// events a second time, and a transition the domain refuses never opens a transaction.
+func (s *DB) ChangeShipment(
+	ctx context.Context,
+	id uuid.UUID,
+	change func(sh *shpdomain.Shipment) domain.Result[struct{}],
+) (domain.Result[struct{}], error) {
+	sh, err := s.GetShipment(ctx, id)
+	if err != nil {
+		return domain.Result[struct{}]{}, err
+	}
+	if sh == nil {
+		return domain.FailureUnit(shpdomain.ErrShipmentNotFound(id)), nil
+	}
+	readStatus := sh.Status
+	if res := change(sh); res.IsFailure() {
+		return res, nil
+	}
+
+	result := domain.SuccessUnit()
+	err = common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		const sql = `
+			UPDATE shipments.shipments
+			SET status = $2,
+			    carrier = $3,
+			    tracking_code = $4,
+			    updated_at_utc = $5,
+			    dispatched_at_utc = $6,
+			    delivered_at_utc = $7
+			WHERE id = $1 AND status = $8`
+		tag, err := tx.Exec(
+			ctx,
+			sql,
+			sh.ID, string(sh.Status), sh.Carrier, sh.TrackingCode,
+			sh.UpdatedAtUTC, sh.DispatchedAtUTC, sh.DeliveredAtUTC, string(readStatus),
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			result = domain.FailureUnit(shpdomain.ErrShipmentChangedConcurrently(id))
+			return nil
 		}
 
 		events := sh.DomainEvents()
@@ -117,6 +179,10 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return domain.Result[struct{}]{}, err
+	}
+	return result, nil
 }
 
 func (s *DB) SaveShipment(ctx context.Context, sh *shpdomain.Shipment) error {

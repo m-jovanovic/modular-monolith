@@ -27,7 +27,7 @@ public final class MarkOrderShipped {
         }
         public Result<Void> handle(MarkOrderShippedCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
                     o.markShipped(cmd.carrier(), cmd.trackingCode(), clock.utcNow());
                     uow.update(o);
                 });

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.web import problem_response, require_permission, to_money
 from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, ORDERS_READ
@@ -45,14 +45,14 @@ class GetOrdersOverviewQueryHandler:
                 0
             ) AS confirmed_revenue
         FROM orders.orders
-        WHERE (%s::uuid IS NULL OR customer_id = %s)
     """
 
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, customer_id: UUID | None = None) -> Result[OrdersOverviewResponse]:
-        row = await self._db.fetch_one(self._SQL, (customer_id, customer_id))
+        where, params = where_clause([("customer_id = %s", (customer_id,))] if customer_id is not None else [])
+        row = await self._db.fetch_one(self._SQL + where, params)
         if row is None:
             return Result.success(OrdersOverviewResponse(0, 0, 0, 0, 0, 0, Decimal("0")))
         return Result.success(

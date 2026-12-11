@@ -39,6 +39,12 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
+    async def configure(conn: Any) -> None:
+        # psycopg keeps at most `prepared_max` statements (100 by default) per connection and drops the
+        # least recently used one beyond that. The modules issue more distinct statements than that, and a
+        # dropped statement has to run five more times before it is prepared again.
+        conn.prepared_max = 256
+
     return AsyncConnectionPool(
         conninfo=dsn,
         # All six runtimes cap their connections at 64 (split across worker processes), so they offer
@@ -46,9 +52,11 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         min_size=min(2, max_size),
         max_size=max_size,
         open=False,
-        # psycopg prepares a query after five runs, and PostgreSQL then switches to a generic plan that can't
-        # prune the optional filters (`%s IS NULL OR column = %s`). Custom plans keep each call's plan specific.
-        kwargs={"autocommit": True, "row_factory": dict_row, "options": "-c plan_cache_mode=force_custom_plan"},
+        # psycopg prepares a statement after five runs on a connection, and PostgreSQL's default
+        # `plan_cache_mode` then keeps one cached plan for it instead of planning every call. The list
+        # queries hold only the filters the caller set (see `where_clause`), so that plan fits every call.
+        kwargs={"autocommit": True, "row_factory": dict_row},
+        configure=configure,
     )
 
 
@@ -58,7 +66,26 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
 _ambient_connection: ContextVar[Any | None] = ContextVar("modular_monolith_ambient_connection", default=None)
 
 
+Query = tuple[str, Sequence[Any]]
+"""A statement and its parameters."""
+
+
+def where_clause(filters: Sequence[Query]) -> Query:
+    """`WHERE a AND b` and the parameters of `a` and `b` in that order, for the filters a query applies;
+    empty when it applies none.
+
+    A filter the caller did not set stays out of the statement. Written as `%s IS NULL OR column = %s` it
+    would need a plan made for each call's values to use an index; a statement that holds only its real
+    filters gets a plan PostgreSQL can cache. `%s` placeholders bind by position, so each filter carries
+    the parameters its text mentions."""
+    if not filters:
+        return "", ()
+    return "WHERE " + " AND ".join(text for text, _ in filters), tuple(p for _, params in filters for p in params)
+
+
 class PostgresQueryExecutor:
+    """The read side. Connections are in autocommit, so a read sends no BEGIN or COMMIT."""
+
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
@@ -70,6 +97,35 @@ class PostgresQueryExecutor:
             return
         async with self._pool.connection() as conn:
             yield conn
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[None]:
+        """Runs every read inside the block on one pooled connection. A query that needs a second round
+        trip (the lines of the page it just read) would otherwise check a connection out again for it."""
+        async with self._connection() as conn:
+            token = _ambient_connection.set(conn)
+            try:
+                yield
+            finally:
+                _ambient_connection.reset(token)
+
+    async def fetch_batch(self, *queries: Query, plan_per_call: bool = False) -> list[list[dict[str, Any]]]:
+        """Sends the statements together in one round trip (libpq pipeline mode) and returns each one's
+        rows. For reads that do not depend on each other: a page and its total, a head and its lines.
+
+        `plan_per_call` keeps the statements unprepared, so PostgreSQL plans them for this call's values
+        instead of reusing a cached plan: for a text search, whose best plan depends on the term."""
+        prepare = False if plan_per_call else None
+        async with self._connection() as conn, conn.pipeline():
+            cursors = [await conn.execute(sql, params, prepare=prepare) for sql, params in queries]
+            return [await cur.fetchall() for cur in cursors]
+
+    async def fetch_page(
+        self, count: Query, page: Query, *, plan_per_call: bool = False
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """A paged list: the total and the page's rows in one round trip."""
+        count_rows, rows = await self.fetch_batch(count, page, plan_per_call=plan_per_call)
+        return int(next(iter(count_rows[0].values())) or 0), rows
 
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         async with self._connection() as conn, conn.cursor() as cur:
@@ -234,6 +290,17 @@ class ModuleDatabase:
             if scope.wrote_outbox:
                 self.wakeup.set()
 
+    @asynccontextmanager
+    async def read_connection(self) -> AsyncIterator[Any]:
+        """The open scope's connection, or a pooled autocommit one when no transaction is open: a read on
+        its own (an idempotency lookup, the unlocked read before a compare-and-set) needs no BEGIN/COMMIT."""
+        scope = self._scope_var.get()
+        if scope is not None:
+            yield scope.conn
+            return
+        async with self.pool.connection() as conn:
+            yield conn
+
     def transactional(self, fn: Callable[[Any], Awaitable[T]]) -> Callable[[Any], Awaitable[T]]:
         """Wraps a command handler so it runs inside one transaction scope."""
 
@@ -246,28 +313,33 @@ class ModuleDatabase:
     async def save_changes(self) -> int:
         scope = self.require_scope()
         ops_count = len(scope.staged_ops)
-        for op in list(scope.staged_ops):
-            await op(scope.conn)
-        scope.staged_ops.clear()
+        # The staged writes and the outbox rows travel in one round trip (libpq pipeline mode) instead of
+        # one per statement. A staged write that reads its result back (`fetchone`) still gets it at once.
+        async with scope.conn.pipeline():
+            for op in list(scope.staged_ops):
+                await op(scope.conn)
+            scope.staged_ops.clear()
 
-        domain_events: list[DomainEvent] = []
-        for entity in scope.tracked_entities:
-            if entity.domain_events:
-                domain_events.extend(entity.domain_events)
-                entity.clear_domain_events()
+            domain_events: list[DomainEvent] = []
+            for entity in scope.tracked_entities:
+                if entity.domain_events:
+                    domain_events.extend(entity.domain_events)
+                    entity.clear_domain_events()
 
-        if domain_events:
-            trace_parent = current_traceparent()
-            async with scope.conn.cursor() as cur:
-                for ev in domain_events:
-                    wire = outbox_wire_name(type(ev))
-                    if wire not in self._routes:
-                        raise RuntimeError(f"Unregistered domain event '{type(ev).__name__}' in {self.module_name}.")
-                    await cur.execute(
-                        f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
-                        "VALUES (%s, %s, %s::jsonb, %s, %s)",
-                        (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
-                    )
-            scope.wrote_outbox = True
+            if domain_events:
+                trace_parent = current_traceparent()
+                async with scope.conn.cursor() as cur:
+                    for ev in domain_events:
+                        wire = outbox_wire_name(type(ev))
+                        if wire not in self._routes:
+                            raise RuntimeError(
+                                f"Unregistered domain event '{type(ev).__name__}' in {self.module_name}."
+                            )
+                        await cur.execute(
+                            f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
+                            "VALUES (%s, %s, %s::jsonb, %s, %s)",
+                            (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
+                        )
+                scope.wrote_outbox = True
 
         return ops_count + len(domain_events)

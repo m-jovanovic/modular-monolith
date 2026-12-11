@@ -17,3 +17,10 @@ class ShipmentErrors:
             "Shipments.InvalidTransition",
             f"Cannot perform '{action}' when shipment is in status '{current}'.",
         )
+
+    @staticmethod
+    def changed_concurrently(shipment_id: UUID) -> Error:
+        return Error.conflict(
+            "Shipments.ChangedConcurrently",
+            f"Shipment '{shipment_id}' was changed by another request. Reload it and try again.",
+        )

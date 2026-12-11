@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
@@ -92,76 +94,82 @@ func searchProducts(
 	status string,
 	page, pageSize int,
 ) (domain.PagedList[ProductResponse], error) {
-	var searchPtr *string
-	if strings.TrimSpace(search) != "" {
-		pat := "%" + strings.TrimSpace(search) + "%"
-		searchPtr = &pat
+	var filter common.QueryFilter
+	if categoryID != nil {
+		filter.AddValue("p.category_id = $?", *categoryID)
 	}
-	var statusPtr *string
-	if strings.TrimSpace(status) != "" {
-		st := strings.TrimSpace(status)
-		statusPtr = &st
+	if st := strings.TrimSpace(status); st != "" {
+		filter.AddValue("p.status = $?", st)
+	}
+	searching := false
+	if term := strings.TrimSpace(search); term != "" {
+		filter.AddValue("(p.name ILIKE $? OR p.sku ILIKE $?)", "%"+term+"%")
+		searching = true
 	}
 	offset := (page - 1) * pageSize
 
-	const countSQL = `
+	countSQL := `
 		SELECT COUNT(*)::int
 		FROM catalog.products p
-		WHERE ($1::uuid IS NULL OR p.category_id = $1)
-		  AND ($2::text IS NULL OR p.status = $2)
-		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)`
-	var totalCount int
-	if err := pool.QueryRow(ctx, countSQL, categoryID, statusPtr, searchPtr).Scan(&totalCount); err != nil {
-		return domain.PagedList[ProductResponse]{}, err
-	}
-
-	const itemsSQL = `
+		` + filter.Where()
+	itemsSQL := `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
 		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id
-		WHERE ($1::uuid IS NULL OR p.category_id = $1)
-		  AND ($2::text IS NULL OR p.status = $2)
-		  AND ($3::text IS NULL OR p.name ILIKE $3 OR p.sku ILIKE $3)
+		` + filter.Where() + `
 		ORDER BY p.created_at_utc DESC
-		LIMIT $4 OFFSET $5`
+		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
-	rows, err := pool.Query(ctx, itemsSQL, categoryID, statusPtr, searchPtr, pageSize, offset)
-	if err != nil {
-		return domain.PagedList[ProductResponse]{}, err
-	}
-	defer rows.Close()
-
+	var totalCount int
 	items := make([]ProductResponse, 0)
-	for rows.Next() {
-		var pid, cid uuid.UUID
-		var r ProductResponse
-		var createdAt, updatedAt time.Time
-		if err := rows.Scan(
-			&pid,
-			&cid,
-			&r.CategoryName,
-			&r.SKU,
-			&r.Name,
-			&r.Description,
-			&r.UnitPrice,
-			&r.Currency,
-			&r.WeightGrams,
-			&r.Status,
-			&createdAt,
-			&updatedAt,
-		); err != nil {
-			return domain.PagedList[ProductResponse]{}, err
-		}
-		r.ID = pid.String()
-		r.CategoryID = cid.String()
-		r.UnitPrice = domain.RoundMoney(r.UnitPrice)
-		r.CreatedAtUTC = domain.FormatUTC(createdAt)
-		r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-		items = append(items, r)
+
+	// The count and the page go in one batch: one pooled connection and one round trip.
+	batch := &pgx.Batch{}
+	if searching {
+		// The best plan for a text search depends on the term (the trigram indexes for a selective one,
+		// a scan for a broad one), so a search is planned for its term instead of reusing a cached plan.
+		batch.Queue("BEGIN")
+		batch.Queue("SET LOCAL plan_cache_mode = force_custom_plan")
 	}
-	if err := rows.Err(); err != nil {
+	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&totalCount)
+	})
+	batch.Queue(itemsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var pid, cid uuid.UUID
+			var r ProductResponse
+			var createdAt, updatedAt time.Time
+			if err := rows.Scan(
+				&pid,
+				&cid,
+				&r.CategoryName,
+				&r.SKU,
+				&r.Name,
+				&r.Description,
+				&r.UnitPrice,
+				&r.Currency,
+				&r.WeightGrams,
+				&r.Status,
+				&createdAt,
+				&updatedAt,
+			); err != nil {
+				return err
+			}
+			r.ID = pid.String()
+			r.CategoryID = cid.String()
+			r.UnitPrice = domain.RoundMoney(r.UnitPrice)
+			r.CreatedAtUTC = domain.FormatUTC(createdAt)
+			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
+			items = append(items, r)
+		}
+		return nil
+	})
+	if searching {
+		batch.Queue("COMMIT")
+	}
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.PagedList[ProductResponse]{}, err
 	}
 	return domain.NewPagedList(items, page, pageSize, totalCount), nil

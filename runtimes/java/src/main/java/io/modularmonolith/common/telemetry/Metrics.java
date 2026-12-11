@@ -38,21 +38,42 @@ public final class Metrics {
     private final long startUnixNano = TraceContext.nowUnixNano();
     private final Map<Series, Long> counters = new LinkedHashMap<>();
     private final Map<Series, Histogram> histograms = new LinkedHashMap<>();
+    private volatile boolean recording = true;
 
-    /** The process-wide registry. Recording is always on; only export needs an OTLP endpoint. */
+    /** The process-wide registry. The OTLP exporter turns recording off when no endpoint is configured. */
     public static Metrics global() {
         return GLOBAL;
+    }
+
+    public boolean isRecording() {
+        return recording;
+    }
+
+    public void setRecording(boolean recording) {
+        this.recording = recording;
     }
 
     private static Series series(String name, Map<String, String> attributes) {
         return new Series(name, new TreeMap<>(attributes));
     }
 
-    public synchronized void add(String name, long delta, Map<String, String> attributes) {
-        counters.merge(series(name, attributes), delta, Long::sum);
+    public void add(String name, long delta, Map<String, String> attributes) {
+        if (!recording) {
+            return;
+        }
+        synchronized (this) {
+            counters.merge(series(name, attributes), delta, Long::sum);
+        }
     }
 
-    public synchronized void record(String name, double value, Map<String, String> attributes) {
+    public void record(String name, double value, Map<String, String> attributes) {
+        if (!recording) {
+            return;
+        }
+        recordPoint(name, value, attributes);
+    }
+
+    private synchronized void recordPoint(String name, double value, Map<String, String> attributes) {
         Histogram point = histograms.computeIfAbsent(series(name, attributes), k -> new Histogram());
         point.count++;
         point.sum += value;

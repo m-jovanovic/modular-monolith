@@ -1,18 +1,21 @@
 package io.modularmonolith.modules.catalog.database;
 
 import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.SqlFilters;
 import java.sql.ResultSet;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 public final class CatalogReadQueries {
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactionTemplate;
 
-    public CatalogReadQueries(JdbcTemplate jdbc) {
+    public CatalogReadQueries(JdbcTemplate jdbc, TransactionTemplate transactionTemplate) {
         this.jdbc = jdbc;
+        this.transactionTemplate = transactionTemplate;
     }
     public List<CategoryRow> findAllCategories() {
         return jdbc.query(
@@ -42,31 +45,40 @@ public final class CatalogReadQueries {
             String status,
             int page,
             int pageSize) {
-        StringBuilder where = new StringBuilder(" WHERE 1=1");
-        List<Object> params = new ArrayList<>();
+        if (searchPattern == null) {
+            return queryProducts(null, categoryId, status, page, pageSize);
+        }
+        // The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan
+        // for a broad one), so a search is planned for its term instead of reusing a cached plan.
+        return transactionTemplate.execute(tx -> {
+            jdbc.execute("SET LOCAL plan_cache_mode = force_custom_plan");
+            return queryProducts(searchPattern, categoryId, status, page, pageSize);
+        });
+    }
+
+    private PagedList<ProductRow> queryProducts(
+            String searchPattern,
+            UUID categoryId,
+            String status,
+            int page,
+            int pageSize) {
+        SqlFilters filters = new SqlFilters();
         if (categoryId != null) {
-            where.append(" AND p.category_id = ?");
-            params.add(categoryId);
+            filters.and("p.category_id = ?", categoryId);
         }
         if (status != null) {
-            where.append(" AND p.status = ?");
-            params.add(status);
+            filters.and("p.status = ?", status);
         }
         if (searchPattern != null) {
-            where.append(" AND (p.name ILIKE ? OR p.sku ILIKE ?)");
-            params.add(searchPattern);
-            params.add(searchPattern);
+            filters.and("(p.name ILIKE ? OR p.sku ILIKE ?)", searchPattern, searchPattern);
         }
+        String where = filters.where();
 
         Integer total = jdbc.queryForObject(
                 "SELECT COUNT(*)::int FROM catalog.products p" + where,
                 Integer.class,
-                params.toArray());
+                filters.args());
         int totalCount = total != null ? total : 0;
-
-        List<Object> pageParams = new ArrayList<>(params);
-        pageParams.add(pageSize);
-        pageParams.add((page - 1) * pageSize);
 
         List<ProductRow> items = jdbc.query(
                 "SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency, "
@@ -74,7 +86,7 @@ public final class CatalogReadQueries {
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
                         + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?",
                 (rs, n) -> mapProductRow(rs),
-                pageParams.toArray());
+                filters.args(pageSize, (page - 1) * pageSize));
 
         return PagedList.of(items, page, pageSize, totalCount);
     }

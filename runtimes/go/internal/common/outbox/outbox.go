@@ -63,11 +63,9 @@ func (s *Signal) Notify() {
 	}
 }
 
-// InsertEvents writes domain events inside the caller's module transaction.
-func InsertEvents(ctx context.Context, tx pgx.Tx, schema string, events []domain.DomainEvent) error {
-	if len(events) == 0 {
-		return nil
-	}
+// QueueEvents adds the inserts for domain events to a batch the caller sends inside its module transaction,
+// so an aggregate and its events travel in one round trip.
+func QueueEvents(ctx context.Context, batch *pgx.Batch, schema string, events []domain.DomainEvent) error {
 	var traceParent *string
 	if tp := common.TraceParentFromContext(ctx); tp != "" {
 		traceParent = &tp
@@ -80,9 +78,22 @@ func InsertEvents(ctx context.Context, tx pgx.Tx, schema string, events []domain
 		if err != nil {
 			return fmt.Errorf("marshal domain event %s: %w", evt.EventType(), err)
 		}
-		if _, err := tx.Exec(ctx, insert, evt.EventID(), evt.EventType()+typeVersion, payload, traceParent, evt.OccurredOnUTC()); err != nil {
-			return fmt.Errorf("insert outbox event %s: %w", evt.EventType(), err)
-		}
+		batch.Queue(insert, evt.EventID(), evt.EventType()+typeVersion, payload, traceParent, evt.OccurredOnUTC())
+	}
+	return nil
+}
+
+// InsertEvents writes domain events inside the caller's module transaction.
+func InsertEvents(ctx context.Context, tx pgx.Tx, schema string, events []domain.DomainEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	if err := QueueEvents(ctx, batch, schema, events); err != nil {
+		return err
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("insert outbox events: %w", err)
 	}
 	return nil
 }
@@ -240,8 +251,8 @@ func (p *Processor) ProcessPending(ctx context.Context) error {
 	p.busy.Add(1)
 	defer p.busy.Add(-1)
 	for {
-		claimed, err := p.processBatch(ctx)
-		if err != nil || claimed == 0 {
+		more, err := p.processBatch(ctx)
+		if err != nil || !more {
 			return err
 		}
 	}
@@ -255,16 +266,17 @@ type message struct {
 	attempts    int
 }
 
-func (p *Processor) processBatch(ctx context.Context) (int, error) {
+// processBatch claims and dispatches one batch. It reports whether another batch may be due.
+func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, p.sql.claim, batchSize, p.opts.MaxAttempts)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (message, error) {
 		var m message
@@ -272,31 +284,35 @@ func (p *Processor) processBatch(ctx context.Context) (int, error) {
 		return m, err
 	})
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 
+	failed := 0
 	for _, msg := range batch {
 		dispatchErr, err := p.dispatch(ctx, tx, msg)
 		if err != nil {
-			return 0, err
+			return false, err
 		}
 		if dispatchErr == nil {
 			p.tracer.Metrics().Add(common.MetricOutboxDispatched, 1, map[string]string{"context": p.module})
 			_, err = tx.Exec(ctx, p.sql.markProcessed, msg.id)
 		} else {
+			failed++
 			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
 			p.logFailure(ctx, msg, dispatchErr)
 			_, err = tx.Exec(ctx, p.sql.markFailed, msg.id, truncate(dispatchErr.Error()), p.opts.RetryDelay)
 		}
 		if err != nil {
-			return 0, err
+			return false, err
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+		return false, err
 	}
-	return len(batch), nil
+	// A full batch may have left messages behind, and a failed message with no retry delay is due again at
+	// once. Otherwise the outbox is drained and one more claim would only be an empty transaction.
+	return len(batch) == batchSize || (failed > 0 && p.opts.RetryDelay <= 0), nil
 }
 
 // dispatch runs every handler that has not yet succeeded for msg. The first return value is the
@@ -308,13 +324,16 @@ func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error
 		return fmt.Errorf("unsupported outbox event type %q", msg.eventType), nil
 	}
 
-	rows, err := tx.Query(ctx, p.sql.consumers, msg.id)
-	if err != nil {
-		return nil, err
-	}
-	done, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
+	// Only a retried message can have handlers that already ran (each is recorded once it succeeds).
+	var done []string
+	if msg.attempts > 0 {
+		rows, err := tx.Query(ctx, p.sql.consumers, msg.id)
+		if err != nil {
+			return nil, err
+		}
+		if done, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return nil, err
+		}
 	}
 
 	traceParent := ""

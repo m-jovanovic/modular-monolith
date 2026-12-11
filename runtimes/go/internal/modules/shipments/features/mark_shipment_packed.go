@@ -31,20 +31,9 @@ func (h *MarkShipmentPackedHandler) Handle(ctx context.Context, cmd MarkShipment
 			domain.NewValidationFieldError("ShipmentId.NotEmpty", "ShipmentId is required."),
 		)), nil
 	}
-	sh, err := h.db.GetShipment(ctx, cmd.ShipmentID)
-	if err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	if sh == nil {
-		return domain.FailureUnit(shpdomain.ErrShipmentNotFound(cmd.ShipmentID)), nil
-	}
-	if res := sh.MarkPacked(h.clock.NowUTC()); res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveShipment(ctx, sh); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return h.db.ChangeShipment(ctx, cmd.ShipmentID, func(sh *shpdomain.Shipment) domain.Result[struct{}] {
+		return sh.MarkPacked(h.clock.NowUTC())
+	})
 }
 
 // MarkShipmentPackedEndpoint handles POST /api/shipments/{id}/pack.

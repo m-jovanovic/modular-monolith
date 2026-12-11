@@ -2,7 +2,7 @@ import { InventoryDb } from "../database/inventory-db.js";
 import { type Clock, type DomainEventHandler, AppError } from "../../../common/kernel.js";
 import { type IEventBus, type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
-import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, StockReservation } from "../domain/index.js";
+import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, type StockItem, type StockMovement, StockReservation } from "../domain/index.js";
 import { createOrderStockRejectedIntegrationEvent } from "../contracts/order-stock-rejected-integration-event.js";
 import { createOrderStockReservedIntegrationEvent } from "../contracts/order-stock-reserved-integration-event.js";
 import type { OrderPlacedIntegrationEvent } from "../../orders/contracts/index.js";
@@ -81,14 +81,16 @@ export class ReserveOrderStockCommandHandler {
       }
 
       const reservedSnapshots: ReservedLineSnapshot[] = [];
+      const changedItems = new Set<StockItem>();
+      const movements: StockMovement[] = [];
       for (const line of command.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase())!;
         const reserveResult = stockItem.reserve(line.quantity, command.orderNumber, utcNow);
         if (reserveResult.isFailure) {
           return Result.fail(reserveResult.error);
         }
-        await tx.updateStockItem(stockItem);
-        await tx.insertMovement(reserveResult.value);
+        changedItems.add(stockItem);
+        movements.push(reserveResult.value);
         reservedSnapshots.push({
           productId: line.productId,
           sku: stockItem.sku,
@@ -96,6 +98,7 @@ export class ReserveOrderStockCommandHandler {
           quantity: line.quantity,
         });
       }
+      await tx.saveStock([...changedItems], movements);
 
       const reservation = StockReservation.createReserved({
         customerId: command.customerId ?? null,

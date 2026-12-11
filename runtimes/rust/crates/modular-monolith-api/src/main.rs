@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
 
+use axum::serve::ListenerExt;
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use tracing_subscriber::layer::SubscriberExt;
@@ -21,7 +23,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
     tracing::info!("Rust Modular Monolith listening on http://{bind_addr}");
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    // Responses are written in one piece, so Nagle's algorithm has nothing to merge and can only hold
+    // back the tail of a response until the client acknowledges the rest.
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await?
+        .tap_io(|stream| {
+            if let Err(error) = stream.set_nodelay(true) {
+                tracing::debug!(%error, "Could not set TCP_NODELAY on an accepted connection");
+            }
+        });
     // Client addresses feed the per-IP rate limiter on the auth endpoints.
     axum::serve(
         listener,

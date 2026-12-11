@@ -117,18 +117,36 @@ public final class InventoryDb {
         outbox.persistDomainEvents(List.of(i));
     }
     public void updateStockItem(StockItem i) {
-        jdbc.update(
-                "UPDATE inventory.stock_items SET quantity_on_hand = ?, quantity_reserved = ?, reorder_threshold = ?, is_discontinued = ?, updated_at_utc = ? WHERE id = ?",
-                i.quantityOnHand(), i.quantityReserved(), i.reorderThreshold(), i.isDiscontinued(),
-                Timestamp.from(i.updatedAtUtc()), i.id());
-        outbox.persistDomainEvents(List.of(i));
+        saveStock(List.of(i), List.of());
     }
     public void insertMovement(StockMovement m) {
-        jdbc.update(
-                "INSERT INTO inventory.stock_movements (id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                m.id(), m.stockItemId(), m.productId(), m.sku(), m.movementType().name(),
-                m.quantityDelta(), m.reference(), Timestamp.from(m.occurredAtUtc()));
-        outbox.persistDomainEvents(List.of(m));
+        saveStock(List.of(), List.of(m));
+    }
+
+    /**
+     * Writes the stock rows a use case changed and the movements it recorded as two JDBC batches, so a multi-line
+     * order costs the same round trips as a single-line one. The rows are already locked by the caller.
+     */
+    public void saveStock(Collection<StockItem> items, List<StockMovement> movements) {
+        if (!items.isEmpty()) {
+            jdbc.batchUpdate(
+                    "UPDATE inventory.stock_items SET quantity_on_hand = ?, quantity_reserved = ?, reorder_threshold = ?, is_discontinued = ?, updated_at_utc = ? WHERE id = ?",
+                    items.stream()
+                            .map(i -> new Object[] {
+                                i.quantityOnHand(), i.quantityReserved(), i.reorderThreshold(), i.isDiscontinued(),
+                                Timestamp.from(i.updatedAtUtc()), i.id()})
+                            .toList());
+            outbox.persistDomainEvents(items);
+        }
+        if (!movements.isEmpty()) {
+            jdbc.batchUpdate(
+                    "INSERT INTO inventory.stock_movements (id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    movements.stream()
+                            .map(m -> new Object[] {
+                                m.id(), m.stockItemId(), m.productId(), m.sku(), m.movementType().name(),
+                                m.quantityDelta(), m.reference(), Timestamp.from(m.occurredAtUtc())})
+                            .toList());
+        }
     }
 
     private static StockItem mapStockItem(ResultSet rs) throws SQLException {
@@ -216,10 +234,13 @@ public final class InventoryDb {
                 r.shippingStreet(), r.shippingCity(), r.shippingCountry(), r.shippingPostalCode(),
                 r.status().name(), r.rejectionReason(),
                 Timestamp.from(r.createdAtUtc()), Timestamp.from(r.updatedAtUtc()));
-        for (StockReservation.ReservationLine l : r.lines()) {
-            jdbc.update(
+        if (!r.lines().isEmpty()) {
+            jdbc.batchUpdate(
                     "INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity) VALUES (?, ?, ?, ?, ?, ?)",
-                    l.id(), l.stockReservationId(), l.productId(), l.sku(), l.productName(), l.quantity());
+                    r.lines().stream()
+                            .map(l -> new Object[] {
+                                l.id(), l.stockReservationId(), l.productId(), l.sku(), l.productName(), l.quantity()})
+                            .toList());
         }
         outbox.persistDomainEvents(List.of(r));
     }

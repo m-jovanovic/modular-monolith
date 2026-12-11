@@ -199,6 +199,56 @@ export class InventoryTransaction {
     await insertOutboxMessages(this.tx, this.schemaName, [item], this.wakeupSignal);
   }
 
+  /**
+   * Writes the stock rows a multi-line command changed and their movements: one UPDATE and one INSERT whatever
+   * the number of lines. The rows are already locked by getByProductIdsForUpdate.
+   */
+  public async saveStock(items: readonly StockItem[], movements: readonly StockMovement[]): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+    await this.tx.client.query(
+      `UPDATE inventory.stock_items AS s
+       SET quantity_on_hand = v.quantity_on_hand,
+           quantity_reserved = v.quantity_reserved,
+           reorder_threshold = v.reorder_threshold,
+           is_discontinued = v.is_discontinued,
+           updated_at_utc = v.updated_at_utc
+       FROM (
+         SELECT unnest($1::uuid[]) AS id, unnest($2::int[]) AS quantity_on_hand, unnest($3::int[]) AS quantity_reserved,
+                unnest($4::int[]) AS reorder_threshold, unnest($5::boolean[]) AS is_discontinued,
+                unnest($6::timestamptz[]) AS updated_at_utc
+       ) AS v
+       WHERE s.id = v.id`,
+      [
+        items.map((i) => i.id),
+        items.map((i) => i.quantityOnHand),
+        items.map((i) => i.quantityReserved),
+        items.map((i) => i.reorderThreshold),
+        items.map((i) => i.isDiscontinued),
+        items.map((i) => i.updatedAtUtc),
+      ],
+    );
+    await this.tx.client.query(
+      `INSERT INTO inventory.stock_movements (
+         id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
+       )
+       SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::varchar[]),
+              unnest($5::varchar[]), unnest($6::int[]), unnest($7::varchar[]), unnest($8::timestamptz[])`,
+      [
+        movements.map((m) => m.id),
+        movements.map((m) => m.stockItemId),
+        movements.map((m) => m.productId),
+        movements.map((m) => m.sku),
+        movements.map((m) => m.movementType),
+        movements.map((m) => m.quantityDelta),
+        movements.map((m) => m.reference),
+        movements.map((m) => m.occurredAtUtc),
+      ],
+    );
+    await insertOutboxMessages(this.tx, this.schemaName, items, this.wakeupSignal);
+  }
+
   public async insertMovement(movement: StockMovement): Promise<void> {
     await this.tx.client.query(
       `INSERT INTO inventory.stock_movements (
@@ -239,18 +289,20 @@ export class InventoryTransaction {
       ],
     );
 
-    for (const line of reservation.lines) {
+    // All lines in one statement: one round trip whatever the size of the order.
+    const lines = reservation.lines;
+    if (lines.length > 0) {
       await this.tx.client.query(
-        `INSERT INTO inventory.stock_reservation_lines (
-           id, stock_reservation_id, product_id, sku, product_name, quantity
-         ) VALUES ($1, $2, $3, $4, $5, $6)`,
+        `INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+         SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]),
+                unnest($4::varchar[]), unnest($5::varchar[]), unnest($6::int[])`,
         [
-          line.id,
-          line.stockReservationId,
-          line.productId,
-          line.sku,
-          line.productName,
-          line.quantity,
+          lines.map((l) => l.id),
+          lines.map((l) => l.stockReservationId),
+          lines.map((l) => l.productId),
+          lines.map((l) => l.sku),
+          lines.map((l) => l.productName),
+          lines.map((l) => l.quantity),
         ],
       );
     }

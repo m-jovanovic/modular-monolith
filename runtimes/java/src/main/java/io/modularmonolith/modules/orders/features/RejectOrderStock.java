@@ -49,7 +49,7 @@ public final class RejectOrderStock {
         }
         public Result<Void> handle(RejectOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
                     o.rejectNoStock(cmd.reason(), clock.utcNow());
                     uow.update(o);
                 });

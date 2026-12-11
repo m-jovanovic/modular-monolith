@@ -49,16 +49,17 @@ public final class ModuleOutboxSupport {
         }
 
         String traceParent = TraceContext.currentTraceParent();
+        List<Object[]> rows = new ArrayList<>(collected.size());
         for (IDomainEvent domainEvent : collected) {
-            String json = serializer.serialize(domainEvent);
-            jdbcTemplate.update(
-                    insertSql,
-                    domainEvent.id(),
-                    OutboxSerializer.wireName(domainEvent.getClass()),
-                    json,
-                    traceParent,
-                    Timestamp.from(domainEvent.occurredOnUtc()));
+            rows.add(new Object[] {
+                domainEvent.id(),
+                OutboxSerializer.wireName(domainEvent.getClass()),
+                serializer.serialize(domainEvent),
+                traceParent,
+                Timestamp.from(domainEvent.occurredOnUtc())});
         }
+        // A JDBC batch: one round trip however many events were raised.
+        jdbcTemplate.batchUpdate(insertSql, rows);
 
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

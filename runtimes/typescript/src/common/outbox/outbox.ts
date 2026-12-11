@@ -276,9 +276,12 @@ export class ModuleOutboxProcessor {
     return purged;
   }
 
-  /** Dispatches batches until no message is due. */
+  /**
+   * Dispatches batches until one comes back short: nothing else was due when it was claimed. Messages written
+   * meanwhile pulse the wakeup signal, so the loop comes straight back without a poll that finds nothing.
+   */
   public async processPending(): Promise<void> {
-    while (!this.stopping && (await this.processBatch()) > 0) {
+    while (!this.stopping && (await this.processBatch()) === ModuleOutboxProcessor.BATCH_SIZE) {
       // keep draining
     }
   }
@@ -353,11 +356,17 @@ export class ModuleOutboxProcessor {
       async () => {
         const domainEvent = this.serializer.deserialize(row.type, row.content);
         const handlers = this.handlersByEventType.get(domainEvent.eventType) ?? [];
-        const done = await client.query<{ name: string }>(
-          `SELECT name FROM ${this.schemaName}.outbox_message_consumers WHERE outbox_message_id = $1`,
-          [row.id],
-        );
-        const alreadyHandled = new Set(done.rows.map((r) => r.name));
+        // A retried message skips the handlers that already ran; a first attempt has none recorded.
+        const alreadyHandled = new Set<string>();
+        if (row.attempt_count > 0) {
+          const done = await client.query<{ name: string }>(
+            `SELECT name FROM ${this.schemaName}.outbox_message_consumers WHERE outbox_message_id = $1`,
+            [row.id],
+          );
+          for (const r of done.rows) {
+            alreadyHandled.add(r.name);
+          }
+        }
 
         for (const handler of handlers) {
           if (alreadyHandled.has(handler.handlerName)) {

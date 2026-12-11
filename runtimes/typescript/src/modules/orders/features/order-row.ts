@@ -31,7 +31,7 @@ export interface OrderResponse {
 }
 
 
-export interface OrderHeadSqlRow extends Record<string, unknown> {
+export interface OrderSqlRow extends Record<string, unknown> {
   id: string;
   order_number: string;
   customer_id: string;
@@ -50,20 +50,36 @@ export interface OrderHeadSqlRow extends Record<string, unknown> {
   cancellation_reason: string | null;
   created_at_utc: Date | string;
   updated_at_utc: Date | string;
+  items: readonly OrderItemResponse[];
 }
 
-export interface OrderItemSqlRow extends Record<string, unknown> {
-  order_id: string;
-  id: string;
-  product_id: string;
-  sku: string;
-  product_name: string;
-  quantity: number | string;
-  unit_price: string | number;
-  line_total: string | number;
+/**
+ * The select-list expression that returns an order's lines as a JSON array already shaped like
+ * `OrderItemResponse`, sorted by SKU, so a read fetches orders and their lines in one statement.
+ */
+export function orderItemsJson(orderIdColumn: string): string {
+  return `(
+    SELECT COALESCE(
+      json_agg(
+        json_build_object(
+          'id', oi.id,
+          'productId', oi.product_id,
+          'sku', oi.sku,
+          'productName', oi.product_name,
+          'quantity', oi.quantity,
+          'unitPrice', oi.unit_price,
+          'lineTotal', oi.line_total
+        )
+        ORDER BY oi.sku ASC
+      ),
+      '[]'::json
+    )
+    FROM orders.order_items oi
+    WHERE oi.order_id = ${orderIdColumn}
+  )`;
 }
 
-export function mapOrderHead(row: OrderHeadSqlRow, items: readonly OrderItemResponse[]): OrderResponse {
+export function mapOrderRow(row: OrderSqlRow): OrderResponse {
   return {
     id: row.id,
     orderNumber: row.order_number,
@@ -83,6 +99,6 @@ export function mapOrderHead(row: OrderHeadSqlRow, items: readonly OrderItemResp
     cancellationReason: row.cancellation_reason ?? null,
     createdAtUtc: new Date(row.created_at_utc).toISOString(),
     updatedAtUtc: new Date(row.updated_at_utc).toISOString(),
-    items,
+    items: row.items,
   };
 }

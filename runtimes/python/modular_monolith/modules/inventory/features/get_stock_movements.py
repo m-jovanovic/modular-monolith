@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.web import format_utc, problem_response, require_permission
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_READ
@@ -44,7 +44,8 @@ class GetStockMovementsQueryHandler:
             m.reference,
             m.occurred_at_utc
         FROM inventory.stock_movements m
-        WHERE (%s::uuid IS NULL OR m.product_id = %s::uuid)
+    """
+    _PAGE_SQL = """
         ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
         LIMIT %s
     """
@@ -54,7 +55,10 @@ class GetStockMovementsQueryHandler:
 
     async def handle(self, product_id: UUID | None = None, limit: int = 50) -> Result[list[StockMovementResponse]]:
         clamped_limit = min(200, max(1, limit))
-        rows = await self._db.fetch_all(self._SQL, (product_id, product_id, clamped_limit))
+        where, filter_params = where_clause(
+            [("m.product_id = %s::uuid", (product_id,))] if product_id is not None else []
+        )
+        rows = await self._db.fetch_all(self._SQL + where + self._PAGE_SQL, (*filter_params, clamped_limit))
         return Result.success(
             [
                 StockMovementResponse(

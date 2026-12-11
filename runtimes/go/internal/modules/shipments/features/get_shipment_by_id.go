@@ -34,17 +34,49 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
-		WHERE s.id = $1 AND ($2::uuid IS NULL OR s.customer_id = $2)`
+		WHERE s.id = $1`
+	// A caller who may only see their own shipments gets the ownership check added.
+	const ownedHeadSQL = headSQL + ` AND s.customer_id = $2`
+
+	const itemsSQL = `
+		SELECT si.id, si.product_id, si.sku, si.product_name, si.quantity
+		FROM shipments.shipment_items si
+		WHERE si.shipment_id = $1
+		ORDER BY si.sku ASC`
 
 	var sid, oid uuid.UUID
 	var r ShipmentResponse
 	var createdAt time.Time
 	var dispatchedAt, deliveredAt *time.Time
-	err := h.pool.QueryRow(ctx, headSQL, query.ShipmentID, query.CustomerID).Scan(
-		&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
-		&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-		&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
-	)
+	r.Items = make([]ShipmentItemResponse, 0)
+
+	// The shipment and its lines go in one batch: one pooled connection and one round trip.
+	batch := &pgx.Batch{}
+	headQuery, headArgs := headSQL, []any{query.ShipmentID}
+	if query.CustomerID != nil {
+		headQuery, headArgs = ownedHeadSQL, append(headArgs, *query.CustomerID)
+	}
+	batch.Queue(headQuery, headArgs...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(
+			&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
+			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+			&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
+		)
+	})
+	batch.Queue(itemsSQL, query.ShipmentID).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var iid, pid uuid.UUID
+			var it ShipmentItemResponse
+			if err := rows.Scan(&iid, &pid, &it.SKU, &it.ProductName, &it.Quantity); err != nil {
+				return err
+			}
+			it.ID = iid.String()
+			it.ProductID = pid.String()
+			r.Items = append(r.Items, it)
+		}
+		return nil
+	})
+	err := h.pool.SendBatch(ctx, batch).Close()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Failure[ShipmentResponse](shpdomain.ErrShipmentNotFound(query.ShipmentID)), nil
 	}
@@ -56,32 +88,6 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.DispatchedAtUTC = formatOptionalUTC(dispatchedAt)
 	r.DeliveredAtUTC = formatOptionalUTC(deliveredAt)
-
-	const itemsSQL = `
-		SELECT si.id, si.product_id, si.sku, si.product_name, si.quantity
-		FROM shipments.shipment_items si
-		WHERE si.shipment_id = $1
-		ORDER BY si.sku ASC`
-
-	rows, err := h.pool.Query(ctx, itemsSQL, query.ShipmentID)
-	if err != nil {
-		return domain.Result[ShipmentResponse]{}, err
-	}
-	defer rows.Close()
-	r.Items = make([]ShipmentItemResponse, 0)
-	for rows.Next() {
-		var iid, pid uuid.UUID
-		var it ShipmentItemResponse
-		if err := rows.Scan(&iid, &pid, &it.SKU, &it.ProductName, &it.Quantity); err != nil {
-			return domain.Result[ShipmentResponse]{}, err
-		}
-		it.ID = iid.String()
-		it.ProductID = pid.String()
-		r.Items = append(r.Items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return domain.Result[ShipmentResponse]{}, err
-	}
 	return domain.Success(r), nil
 }
 

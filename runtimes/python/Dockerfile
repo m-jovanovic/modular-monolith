@@ -33,11 +33,17 @@ RUN python -c "import pathlib, subprocess, sys, tomllib; d = tomllib.loads(pathl
     && useradd --create-home --uid 10001 modular_monolith
 
 COPY runtimes/python/modular_monolith ./modular_monolith
+# The application is imported from /app, and PYTHONDONTWRITEBYTECODE stops the container from caching
+# bytecode at run time, so it is compiled here: otherwise every worker process compiles every module again
+# on each start. The last line fails the build if a C accelerator is missing, because uvicorn and psycopg
+# would otherwise fall back to their pure-Python event loop, HTTP parser and libpq wrapper without a word.
 RUN pip install --no-deps --no-build-isolation . \
+    && python -m compileall -q modular_monolith \
+    && python -c "import httptools, uvloop, psycopg; assert psycopg.pq.__impl__ != 'python', psycopg.pq.__impl__" \
     && chown -R modular_monolith:modular_monolith /app
 
 USER modular_monolith
 
 EXPOSE 8080
 
-CMD ["python", "-m", "modular_monolith.api.main"]
+CMD ["python", "-m", "modular_monolith.api.server"]

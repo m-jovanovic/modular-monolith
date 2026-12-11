@@ -312,9 +312,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
 
     private string ConsumersSql => field ??= ModuleSql.OutboxConsumersOf(_schema);
 
-    private string RecordConsumerSql => field ??= ModuleSql.RecordOutboxConsumer(_schema);
-
-    private string ProcessedSql => field ??= ModuleSql.MarkOutboxProcessed(_schema);
+    private string CompleteBatchSql => field ??= ModuleSql.CompleteOutboxBatch(_schema);
 
     private string FailedSql => field ??= ModuleSql.MarkOutboxFailed(_schema);
 
@@ -390,11 +388,13 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                         new { _options.MaxAttempts },
                         cancellationToken);
 
+                    BatchOutcome outcome = new();
                     foreach (OutboxMessage message in messages)
                     {
-                        await DispatchAsync(scope.ServiceProvider, session, message, cancellationToken);
+                        await DispatchAsync(scope.ServiceProvider, session, message, outcome, cancellationToken);
                     }
 
+                    await CompleteBatchAsync(session, outcome, cancellationToken);
                     count = messages.Count;
                 },
                 cancellationToken);
@@ -407,10 +407,41 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         }
     }
 
+    /// <summary>
+    /// The batch commits or rolls back as one transaction, so what its messages have to write back (the handlers
+    /// that ran, the messages that are done) is written once at the end instead of after every message.
+    /// </summary>
+    private async Task CompleteBatchAsync(DbSession session, BatchOutcome outcome, CancellationToken cancellationToken)
+    {
+        if (outcome.HandledMessageIds.Count == 0 && outcome.ProcessedIds.Count == 0)
+        {
+            return;
+        }
+
+        await session.ExecuteAsync(
+            CompleteBatchSql,
+            new
+            {
+                HandledMessageIds = outcome.HandledMessageIds.ToArray(),
+                HandlerNames = outcome.HandlerNames.ToArray(),
+                ProcessedOnUtc = DateTime.UtcNow,
+                ProcessedIds = outcome.ProcessedIds.ToArray()
+            },
+            cancellationToken);
+
+        if (outcome.ProcessedIds.Count > 0)
+        {
+            OutboxTelemetry.DispatchedCounter.Add(
+                outcome.ProcessedIds.Count,
+                new KeyValuePair<string, object?>("context", typeof(TDbContext).Name));
+        }
+    }
+
     private async Task DispatchAsync(
         IServiceProvider services,
         DbSession session,
         OutboxMessage message,
+        BatchOutcome outcome,
         CancellationToken cancellationToken)
     {
         string contextName = typeof(TDbContext).Name;
@@ -438,7 +469,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
             }
 
-            // A retried message skips the handlers that already ran (each is recorded once it succeeds).
+            // A retried message skips the handlers that already ran (each is recorded with its batch once it succeeds).
             HashSet<string> alreadyHandled = message.AttemptCount == 0
                 ? []
                 : [.. await session.QueryAsync<string>(ConsumersSql, new { OutboxMessageId = message.Id }, cancellationToken)];
@@ -452,14 +483,10 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 }
 
                 await handler.Handle(domainEvent, cancellationToken);
-                await session.ExecuteAsync(
-                    RecordConsumerSql,
-                    new { OutboxMessageId = message.Id, Name = handlerName },
-                    cancellationToken);
+                outcome.RecordHandled(message.Id, handlerName);
             }
 
-            await session.ExecuteAsync(ProcessedSql, new { message.Id, ProcessedOnUtc = DateTime.UtcNow }, cancellationToken);
-            OutboxTelemetry.DispatchedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+            outcome.ProcessedIds.Add(message.Id);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -480,6 +507,22 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 contextName,
                 attempt,
                 _options.MaxAttempts);
+        }
+    }
+
+    /// <summary>What one claimed batch writes back when it completes.</summary>
+    private sealed class BatchOutcome
+    {
+        public List<Guid> HandledMessageIds { get; } = [];
+
+        public List<string> HandlerNames { get; } = [];
+
+        public List<Guid> ProcessedIds { get; } = [];
+
+        public void RecordHandled(Guid messageId, string handlerName)
+        {
+            HandledMessageIds.Add(messageId);
+            HandlerNames.Add(handlerName);
         }
     }
 }

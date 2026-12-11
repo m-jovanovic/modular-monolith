@@ -553,6 +553,47 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
     }
 
     [Fact]
+    public async Task FailedMessageInABatch_IsScheduledForRetry_WhileTheRestOfTheBatchCompletes()
+    {
+        await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        Guid failingId = Guid.NewGuid();
+        Guid completedId = Guid.NewGuid();
+        Guid orderId = Guid.NewGuid();
+        string content = System.Text.Json.JsonSerializer.Serialize(new { orderId, orderNumber = "BATCH", reason = "Customer request" });
+
+        // One insert, so the processor claims both rows in the same batch, the failing one first.
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc)
+            VALUES (@failingId, 'NoSuchDomainEvent.v1', CAST(@content AS jsonb), now() - interval '1 second'),
+                   (@completedId, 'OrderCancelledDomainEvent.v1', CAST(@content AS jsonb), now())
+            """, new { failingId, completedId, content });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+        while (!await connection.ExecuteScalarAsync<bool>(
+            "SELECT processed_on_utc IS NOT NULL AND error IS NULL FROM orders.outbox_messages WHERE id = @completedId", new { completedId }))
+        {
+            await Task.Delay(100, timeout.Token);
+        }
+
+        Assert.Equal(
+            ["OrderCancelledDomainEventHandler"],
+            await connection.QueryAsync<string>(
+                "SELECT name FROM orders.outbox_message_consumers WHERE outbox_message_id = @completedId", new { completedId }));
+
+        Assert.True(await connection.ExecuteScalarAsync<bool>(
+            """
+            SELECT processed_on_utc IS NULL AND attempt_count = 1 AND error IS NOT NULL AND next_attempt_on_utc > now()
+            FROM orders.outbox_messages WHERE id = @failingId
+            """,
+            new { failingId }));
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>(
+            "SELECT count(*)::int FROM orders.outbox_message_consumers WHERE outbox_message_id = @failingId", new { failingId }));
+        await connection.ExecuteAsync("DELETE FROM orders.outbox_messages WHERE id = @failingId", new { failingId });
+        await factory.WaitForAsyncProcessingAsync();
+    }
+
+    [Fact]
     public async Task ConcurrentDuplicateDelivery_CommitsOneReceiptPerSubscription()
     {
         await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();

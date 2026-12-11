@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose";
 import type { ExternalIdentityInfo } from "./auth.js";
 import { newUuid } from "../domain/index.js";
@@ -31,11 +31,22 @@ export interface VerifiedJwtClaims {
 
 export class HmacJwtProvider {
   private readonly config: JwtConfig;
-  private readonly secretKey: Uint8Array;
+  private key: Promise<webcrypto.CryptoKey> | null = null;
 
   public constructor(config: JwtConfig) {
     this.config = config;
-    this.secretKey = new TextEncoder().encode(config.secretKey);
+  }
+
+  /** The HMAC key, imported once: given the raw bytes, jose imports them again for every token. */
+  private signingKey(): Promise<webcrypto.CryptoKey> {
+    this.key ??= webcrypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(this.config.secretKey),
+      { name: "HMAC", hash: "SHA-512" },
+      false,
+      ["sign", "verify"],
+    );
+    return this.key;
   }
 
   public async createToken(
@@ -60,12 +71,12 @@ export class HmacJwtProvider {
       .setIssuedAt(nowSeconds)
       .setNotBefore(nowSeconds)
       .setExpirationTime(expSeconds)
-      .sign(this.secretKey);
+      .sign(await this.signingKey());
   }
 
   public async verifyToken(token: string): Promise<VerifiedJwtClaims | null> {
     try {
-      const { payload } = await jwtVerify(token, this.secretKey, {
+      const { payload } = await jwtVerify(token, await this.signingKey(), {
         algorithms: ["HS512"],
         issuer: this.config.issuer,
         audience: this.config.audience,

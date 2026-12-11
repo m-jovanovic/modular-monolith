@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::web::api_problem;
@@ -63,7 +64,13 @@ pub(crate) async fn query_get_overview(
     pool: &PgPool,
     customer_id: Option<Uuid>,
 ) -> AppResult<OrdersOverviewResponse> {
-    let row = sqlx::query(
+    let filters: &[&str] = if customer_id.is_some() {
+        &["customer_id = $1"]
+    } else {
+        &[]
+    };
+    let filter = where_clause(filters);
+    let sql = format!(
         r#"SELECT
             COUNT(*)::int AS total_orders,
             COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_stock_count,
@@ -72,12 +79,13 @@ pub(crate) async fn query_get_overview(
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
             COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
             COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0::numeric) AS confirmed_revenue
-        FROM orders.orders WHERE ($1::uuid IS NULL OR customer_id = $1)"#,
-    )
-    .bind(customer_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;
+        FROM orders.orders {filter}"#
+    );
+    let row = sqlx::query(&sql)
+        .bind(customer_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;
 
     Ok(OrdersOverviewResponse {
         total_orders: row.get("total_orders"),

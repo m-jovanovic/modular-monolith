@@ -4,7 +4,6 @@ import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
-import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -59,28 +58,6 @@ public final class OrdersDb {
     }
 
     // ---- Order ----
-    private record HeadRow(
-            UUID id,
-            String orderNumber,
-            UUID customerId,
-            String customerName,
-            String customerEmail,
-            String street,
-            String city,
-            String country,
-            String postal,
-            String currency,
-            BigDecimal totalAmount,
-            String status,
-            String carrier,
-            String trackingCode,
-            String rejectionReason,
-            String cancellationReason,
-            String idempotencyKey,
-            Instant fulfilmentStartedAtUtc,
-            Instant createdAtUtc,
-            Instant updatedAtUtc) {
-    }
 
     /** The unique index on (customer_id, idempotency_key). */
     public static final String IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key";
@@ -109,11 +86,15 @@ public final class OrdersDb {
     }
 
 
-    public Optional<Order> getOrderById(UUID id) {
-        List<HeadRow> heads = jdbc.query(
+    /**
+     * Locks the order row for a status change. The order's lines are not loaded: no transition reads them, and
+     * they are only written when the order is placed.
+     */
+    public Optional<Order> getOrderForUpdate(UUID id) {
+        return jdbc.query(
                 "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc "
                         + "FROM orders.orders WHERE id = ? FOR UPDATE",
-                (rs, n) -> new HeadRow(
+                (rs, n) -> Order.rehydrate(
                         rs.getObject("id", UUID.class),
                         rs.getString("order_number"),
                         rs.getObject("customer_id", UUID.class),
@@ -125,7 +106,7 @@ public final class OrdersDb {
                         rs.getString("shipping_postal_code"),
                         rs.getString("currency"),
                         rs.getBigDecimal("total_amount"),
-                        rs.getString("status"),
+                        OrderStatus.valueOf(rs.getString("status")),
                         rs.getString("carrier"),
                         rs.getString("tracking_code"),
                         rs.getString("rejection_reason"),
@@ -133,31 +114,9 @@ public final class OrdersDb {
                         rs.getString("idempotency_key"),
                         instantOrNull(rs.getTimestamp("fulfilment_started_at_utc")),
                         rs.getTimestamp("created_at_utc").toInstant(),
-                        rs.getTimestamp("updated_at_utc").toInstant()),
-                id);
-        if (heads.isEmpty()) {
-            return Optional.empty();
-        }
-        HeadRow h = heads.get(0);
-        List<Order.OrderItem> items = jdbc.query(
-                "SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total "
-                        + "FROM orders.order_items WHERE order_id = ? ORDER BY sku ASC",
-                (rs, n) -> new Order.OrderItem(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("order_id", UUID.class),
-                        rs.getObject("product_id", UUID.class),
-                        rs.getString("sku"),
-                        rs.getString("product_name"),
-                        rs.getInt("quantity"),
-                        rs.getBigDecimal("unit_price"),
-                        rs.getBigDecimal("line_total")),
-                id);
-        return Optional.of(Order.rehydrate(
-                h.id(), h.orderNumber(), h.customerId(), h.customerName(), h.customerEmail(),
-                h.street(), h.city(), h.country(), h.postal(), h.currency(), h.totalAmount(),
-                OrderStatus.valueOf(h.status()), h.carrier(), h.trackingCode(),
-                h.rejectionReason(), h.cancellationReason(), h.idempotencyKey(), h.fulfilmentStartedAtUtc(),
-                h.createdAtUtc(), h.updatedAtUtc(), items));
+                        rs.getTimestamp("updated_at_utc").toInstant(),
+                        List.of()),
+                id).stream().findFirst();
     }
     public void insert(Order o) {
         jdbc.update(
@@ -169,12 +128,14 @@ public final class OrdersDb {
                 o.rejectionReason(), o.cancellationReason(), o.idempotencyKey(),
                 o.fulfilmentStartedAtUtc() == null ? null : Timestamp.from(o.fulfilmentStartedAtUtc()),
                 Timestamp.from(o.createdAtUtc()), Timestamp.from(o.updatedAtUtc()));
-        for (Order.OrderItem i : o.items()) {
-            jdbc.update(
-                    "INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    i.id(), i.orderId(), i.productId(), i.sku(), i.productName(),
-                    i.quantity(), i.unitPrice(), i.lineTotal());
-        }
+        // All lines in one JDBC batch: one round trip whatever the size of the order.
+        jdbc.batchUpdate(
+                "INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                o.items().stream()
+                        .map(i -> new Object[] {
+                            i.id(), i.orderId(), i.productId(), i.sku(), i.productName(),
+                            i.quantity(), i.unitPrice(), i.lineTotal()})
+                        .toList());
         outbox.persistDomainEvents(List.of(o));
     }
     public void update(Order o) {

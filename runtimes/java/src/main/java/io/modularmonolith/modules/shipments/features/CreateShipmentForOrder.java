@@ -44,9 +44,9 @@ public final class CreateShipmentForOrder {
                 if (uow.isCancelled(cmd.orderId())) {
                     return Result.success(null);
                 }
-                Optional<Shipment> existing = uow.getByOrderId(cmd.orderId());
+                Optional<UUID> existing = uow.findIdByOrder(cmd.orderId());
                 if (existing.isPresent()) {
-                    return Result.success(existing.get().id());
+                    return Result.success(existing.get());
                 }
                 Shipment s = Shipment.create(
                         cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),

@@ -17,6 +17,7 @@ import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.AppException;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.AppAuthContext;
 import io.modularmonolith.common.auth.AppJwtCodec;
@@ -76,6 +77,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -100,6 +102,22 @@ class CommonAndSecurityUnitTests {
 
         public void publicAction() {
         }
+    }
+
+    @Test
+    void sqlFiltersKeepFilterTextAndArgumentsInPlaceholderOrder() {
+        SqlFilters none = new SqlFilters();
+        assertEquals("", none.where());
+        assertArrayEquals(new Object[0], none.args());
+        assertArrayEquals(new Object[] {25, 50}, none.args(25, 50));
+
+        SqlFilters some = new SqlFilters()
+                .and("status = ?", "Active")
+                .and("(name ILIKE ? OR sku ILIKE ?)", "%a%", "%a%")
+                .and("NOT is_discontinued");
+        assertEquals(" WHERE status = ? AND (name ILIKE ? OR sku ILIKE ?) AND NOT is_discontinued", some.where());
+        assertArrayEquals(new Object[] {"Active", "%a%", "%a%"}, some.args());
+        assertArrayEquals(new Object[] {"Active", "%a%", "%a%", 25, 50}, some.args(25, 50));
     }
 
     @Test
@@ -656,6 +674,64 @@ class CommonAndSecurityUnitTests {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void withoutACollectorSpansAndMetricsAreNotRecordedButTheTraceContextStillFlows() throws Exception {
+        OutboxSerializer serializer = new OutboxSerializer();
+        Metrics registry = new Metrics();
+        assertTrue(registry.isRecording());
+        try (OtlpHttpExporter unset = new OtlpHttpExporter("ModularMonolith.Unset", " ", serializer.objectMapper(), registry, 100)) {
+            unset.start();
+            assertFalse(unset.isRecording());
+            assertFalse(registry.isRecording());
+            registry.add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", "orders"));
+            registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of());
+            assertTrue(registry.collect(1).isEmpty());
+        }
+
+        RequestAuthenticator authenticator = mock(RequestAuthenticator.class);
+        AuthAndTraceInterceptor interceptor = new AuthAndTraceInterceptor(authenticator);
+        List<TraceContext.RecordedSpan> exported = new CopyOnWriteArrayList<>();
+        boolean metricsWereRecording = Metrics.global().isRecording();
+        try {
+            TraceContext.setGlobalExporter(null);
+            Metrics.global().setRecording(false);
+            assertFalse(TraceContext.isRecording());
+            String incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            MockHttpServletRequest quietReq = new MockHttpServletRequest("GET", "/health");
+            quietReq.addHeader("traceparent", incoming);
+            MockHttpServletResponse quietRes = new MockHttpServletResponse();
+            assertTrue(interceptor.preHandle(quietReq, quietRes, new Object()));
+            assertTrue(quietRes.getHeader("traceparent").contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+            assertTrue(TraceContext.currentTraceParent().contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+            interceptor.afterCompletion(quietReq, quietRes, new Object(), null);
+            assertNull(TraceContext.current());
+
+            TraceContext.setGlobalExporter(exported::add);
+            Metrics.global().setRecording(true);
+            assertTrue(TraceContext.isRecording());
+            MockHttpServletRequest tracedReq = new MockHttpServletRequest("GET", "/health");
+            MockHttpServletResponse tracedRes = new MockHttpServletResponse();
+            assertTrue(interceptor.preHandle(tracedReq, tracedRes, new Object()));
+            interceptor.afterCompletion(tracedReq, tracedRes, new Object(), null);
+            assertEquals(1, exported.size());
+            assertEquals("GET /health", exported.get(0).name());
+            assertEquals("/health", exported.get(0).attributes().get("url.path"));
+            assertTrue(exported.get(0).endTimeUnixNano() > exported.get(0).startTimeUnixNano());
+        } finally {
+            TraceContext.setGlobalExporter(null);
+            Metrics.global().setRecording(metricsWereRecording);
+        }
+    }
+
+    @Test
+    void passwordHasherStopsItsHashingThreadsWhenClosed() {
+        Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
+        String hashed = hasher.hash("SuperSecret!99");
+        assertTrue(hasher.verify("SuperSecret!99", hashed));
+        hasher.close();
+        assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> hasher.hash("SuperSecret!99"));
     }
 
     @Test

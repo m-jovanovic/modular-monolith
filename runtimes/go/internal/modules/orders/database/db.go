@@ -31,11 +31,15 @@ func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) err
 	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
 
+const (
+	findOrderByIdempotencyKeySQL = `SELECT id FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2`
+	getCustomerSQL               = `SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1`
+)
+
 // FindOrderByIdempotencyKey returns the order a customer already placed with this key, if any.
 func (s *DB) FindOrderByIdempotencyKey(ctx context.Context, customerID uuid.UUID, key string) (*uuid.UUID, error) {
-	const sql = `SELECT id FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2`
 	var id uuid.UUID
-	err := s.pool.QueryRow(ctx, sql, customerID, key).Scan(&id)
+	err := s.pool.QueryRow(ctx, findOrderByIdempotencyKeySQL, customerID, key).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -45,6 +49,39 @@ func (s *DB) FindOrderByIdempotencyKey(ctx context.Context, customerID uuid.UUID
 	return &id, nil
 }
 
+// GetCustomerAndReplayedOrder reads the customer and, when the request carries an idempotency key, the order
+// already placed with that key. Both statements go in one batch: one pooled connection and one round trip.
+func (s *DB) GetCustomerAndReplayedOrder(ctx context.Context, customerID uuid.UUID, idempotencyKey *string) (*orddomain.Customer, *uuid.UUID, error) {
+	var customer *orddomain.Customer
+	var replayed *uuid.UUID
+
+	batch := &pgx.Batch{}
+	if idempotencyKey != nil {
+		batch.Queue(findOrderByIdempotencyKeySQL, customerID, *idempotencyKey).QueryRow(func(row pgx.Row) error {
+			var id uuid.UUID
+			err := row.Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			replayed = &id
+			return err
+		})
+	}
+	batch.Queue(getCustomerSQL, customerID).QueryRow(func(row pgx.Row) error {
+		var c orddomain.Customer
+		err := row.Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		customer = &c
+		return err
+	})
+	if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, nil, err
+	}
+	return customer, replayed, nil
+}
+
 // IsIdempotencyKeyConflict reports whether err is the unique violation of (customer_id, idempotency_key).
 func IsIdempotencyKeyConflict(err error) bool {
 	var pgErr *pgconn.PgError
@@ -52,13 +89,12 @@ func IsIdempotencyKeyConflict(err error) bool {
 }
 
 func (s *DB) GetCustomer(ctx context.Context, id uuid.UUID) (*orddomain.Customer, error) {
-	const sql = `SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1`
 	var c orddomain.Customer
 	var err error
 	if tx, _, ok := common.AmbientTx(ctx); ok {
-		err = tx.QueryRow(ctx, sql, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
+		err = tx.QueryRow(ctx, getCustomerSQL, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
 	} else {
-		err = s.pool.QueryRow(ctx, sql, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
+		err = s.pool.QueryRow(ctx, getCustomerSQL, id).Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -121,16 +157,17 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 	return &o, nil
 }
 
+// InsertOrderWithOptionalCustomer writes the order, its lines and its outbox events as one batch: one round
+// trip whatever the size of the order.
 func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *orddomain.Customer, order *orddomain.Order) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		batch := &pgx.Batch{}
 		if newCustomer != nil {
 			const custSQL = `
 				INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
 				VALUES ($1, $2, $3, $4, $5)
 				ON CONFLICT (id) DO NOTHING`
-			if _, err := tx.Exec(ctx, custSQL, newCustomer.ID, newCustomer.Email, newCustomer.FirstName, newCustomer.LastName, newCustomer.CreatedAtUTC); err != nil {
-				return err
-			}
+			batch.Queue(custSQL, newCustomer.ID, newCustomer.Email, newCustomer.FirstName, newCustomer.LastName, newCustomer.CreatedAtUTC)
 		}
 
 		const orderSQL = `
@@ -140,29 +177,27 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 				currency, total_amount, status, carrier, tracking_code,
 				rejection_reason, cancellation_reason, idempotency_key, created_at_utc, updated_at_utc
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`
-		if _, err := tx.Exec(
-			ctx,
+		batch.Queue(
 			orderSQL,
 			order.ID, order.OrderNumber, order.CustomerID, order.CustomerName, order.CustomerEmail,
 			order.ShippingStreet, order.ShippingCity, order.ShippingCountry, order.ShippingPostalCode,
 			order.Currency, order.TotalAmount, string(order.Status), order.Carrier, order.TrackingCode,
 			order.RejectionReason, order.CancellationReason, order.IdempotencyKey, order.CreatedAtUTC, order.UpdatedAtUTC,
-		); err != nil {
-			return err
-		}
+		)
 
 		const itemSQL = `
 			INSERT INTO orders.order_items (
 				id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
 		for _, it := range order.Items {
-			if _, err := tx.Exec(ctx, itemSQL, it.ID, it.OrderID, it.ProductID, it.SKU, it.ProductName, it.Quantity, it.UnitPrice, it.LineTotal); err != nil {
-				return err
-			}
+			batch.Queue(itemSQL, it.ID, it.OrderID, it.ProductID, it.SKU, it.ProductName, it.Quantity, it.UnitPrice, it.LineTotal)
 		}
 
 		events := order.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
 		order.ClearDomainEvents()
@@ -173,6 +208,7 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 	})
 }
 
+// SaveOrder writes the order and its outbox events as one batch (one round trip).
 func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		const sql = `
@@ -185,8 +221,8 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 			    fulfilment_started_at_utc = $7,
 			    updated_at_utc = $8
 			WHERE id = $1`
-		if _, err := tx.Exec(
-			ctx,
+		batch := &pgx.Batch{}
+		batch.Queue(
 			sql,
 			order.ID,
 			string(order.Status),
@@ -196,12 +232,13 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 			order.CancellationReason,
 			order.FulfilmentStartedAtUTC,
 			order.UpdatedAtUTC,
-		); err != nil {
-			return err
-		}
+		)
 
 		events := order.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
+			return err
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
 		order.ClearDomainEvents()

@@ -27,7 +27,7 @@ public final class MarkOrderDelivered {
         }
         public Result<Void> handle(MarkOrderDeliveredCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.getOrderById(cmd.orderId()).ifPresent(o -> {
+                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
                     o.markDelivered(clock.utcNow());
                     uow.update(o);
                 });
