@@ -3,6 +3,7 @@ use crate::users::domain::Role;
 use crate::users::domain::User;
 use crate::users::domain::UserErrors;
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::kernel::Validator;
 use uuid::Uuid;
@@ -52,7 +53,15 @@ impl ProvisionExternalUserHandler {
             clock.utc_now(),
         )?;
         let events = created.take_domain_events();
-        db.insert(&created, &events).await?;
-        Ok(created.id)
+        match db.insert(&created, &events).await {
+            Ok(()) => Ok(created.id),
+            // A concurrent first sign-in of the same identity inserted the user first.
+            Err(err) if err.error_type == ErrorType::Conflict => db
+                .get_by_identity_id(cmd.identity_id.trim())
+                .await?
+                .map(|existing| existing.id)
+                .ok_or(err),
+            Err(err) => Err(err),
+        }
     }
 }

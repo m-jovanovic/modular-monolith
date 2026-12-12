@@ -10,6 +10,7 @@ use axum::Json;
 use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
@@ -33,8 +34,7 @@ impl SearchProductsHandler {
         pool: &PgPool,
         query: SearchProductsQuery,
     ) -> AppResult<PagedList<ProductResponse>> {
-        let page = query.page.max(1);
-        let page_size = query.page_size.clamp(1, 100);
+        let (page, page_size, offset) = normalize_paging(Some(query.page), Some(query.page_size));
         let search = query
             .search_term
             .as_deref()
@@ -46,7 +46,16 @@ impl SearchProductsHandler {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        query_search_products(pool, search, query.category_id, status, page, page_size).await
+        query_search_products(
+            pool,
+            search,
+            query.category_id,
+            status,
+            page,
+            page_size,
+            offset,
+        )
+        .await
     }
 }
 
@@ -106,9 +115,9 @@ pub(crate) async fn query_search_products(
     status: Option<&str>,
     page: i32,
     page_size: i32,
+    offset: i64,
 ) -> AppResult<PagedList<ProductResponse>> {
     let pattern = search_term.map(|s| format!("%{s}%"));
-    let offset = (page - 1) * page_size;
 
     let mut filters = Vec::new();
     if category_id.is_some() {
@@ -161,7 +170,7 @@ pub(crate) async fn query_search_products(
         .bind(status)
         .bind(pattern.as_deref())
         .bind(page_size as i64)
-        .bind(offset as i64)
+        .bind(offset)
         .fetch_all(pool)
         .await
         .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;

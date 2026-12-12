@@ -300,6 +300,12 @@ struct CachedOidcJwks {
     expires_at: Instant,
 }
 
+/// How long a fetched key set is trusted before it is fetched again.
+const OIDC_JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
+/// The least time between two fetches of the IdP metadata, whatever the tokens ask for: a token
+/// with an unknown `kid` cannot make every request call the IdP.
+const OIDC_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
 pub struct OidcJwtVerifier {
     authority: String,
     audience: Option<String>,
@@ -307,6 +313,9 @@ pub struct OidcJwtVerifier {
     require_https_metadata: bool,
     http: reqwest::Client,
     cache: tokio::sync::RwLock<Option<CachedOidcJwks>>,
+    /// Held while fetching, so concurrent misses share one fetch; holds the last attempt's time.
+    refresh: tokio::sync::Mutex<Option<Instant>>,
+    min_refresh_interval: Duration,
 }
 
 impl OidcJwtVerifier {
@@ -322,6 +331,8 @@ impl OidcJwtVerifier {
             require_https_metadata,
             http,
             cache: tokio::sync::RwLock::new(None),
+            refresh: tokio::sync::Mutex::new(None),
+            min_refresh_interval: OIDC_MIN_REFRESH_INTERVAL,
         }
     }
 
@@ -374,22 +385,46 @@ impl OidcJwtVerifier {
         &self,
         kid: Option<&str>,
     ) -> Result<(String, jsonwebtoken::jwk::Jwk), String> {
-        if let Some((issuer, jwk)) = self.find_in_cache(kid).await {
-            return Ok((issuer, jwk));
+        if let Some(found) = self.find_in_cache(kid, false).await {
+            return Ok(found);
         }
-        let refreshed = self.fetch_discovery_and_jwks().await?;
-        let issuer = refreshed.issuer.clone();
-        let found = select_jwk(&refreshed.jwks, kid);
-        *self.cache.write().await = Some(refreshed);
-        found
-            .map(|k| (issuer, k))
-            .ok_or_else(|| "Matching JWK not found in OIDC JWKS document.".to_string())
+
+        let mut last_attempt = self.refresh.lock().await;
+        // Another request may have refreshed the key set while this one waited for the lock.
+        if let Some(found) = self.find_in_cache(kid, false).await {
+            return Ok(found);
+        }
+        let throttled = last_attempt.is_some_and(|at| at.elapsed() < self.min_refresh_interval);
+        let fetch_error = if throttled {
+            None
+        } else {
+            *last_attempt = Some(Instant::now());
+            match self.fetch_discovery_and_jwks().await {
+                Ok(refreshed) => {
+                    *self.cache.write().await = Some(refreshed);
+                    None
+                }
+                Err(error) => Some(error),
+            }
+        };
+        drop(last_attempt);
+
+        // After a failed or skipped fetch the last key set that loaded is still served.
+        match self.find_in_cache(kid, true).await {
+            Some(found) => Ok(found),
+            None => Err(fetch_error
+                .unwrap_or_else(|| "Matching JWK not found in OIDC JWKS document.".to_string())),
+        }
     }
 
-    async fn find_in_cache(&self, kid: Option<&str>) -> Option<(String, jsonwebtoken::jwk::Jwk)> {
+    async fn find_in_cache(
+        &self,
+        kid: Option<&str>,
+        allow_expired: bool,
+    ) -> Option<(String, jsonwebtoken::jwk::Jwk)> {
         let guard = self.cache.read().await;
         let cached = guard.as_ref()?;
-        if cached.expires_at <= Instant::now() {
+        if !allow_expired && cached.expires_at <= Instant::now() {
             return None;
         }
         select_jwk(&cached.jwks, kid).map(|k| (cached.issuer.clone(), k))
@@ -458,7 +493,7 @@ impl OidcJwtVerifier {
         Ok(CachedOidcJwks {
             issuer: discovery.issuer,
             jwks,
-            expires_at: Instant::now() + Duration::from_secs(300),
+            expires_at: Instant::now() + OIDC_JWKS_CACHE_TTL,
         })
     }
 }
@@ -684,5 +719,91 @@ mod tests {
         let empty = plain("/empty");
         assert!(empty.resolve_jwk(Some("missing")).await.is_err());
         assert!(empty.resolve_jwk(None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn oidc_key_refresh_is_single_flight_throttled_and_keeps_the_last_good_key_set() {
+        use axum::routing::get;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let failing = Arc::new(AtomicBool::new(false));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let jwks_uri = format!("{base}/jwks");
+        let app = axum::Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get({
+                    let (fetches, failing) = (Arc::clone(&fetches), Arc::clone(&failing));
+                    move || {
+                        let jwks_uri = jwks_uri.clone();
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        let failing = failing.load(Ordering::SeqCst);
+                        async move {
+                            // Slow enough that concurrent misses overlap.
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            if failing {
+                                return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                            }
+                            Ok(axum::Json(serde_json::json!({
+                                "issuer": "https://idp.example",
+                                "jwks_uri": jwks_uri,
+                            })))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/jwks",
+                get(|| async {
+                    axum::Json(serde_json::json!({"keys": [{
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "use": "sig",
+                        "alg": "EdDSA",
+                        "kid": "key-1",
+                        "x": "FDwq2BnohGOnWQThvyMHIuWySJE6O6mqMNMU58Hjm9I",
+                    }]}))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let verifier = Arc::new(OidcJwtVerifier::new(base, None, false));
+
+        // Concurrent misses on an empty cache share one fetch.
+        let lookups: Vec<_> = (0..8)
+            .map(|_| {
+                let verifier = Arc::clone(&verifier);
+                tokio::spawn(async move { verifier.resolve_jwk(Some("key-1")).await })
+            })
+            .collect();
+        for lookup in lookups {
+            assert!(lookup.await.unwrap().is_ok());
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Unknown key ids inside the minimum interval do not call the IdP again.
+        for _ in 0..5 {
+            assert!(verifier.resolve_jwk(Some("unknown")).await.is_err());
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // Expired cache, failing IdP: the refresh is attempted and the last good key set served.
+        let mut verifier = Arc::into_inner(verifier).expect("sole owner");
+        verifier.min_refresh_interval = Duration::ZERO;
+        if let Some(cached) = verifier.cache.write().await.as_mut() {
+            cached.expires_at = Instant::now();
+        }
+        failing.store(true, Ordering::SeqCst);
+        let (issuer, jwk) = verifier
+            .resolve_jwk(Some("key-1"))
+            .await
+            .expect("stale key");
+        assert_eq!(issuer, "https://idp.example");
+        assert_eq!(jwk.common.key_id.as_deref(), Some("key-1"));
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        let error = verifier.resolve_jwk(Some("unknown")).await.unwrap_err();
+        assert!(error.contains("discovery returned error status"), "{error}");
     }
 }

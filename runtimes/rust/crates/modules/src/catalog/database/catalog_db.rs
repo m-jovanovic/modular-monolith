@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use crate::catalog::domain::{CatalogErrors, Category, Product, ProductStatus};
 use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
@@ -71,15 +72,24 @@ impl CatalogDb {
         Ok(())
     }
 
-    pub async fn get_product_by_id(&self, id: Uuid) -> AppResult<Option<Product>> {
+    /// The product under a row lock, so two changes of one product run one after the other and
+    /// neither writes back a stale status or price. Only meaningful inside [`CatalogDb::in_tx`].
+    pub async fn get_product_for_update(&self, id: Uuid) -> AppResult<Option<Product>> {
+        let shared = try_active_module_tx("catalog")
+            .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
         let row_opt = sqlx::query(
             r#"SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
                       status, created_at_utc, updated_at_utc
                FROM catalog.products
-               WHERE id = $1"#,
+               WHERE id = $1
+               FOR UPDATE"#,
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| AppError::failure("Catalog.DbError", e.to_string()))?;
 
@@ -99,6 +109,32 @@ impl CatalogDb {
                 r.get("updated_at_utc"),
             )
         }))
+    }
+
+    /// Runs `fut` inside one catalog transaction, joining the ambient one when there is one.
+    pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
+    where
+        F: std::future::Future<Output = AppResult<T>>,
+    {
+        run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
+    }
+
+    /// Loads the product under a row lock, applies `change` and writes it back with its events,
+    /// all in one transaction. A change the domain refuses writes nothing.
+    pub async fn change_product(
+        &self,
+        id: Uuid,
+        change: impl FnOnce(&mut Product) -> AppResult<()>,
+    ) -> AppResult<()> {
+        self.in_tx(async {
+            let Some(mut product) = self.get_product_for_update(id).await? else {
+                return Err(CatalogErrors::product_not_found(id));
+            };
+            change(&mut product)?;
+            let events = product.take_domain_events();
+            self.update_product(&product, &events).await
+        })
+        .await
     }
 
     pub async fn exists_product_by_sku(&self, sku: &str) -> AppResult<bool> {

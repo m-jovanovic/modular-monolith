@@ -37,32 +37,6 @@ impl UsersDb {
 }
 
 impl UsersDb {
-    pub async fn get_by_id(&self, id: Uuid) -> AppResult<Option<User>> {
-        let row_opt = sqlx::query(
-            "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
-
-        let Some(row) = row_opt else {
-            return Ok(None);
-        };
-        let roles = self.load_roles(id).await?;
-        Ok(Some(User::rehydrate(
-            row.get("id"),
-            row.get("email"),
-            row.get("first_name"),
-            row.get("last_name"),
-            row.get("password_hash"),
-            row.get("identity_id"),
-            row.get("is_active"),
-            row.get("created_at_utc"),
-            roles,
-        )))
-    }
-
     /// Runs `fut` inside one users transaction, joining the ambient one when there is one.
     pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
     where
@@ -206,6 +180,18 @@ impl UsersDb {
         Ok(())
     }
 
+    /// Rewrites only the user's roles, leaving the profile columns alone. Only meaningful inside
+    /// [`UsersDb::in_tx`], after [`UsersDb::get_by_id_for_update`].
+    pub async fn replace_roles(&self, user: &User) -> AppResult<()> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        write_user_roles(tx, user).await
+    }
+
     pub async fn update(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;
@@ -295,6 +281,13 @@ async fn write_user_update(
     .await
     .map_err(|e| AppError::failure("Users.UpdateFailed", e.to_string()))?;
 
+    write_user_roles(tx, user).await
+}
+
+async fn write_user_roles(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &User,
+) -> AppResult<()> {
     sqlx::query("DELETE FROM users.user_roles WHERE user_id = $1")
         .bind(user.id)
         .execute(&mut **tx)

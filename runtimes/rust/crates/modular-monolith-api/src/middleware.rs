@@ -16,6 +16,8 @@ use modular_monolith_common::auth::ExternalIdentityInfo;
 use modular_monolith_common::auth::InMemoryCache;
 use modular_monolith_common::auth::OidcJwtVerifier;
 use modular_monolith_common::auth::PermissionsResponse;
+use modular_monolith_common::domain::AppError;
+use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::metrics::metrics;
 use modular_monolith_common::metrics::HTTP_SERVER_REQUEST_DURATION;
 use modular_monolith_common::telemetry::unix_time_nanos;
@@ -24,6 +26,7 @@ use modular_monolith_common::telemetry::RecordedSpan;
 use modular_monolith_common::telemetry::SpanKind;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::telemetry::W3cTraceContext;
+use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::AuthOutcome;
 use modular_monolith_common::web::AuthenticatedPrincipal;
 use modular_monolith_modules::users::UsersPermissionService;
@@ -65,10 +68,18 @@ pub(crate) async fn trace_and_auth_middleware(
     let active_tp = span_ctx.to_traceparent();
 
     let auth_outcome = resolve_auth_outcome(&state, req.headers()).await;
-    req.extensions_mut().insert(auth_outcome);
 
     let start_ns = unix_time_nanos();
-    let mut response = with_trace_parent(Some(active_tp.clone()), next.run(req)).await;
+    let mut response = match auth_outcome {
+        Ok(auth_outcome) => {
+            req.extensions_mut().insert(auth_outcome);
+            with_trace_parent(Some(active_tp.clone()), next.run(req)).await
+        }
+        Err(error) => {
+            tracing::error!(code = %error.code, error = %error.description, "Permission resolution failed");
+            api_problem(error)
+        }
+    };
     let end_ns = unix_time_nanos();
 
     if let Ok(hv) = HeaderValue::from_str(&active_tp) {
@@ -135,15 +146,17 @@ fn record_request_duration(
     );
 }
 
+/// The caller's identity. An infrastructure fault while resolving permissions (the database is
+/// down) is an `Err`, answered with 500 rather than 401, so a client does not drop a valid token.
 async fn resolve_auth_outcome(
     state: &MiddlewareState,
     headers: &axum::http::HeaderMap,
-) -> AuthOutcome {
+) -> Result<AuthOutcome, AppError> {
     let Some(raw_auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
     else {
-        return AuthOutcome::Anonymous;
+        return Ok(AuthOutcome::Anonymous);
     };
 
     let trimmed = raw_auth.trim();
@@ -153,35 +166,35 @@ async fn resolve_auth_outcome(
         .map(str::trim)
         .filter(|t| !t.is_empty())
     else {
-        return AuthOutcome::InvalidToken;
+        return Ok(AuthOutcome::InvalidToken);
     };
 
     if !state.auth_config.is_oidc_mode() {
         let Ok(claims) = verify_hs512_jwt(&state.auth_config, token) else {
-            return AuthOutcome::InvalidToken;
+            return Ok(AuthOutcome::InvalidToken);
         };
 
         let identity_id = claims.nameid.clone().unwrap_or_else(|| claims.sub.clone());
 
-        let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, None).await
+        let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, None).await?
         else {
-            return AuthOutcome::InvalidToken;
+            return Ok(AuthOutcome::InvalidToken);
         };
 
         let permissions: HashSet<String> = perms_resp.permissions.into_iter().collect();
-        return AuthOutcome::Authenticated(AuthenticatedPrincipal {
+        return Ok(AuthOutcome::Authenticated(AuthenticatedPrincipal {
             user_id: perms_resp.user_id,
             identity_id,
             email: claims.email,
             permissions,
-        });
+        }));
     }
 
     let Some(verifier) = &state.oidc_verifier else {
-        return AuthOutcome::InvalidToken;
+        return Ok(AuthOutcome::InvalidToken);
     };
     let Ok(claims) = verifier.verify_token(token).await else {
-        return AuthOutcome::InvalidToken;
+        return Ok(AuthOutcome::InvalidToken);
     };
     let identity_id = external_identity_key(&claims.iss, &claims.sub);
     let email = claims.email.clone().unwrap_or_else(|| {
@@ -210,27 +223,27 @@ async fn resolve_auth_outcome(
         None
     };
 
-    let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, ext).await else {
-        return AuthOutcome::InvalidToken;
+    let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, ext).await? else {
+        return Ok(AuthOutcome::InvalidToken);
     };
     let permissions: HashSet<String> = perms_resp.permissions.into_iter().collect();
-    AuthOutcome::Authenticated(AuthenticatedPrincipal {
+    Ok(AuthOutcome::Authenticated(AuthenticatedPrincipal {
         user_id: perms_resp.user_id,
         identity_id,
         email: Some(email),
         permissions,
-    })
+    }))
 }
 
 async fn get_cached_or_load_permissions(
     state: &MiddlewareState,
     identity_id: &str,
     external_info: Option<ExternalIdentityInfo>,
-) -> Option<PermissionsResponse> {
+) -> Result<Option<PermissionsResponse>, AppError> {
     let cache_key = permissions_cache_key(identity_id);
     if let Some(cached_val) = state.cache.get_json(&cache_key) {
         if let Ok(parsed) = serde_json::from_value::<PermissionsResponse>(cached_val) {
-            return Some(parsed);
+            return Ok(Some(parsed));
         }
     }
 
@@ -247,13 +260,18 @@ async fn get_cached_or_load_permissions(
                 .get_user_permissions(identity_id)
                 .await
         }
-    }
-    .ok()?;
+    };
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        // An unknown, inactive or refused identity is an invalid token; a fault is not.
+        Err(error) if error.error_type == ErrorType::Failure => return Err(error),
+        Err(_) => return Ok(None),
+    };
 
     if let Ok(json_val) = serde_json::to_value(&loaded) {
         state
             .cache
             .set_json(&cache_key, json_val, Duration::from_secs(60));
     }
-    Some(loaded)
+    Ok(Some(loaded))
 }

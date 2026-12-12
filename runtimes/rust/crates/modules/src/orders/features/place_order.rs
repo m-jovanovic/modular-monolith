@@ -30,6 +30,8 @@ use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -51,6 +53,9 @@ pub struct PlaceOrderCommand {
     pub items: Vec<PlaceOrderLineRequest>,
     pub idempotency_key: Option<String>,
 }
+
+/// The most line items one order may carry.
+pub const MAX_ORDER_LINES: usize = 100;
 
 pub struct PlaceOrderHandler;
 
@@ -86,6 +91,11 @@ impl PlaceOrderHandler {
             !cmd.items.is_empty(),
             "Items.NotEmpty",
             "'Items' must contain at least one line item.",
+        );
+        v.check(
+            cmd.items.len() <= MAX_ORDER_LINES,
+            "Items.MaxLength",
+            "'Items' must not contain more than 100 line items.",
         );
         for (idx, line) in cmd.items.iter().enumerate() {
             v.check(
@@ -143,19 +153,20 @@ impl PlaceOrderHandler {
             }
         };
 
-        // Consolidate duplicate product_id lines while preserving request order
-        let mut consolidated: Vec<PlaceOrderLineRequest> = Vec::new();
+        // Consolidate duplicate product_id lines while preserving request order. The line cap and
+        // the per-line quantity cap keep the merged quantity far inside i32.
+        let mut consolidated: Vec<PlaceOrderLineRequest> = Vec::with_capacity(cmd.items.len());
+        let mut index_by_product: HashMap<Uuid, usize> = HashMap::with_capacity(cmd.items.len());
         for item in &cmd.items {
-            if let Some(existing) = consolidated
-                .iter_mut()
-                .find(|x| x.product_id == item.product_id)
-            {
-                existing.quantity += item.quantity;
-            } else {
-                consolidated.push(PlaceOrderLineRequest {
-                    product_id: item.product_id,
-                    quantity: item.quantity,
-                });
+            match index_by_product.entry(item.product_id) {
+                Entry::Occupied(index) => consolidated[*index.get()].quantity += item.quantity,
+                Entry::Vacant(slot) => {
+                    slot.insert(consolidated.len());
+                    consolidated.push(PlaceOrderLineRequest {
+                        product_id: item.product_id,
+                        quantity: item.quantity,
+                    });
+                }
             }
         }
 
@@ -336,5 +347,61 @@ pub(crate) async fn place_order(
         )
             .into_response(),
         Err(err) => api_problem(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::contracts::ProductSnapshot;
+    use modular_monolith_common::database::OutboxWakeupSignal;
+    use modular_monolith_common::domain::ErrorType;
+    use std::collections::HashMap;
+
+    struct UnusedCatalog;
+
+    #[async_trait::async_trait]
+    impl CatalogPublicApi for UnusedCatalog {
+        async fn get_active_products_by_ids(
+            &self,
+            _product_ids: &[Uuid],
+        ) -> AppResult<HashMap<Uuid, ProductSnapshot>> {
+            panic!("validation must refuse the order before the catalog is read");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_order_with_more_than_the_maximum_lines_is_refused() {
+        let db = OrdersDb {
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .expect("lazy pool"),
+            wakeup: OutboxWakeupSignal::new(),
+        };
+        let cmd = PlaceOrderCommand {
+            customer_id: Uuid::now_v7(),
+            fallback_email: None,
+            recipient_name: None,
+            shipping_street: "1 Main St".into(),
+            shipping_city: "Springfield".into(),
+            shipping_country: "US".into(),
+            shipping_postal_code: "12345".into(),
+            items: (0..=MAX_ORDER_LINES)
+                .map(|_| PlaceOrderLineRequest {
+                    product_id: Uuid::now_v7(),
+                    quantity: 1,
+                })
+                .collect(),
+            idempotency_key: None,
+        };
+
+        let error = PlaceOrderHandler::handle(&db, &UnusedCatalog, &Clock::system(), cmd)
+            .await
+            .expect_err("too many lines");
+        assert_eq!(error.error_type, ErrorType::Validation);
+        assert!(error
+            .validation_errors
+            .iter()
+            .any(|issue| issue.code == "Items.MaxLength"));
     }
 }

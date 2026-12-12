@@ -169,6 +169,10 @@ mod tests {
         assert_eq!(super::normalize_paging(None, None), (1, 25, 0));
         assert_eq!(super::normalize_paging(Some(0), Some(500)), (1, 100, 0));
         assert_eq!(super::normalize_paging(Some(3), Some(0)), (3, 1, 2));
+        assert_eq!(
+            super::normalize_paging(Some(i32::MAX), Some(100)),
+            (i32::MAX, 100, (i64::from(i32::MAX) - 1) * 100)
+        );
         let p1 = PagedList::new(vec![1, 2], 1, 2, 5);
         assert!(p1.has_next_page);
         assert!(!p1.has_previous_page);

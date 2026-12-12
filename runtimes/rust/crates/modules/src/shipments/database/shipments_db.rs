@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use crate::shipments::domain::{Shipment, ShipmentErrors, ShipmentItem, ShipmentStatus};
 use modular_monolith_common::database::insert_outbox_events;
+use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::try_active_module_tx;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
@@ -69,12 +70,46 @@ impl ShipmentsDb {
     }
 
     pub async fn get_shipment_by_order(&self, order_id: Uuid) -> AppResult<Option<Shipment>> {
-        let head_sql = r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
-                                 shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                                 status, carrier, tracking_code, created_at_utc, updated_at_utc,
-                                 dispatched_at_utc, delivered_at_utc
-                          FROM shipments.shipments
-                          WHERE order_id = $1"#;
+        self.load_by_order(
+            r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      status, carrier, tracking_code, created_at_utc, updated_at_utc,
+                      dispatched_at_utc, delivered_at_utc
+               FROM shipments.shipments
+               WHERE order_id = $1"#,
+            order_id,
+        )
+        .await
+    }
+
+    /// The order's shipment under a row lock, so a cancellation waits for a concurrent warehouse
+    /// transition and then sees its result. Only meaningful inside [`ShipmentsDb::in_tx`].
+    pub async fn get_shipment_by_order_for_update(
+        &self,
+        order_id: Uuid,
+    ) -> AppResult<Option<Shipment>> {
+        self.load_by_order(
+            r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      status, carrier, tracking_code, created_at_utc, updated_at_utc,
+                      dispatched_at_utc, delivered_at_utc
+               FROM shipments.shipments
+               WHERE order_id = $1
+               FOR UPDATE"#,
+            order_id,
+        )
+        .await
+    }
+
+    /// Runs `fut` inside one shipments transaction, joining the ambient one when there is one.
+    pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
+    where
+        F: std::future::Future<Output = AppResult<T>>,
+    {
+        run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
+    }
+
+    async fn load_by_order(&self, head_sql: &str, order_id: Uuid) -> AppResult<Option<Shipment>> {
         let items_sql = r#"SELECT id, shipment_id, product_id, sku, product_name, quantity
                            FROM shipments.shipment_items
                            WHERE shipment_id = $1

@@ -133,6 +133,78 @@ mod tests {
             .join("\n")
     }
 
+    /// Every path a `use` declaration names, with groups expanded, so a grouped import is checked
+    /// like a plain one: `use crate::{a::b, c::{d, e}};` gives `crate::a::b`, `crate::c::d` and
+    /// `crate::c::e`.
+    fn use_paths(code: &str) -> Vec<String> {
+        let use_re = Regex::new(r"(?s)\buse\s+([^;]+);").expect("use regex");
+        let mut out = Vec::new();
+        for cap in use_re.captures_iter(code) {
+            let tree: String = cap[1].split_whitespace().collect::<Vec<_>>().join(" ");
+            expand_use_tree(
+                "",
+                &tree.replace(" :: ", "::").replace(":: ", "::"),
+                &mut out,
+            );
+        }
+        out
+    }
+
+    fn expand_use_tree(prefix: &str, tree: &str, out: &mut Vec<String>) {
+        let tree = tree.trim();
+        let Some(open) = tree.find('{') else {
+            match tree {
+                "" => {}
+                "self" => out.push(prefix.trim_end_matches("::").to_string()),
+                _ => out.push(format!("{prefix}{tree}")),
+            }
+            return;
+        };
+        let group_prefix = format!("{prefix}{}", tree[..open].trim());
+        let mut depth = 0usize;
+        let mut start = open + 1;
+        for (i, c) in tree.char_indices().skip(open + 1) {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    expand_use_tree(&group_prefix, &tree[start..i], out);
+                    return;
+                }
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    expand_use_tree(&group_prefix, &tree[start..i], out);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The code plus its expanded `use` paths, for the path checks below.
+    fn code_with_use_paths(source: &str) -> String {
+        let code = code_only(source);
+        let paths = use_paths(&code).join("\n");
+        format!("{code}\n{paths}")
+    }
+
+    #[test]
+    fn grouped_use_declarations_expand_to_every_path() {
+        let paths = use_paths(
+            "use crate::{orders::{domain::Order, contracts}, shipments::database::{self, ShipmentsDb}};\n\
+             pub use modular_monolith_modules::catalog::{\n    features::search_products as search,\n};",
+        );
+        assert_eq!(
+            paths,
+            [
+                "crate::orders::domain::Order",
+                "crate::orders::contracts",
+                "crate::shipments::database",
+                "crate::shipments::database::ShipmentsDb",
+                "modular_monolith_modules::catalog::features::search_products as search",
+            ]
+        );
+    }
+
     #[test]
     fn workspace_has_one_modules_crate_next_to_common_and_api() {
         let manifests = load_all_crate_manifests();
@@ -267,7 +339,7 @@ mod tests {
         let path_re = Regex::new(r"crate::(\w+)::(\w+)").expect("path regex");
         for &module in MODULES {
             for (rel, source) in module_files(module) {
-                let code = code_only(&source);
+                let code = code_with_use_paths(&source);
                 assert!(
                     !code.contains("modular_monolith_modules::"),
                     "{rel} must use crate:: paths, not modular_monolith_modules::"
@@ -293,7 +365,7 @@ mod tests {
         collect_rs_files(&root.join("crates/modular-monolith-api/src"), &mut files);
         let path_re = Regex::new(r"modular_monolith_modules::(\w+)::(\w+)").expect("path regex");
         for file in files {
-            let code = code_only(&fs::read_to_string(&file).expect("read"));
+            let code = code_with_use_paths(&fs::read_to_string(&file).expect("read"));
             for cap in path_re.captures_iter(&code) {
                 let part = &cap[2];
                 assert!(
@@ -310,7 +382,7 @@ mod tests {
     fn layers_inside_a_module_keep_their_dependency_direction() {
         for &module in MODULES {
             for (rel, source) in module_files(module) {
-                let code = code_only(&source);
+                let code = code_with_use_paths(&source);
                 let part = part_of(&rel, module);
                 let own = |p: &str| code.contains(&format!("crate::{module}::{p}"));
                 let forbidden: Vec<&str> = match part.as_str() {
@@ -489,10 +561,7 @@ mod tests {
     #[test]
     fn static_sql_guardrail_enforces_owned_schema_qualification_in_every_module() {
         let root = workspace_root();
-        let sql_table_re = Regex::new(
-            r#"(?i)\b(?:FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)"#,
-        )
-        .expect("valid SQL regex");
+        let sql_table_re = sql_table_regex();
         let messaging_macro_re =
             Regex::new(r#"define_module_messaging_sql!\(\s*"([^"]+)""#).expect("macro regex");
 
@@ -527,6 +596,8 @@ mod tests {
 
                 // Scan string literals containing SQL keywords
                 for literal in extract_string_literals(&source) {
+                    // A quoted identifier in a plain string literal is written `\"name\"`.
+                    let literal = literal.replace("\\\"", "\"");
                     let upper = literal.to_ascii_uppercase();
                     let looks_like_sql = upper.contains("SELECT ")
                         || upper.contains("INSERT INTO ")
@@ -548,22 +619,12 @@ mod tests {
                         "Forbidden 'public.' schema reference in '{rel}': {literal}"
                     );
 
-                    for cap in sql_table_re.captures_iter(&literal) {
-                        let target = &cap[1];
-                        // Ignore PostgreSQL ON CONFLICT DO UPDATE SET / FROM ONLY / JOIN LATERAL
-                        // keywords; the tables inside a LATERAL subquery are still scanned.
-                        if target.eq_ignore_ascii_case("ONLY")
-                            || target.eq_ignore_ascii_case("SET")
-                            || target.eq_ignore_ascii_case("LATERAL")
-                        {
-                            continue;
-                        }
-                        assert!(
-                            target.contains('.'),
-                            "Unqualified SQL table reference '{target}' in module '{module}' ({rel})! Every table MUST be prefixed with '{module}.<table>'. SQL: {literal}"
-                        );
-                        let (schema_prefix, _table_name) =
-                            target.split_once('.').expect("schema.table");
+                    for (schema, target) in referenced_tables(&sql_table_re, &literal) {
+                        let Some(schema_prefix) = schema else {
+                            panic!(
+                                "Unqualified SQL table reference '{target}' in module '{module}' ({rel})! Every table MUST be prefixed with '{module}.<table>'. SQL: {literal}"
+                            );
+                        };
                         assert_eq!(
                             schema_prefix, module,
                             "Cross-schema SQL violation in module '{module}' ({rel}): referenced '{target}' instead of '{module}.*'!"
@@ -578,6 +639,64 @@ mod tests {
                 "Expected module '{module}' to have schema-qualified SQL statements, found {qualified_sql_count}"
             );
         }
+    }
+
+    /// The table named after `FROM`, `JOIN`, `INSERT INTO`, `UPDATE`, `DELETE FROM` and
+    /// `CREATE TABLE`, each part plain or double-quoted (`"orders"."orders"`).
+    fn sql_table_regex() -> Regex {
+        const IDENT: &str = r#"(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*)"#;
+        Regex::new(&format!(
+            r#"(?i)\b(?:FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+({IDENT})(?:\s*\.\s*({IDENT}))?"#
+        ))
+        .expect("valid SQL regex")
+    }
+
+    /// `(schema, as written)` for every table the SQL names; the schema is unquoted, and `None`
+    /// when the table is unqualified.
+    fn referenced_tables(sql_table_re: &Regex, sql: &str) -> Vec<(Option<String>, String)> {
+        let unquote = |ident: &str| ident.trim_matches('"').to_string();
+        let mut out = Vec::new();
+        for cap in sql_table_re.captures_iter(sql) {
+            let first = &cap[1];
+            let Some(table) = cap.get(2) else {
+                // ON CONFLICT DO UPDATE SET / FROM ONLY / JOIN LATERAL are keywords, not tables;
+                // the tables inside a LATERAL subquery are still scanned.
+                if ["ONLY", "SET", "LATERAL"]
+                    .iter()
+                    .any(|k| first.eq_ignore_ascii_case(k))
+                {
+                    continue;
+                }
+                out.push((None, first.to_string()));
+                continue;
+            };
+            out.push((Some(unquote(first)), format!("{first}.{}", table.as_str())));
+        }
+        out
+    }
+
+    #[test]
+    fn the_sql_scanner_sees_quoted_identifiers() {
+        let re = sql_table_regex();
+        let schemas = |sql: &str| -> Vec<Option<String>> {
+            referenced_tables(&re, sql)
+                .into_iter()
+                .map(|(schema, _)| schema)
+                .collect()
+        };
+        assert_eq!(
+            schemas(r#"SELECT 1 FROM "catalog"."products" p JOIN catalog."categories" c ON true"#),
+            [Some("catalog".to_string()), Some("catalog".to_string())]
+        );
+        assert_eq!(
+            schemas(r#"UPDATE "orders" SET x = 1"#),
+            [None],
+            "a quoted unqualified table is still unqualified"
+        );
+        assert_eq!(
+            schemas("INSERT INTO inventory . stock_items (id) VALUES ($1) ON CONFLICT DO UPDATE SET id = $1"),
+            [Some("inventory".to_string())]
+        );
     }
 
     fn extract_string_literals(src: &str) -> Vec<String> {

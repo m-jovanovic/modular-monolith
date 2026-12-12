@@ -46,14 +46,20 @@ impl ChangeUserRoleHandler {
         let Some(role) = Role::from_name(cmd.role_name.trim()) else {
             return Err(UserErrors::invalid_role(&cmd.role_name));
         };
-        let Some(mut user) = db.get_by_id(cmd.user_id).await? else {
-            return Err(UserErrors::not_found(cmd.user_id));
-        };
-
-        user.set_single_role(role);
-        let events = user.take_domain_events();
-        db.update(&user, &events).await?;
-        cache.remove(&permissions_cache_key(&user.identity_id));
+        let identity_id = db
+            .in_tx(async {
+                // Locked, and only the roles are written: a concurrent profile update is never
+                // overwritten with the names read here.
+                let Some(mut user) = db.get_by_id_for_update(cmd.user_id).await? else {
+                    return Err(UserErrors::not_found(cmd.user_id));
+                };
+                user.set_single_role(role);
+                db.replace_roles(&user).await?;
+                Ok(user.identity_id)
+            })
+            .await?;
+        // Evicted after the commit, so a request in between cannot cache the old permissions again.
+        cache.remove(&permissions_cache_key(&identity_id));
         Ok(())
     }
 }
