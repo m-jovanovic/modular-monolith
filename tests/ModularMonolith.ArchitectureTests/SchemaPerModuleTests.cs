@@ -120,6 +120,7 @@ public sealed partial class SchemaPerModuleTests
 
         Regex sqlLiteralRegex = SqlStringLiteralRegex();
         Regex sqlTableClauseRegex = SqlTableClauseRegex();
+        Regex sqlUpdateStatementRegex = SqlUpdateStatementRegex();
 
         foreach (string file in csFiles)
         {
@@ -127,12 +128,14 @@ public sealed partial class SchemaPerModuleTests
             foreach (Match literalMatch in sqlLiteralRegex.Matches(source))
             {
                 string literal = literalMatch.Value;
-                if (!ContainsSqlStatementKeyword(literal))
+                if (!ContainsSqlStatementKeyword(literal) && !sqlUpdateStatementRegex.IsMatch(literal))
                 {
                     continue;
                 }
 
-                foreach (Match match in sqlTableClauseRegex.Matches(literal))
+                IEnumerable<Match> tableReferences = sqlTableClauseRegex.Matches(literal)
+                    .Concat(sqlUpdateStatementRegex.Matches(literal));
+                foreach (Match match in tableReferences)
                 {
                     string schemaToken = match.Groups["schema"].Value;
                     string tableToken = match.Groups["table"].Value;
@@ -159,9 +162,38 @@ public sealed partial class SchemaPerModuleTests
             text.Contains("DELETE FROM", StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("UPDATE orders.orders SET status = @Status WHERE id = @Id", "orders", "orders")]
+    [InlineData("UPDATE inventory.stock_items AS s\n    SET quantity_on_hand = v.quantity_on_hand", "inventory", "stock_items")]
+    [InlineData("update shipments.shipments s set status = @Status", "shipments", "shipments")]
+    [InlineData("UPDATE orders SET status = @Status", "", "orders")]
+    public void SqlUpdateScanner_FindsTheUpdatedTable(string sql, string expectedSchema, string expectedTable)
+    {
+        Match match = Assert.Single(SqlUpdateStatementRegex().Matches(sql));
+
+        Assert.Equal(expectedSchema, match.Groups["schema"].Value);
+        Assert.Equal(expectedTable, match.Groups["table"].Value);
+    }
+
+    [Theory]
+    [InlineData("SELECT id FROM orders.orders WHERE id = @Id FOR UPDATE")]
+    [InlineData("SELECT id FROM users.users u WHERE u.id = @Id FOR NO KEY UPDATE OF u")]
+    [InlineData("INSERT INTO orders.customers (id, first_name) VALUES (@Id, @FirstName)\nON CONFLICT (id) DO UPDATE\nSET first_name = EXCLUDED.first_name")]
+    public void SqlUpdateScanner_IgnoresRowLocksAndUpserts(string sql)
+    {
+        Assert.Empty(SqlUpdateStatementRegex().Matches(sql));
+    }
+
     [GeneratedRegex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"", RegexOptions.Compiled)]
     private static partial Regex SqlStringLiteralRegex();
 
     [GeneratedRegex(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase)]
     private static partial Regex SqlTableClauseRegex();
+
+    /// <summary>
+    /// <c>UPDATE [schema.]table [[AS] alias] SET</c>. Row locks (<c>FOR UPDATE</c>, <c>FOR NO KEY UPDATE</c>) and
+    /// upserts (<c>ON CONFLICT ... DO UPDATE SET</c>) are not table references and never match.
+    /// </summary>
+    [GeneratedRegex(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SqlUpdateStatementRegex();
 }
