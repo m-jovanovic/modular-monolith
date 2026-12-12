@@ -1,5 +1,7 @@
 package domain
 
+import "math"
+
 // PagedList wraps paginated query projections in the exact wire contract.
 type PagedList[T any] struct {
 	Items           []T  `json:"items"`
@@ -28,11 +30,14 @@ func NewPagedList[T any](items []T, page, pageSize, totalCount int) PagedList[T]
 const (
 	DefaultPageSize = 25
 	MaxPageSize     = 100
+	// MaxPage is the largest page a client can ask for: the int32 range of the other runtimes.
+	MaxPage = math.MaxInt32
 )
 
-// NormalizePaging clamps a requested page to at least 1 and the page size to 1..MaxPageSize.
+// NormalizePaging clamps a requested page to 1..MaxPage and the page size to 1..MaxPageSize, so the offset
+// and the next-page check can never overflow.
 func NormalizePaging(page, pageSize int) (int, int, int) {
-	page = max(page, 1)
+	page = min(max(page, 1), MaxPage)
 	pageSize = min(max(pageSize, 1), MaxPageSize)
 	return page, pageSize, (page - 1) * pageSize
 }

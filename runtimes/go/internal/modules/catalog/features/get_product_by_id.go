@@ -73,7 +73,7 @@ func GetProductByIDEndpoint(h *GetProductByIDHandler) http.HandlerFunc {
 
 func queryProductByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*ProductResponse, error) {
 	const sql = `
-		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
+		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price,
 		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p

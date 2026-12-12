@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +74,10 @@ func WriteProblem(w http.ResponseWriter, err domain.Error) {
 			Status: http.StatusBadRequest,
 			Detail: err.Description,
 		}
+		if err.Code == requestTooLargeCode {
+			problem.Type = "https://tools.ietf.org/html/rfc7231#section-6.5.11"
+			problem.Status = http.StatusRequestEntityTooLarge
+		}
 	case domain.ErrorTypeNotFound:
 		problem = ProblemDetails{
 			Type:   "https://tools.ietf.org/html/rfc7231#section-6.5.4",
@@ -106,12 +112,22 @@ func WriteUnexpectedError(w http.ResponseWriter, err error) {
 	WriteProblem(w, domain.NewFailure("Server.Failure", "An unexpected error occurred."))
 }
 
+// MaxRequestBodyBytes caps every JSON request body. A larger body is refused with 413 before it is buffered.
+const MaxRequestBodyBytes = 1 << 20
+
+const requestTooLargeCode = "Request.TooLarge"
+
+func requestTooLarge() domain.Error {
+	return domain.NewProblem(requestTooLargeCode, "The request body exceeds the 1 MB limit.")
+}
+
 func invalidJSON() domain.Error {
 	return domain.NewValidation(domain.NewValidationFieldError("Request.InvalidJson", "The request body is not valid JSON for this endpoint."))
 }
 
 // DecodeJSON decodes a required JSON request body into dst. A missing body, malformed JSON, a value of the
-// wrong type, or null for a number, boolean or UUID field is a 400 Request.InvalidJson (spec §5.1).
+// wrong type, or null for a number, boolean or UUID field is a 400 Request.InvalidJson (spec §5.1). A body over
+// MaxRequestBodyBytes is a 413 Request.TooLarge.
 func DecodeJSON(r *http.Request, dst any) (domain.Error, bool) {
 	return decode(r, dst, false)
 }
@@ -126,8 +142,12 @@ func decode(r *http.Request, dst any, optional bool) (domain.Error, bool) {
 		return invalidJSON(), optional
 	}
 	defer func() { _ = r.Body.Close() }()
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, MaxRequestBodyBytes))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return requestTooLarge(), false
+		}
 		return invalidJSON(), false
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -269,13 +289,25 @@ func recordRequestDuration(telemetry *common.Telemetry, method, route string, st
 		return
 	}
 	attrs := map[string]string{
-		"http.request.method":       method,
+		"http.request.method":       knownMethod(method),
 		"http.response.status_code": strconv.Itoa(status),
 	}
 	if _, template, ok := strings.Cut(route, " "); ok {
 		attrs["http.route"] = template
 	}
 	telemetry.Metrics().Record(common.MetricHTTPServerRequestDuration, time.Since(start).Seconds(), attrs)
+}
+
+// knownMethod keeps the method metric attribute bounded: any method outside the HTTP standard set is "_OTHER",
+// as the OpenTelemetry semantic conventions require.
+func knownMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return "_OTHER"
+	}
 }
 
 // TraceAndRecoveryMiddleware extracts or generates W3C traceparent, recovers panics as 500 ProblemDetails, and records HTTP server spans.
@@ -293,6 +325,8 @@ func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) htt
 
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				slog.ErrorContext(ctx, "panic while handling a request",
+					"method", r.Method, "path", r.URL.Path, "panic", recovered, "stack", string(debug.Stack()))
 				WriteProblem(rec, domain.NewFailure("Server.Panic", "An unexpected error occurred."))
 				if tracer != nil {
 					tracer.RecordSpan(

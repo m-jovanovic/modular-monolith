@@ -130,7 +130,7 @@ func NewJWTManager(cfg common.Config) *JWTManager {
 		audience:            cfg.JwtAudience,
 		secretKey:           []byte(cfg.JwtSecretKey),
 		expMinutes:          cfg.JwtExpirationInMinutes,
-		oidcAuthority:       strings.TrimRight(strings.TrimSpace(cfg.OidcAuthority), "/"),
+		oidcAuthority:       strings.TrimSpace(cfg.OidcAuthority),
 		oidcAudience:        strings.TrimSpace(cfg.OidcAudience),
 		oidcMetadataAddress: strings.TrimSpace(cfg.OidcMetadataAddress),
 		oidcRequireHttps:    cfg.OidcRequireHttpsMetadata,
@@ -233,6 +233,8 @@ func (m *JWTManager) getOIDCVerifier(ctx context.Context) (*oidc.IDTokenVerifier
 		return nil, fmt.Errorf("oidc authority is not configured")
 	}
 
+	// The authority is the exact issuer tokens must carry, trailing slash included (Auth0's ends in "/"):
+	// NewProvider trims the slash only to build the discovery URL.
 	discoveryBase := m.oidcAuthority
 	if m.oidcMetadataAddress != "" {
 		discoveryBase = strings.TrimRight(

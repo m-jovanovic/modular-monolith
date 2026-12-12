@@ -109,7 +109,7 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 	const sql = `
 		SELECT id, order_number, customer_id, customer_name, customer_email,
 		       shipping_street, shipping_city, shipping_country, shipping_postal_code,
-		       currency, total_amount::float8, status, carrier, tracking_code,
+		       currency, total_amount, status, carrier, tracking_code,
 		       rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
 		       created_at_utc, updated_at_utc
 		FROM orders.orders

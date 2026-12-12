@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -39,6 +40,14 @@ func TestMoneyJSONReadsNumbersExactlyAndRejectsOtherTypes(t *testing.T) {
 		if err := json.Unmarshal([]byte(bad), &body); err == nil {
 			t.Fatalf("%s should be rejected", bad)
 		}
+	}
+	for _, huge := range []string{`{"price": 1e-2000000000}`, `{"price": 1e65}`, `{"price": 0.` + strings.Repeat("1", 70) + `}`} {
+		if err := json.Unmarshal([]byte(huge), &body); err == nil {
+			t.Fatalf("%s should be rejected before it is rounded", huge)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"price": 1.5e2}`), &body); err != nil || body.Price.String() != "150.00" {
+		t.Fatalf("1.5e2 = %s, %v", body.Price, err)
 	}
 	var direct domain.Money
 	if err := direct.UnmarshalJSON([]byte("-")); err == nil {

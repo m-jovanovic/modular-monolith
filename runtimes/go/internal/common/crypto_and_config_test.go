@@ -181,6 +181,12 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 
 func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, string) {
 	t.Helper()
+	return startMockOidcProviderWithIssuerSuffix(t, "")
+}
+
+// startMockOidcProviderWithIssuerSuffix serves discovery with issuer = server URL + suffix (Auth0 issuers end in "/").
+func startMockOidcProviderWithIssuerSuffix(t *testing.T, issuerSuffix string) (*httptest.Server, *ecdsa.PrivateKey, string) {
+	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("failed generating ECDSA key: %v", err)
@@ -195,7 +201,7 @@ func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, s
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                                srv.URL,
+				"issuer":                                srv.URL + issuerSuffix,
 				"jwks_uri":                              srv.URL + "/jwks",
 				"id_token_signing_alg_values_supported": []string{"ES256"},
 			})
@@ -380,6 +386,30 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 		if _, err := mgr.VerifyToken(oidcSigned); err == nil {
 			t.Fatalf("expected verification to fail for authority %q", authority)
 		}
+	}
+}
+
+func TestOIDCAuthorityWithTrailingSlashIsTheExactIssuer(t *testing.T) {
+	idp, privKey, kid := startMockOidcProviderWithIssuerSuffix(t, "/")
+	issuer := idp.URL + "/"
+	mgr := auth.NewJWTManager(common.Config{AuthMode: "Oidc", OidcAuthority: issuer, OidcAudience: "modular-monolith-api-oidc"})
+
+	sign := func(iss string) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+			"sub": "auth0|123", "iss": iss, "aud": []string{"modular-monolith-api-oidc"}, "exp": time.Now().Add(time.Hour).Unix(),
+		})
+		tok.Header["kid"] = kid
+		signed, err := tok.SignedString(privKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
+	if claims, err := mgr.VerifyToken(sign(issuer)); err != nil || claims.Subject != "auth0|123" {
+		t.Fatalf("a token from a trailing-slash issuer must verify: %+v, %v", claims, err)
+	}
+	if _, err := mgr.VerifyToken(sign(idp.URL)); err == nil {
+		t.Fatal("the issuer must match exactly, trailing slash included")
 	}
 }
 

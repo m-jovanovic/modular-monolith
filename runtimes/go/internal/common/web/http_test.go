@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -284,4 +285,43 @@ func TestRouterRejectsMalformedPatternsAndKeepsMuxRedirects(t *testing.T) {
 		}
 	}()
 	router.Handle("/api/no-method", func(http.ResponseWriter, *http.Request) {})
+}
+
+func TestDecodeJSONRefusesABodyOverTheLimitWith413(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+	var p payload
+	big := `{"name":"` + strings.Repeat("x", web.MaxRequestBodyBytes) + `"}`
+	verr, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(big)), &p)
+	if ok {
+		t.Fatal("a body over the limit must be refused")
+	}
+	w := httptest.NewRecorder()
+	web.WriteProblem(w, verr)
+	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "Request.TooLarge") {
+		t.Fatalf("expected 413 Request.TooLarge, got %d %s", w.Code, w.Body.String())
+	}
+
+	atLimit := `{"name":"` + strings.Repeat("x", web.MaxRequestBodyBytes-12) + `"}`
+	if _, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(atLimit)), &p); !ok {
+		t.Fatal("a body within the limit must decode")
+	}
+}
+
+func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	h := web.TraceAndRecoveryMiddleware(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", w.Code)
+	}
+	if out := logs.String(); !strings.Contains(out, "panic=boom") || !strings.Contains(out, "stack=") || !strings.Contains(out, "path=/panic") {
+		t.Fatalf("expected the panic, path and stack in the log, got %q", out)
+	}
 }

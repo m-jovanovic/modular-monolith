@@ -126,7 +126,7 @@ if command -v go >/dev/null 2>&1; then
     fi
 
     echo "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-    go test -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
+    go test -race -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
     go tool cover -func="${COVERAGE_FILE}"
 
     TOTAL="$(go tool cover -func="${COVERAGE_FILE}" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"

@@ -32,18 +32,8 @@ func NewSearchProductsHandler(pool *pgxpool.Pool) *SearchProductsHandler {
 }
 
 func (h *SearchProductsHandler) Handle(ctx context.Context, query SearchProductsQuery) (domain.Result[domain.PagedList[ProductResponse]], error) {
-	page := query.Page
-	if page < 1 {
-		page = 1
-	}
-	pageSize := query.PageSize
-	if pageSize < 1 {
-		pageSize = 1
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-	paged, err := searchProducts(ctx, h.pool, query.Search, query.CategoryID, query.Status, page, pageSize)
+	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	paged, err := searchProducts(ctx, h.pool, query.Search, query.CategoryID, query.Status, page, pageSize, offset)
 	if err != nil {
 		return domain.Result[domain.PagedList[ProductResponse]]{}, err
 	}
@@ -92,7 +82,7 @@ func searchProducts(
 	search string,
 	categoryID *uuid.UUID,
 	status string,
-	page, pageSize int,
+	page, pageSize, offset int,
 ) (domain.PagedList[ProductResponse], error) {
 	var filter common.QueryFilter
 	if categoryID != nil {
@@ -106,14 +96,13 @@ func searchProducts(
 		filter.AddValue("(p.name ILIKE $? OR p.sku ILIKE $?)", "%"+term+"%")
 		searching = true
 	}
-	offset := (page - 1) * pageSize
 
 	countSQL := `
 		SELECT COUNT(*)::int
 		FROM catalog.products p
 		` + filter.Where()
 	itemsSQL := `
-		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price::float8,
+		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price,
 		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p

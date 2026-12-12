@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -84,7 +85,7 @@ func (h *ReserveOrderStockHandler) Handle(ctx context.Context, cmd ReserveOrderS
 				cmd.ShippingCity,
 				cmd.ShippingCountry,
 				cmd.ShippingPostalCode,
-				strings.Join(shortages, " "),
+				describeShortages(shortages),
 				now,
 			)
 			return h.db.SaveReservationBatch(txCtx, nil, nil, rejected, true)
@@ -217,4 +218,42 @@ func (h *OrderPlacedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.
 		ShippingPostalCode: evt.ShippingPostalCode,
 		Lines:              lines,
 	})
+}
+
+// maxRejectionReasonLength is the width of rejection_reason in inventory.stock_reservations and orders.orders.
+const maxRejectionReasonLength = 1000
+
+// describeShortages joins one sentence per short line. When they do not all fit in maxRejectionReasonLength, it
+// keeps as many whole sentences as fit and ends with how many lines were left out.
+func describeShortages(shortages []string) string {
+	reason := strings.Join(shortages, " ")
+	if utf8.RuneCountInString(reason) <= maxRejectionReasonLength {
+		return reason
+	}
+	moreLinesShort := func(count int) string {
+		if count == 1 {
+			return "1 more line cannot be reserved."
+		}
+		return fmt.Sprintf("%d more lines cannot be reserved.", count)
+	}
+	var summary strings.Builder
+	length, shown := 0, 0
+	for ; shown < len(shortages); shown++ {
+		next := shortages[shown]
+		if summary.Len() > 0 {
+			next = " " + next
+		}
+		omittedIfStoppedHere := " " + moreLinesShort(len(shortages)-shown-1)
+		nextLength := utf8.RuneCountInString(next)
+		if length+nextLength+utf8.RuneCountInString(omittedIfStoppedHere) > maxRejectionReasonLength {
+			break
+		}
+		summary.WriteString(next)
+		length += nextLength
+	}
+	omitted := moreLinesShort(len(shortages) - shown)
+	if summary.Len() == 0 {
+		return omitted
+	}
+	return summary.String() + " " + omitted
 }

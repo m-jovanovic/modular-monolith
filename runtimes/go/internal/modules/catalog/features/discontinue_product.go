@@ -33,21 +33,9 @@ func (h *DiscontinueProductHandler) Handle(ctx context.Context, cmd DiscontinueP
 			domain.NewValidationFieldError("ProductId.NotEmpty", "ProductId is required."),
 		)), nil
 	}
-	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)
-	if err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	if prod == nil {
-		return domain.FailureUnit(catdomain.ErrProductNotFound(cmd.ProductID)), nil
-	}
-	res := prod.Discontinue(h.clock.NowUTC())
-	if res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveProduct(ctx, prod); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return h.db.ChangeProduct(ctx, cmd.ProductID, func(prod *catdomain.Product) domain.Result[struct{}] {
+		return prod.Discontinue(h.clock.NowUTC())
+	})
 }
 
 type ProductDiscontinuedDomainEventHandler struct {

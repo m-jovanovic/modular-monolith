@@ -97,6 +97,7 @@ type Telemetry struct {
 	metrics         *Metrics
 	metricInterval  time.Duration
 	client          *http.Client
+	stopped         chan struct{}
 }
 
 func NewTelemetry(cfg Config) *Telemetry {
@@ -120,6 +121,7 @@ func NewTelemetry(cfg Config) *Telemetry {
 		metrics:         NewMetrics(),
 		metricInterval:  cfg.OtelMetricExportInterval,
 		client:          &http.Client{Timeout: 3 * time.Second},
+		stopped:         make(chan struct{}),
 	}
 }
 
@@ -153,6 +155,7 @@ func (t *Telemetry) Metrics() *Metrics {
 // Start runs the export loop until ctx is cancelled, then flushes every signal once more.
 func (t *Telemetry) Start(ctx context.Context) {
 	if !t.Exporting() {
+		close(t.stopped)
 		return
 	}
 	interval := t.metricInterval
@@ -160,6 +163,7 @@ func (t *Telemetry) Start(ctx context.Context) {
 		interval = time.Minute
 	}
 	go func() {
+		defer close(t.stopped)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		metricTicker := time.NewTicker(interval)
@@ -181,6 +185,8 @@ func (t *Telemetry) Start(ctx context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
+				spans = drain(t.spans, spans)
+				logs = drain(t.logs, logs)
 				flush()
 				t.exportMetrics()
 				return
@@ -201,6 +207,29 @@ func (t *Telemetry) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// Wait blocks until the export loop has flushed after its context was cancelled, or until timeout passes.
+func (t *Telemetry) Wait(timeout time.Duration) {
+	if t == nil {
+		return
+	}
+	select {
+	case <-t.stopped:
+	case <-time.After(timeout):
+	}
+}
+
+// drain appends every item already queued on ch without waiting for more.
+func drain[T any](ch chan T, items []T) []T {
+	for {
+		select {
+		case item := <-ch:
+			items = append(items, item)
+		default:
+			return items
+		}
+	}
 }
 
 // RecordSpan records an OTLP span linked to parentTraceParent and returns the child W3C traceparent.

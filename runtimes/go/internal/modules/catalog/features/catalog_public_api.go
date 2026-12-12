@@ -25,7 +25,7 @@ func (c *CatalogPublicAPI) GetActiveProductsByIDs(ctx context.Context, productID
 	}
 
 	const sql = `
-		SELECT id, sku, name, unit_price::float8, currency, weight_grams
+		SELECT id, sku, name, unit_price, currency, weight_grams
 		FROM catalog.products
 		WHERE id = ANY($1) AND status = 'Active'`
 

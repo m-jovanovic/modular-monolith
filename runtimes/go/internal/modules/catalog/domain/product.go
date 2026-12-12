@@ -31,7 +31,8 @@ func CreateDraftProduct(
 	weightGrams int,
 	now time.Time,
 ) domain.Result[*Product] {
-	if !unitPrice.IsPositive() {
+	rounded := domain.RoundMoney(unitPrice)
+	if !rounded.IsPositive() {
 		return domain.Failure[*Product](ErrNonPositivePrice)
 	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
@@ -48,7 +49,7 @@ func CreateDraftProduct(
 		SKU:          strings.ToUpper(strings.TrimSpace(sku)),
 		Name:         strings.TrimSpace(name),
 		Description:  strings.TrimSpace(description),
-		UnitPrice:    domain.RoundMoney(unitPrice),
+		UnitPrice:    rounded,
 		Currency:     cur,
 		WeightGrams:  weightGrams,
 		Status:       ProductStatusDraft,
@@ -103,10 +104,10 @@ func (p *Product) UpdatePrice(newUnitPrice domain.Money, now time.Time) domain.R
 	if p.Status == ProductStatusDiscontinued {
 		return domain.FailureUnit(ErrCannotModifyDiscontinued)
 	}
-	if !newUnitPrice.IsPositive() {
+	rounded := domain.RoundMoney(newUnitPrice)
+	if !rounded.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
 	}
-	rounded := domain.RoundMoney(newUnitPrice)
 	if p.UnitPrice.Equal(rounded) {
 		return domain.SuccessUnit()
 	}
