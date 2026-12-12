@@ -18,7 +18,7 @@ internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
         GetUsersQuery query,
         CancellationToken cancellationToken = default)
     {
-        (int page, int pageSize, int offset) = Paging.Normalize(query.Page, query.PageSize);
+        (int page, int pageSize, long offset) = Paging.Normalize(query.Page, query.PageSize);
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         const string sql =

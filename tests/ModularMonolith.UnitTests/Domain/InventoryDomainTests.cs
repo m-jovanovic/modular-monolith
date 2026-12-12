@@ -1,6 +1,7 @@
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Inventory.Domain.Reservations;
 using ModularMonolith.Modules.Inventory.Domain.Stock;
+using ModularMonolith.Modules.Inventory.Features.Reservations;
 using Xunit;
 
 namespace ModularMonolith.UnitTests.Domain;
@@ -62,6 +63,36 @@ public sealed class InventoryDomainTests
         Assert.Equal(0, emptyItem.ReorderThreshold);
         Assert.Equal("Cycle count", adjAfterDiscontinue.Reference);
         Assert.Empty(emptyItem.DomainEvents);
+    }
+
+    [Fact]
+    public void StockItem_RestockOrAdjustPastIntCapacity_IsRefusedWithoutChangingStock()
+    {
+        (StockItem item, _) = StockItem.Provision(Guid.NewGuid(), "sku-max", "Max Stock", int.MaxValue - 5, 0, Now);
+
+        Assert.Equal(InventoryErrors.StockCapacityExceeded, item.Restock(6, "PO-1", Now).Error);
+        Assert.Equal(InventoryErrors.StockCapacityExceeded, item.Adjust(int.MaxValue, null, "Count", Now).Error);
+        Assert.Equal(int.MaxValue - 5, item.QuantityOnHand);
+
+        Assert.True(item.Restock(5, "PO-2", Now).IsSuccess);
+        Assert.Equal(int.MaxValue, item.QuantityOnHand);
+    }
+
+    [Fact]
+    public void StockReservation_RejectionWithManyShortLines_FitsTheReasonColumn()
+    {
+        List<string> shortages = Enumerable.Range(0, 100)
+            .Select(i => $"SKU 'SKU-{i:D8}' requested 10000 but only 0 available.")
+            .ToList();
+
+        string reason = ReserveOrderStockCommandHandler.DescribeShortages(shortages);
+
+        Assert.True(reason.Length <= ReserveOrderStockCommandHandler.MaxRejectionReasonLength);
+        Assert.StartsWith(shortages[0], reason, StringComparison.Ordinal);
+        Assert.EndsWith("more lines cannot be reserved.", reason, StringComparison.Ordinal);
+
+        const string single = "SKU 'A' requested 2 but only 1 available.";
+        Assert.Equal(single, ReserveOrderStockCommandHandler.DescribeShortages([single]));
     }
 
     [Fact]

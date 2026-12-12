@@ -87,7 +87,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
         GetShipmentsQuery query,
         CancellationToken cancellationToken = default)
     {
-        (int page, int pageSize, int offset) = Paging.Normalize(query.Page, query.PageSize);
+        (int page, int pageSize, long offset) = Paging.Normalize(query.Page, query.PageSize);
 
         string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         string where = SqlFilters.Where(

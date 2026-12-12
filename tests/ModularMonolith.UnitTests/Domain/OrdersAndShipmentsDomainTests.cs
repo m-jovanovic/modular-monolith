@@ -1,6 +1,7 @@
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Orders.Domain.Customers;
 using ModularMonolith.Modules.Orders.Domain.Orders;
+using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
 using Xunit;
 
@@ -9,6 +10,20 @@ namespace ModularMonolith.UnitTests.Domain;
 public sealed class OrdersAndShipmentsDomainTests
 {
     private static readonly DateTime Now = new(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void FallbackCustomerName_IsCutToTheColumnWidthInWholeCharacters()
+    {
+        const int max = PlaceOrderCommandHandler.FallbackCustomerNameMaxLength;
+
+        Assert.Equal("Short name", PlaceOrderCommandHandler.TruncateToCharacters("Short name", max));
+        Assert.Equal(new string('a', max), PlaceOrderCommandHandler.TruncateToCharacters(new string('a', max + 50), max));
+
+        string emoji = string.Concat(Enumerable.Repeat("\U0001F600", max + 1));
+        string cut = PlaceOrderCommandHandler.TruncateToCharacters(emoji, max);
+        Assert.Equal(max, cut.EnumerateRunes().Count());
+        Assert.Equal(max * 2, cut.Length);
+    }
 
     [Fact]
     public void Customer_And_Order_CoverAllStateGuardsAndErrors()

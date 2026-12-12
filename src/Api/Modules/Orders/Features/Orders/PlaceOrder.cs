@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -37,6 +38,9 @@ internal sealed class PlaceOrderCommandHandler(
     IValidator<PlaceOrderCommand> validator,
     OrdersDb db)
 {
+    /// <summary>The width of <c>first_name</c> in <c>orders.customers</c>, which holds the whole fallback name.</summary>
+    internal const int FallbackCustomerNameMaxLength = 100;
+
     public async Task<Result<Guid>> Handle(PlaceOrderCommand command, CancellationToken cancellationToken = default)
     {
         if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)
@@ -67,7 +71,7 @@ internal sealed class PlaceOrderCommandHandler(
             Customer fallback = Customer.Create(
                 command.CustomerId,
                 command.FallbackEmail,
-                fallbackName,
+                TruncateToCharacters(fallbackName.Trim(), FallbackCustomerNameMaxLength),
                 string.Empty,
                 utcNow);
 
@@ -144,10 +148,31 @@ internal sealed class PlaceOrderCommandHandler(
 
         return order.Id;
     }
+
+    /// <summary>Cuts a string to at most <paramref name="maxCharacters"/> Unicode characters, never inside a surrogate pair.</summary>
+    internal static string TruncateToCharacters(string value, int maxCharacters)
+    {
+        int characters = 0;
+        int length = 0;
+        foreach (Rune rune in value.EnumerateRunes())
+        {
+            if (characters == maxCharacters)
+            {
+                return value[..length];
+            }
+
+            characters++;
+            length += rune.Utf16SequenceLength;
+        }
+
+        return value;
+    }
 }
 
 internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderCommand>
 {
+    internal const int MaxLines = 100;
+
     public PlaceOrderCommandValidator()
     {
         RuleFor(c => c.CustomerId).NotEmpty();
@@ -159,7 +184,11 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
         RuleFor(c => c.ShippingCity).NotEmpty().MaximumLength(100);
         RuleFor(c => c.ShippingCountry).NotEmpty().MaximumLength(100);
         RuleFor(c => c.ShippingPostalCode).NotEmpty().MaximumLength(30);
-        RuleFor(c => c.Items).NotEmpty();
+        RuleFor(c => c.Items).Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .Must(items => items.Count <= MaxLines)
+            .WithErrorCode(ValidationRules.MaxLength)
+            .WithMessage($"An order can have at most {MaxLines} lines.");
         RuleFor(c => c.IdempotencyKey).MaximumLength(100).OverridePropertyName("IdempotencyKey");
         RuleForEach(c => c.Items).ChildRules(line =>
         {
@@ -190,9 +219,11 @@ internal static class PlaceOrderEndpoint
 
             string? email = claims.FindFirstValue("email") ?? claims.FindFirstValue(ClaimTypes.Email);
 
-            PlaceOrderLineRequest[] lines = request.Items
-                .Select(i => new PlaceOrderLineRequest(i.ProductId, i.Quantity))
-                .ToArray();
+            // A missing list or a null line reaches the validator as an empty value, like any other missing field.
+            IReadOnlyCollection<OrderLineItemInput?>? items = request.Items;
+            PlaceOrderLineRequest[] lines = items?
+                .Select(i => new PlaceOrderLineRequest(i?.ProductId ?? Guid.Empty, i?.Quantity ?? 0))
+                .ToArray() ?? [];
 
             Result<Guid> result = await handler.Handle(
                 new PlaceOrderCommand(

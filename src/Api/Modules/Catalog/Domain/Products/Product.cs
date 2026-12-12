@@ -44,7 +44,8 @@ public sealed class Product : Entity
         int weightGrams,
         DateTime createdAtUtc)
     {
-        if (unitPrice <= 0)
+        decimal roundedPrice = decimal.Round(unitPrice, 2);
+        if (roundedPrice <= 0)
         {
             return Result.Failure<Product>(CatalogErrors.NonPositivePrice);
         }
@@ -56,7 +57,7 @@ public sealed class Product : Entity
             Sku = sku.Trim().ToUpperInvariant(),
             Name = name.Trim(),
             Description = description.Trim(),
-            UnitPrice = decimal.Round(unitPrice, 2),
+            UnitPrice = roundedPrice,
             Currency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant(),
             WeightGrams = Math.Max(1, weightGrams),
             Status = ProductStatus.Draft,
@@ -117,12 +118,12 @@ public sealed class Product : Entity
             return Result.Failure(CatalogErrors.CannotModifyDiscontinuedProduct);
         }
 
-        if (newUnitPrice <= 0)
+        decimal rounded = decimal.Round(newUnitPrice, 2);
+        if (rounded <= 0)
         {
             return Result.Failure(CatalogErrors.NonPositivePrice);
         }
 
-        decimal rounded = decimal.Round(newUnitPrice, 2);
         if (UnitPrice == rounded)
         {
             return Result.Success();
