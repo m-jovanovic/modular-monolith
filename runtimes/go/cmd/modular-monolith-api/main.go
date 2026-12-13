@@ -94,6 +94,7 @@ type App struct {
 	Inventory   *inventory.Module
 	Orders      *orders.Module
 	Shipments   *shipments.Module
+	outboxes    []*outbox.Processor
 }
 
 func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, error) {
@@ -147,6 +148,11 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	invMod.Outbox.Start(ctx)
 	ordMod.Outbox.Start(ctx)
 	shpMod.Outbox.Start(ctx)
+	outboxes := []*outbox.Processor{usersMod.Outbox}
+	outboxes = append(outboxes, catMod.Outbox)
+	outboxes = append(outboxes, invMod.Outbox)
+	outboxes = append(outboxes, ordMod.Outbox)
+	outboxes = append(outboxes, shpMod.Outbox)
 
 	if cfg.SeedDemoData {
 		invMod.EnableDemoOpeningStock()
@@ -190,6 +196,7 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 		Inventory:   invMod,
 		Orders:      ordMod,
 		Shipments:   shpMod,
+		outboxes:    outboxes,
 	}, nil
 }
 
@@ -253,7 +260,7 @@ func (a *App) waitForWorkers(timeout time.Duration) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		for _, processor := range []*outbox.Processor{a.Users.Outbox, a.Catalog.Outbox, a.Inventory.Outbox, a.Orders.Outbox, a.Shipments.Outbox} {
+		for _, processor := range a.outboxes {
 			processor.Wait()
 		}
 	}()
