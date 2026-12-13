@@ -10,7 +10,7 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, type PgPool, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import type { IDomainEvent } from "../src/common/domain/index.js";
 import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
@@ -28,6 +28,8 @@ import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerComman
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
 import { UsersDb } from "../src/modules/users/database/users-db.js";
 import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
+import { ChangeUserRoleCommandHandler } from "../src/modules/users/features/change-user-role.js";
+import { InMemoryCacheService } from "../src/common/auth/cache.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
 // Shared settings: the transport comes from APP_TEST_EVENT_BUS (InMemory by default, or RabbitMq).
@@ -131,6 +133,50 @@ async function login(
   }>(runtime, "POST", "/api/users/login", { body: { email, password } });
   assert.equal(res.status, 200, `Login failed for ${email}: ${JSON.stringify(res.data)}`);
   return res.data;
+}
+
+/** Waits until another session is blocked on a lock while running a statement that mentions `tableFragment`. */
+async function waitForLockWait(pool: PgPool, tableFragment: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const waiting = await pool.query(
+      "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()",
+      [`%${tableFragment}%`],
+    );
+    if (waiting.rows.length > 0) {
+      return;
+    }
+    assert.ok(Date.now() < deadline, `Expected a statement on ${tableFragment} to wait for a lock`);
+    await delay(10);
+  }
+}
+
+/**
+ * Locks the row `id` of `table` in another transaction, starts `work`, waits until it blocks on that lock, then runs
+ * `concurrentWrite` in the holding transaction and commits it, so `work` resumes after a concurrent change.
+ */
+async function holdRowWhile<T>(
+  pool: PgPool,
+  id: string,
+  table: string,
+  work: () => Promise<T>,
+  concurrentWrite: (holder: PgPoolClient) => Promise<void>,
+): Promise<T> {
+  const holder = await pool.connect();
+  let pending: Promise<T> | undefined;
+  try {
+    await holder.query("BEGIN");
+    await holder.query(`SELECT id FROM ${table} WHERE id = $1::uuid FOR UPDATE`, [id]);
+    pending = work();
+    await waitForLockWait(pool, table);
+    await concurrentWrite(holder);
+    await holder.query("COMMIT");
+    return await pending;
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+    await pending?.catch(() => undefined);
+  }
 }
 
 describe(
@@ -972,6 +1018,151 @@ describe(
         "SELECT first_name FROM orders.customers WHERE id = $1::uuid", [userId],
       );
       assert.deepEqual(projected.rows, [{ first_name: "Admiral" }]);
+    });
+
+    it("a profile update and a role change of one user never overwrite each other's columns", async () => {
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { email: `roles-${newUuid().slice(-12)}@example.com`, password: "Demo!User123", firstName: "Ada", lastName: "Lovelace" },
+      });
+      assert.equal(registration.status, 201);
+      const userId = registration.data.userId;
+      const usersDb = new UsersDb(runtime.pool, new OutboxWakeupSignal());
+      const readUser = async (): Promise<{ first_name: string; roles: string[] }> => {
+        const res = await runtime.pool.query<{ first_name: string; roles: string[] }>(
+          `SELECT u.first_name, array_agg(ur.role_name ORDER BY ur.role_name) AS roles
+           FROM users.users u JOIN users.user_roles ur ON ur.user_id = u.id
+           WHERE u.id = $1::uuid GROUP BY u.first_name`,
+          [userId],
+        );
+        return res.rows[0]!;
+      };
+
+      // A role change commits while the profile update waits for the row: the update keeps the new role.
+      const profileUpdate = new UpdateUserProfileCommandHandler({ db: usersDb, clock: () => new Date() });
+      await holdRowWhile(runtime.pool, userId, "users.users", () => profileUpdate.handle({ userId, firstName: "Countess", lastName: "Lovelace" }), async (holder) => {
+        await holder.query("DELETE FROM users.user_roles WHERE user_id = $1::uuid", [userId]);
+        await holder.query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, 'Admin')", [userId]);
+      });
+      assert.deepEqual(await readUser(), { first_name: "Countess", roles: ["Admin"] });
+
+      // A profile update commits while the role change waits for the row: the role change keeps the new name.
+      const roleChange = new ChangeUserRoleCommandHandler({ db: usersDb, cacheService: new InMemoryCacheService() });
+      await holdRowWhile(runtime.pool, userId, "users.users", () => roleChange.handle({ userId, roleName: "Customer" }), async (holder) => {
+        await holder.query("UPDATE users.users SET first_name = 'Augusta' WHERE id = $1::uuid", [userId]);
+      });
+      assert.deepEqual(await readUser(), { first_name: "Augusta", roles: ["Customer"] });
+    });
+
+    it("a catalog command waits for the product row, so a concurrent discontinue is never reverted", async () => {
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken,
+        body: { slug: `locks-${newUuid().slice(-8)}`, name: "Locks" },
+      });
+      const created = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+        token: catalogToken,
+        body: {
+          categoryId: category.data.categoryId, sku: `LCK-${newUuid().slice(-12).toUpperCase()}`,
+          name: "Lock", unitPrice: 10, currency: "USD", weightGrams: 100, publishImmediately: true,
+        },
+      });
+      assert.equal(created.status, 201);
+      const productId = created.data.productId;
+
+      const priceUpdate = await holdRowWhile(
+        runtime.pool,
+        productId,
+        "catalog.products",
+        () => reqJson(runtime, "PUT", `/api/catalog/products/${productId}/price`, { token: catalogToken, body: { unitPrice: 12 } }),
+        async (holder) => {
+          await holder.query("UPDATE catalog.products SET status = 'Discontinued' WHERE id = $1::uuid", [productId]);
+        },
+      );
+      assert.equal(priceUpdate.status, 400);
+      assert.equal((priceUpdate.data as { title: string }).title, "Catalog.ProductDiscontinued");
+      const stored = await runtime.pool.query<{ status: string; unit_price: string }>(
+        "SELECT status, unit_price FROM catalog.products WHERE id = $1::uuid", [productId],
+      );
+      assert.deepEqual(stored.rows, [{ status: "Discontinued", unit_price: "10.00" }]);
+      await drainAsyncPipeline(runtime);
+    });
+
+    it("a unique index race on email, SKU or slug answers 409, not 500", async () => {
+      const email = `race-${newUuid().slice(-12)}@example.com`;
+      const slug = `race-${newUuid().slice(-8)}`;
+      const sku = `RACE-${newUuid().slice(-12).toUpperCase()}`;
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken,
+        body: { slug: `race-cat-${newUuid().slice(-8)}`, name: "Race" },
+      });
+
+      // Each competing row is inserted, but not committed, by another transaction: the request's existence check
+      // misses it, its insert waits on the unique index, and fails once the other transaction commits.
+      const cases: Array<{ table: string; insert: [string, unknown[]]; send: () => Promise<{ status: number; data: unknown }>; title: string }> = [
+        {
+          table: "users.users",
+          insert: [
+            "INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc) VALUES ($1, $2, 'R', 'R', $3, true, now())",
+            [newUuid(), email, newUuid()],
+          ],
+          send: () => reqJson(runtime, "POST", "/api/users/register", { body: { email, password: "Demo!User123", firstName: "R", lastName: "R" } }),
+          title: "Users.EmailAlreadyInUse",
+        },
+        {
+          table: "catalog.categories",
+          insert: ["INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES ($1, $2, 'R', '', now())", [newUuid(), slug]],
+          send: () => reqJson(runtime, "POST", "/api/catalog/categories", { token: catalogToken, body: { slug, name: "Race" } }),
+          title: "Catalog.CategorySlugExists",
+        },
+        {
+          table: "catalog.products",
+          insert: [
+            `INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+             VALUES ($1, $2, $3, 'R', '', 1, 'USD', 1, 'Draft', now(), now())`,
+            [newUuid(), category.data.categoryId, sku],
+          ],
+          send: () => reqJson(runtime, "POST", "/api/catalog/products", {
+            token: catalogToken,
+            body: { categoryId: category.data.categoryId, sku, name: "Race", unitPrice: 1, currency: "USD", weightGrams: 1, publishImmediately: false },
+          }),
+          title: "Catalog.DuplicateSku",
+        },
+      ];
+
+      for (const c of cases) {
+        const holder = await runtime.pool.connect();
+        let pending: Promise<{ status: number; data: unknown }> | undefined;
+        try {
+          await holder.query("BEGIN");
+          await holder.query(c.insert[0], c.insert[1]);
+          pending = c.send();
+          await waitForLockWait(runtime.pool, c.table);
+          await holder.query("COMMIT");
+          const res = await pending;
+          assert.equal(res.status, 409, `${c.table}: ${JSON.stringify(res.data)}`);
+          assert.equal((res.data as { title: string }).title, c.title);
+        } finally {
+          await holder.query("ROLLBACK");
+          holder.release();
+          await pending?.catch(() => undefined);
+        }
+      }
+    });
+
+    it("an anonymous login refuses an oversized body with 413 and a long email with 400 at once", async () => {
+      const oversized = await reqJson<{ status: number; title: string }>(runtime, "POST", "/api/users/login", {
+        rawBody: JSON.stringify({ email: "a".repeat(1024 * 1024), password: "x" }),
+      });
+      assert.equal(oversized.status, 413);
+      assert.equal(oversized.headers.get("content-type"), "application/problem+json; charset=utf-8");
+      assert.equal(oversized.data.title, "Request.TooLarge");
+
+      const started = performance.now();
+      const longEmail = await reqJson<{ errors: Array<{ code: string }> }>(runtime, "POST", "/api/users/login", {
+        body: { email: `${"a@".repeat(150_000)}a`, password: "x" },
+      });
+      assert.equal(longEmail.status, 400);
+      assert.deepEqual(longEmail.data.errors.map((e) => e.code), ["Email.InvalidFormat"]);
+      assert.ok(performance.now() - started < 1_000, "A long email must be rejected without a slow scan");
     });
 
     it("Catalog & Inventory modules cover categories, product lifecycle, pricing, stock, restock, adjust, low-stock & movements", async () => {
@@ -2721,6 +2912,11 @@ describe(
       } finally {
         await shared.shutdown();
       }
+      // Seven processes would leave 9 connections each, fewer than the two per module the in-memory bus needs.
+      await assert.rejects(
+        bootstrapModularMonolithApp(loadAppConfig({ ...env, Server__Workers: "7" })),
+        /Server__Workers=7 leaves each process 9 of the 64 database connections, but 5 modules need at least 10/,
+      );
     });
   },
 );

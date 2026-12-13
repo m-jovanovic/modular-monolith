@@ -1,7 +1,9 @@
 import type { Context, MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuthenticatedPrincipal } from "../auth/auth.js";
 import { type DomainError, ErrorType, Errors, type Result, isValidationError } from "../domain/index.js";
+import { INT32_MAX, INT32_MIN } from "../kernel.js";
 
 export interface AppHttpEnv {
   Variables: {
@@ -94,7 +96,7 @@ export function resultProblemResponse<T>(c: Context<AppHttpEnv>, result: Result<
 
 /**
  * The JSON type each request field must have. `string` fields accept null (it means ""); a trailing `?` lets a
- * number, boolean or UUID be null. A one-element array describes a list of objects.
+ * number, boolean or UUID be null. An `integer` must fit in 32 bits, like the `integer` column it is stored in. A one-element array describes a list of objects.
  */
 export type BodyField =
   | "string"
@@ -137,7 +139,7 @@ function fieldMatches(kind: BodyField, value: unknown): boolean {
       return typeof value === "number";
     case "integer":
     case "integer?":
-      return Number.isInteger(value);
+      return Number.isInteger(value) && (value as number) >= INT32_MIN && (value as number) <= INT32_MAX;
     case "boolean":
       return typeof value === "boolean";
     default:
@@ -189,6 +191,27 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
   }
   const value = readObject(parsed, schema);
   return value === undefined ? invalidJson() : { isSuccess: true, isFailure: false, value: value as T };
+}
+
+/** The largest request body any endpoint reads; a bigger one is refused before it is buffered. */
+export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+
+/** Answers 413 `Request.TooLarge` for a body over `maxBytes`, whether or not it declares a Content-Length. */
+export function requestBodyLimit(maxBytes: number = MAX_REQUEST_BODY_BYTES): MiddlewareHandler<AppHttpEnv> {
+  return bodyLimit({
+    maxSize: maxBytes,
+    onError: (c) =>
+      c.json(
+        {
+          type: "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+          title: "Request.TooLarge",
+          status: 413,
+          detail: `The request body must be ${maxBytes} bytes or fewer.`,
+        },
+        413,
+        { "Content-Type": "application/problem+json; charset=utf-8" },
+      ),
+  });
 }
 
 /** The 404 `General.NotFound` / 405 `General.MethodNotAllowed` body for an unknown route, method or path id. */

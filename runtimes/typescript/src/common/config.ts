@@ -6,7 +6,28 @@ export interface PgConnectionOptions {
   readonly database?: string;
   readonly user?: string;
   readonly password?: string;
-  readonly ssl?: boolean;
+  readonly sslMode?: PgSslMode;
+}
+
+/** `require` encrypts without checking the certificate; `verify-ca` checks the chain; `verify-full` also the host name. */
+export type PgSslMode = "disable" | "require" | "verify-ca" | "verify-full";
+
+/** Npgsql (`VerifyFull`) and libpq (`verify-full`) spellings, compared without case, dashes or underscores. */
+const SSL_MODES: ReadonlyMap<string, PgSslMode> = new Map([
+  ["disable", "disable"],
+  ["allow", "disable"],
+  ["prefer", "disable"],
+  ["require", "require"],
+  ["verifyca", "verify-ca"],
+  ["verifyfull", "verify-full"],
+]);
+
+export function parseSslMode(raw: string): PgSslMode {
+  const mode = SSL_MODES.get(raw.trim().toLowerCase().replace(/[-_]/g, ""));
+  if (!mode) {
+    throw new Error(`Unsupported SSL Mode '${raw}' in the database connection string. Use Disable, Require, VerifyCA or VerifyFull.`);
+  }
+  return mode;
 }
 
 export interface OidcConfig {
@@ -118,8 +139,7 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   const database = kv.get("database") ?? kv.get("initial catalog") ?? "modular_monolith";
   const user = kv.get("username") ?? kv.get("user id") ?? kv.get("uid") ?? kv.get("user") ?? "modular_monolith";
   const password = kv.get("password") ?? kv.get("pwd") ?? "";
-  const sslMode = (kv.get("ssl mode") ?? kv.get("sslmode") ?? "disable").toLowerCase();
-  const ssl = sslMode === "require" || sslMode === "verify-full" || sslMode === "verify-ca";
+  const sslMode = parseSslMode(kv.get("ssl mode") ?? kv.get("sslmode") ?? "disable");
 
   return {
     host,
@@ -127,7 +147,7 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
     database,
     user,
     password,
-    ssl,
+    sslMode,
   };
 }
 

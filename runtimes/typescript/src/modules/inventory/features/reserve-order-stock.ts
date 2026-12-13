@@ -26,6 +26,39 @@ export interface ReserveOrderStockCommand {
   readonly lines: readonly ReserveOrderStockLine[];
 }
 
+/** The width of `rejection_reason` in `inventory.stock_reservations` and `orders.orders`. */
+export const MAX_REJECTION_REASON_LENGTH = 1000;
+
+function moreLinesShort(count: number): string {
+  return count === 1 ? "1 more line cannot be reserved." : `${count} more lines cannot be reserved.`;
+}
+
+/**
+ * Joins one sentence per short line. When they do not all fit in MAX_REJECTION_REASON_LENGTH, keeps as many whole
+ * sentences as fit and ends with how many lines were left out.
+ */
+export function describeShortages(shortages: readonly string[]): string {
+  const reason = shortages.join(" ");
+  if (reason.length <= MAX_REJECTION_REASON_LENGTH) {
+    return reason;
+  }
+
+  let summary = "";
+  let shown = 0;
+  for (const shortage of shortages) {
+    const separator = summary.length === 0 ? "" : " ";
+    const remainder = moreLinesShort(shortages.length - shown - 1);
+    if (summary.length + separator.length + shortage.length + 1 + remainder.length > MAX_REJECTION_REASON_LENGTH) {
+      break;
+    }
+    summary += separator + shortage;
+    shown++;
+  }
+
+  const omitted = shown === 0 ? `${shortages.length} order lines cannot be reserved.` : moreLinesShort(shortages.length - shown);
+  return summary.length === 0 ? omitted : `${summary} ${omitted}`;
+}
+
 export class ReserveOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
@@ -73,7 +106,7 @@ export class ReserveOrderStockCommandHandler {
           shippingCity: command.shippingCity,
           shippingCountry: command.shippingCountry,
           shippingPostalCode: command.shippingPostalCode,
-          reason: shortages.join(" "),
+          reason: describeShortages(shortages),
           utcNow,
         });
         await tx.insertReservation(rejected);

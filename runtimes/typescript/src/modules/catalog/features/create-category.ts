@@ -1,4 +1,4 @@
-import { CatalogDb } from "../database/catalog-db.js";
+import { CatalogDb, isCategorySlugConflict } from "../database/catalog-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { type Clock, Validator } from "../../../common/kernel.js";
@@ -36,6 +36,18 @@ export class CreateCategoryCommandHandler {
     }
 
     const slug = command.slug.trim().toLowerCase();
+    try {
+      return await this.create(command, slug);
+    } catch (error) {
+      // A concurrent create of the same slug committed between the check and the insert.
+      if (isCategorySlugConflict(error)) {
+        return Result.fail<string>(CatalogErrors.categorySlugAlreadyExists);
+      }
+      throw error;
+    }
+  }
+
+  private create(command: CreateCategoryCommand, slug: string): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
       if (await tx.categoryExistsBySlug(slug)) {
         return Result.fail<string>(CatalogErrors.categorySlugAlreadyExists);

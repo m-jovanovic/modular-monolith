@@ -9,7 +9,7 @@ import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
-import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, verifyZeroPublicSchemaTables } from "../common/database.js";
+import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables } from "../common/database.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
 import { InMemoryCacheService } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
@@ -20,7 +20,7 @@ import { OtlpHttpExporter } from "../common/otel.js";
 import { logger } from "../common/logger.js";
 import { MetricNames, metrics } from "../common/metrics.js";
 import { routePath } from "hono/route";
-import { type AppHttpEnv, isMappedForAnotherMethod, routingProblemResponse } from "../common/web/api-results.js";
+import { type AppHttpEnv, isMappedForAnotherMethod, requestBodyLimit, routingProblemResponse } from "../common/web/api-results.js";
 import { type CatalogModuleRegistration, registerCatalogModule, migrateCatalogModule } from "../modules/catalog/index.js";
 import { registerInventoryModule, migrateInventoryModule } from "../modules/inventory/index.js";
 import { registerOrdersModule, migrateOrdersModule } from "../modules/orders/index.js";
@@ -153,6 +153,13 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     shipmentsModule.outboxProcessor,
   ];
 
+  try {
+    requireConnectionsPerModule(poolMax, outboxProcessors.length, config.workers);
+  } catch (err) {
+    await pool.end();
+    throw err;
+  }
+
   if (config.applyMigrationsOnStartup) {
     await migrateUsersModule(pool);
     await migrateCatalogModule(pool);
@@ -258,7 +265,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     );
   });
 
-  // Bearer JWT / OIDC Authentication + 5-min RBAC Permission Claims Enrichment
+  // Every endpoint reads at most a small JSON body; anything larger is refused before it is buffered or parsed.
+  app.use("*", requestBodyLimit());
+
+  // Bearer JWT / OIDC Authentication + 60-second RBAC permission cache
   app.use("*", async (c, next) => {
     const authHeader = c.req.header("authorization") ?? c.req.header("Authorization");
     if (!authHeader) {

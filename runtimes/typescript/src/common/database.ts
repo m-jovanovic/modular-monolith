@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
-import type { PgConnectionOptions } from "./config.js";
+import type { PgConnectionOptions, PgSslMode } from "./config.js";
+import { logger } from "./logger.js";
 
 const { Pool } = pg;
 export type PgPool = pg.Pool;
@@ -17,26 +18,68 @@ const txStorage = new AsyncLocalStorage<ReadonlyMap<string, SchemaTransactionCon
 /** All six runtimes cap their database connections at 64, so they offer PostgreSQL the same concurrency. */
 export const DATABASE_POOL_SIZE = 64;
 
+/** How long a caller waits for a pooled connection (or a new one) before the query fails instead of hanging. */
+export const DATABASE_CONNECTION_TIMEOUT_MS = 15_000;
+
+/**
+ * An outbox batch holds one connection while the handlers it publishes to need their own, so each module needs two
+ * connections in this process. Throws a clear startup error when `Server__Workers` leaves fewer than that.
+ */
+export function requireConnectionsPerModule(poolMax: number, moduleCount: number, workers: number): void {
+  const required = 2 * moduleCount;
+  if (poolMax < required) {
+    throw new Error(
+      `Server__Workers=${workers} leaves each process ${poolMax} of the ${DATABASE_POOL_SIZE} database connections, ` +
+        `but ${moduleCount} modules need at least ${required}. Run at most ${Math.floor(DATABASE_POOL_SIZE / required)} workers.`,
+    );
+  }
+}
+
+/** The node-postgres `ssl` option for an SSL mode: `require` encrypts only, the verify modes check the certificate. */
+export function pgSslOptions(sslMode: PgSslMode | undefined): pg.PoolConfig["ssl"] {
+  switch (sslMode) {
+    case "require":
+      return { rejectUnauthorized: false };
+    case "verify-ca":
+      return { rejectUnauthorized: true, checkServerIdentity: () => undefined };
+    case "verify-full":
+      return { rejectUnauthorized: true };
+    default:
+      return false;
+  }
+}
+
 /** `max` is this process's share of the 64 connections when the runtime runs several worker processes. */
 export function createPgPool(options: PgConnectionOptions, max: number = DATABASE_POOL_SIZE): PgPool {
-  if (options.connectionString) {
-    return new Pool({
-      connectionString: options.connectionString,
-      max,
-      idleTimeoutMillis: 30_000,
-    });
-  }
+  const shared = { max, idleTimeoutMillis: 30_000, connectionTimeoutMillis: DATABASE_CONNECTION_TIMEOUT_MS };
+  const pool = options.connectionString
+    ? new Pool({ connectionString: options.connectionString, ...shared })
+    : new Pool({
+        host: options.host ?? "localhost",
+        port: options.port ?? 5432,
+        database: options.database ?? "modular_monolith",
+        user: options.user ?? "modular_monolith",
+        password: options.password ?? "",
+        ssl: pgSslOptions(options.sslMode),
+        ...shared,
+      });
 
-  return new Pool({
-    host: options.host ?? "localhost",
-    port: options.port ?? 5432,
-    database: options.database ?? "modular_monolith",
-    user: options.user ?? "modular_monolith",
-    password: options.password ?? "",
-    ssl: options.ssl ? { rejectUnauthorized: false } : false,
-    max,
-    idleTimeoutMillis: 30_000,
+  // A lost connection must be logged, never thrown: an `error` event with no listener ends the process.
+  pool.on("error", (err) => {
+    logger.error("Idle PostgreSQL connection failed and was removed from the pool", { "exception.message": err.message });
   });
+  pool.on("connect", (client) => {
+    client.on("error", (err) => {
+      logger.error("PostgreSQL connection failed", { "exception.message": err.message });
+    });
+  });
+  return pool;
+}
+
+/** True when `error` is PostgreSQL's unique violation (23505) of the named index or constraint. */
+export function isUniqueViolation(error: unknown, constraint: string): boolean {
+  const pgError = error as { code?: string; constraint?: string } | null;
+  return pgError?.code === "23505" && pgError.constraint === constraint;
 }
 
 /** Runs read-only projection queries on the pool. */

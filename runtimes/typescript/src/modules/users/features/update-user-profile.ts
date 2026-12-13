@@ -48,7 +48,7 @@ export class UpdateUserProfileCommandHandler {
         return res;
       }
 
-      await tx.updateUser(user);
+      await tx.updateProfile(user);
       return Result.ok();
     });
   }
