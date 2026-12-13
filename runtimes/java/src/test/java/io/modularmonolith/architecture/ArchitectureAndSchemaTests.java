@@ -49,8 +49,9 @@ class ArchitectureAndSchemaTests {
             "users.outbox_messages",
             "catalog.outbox_messages");
 
+    // JOIN LATERAL (subquery) names no table, as in the Rust guardrail; the subquery's own FROM is still scanned.
     private static final Pattern SQL_TABLE_CLAUSE_PATTERN = Pattern.compile(
-            "(?i)\\b(?:FROM|JOIN|INTO|(?<!FOR\\s)(?<!DO\\s)UPDATE)\\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\\b");
+            "(?i)\\b(?:FROM|JOIN|INTO|(?<!FOR\\s)(?<!DO\\s)UPDATE)\\s+(?!LATERAL\\s*\\()(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\\b");
 
     private static JavaClasses importedClasses;
 
