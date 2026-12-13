@@ -24,10 +24,21 @@ import tools.jackson.databind.node.ObjectNode;
  * Spec 5.1: a field missing from a request body takes its default (0, false, the empty UUID) and is then validated,
  * while an explicit null for a number, boolean or UUID is unreadable. Jackson cannot tell the two apart for record
  * components, so this fills in the missing value-type fields before binding; explicit nulls still fail.
+ * A body over {@link #MAX_BODY_BYTES} is refused with 413 before it is buffered.
  */
 @ControllerAdvice
 public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
     private static final String EMPTY_UUID = new UUID(0L, 0L).toString();
+
+    /** The largest request body read (1 MB); every request body in the API is far smaller. */
+    public static final int MAX_BODY_BYTES = 1024 * 1024;
+
+    /** A request body over {@link #MAX_BODY_BYTES}; answered with 413. */
+    public static final class RequestBodyTooLargeException extends RuntimeException {
+        public RequestBodyTooLargeException() {
+            super("The request body is larger than " + MAX_BODY_BYTES + " bytes.");
+        }
+    }
 
     private final ObjectMapper mapper;
 
@@ -44,7 +55,13 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
     @Override
     public HttpInputMessage beforeBodyRead(HttpInputMessage input, MethodParameter parameter, Type targetType,
             Class<? extends HttpMessageConverter<?>> converterType) throws IOException {
-        byte[] body = input.getBody().readAllBytes();
+        if (input.getHeaders().getContentLength() > MAX_BODY_BYTES) {
+            throw new RequestBodyTooLargeException();
+        }
+        byte[] body = input.getBody().readNBytes(MAX_BODY_BYTES + 1);
+        if (body.length > MAX_BODY_BYTES) {
+            throw new RequestBodyTooLargeException();
+        }
         JsonNode tree;
         try {
             tree = mapper.readTree(body);

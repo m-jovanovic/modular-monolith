@@ -4,6 +4,7 @@ import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductStatus;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Optional;
@@ -22,6 +23,22 @@ public final class CatalogDb {
         this.jdbc = jdbc;
         this.transactionTemplate = transactionTemplate;
         this.outbox = outbox;
+    }
+
+    /** The unique index on the category slug. */
+    public static final String SLUG_INDEX = "ix_categories_slug";
+    /** The unique index on the product SKU. */
+    public static final String SKU_INDEX = "ix_products_sku";
+
+    /** True when {@code error} is PostgreSQL's unique violation (23505) of the index {@code indexName}. */
+    public static boolean isUniqueViolation(Throwable error, String indexName) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
+                    && String.valueOf(sql.getMessage()).contains(indexName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public <T> T inTransaction(Supplier<T> action) {
@@ -56,9 +73,10 @@ public final class CatalogDb {
 
     // ---- Product ----
 
-    public Optional<Product> getProductById(UUID id) {
+    /** Loads the product and row-locks it until the surrounding transaction ends. */
+    public Optional<Product> getProductForUpdate(UUID id) {
         List<Product> rows = jdbc.query(
-                "SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc FROM catalog.products WHERE id = ?",
+                "SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc FROM catalog.products WHERE id = ? FOR UPDATE",
                 (rs, n) -> Product.rehydrate(
                         rs.getObject("id", UUID.class),
                         rs.getObject("category_id", UUID.class),

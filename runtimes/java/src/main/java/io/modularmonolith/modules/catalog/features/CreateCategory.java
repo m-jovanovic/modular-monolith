@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -50,6 +51,18 @@ public final class CreateCategory {
             }
 
             String normalizedSlug = cmd.slug().trim().toLowerCase(Locale.ROOT);
+            try {
+                return create(cmd, normalizedSlug, desc);
+            } catch (DataIntegrityViolationException e) {
+                if (!CatalogDb.isUniqueViolation(e, CatalogDb.SLUG_INDEX)) {
+                    throw e;
+                }
+                // A concurrent request created a category with this slug first.
+                return Result.failure(CategoryErrors.SLUG_EXISTS);
+            }
+        }
+
+        private Result<UUID> create(CreateCategoryCommand cmd, String normalizedSlug, String desc) {
             return uow.inTransaction(() -> {
                 if (uow.existsBySlug(normalizedSlug)) {
                     return Result.failure(CategoryErrors.SLUG_EXISTS);

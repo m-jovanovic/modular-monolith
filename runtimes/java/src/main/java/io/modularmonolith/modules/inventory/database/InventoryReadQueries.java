@@ -30,7 +30,7 @@ public final class InventoryReadQueries {
         return total == null ? 0 : total;
     }
 
-    public List<StockItemRow> findStockItems(boolean lowStockOnly, int limit, int offset) {
+    public List<StockItemRow> findStockItems(boolean lowStockOnly, int limit, long offset) {
         SqlFilters filters = stockItemFilters(lowStockOnly);
         String sql = "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
                 + "FROM inventory.stock_items"
@@ -70,7 +70,7 @@ public final class InventoryReadQueries {
         return total == null ? 0 : total;
     }
 
-    public List<PurchaseOrderResponse> findPurchaseOrders(int limit, int offset) {
+    public List<PurchaseOrderResponse> findPurchaseOrders(int limit, long offset) {
         return jdbc.query("""
                 SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
                        p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc

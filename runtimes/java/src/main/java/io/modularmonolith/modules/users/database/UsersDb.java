@@ -5,6 +5,7 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -33,6 +34,22 @@ public final class UsersDb {
         this.config = config;
     }
 
+    /** The unique index on email. */
+    public static final String EMAIL_INDEX = "ix_users_email";
+    /** The unique index on identity_id. */
+    public static final String IDENTITY_ID_INDEX = "ix_users_identity_id";
+
+    /** True when {@code error} is PostgreSQL's unique violation (23505) of the index {@code indexName}. */
+    public static boolean isUniqueViolation(Throwable error, String indexName) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
+                    && String.valueOf(sql.getMessage()).contains(indexName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public <T> T inTransaction(Supplier<T> action) {
         return transactionTemplate.execute(status -> action.get());
     }
@@ -54,11 +71,18 @@ public final class UsersDb {
     public boolean isOidcAuthMode() {
         return config.isOidcMode();
     }
-    /** Loads the user for a change and locks its row until the transaction ends. */
+    /**
+     * Loads the user for a change and locks its row until the transaction ends. The lock is taken first and the
+     * roles read by a second statement: a joined read that waited for the lock would return the roles of its own
+     * older snapshot, and writing those back would undo a role change committed meanwhile.
+     */
     public Optional<User> getById(UUID id) {
+        if (jdbc.queryForList("SELECT id FROM users.users WHERE id = ? FOR UPDATE", UUID.class, id).isEmpty()) {
+            return Optional.empty();
+        }
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ? FOR UPDATE OF u",
+                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ?",
                 id);
         return toDomainUser(rows);
     }
@@ -144,7 +168,7 @@ public final class UsersDb {
         return total == null ? 0 : total;
     }
 
-    public List<UserRow> findUsersPage(int limit, int offset) {
+    public List<UserRow> findUsersPage(int limit, long offset) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
                         + "FROM (SELECT * FROM users.users ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "

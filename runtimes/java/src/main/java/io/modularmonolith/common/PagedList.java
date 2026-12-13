@@ -16,8 +16,9 @@ public record PagedList<T>(
 
     /** Normalized paging input. */
     public record Paging(int page, int pageSize) {
-        public int offset() {
-            return (page - 1) * pageSize;
+        /** A {@code long}, so a huge page number cannot overflow into a negative offset. */
+        public long offset() {
+            return (long) (page - 1) * pageSize;
         }
     }
 

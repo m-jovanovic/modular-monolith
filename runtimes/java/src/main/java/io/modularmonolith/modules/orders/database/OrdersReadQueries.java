@@ -87,7 +87,7 @@ public final class OrdersReadQueries {
                 "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc "
                         + "FROM orders.orders" + where + " ORDER BY created_at_utc DESC LIMIT ? OFFSET ?",
                 (rs, n) -> mapHead(rs),
-                filters.args(pageSize, (page - 1) * pageSize));
+                filters.args(pageSize, (long) (page - 1) * pageSize));
 
         if (heads.isEmpty()) {
             return PagedList.of(List.of(), page, pageSize, totalCount);

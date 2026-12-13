@@ -12,6 +12,7 @@ import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -66,7 +67,8 @@ public final class CreatePurchaseOrder {
         public ResponseEntity<Object> create(@RequestBody CreateBody body) {
             return createPurchaseOrder.handle(new CreatePurchaseOrderCommand(
                             body.productId(), PurchaseOrderPayload.text(body.supplier()), PurchaseOrderPayload.quantity(body.quantity())))
-                    .match(id -> ResponseEntity.status(201).body(Map.of("purchaseOrderId", id)), ApiResults::problem);
+                    .match(id -> ResponseEntity.status(201).contentType(MediaType.APPLICATION_JSON)
+                            .body(Map.of("purchaseOrderId", id)), ApiResults::problem);
         }
     }
 }

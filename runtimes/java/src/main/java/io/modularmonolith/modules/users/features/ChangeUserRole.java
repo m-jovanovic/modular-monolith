@@ -48,17 +48,22 @@ public final class ChangeUserRole {
                 return Result.failure(UserErrors.invalidRole(cmd.roleName()));
             }
 
-            return uow.inTransaction(() -> {
+            Result<String> changed = uow.inTransaction(() -> {
                 Optional<User> opt = uow.getById(cmd.userId());
                 if (opt.isEmpty()) {
-                    return Result.failure(UserErrors.notFound(cmd.userId()));
+                    return Result.<String>failure(UserErrors.notFound(cmd.userId()));
                 }
                 User user = opt.get();
                 user.setSingleRole(role);
                 uow.update(user);
-                cache.remove("auth:permissions:" + user.identityId());
-                return Result.success();
+                return Result.success(user.identityId());
             });
+            if (changed.isFailure()) {
+                return Result.failure(changed.error());
+            }
+            // Evicted after the commit: before it, a concurrent request would read and re-cache the old role.
+            cache.remove("auth:permissions:" + changed.value());
+            return Result.success();
         }
     }
 

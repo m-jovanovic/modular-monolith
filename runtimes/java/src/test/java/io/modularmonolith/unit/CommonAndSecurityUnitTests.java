@@ -75,6 +75,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -302,6 +303,12 @@ class CommonAndSecurityUnitTests {
         AppEnvironmentConfig.DatabaseConnectionSpec fallback =
                 AppEnvironmentConfig.parseDatabaseConnection(null, " ");
         assertEquals("jdbc:postgresql://localhost:5432/modular_monolith", fallback.jdbcUrl());
+        assertEquals("jdbc:postgresql://db:5432/d1?sslmode=verify-full", AppEnvironmentConfig.parseDatabaseConnection(
+                null, "Host=db;Database=d1;SSL Mode=VerifyFull").jdbcUrl());
+        assertEquals("jdbc:postgresql://db:5432/d1?sslmode=verify-ca", AppEnvironmentConfig.parseDatabaseConnection(
+                null, "Host=db;Database=d1;SslMode=verify-ca").jdbcUrl());
+        assertEquals("jdbc:postgresql://db:5432/d1?sslmode=require", AppEnvironmentConfig.parseDatabaseConnection(
+                null, "Host=db;Database=d1;SSL Mode=Require").jdbcUrl());
 
         AppEnvironmentConfig oidcCfg = new AppEnvironmentConfig(Map.of(
                 "AUTH_MODE", "Oidc",
@@ -719,6 +726,19 @@ class CommonAndSecurityUnitTests {
             assertEquals("GET /health", exported.get(0).name());
             assertEquals("/health", exported.get(0).attributes().get("url.path"));
             assertTrue(exported.get(0).endTimeUnixNano() > exported.get(0).startTimeUnixNano());
+
+            // A request the interceptor turns away still ends its span (Spring skips afterCompletion for it).
+            when(authenticator.authenticate(null)).thenReturn(RequestAuthenticator.AuthResult.unauthorized());
+            HandlerMethod guarded = new HandlerMethod(
+                    new DummyController(), DummyController.class.getMethod("protectedAction"));
+            MockHttpServletRequest rejectedReq = new MockHttpServletRequest("GET", "/api/users/me");
+            MockHttpServletResponse rejectedRes = new MockHttpServletResponse();
+            assertFalse(interceptor.preHandle(rejectedReq, rejectedRes, guarded));
+            assertEquals(401, rejectedRes.getStatus());
+            assertEquals(2, exported.size());
+            assertNull(TraceContext.current());
+            interceptor.afterCompletion(rejectedReq, rejectedRes, guarded, null);
+            assertEquals(2, exported.size());
         } finally {
             TraceContext.setGlobalExporter(null);
             Metrics.global().setRecording(metricsWereRecording);
@@ -872,8 +892,8 @@ class CommonAndSecurityUnitTests {
 
         // GlobalRestExceptionHandler
         GlobalRestExceptionHandler handler = new GlobalRestExceptionHandler();
-        assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(new IllegalArgumentException("bad")).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(new IllegalArgumentException()).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(
+                new MissingServletRequestParameterException("page", "Integer")).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND,
                 handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "/missing", "/missing")).getStatusCode());
         MockHttpServletRequest req500 = new MockHttpServletRequest("GET", "/boom");

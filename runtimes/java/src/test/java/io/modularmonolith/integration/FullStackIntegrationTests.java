@@ -2,6 +2,7 @@ package io.modularmonolith.integration;
 
 import io.modularmonolith.api.ModularMonolithApplication;
 import io.modularmonolith.api.WorkspaceBootstrap;
+import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
@@ -27,8 +28,10 @@ import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductSnapshot;
+import io.modularmonolith.modules.catalog.database.CatalogDb;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
 import io.modularmonolith.modules.catalog.database.ProductRow;
+import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
@@ -57,7 +60,10 @@ import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.Crea
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
 import io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent;
+import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.database.UsersSchemaMigration;
+import io.modularmonolith.modules.users.domain.users.Role;
+import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -148,6 +154,9 @@ class FullStackIntegrationTests {
 
     @Autowired
     private ShipmentsModule shipmentsFacade;
+
+    @Autowired
+    private AppEnvironmentConfig appConfig;
 
     @Test
     @Order(1)
@@ -1415,6 +1424,142 @@ class FullStackIntegrationTests {
         assertEquals("Delivered", order.get("status").asString());
         assertEquals("DHL Express", order.get("carrier").asString());
         assertEquals("DHL-SWAP", order.get("trackingCode").asString());
+    }
+
+    @Test
+    @Order(18)
+    void catalogCommandsLockTheProductSoADiscontinueCannotBeOverwrittenByAConcurrentEdit() throws Exception {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        UUID product = createPublishedProduct(catalog, categoryId, "LCK-" + UUID.randomUUID().toString().substring(0, 8),
+                "Locked part", BigDecimal.TEN, "USD", 5, 1);
+        CatalogDb db = new CatalogDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "catalog"));
+
+        // A price update holds the product while a discontinue arrives: the discontinue waits for it, then wins.
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<ResponseEntity<String>> discontinue = db.inTransaction(() -> {
+                Product locked = db.getProductForUpdate(product).orElseThrow();
+                Future<ResponseEntity<String>> pending = executor.submit(() -> exchange(
+                        "/api/catalog/products/" + product + "/discontinue", HttpMethod.POST,
+                        authEntity(catalog, null), String.class));
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(ex);
+                }
+                assertFalse(pending.isDone(), "The discontinue must wait for the row lock.");
+                assertTrue(locked.updatePrice(new BigDecimal("12.50"), Instant.now()).isSuccess());
+                db.update(locked);
+                return pending;
+            });
+            assertEquals(HttpStatus.NO_CONTENT.value(),
+                    discontinue.get(10, TimeUnit.SECONDS).getStatusCode().value());
+        }
+        JsonNode stored = getForEntity("/api/catalog/products/" + product, JsonNode.class).getBody();
+        assertEquals("Discontinued", stored.get("status").asString());
+        assertEquals(0, new BigDecimal("12.50").compareTo(stored.get("unitPrice").decimalValue()));
+        awaitAllMessagingIdle();
+    }
+
+    @Test
+    @Order(19)
+    void aUniqueIndexRaceIsAConflictNotAServerError() throws Exception {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
+                .getBody().get(0).get("id").asString());
+        String token = UUID.randomUUID().toString().substring(0, 8);
+
+        // Each request passes its existence check while the competing row is uncommitted, then loses on the index.
+        String slug = "race-" + token;
+        assertEquals(HttpStatus.CONFLICT.value(), whileCompetingRowIsUncommitted(
+                () -> jdbcTemplate.update("INSERT INTO catalog.categories (id, slug, name, description, created_at_utc)"
+                        + " VALUES (?, ?, 'Race', '', now())", UUID.randomUUID(), slug),
+                () -> exchange("/api/catalog/categories", HttpMethod.POST,
+                        authEntity(catalog, Map.of("slug", slug, "name", "Race", "description", "")), String.class)));
+
+        String sku = "RACE-" + token.toUpperCase(java.util.Locale.ROOT);
+        assertEquals(HttpStatus.CONFLICT.value(), whileCompetingRowIsUncommitted(
+                () -> jdbcTemplate.update("INSERT INTO catalog.products (id, category_id, sku, name, description,"
+                        + " unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)"
+                        + " VALUES (?, ?, ?, 'Race', '', 1, 'USD', 1, 'Draft', now(), now())",
+                        UUID.randomUUID(), categoryId, sku),
+                () -> exchange("/api/catalog/products", HttpMethod.POST, authEntity(catalog, Map.of(
+                        "categoryId", categoryId, "sku", sku, "name", "Race", "description", "",
+                        "unitPrice", BigDecimal.ONE, "currency", "USD", "weightGrams", 1,
+                        "publishImmediately", false)), String.class)));
+
+        String email = "race-" + token + "@example.com";
+        assertEquals(HttpStatus.CONFLICT.value(), whileCompetingRowIsUncommitted(
+                () -> jdbcTemplate.update("INSERT INTO users.users (id, email, first_name, last_name, password_hash,"
+                        + " identity_id, is_active, created_at_utc) VALUES (?, ?, 'Race', 'Race', 'x', ?, true, now())",
+                        UUID.randomUUID(), email, "race-" + token),
+                () -> postForEntity("/api/users/register", Map.of(
+                        "email", email, "password", "Demo!Race1234", "firstName", "Race", "lastName", "Race"),
+                        String.class)));
+        awaitAllMessagingIdle();
+    }
+
+    /** Runs {@code request} while {@code insertCompetingRow} is uncommitted, then commits it; returns the status. */
+    private int whileCompetingRowIsUncommitted(
+            Runnable insertCompetingRow, java.util.concurrent.Callable<ResponseEntity<String>> request)
+            throws Exception {
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<ResponseEntity<String>> pending = transactionTemplate.execute(status -> {
+                insertCompetingRow.run();
+                Future<ResponseEntity<String>> submitted = executor.submit(request);
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(ex);
+                }
+                assertFalse(submitted.isDone(), "The request must wait on the uncommitted unique key.");
+                return submitted;
+            });
+            return pending.get(10, TimeUnit.SECONDS).getStatusCode().value();
+        }
+    }
+
+    @Test
+    @Order(20)
+    void aProfileUpdateWaitingOnTheUserLockKeepsARoleChangeCommittedMeanwhile() throws Exception {
+        String email = "role-race-" + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
+        ResponseEntity<JsonNode> registered = postForEntity("/api/users/register", Map.of(
+                "email", email, "password", "Demo!Race1234", "firstName", "Role", "lastName", "Race"), JsonNode.class);
+        assertEquals(HttpStatus.CREATED, registered.getStatusCode());
+        UUID userId = UUID.fromString(registered.getBody().get("userId").asString());
+        String token = login(email, "Demo!Race1234").get("accessToken").asString();
+        UsersDb db = new UsersDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "users"), appConfig);
+
+        // The role change holds the user while the profile update arrives; the update must not write the old role back.
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<ResponseEntity<String>> profile = db.inTransaction(() -> {
+                User user = db.getById(userId).orElseThrow();
+                Future<ResponseEntity<String>> pending = executor.submit(() -> exchange("/api/users/me/profile",
+                        HttpMethod.PUT, authEntity(token, Map.of("firstName", "Renamed", "lastName", "Race")),
+                        String.class));
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(ex);
+                }
+                assertFalse(pending.isDone(), "The profile update must wait for the user's row lock.");
+                user.setSingleRole(Role.WAREHOUSE_OPERATOR);
+                db.update(user);
+                return pending;
+            });
+            assertEquals(HttpStatus.NO_CONTENT.value(), profile.get(10, TimeUnit.SECONDS).getStatusCode().value());
+        }
+        assertEquals(List.of("WarehouseOperator"), jdbcTemplate.queryForList(
+                "SELECT role_name FROM users.user_roles WHERE user_id = ?", String.class, userId));
+        assertEquals("Renamed", jdbcTemplate.queryForObject(
+                "SELECT first_name FROM users.users WHERE id = ?", String.class, userId));
+        awaitAllMessagingIdle();
     }
 
     @Test

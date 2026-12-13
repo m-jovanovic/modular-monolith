@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -57,7 +58,8 @@ public final class RegisterUser {
         /** Registers an account with an explicit role; used only by demo seeding. */
         public Result<UUID> handle(RegisterUserCommand cmd, Role role) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
-                    .notBlank("Email", cmd.email()).email("Email", cmd.email()).maxLength("Email", cmd.email(), 256)
+                    .notBlank("Email", cmd.email()).email("Email", cmd.email())
+                    .maxLength("Email", cmd.email() == null ? null : cmd.email().toLowerCase(Locale.ROOT), 256)
                     .notBlank("Password", cmd.password()).minLength("Password", cmd.password(), 8).maxLength("Password", cmd.password(), 128)
                     .notBlank("FirstName", cmd.firstName()).maxLength("FirstName", cmd.firstName(), 100)
                     .notBlank("LastName", cmd.lastName()).maxLength("LastName", cmd.lastName(), 100)
@@ -68,6 +70,18 @@ public final class RegisterUser {
 
             String normalizedEmail = cmd.email().trim().toLowerCase(Locale.ROOT);
             String pwdHash = hasher.hash(cmd.password());
+            try {
+                return register(cmd, role, normalizedEmail, pwdHash);
+            } catch (DataIntegrityViolationException e) {
+                if (!UsersDb.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
+                    throw e;
+                }
+                // A concurrent registration with the same email committed first.
+                return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
+            }
+        }
+
+        private Result<UUID> register(RegisterUserCommand cmd, Role role, String normalizedEmail, String pwdHash) {
             return uow.inTransaction(() -> {
                 if (uow.existsByEmail(normalizedEmail)) {
                     return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);

@@ -11,6 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -33,6 +35,19 @@ class ArchitectureAndSchemaTests {
 
     private static final Pattern STRING_LITERAL_PATTERN =
             Pattern.compile("\"(?:\\\\.|[^\"\\\\\\r\\n])*\"");
+
+    private static final Pattern TEXT_BLOCK_PATTERN =
+            Pattern.compile("\"\"\"[ \\t\\f]*\\R(.*?)\"\"\"", Pattern.DOTALL);
+
+    /**
+     * Tables the host (composition root) may name in SQL: catalog views for the startup and readiness checks, and
+     * the module outboxes it waits on after seeding. Anything else in {@code api/} fails the scan.
+     */
+    private static final Set<String> HOST_SQL_TABLES = Set.of(
+            "information_schema.tables",
+            "information_schema.schemata",
+            "users.outbox_messages",
+            "catalog.outbox_messages");
 
     private static final Pattern SQL_TABLE_CLAUSE_PATTERN = Pattern.compile(
             "(?i)\\b(?:FROM|JOIN|INTO|(?<!FOR\\s)(?<!DO\\s)UPDATE)\\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\\b");
@@ -244,9 +259,7 @@ class ArchitectureAndSchemaTests {
         Path databaseDir = moduleDir.resolve("database");
         try (Stream<Path> files = Files.walk(moduleDir)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java") && !p.startsWith(databaseDir)).toList()) {
-                Matcher litMatcher = STRING_LITERAL_PATTERN.matcher(Files.readString(file));
-                while (litMatcher.find()) {
-                    String literal = litMatcher.group();
+                for (String literal : stringLiterals(Files.readString(file))) {
                     assertFalse(
                             looksLikeSqlFragment(literal) && SQL_TABLE_CLAUSE_PATTERN.matcher(literal).find(),
                             "SQL found in " + file + ". Move it to the module's database package.");
@@ -277,12 +290,8 @@ class ArchitectureAndSchemaTests {
             assertFalse(javaFiles.isEmpty(), "Expected Java source files in " + moduleDir);
 
             for (Path file : javaFiles) {
-                String content = Files.readString(file);
-                Matcher litMatcher = STRING_LITERAL_PATTERN.matcher(content);
                 StringBuilder combinedLiterals = new StringBuilder();
-                while (litMatcher.find()) {
-                    String rawLiteral = litMatcher.group();
-                    String unquoted = rawLiteral.substring(1, rawLiteral.length() - 1);
+                for (String unquoted : stringLiterals(Files.readString(file))) {
                     combinedLiterals.append(' ').append(unquoted);
 
                     if (!looksLikeSqlFragment(unquoted)) {
@@ -298,6 +307,67 @@ class ArchitectureAndSchemaTests {
             }
         }
         assertTrue(verifiedTableRefs > 0, "Expected at least one SQL table reference in module " + module);
+    }
+
+    @Test
+    void hostSqlIsSchemaQualifiedAndOnlyNamesAllowListedTables() throws IOException {
+        Path hostDir = Path.of("src", "main", "java", "io", "modularmonolith", "api");
+        Set<String> found = new TreeSet<>();
+        try (Stream<Path> files = Files.walk(hostDir)) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                for (String literal : stringLiterals(Files.readString(file))) {
+                    if (!looksLikeSqlFragment(literal)) {
+                        continue;
+                    }
+                    Matcher m = SQL_TABLE_CLAUSE_PATTERN.matcher(literal);
+                    while (m.find()) {
+                        String schema = m.group("schema");
+                        String table = m.group("table");
+                        assertFalse(schema == null || schema.isBlank(),
+                                "Unqualified SQL table '" + table + "' in " + file + ".");
+                        String reference = (schema + "." + table).toLowerCase(Locale.ROOT);
+                        assertTrue(HOST_SQL_TABLES.contains(reference),
+                                "Host SQL in " + file + " names '" + reference + "'. Move it into the owning module, "
+                                        + "or add it to HOST_SQL_TABLES if the host really must read it.");
+                        found.add(reference);
+                    }
+                }
+            }
+        }
+        assertEquals(new TreeSet<>(HOST_SQL_TABLES), found, "HOST_SQL_TABLES lists tables the host no longer uses.");
+    }
+
+    @Test
+    void sqlScannerReadsTextBlocksAndOrdinaryLiterals() {
+        String source = "class Sample {\n"
+                + "    String a = \"\"\"\n        SELECT id\n        FROM public.leak\n        \"\"\";\n"
+                + "    String b = \"SELECT 1 FROM orders.orders\";\n"
+                + "}\n";
+        List<String> literals = stringLiterals(source);
+        assertEquals(2, literals.size(), literals.toString());
+        assertTrue(literals.get(0).contains("FROM public.leak"), literals.toString());
+        assertEquals("SELECT 1 FROM orders.orders", literals.get(1));
+        Matcher m = SQL_TABLE_CLAUSE_PATTERN.matcher(literals.get(0));
+        assertTrue(m.find());
+        assertEquals("public", m.group("schema"));
+    }
+
+    /** The contents of every string literal in a source file: {@code """} text blocks, then ordinary literals. */
+    private static List<String> stringLiterals(String source) {
+        List<String> literals = new ArrayList<>();
+        Matcher blocks = TEXT_BLOCK_PATTERN.matcher(source);
+        StringBuilder rest = new StringBuilder();
+        while (blocks.find()) {
+            literals.add(blocks.group(1));
+            blocks.appendReplacement(rest, " ");
+        }
+        blocks.appendTail(rest);
+        Matcher plain = STRING_LITERAL_PATTERN.matcher(rest);
+        while (plain.find()) {
+            String raw = plain.group();
+            literals.add(raw.substring(1, raw.length() - 1));
+        }
+        return literals;
     }
 
     private static int verifySqlFragment(String sqlText, String expectedSchema, Path sourceFile) {

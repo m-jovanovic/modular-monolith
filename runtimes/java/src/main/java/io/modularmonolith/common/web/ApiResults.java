@@ -45,8 +45,10 @@ public final class ApiResults {
                 .body(body);
     }
 
+    /** JSON whatever the {@code Accept} header says, as in every other runtime. */
     public static <T> ResponseEntity<Object> ok(Result<T> result) {
-        return result.match(ResponseEntity::ok, ApiResults::problem);
+        return result.match(
+                value -> ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(value), ApiResults::problem);
     }
 
     public static ResponseEntity<Object> noContent(Result<Void> result) {
@@ -54,7 +56,7 @@ public final class ApiResults {
     }
 
     public static ResponseEntity<Object> created(String location, Object payload) {
-        return ResponseEntity.created(URI.create(location)).body(payload);
+        return ResponseEntity.created(URI.create(location)).contentType(MediaType.APPLICATION_JSON).body(payload);
     }
 
     private static String title(DomainError error) {

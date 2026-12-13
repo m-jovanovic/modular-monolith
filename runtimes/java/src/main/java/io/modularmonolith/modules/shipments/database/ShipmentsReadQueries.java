@@ -58,7 +58,7 @@ public final class ShipmentsReadQueries {
         return total == null ? 0 : total;
     }
 
-    public List<ShipmentRow> findShipments(String status, UUID customerId, int limit, int offset) {
+    public List<ShipmentRow> findShipments(String status, UUID customerId, int limit, long offset) {
         SqlFilters filters = shipmentFilters(status, customerId);
         String sql = "SELECT id, shipment_number, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country, shipping_postal_code, status, carrier, tracking_code, created_at_utc, dispatched_at_utc, delivered_at_utc"
                 + " FROM shipments.shipments" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?";
