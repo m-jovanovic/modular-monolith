@@ -104,7 +104,7 @@
                         <EventBus__Transport>${test.eventBus}</EventBus__Transport>
                         <EventBus__RabbitMq__ConnectionString>${test.rabbitMqUrl}</EventBus__RabbitMq__ConnectionString>
                     </environmentVariables>
-                    <argLine>@{argLine} -XX:+EnableDynamicAgentLoading</argLine>
+                    <argLine>@{argLine} -XX:+EnableDynamicAgentLoading --enable-native-access=ALL-UNNAMED</argLine>
                 </configuration>
             </plugin>
             <plugin>

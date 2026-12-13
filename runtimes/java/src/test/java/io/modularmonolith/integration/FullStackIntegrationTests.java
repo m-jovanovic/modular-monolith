@@ -1811,12 +1811,11 @@ class FullStackIntegrationTests {
                     "SELECT id FROM inventory.stock_items WHERE NOT ? "
                             + "OR ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)",
                     UUID.class, lowStockOnly);
-            List<StockItemRow> found = inventoryQueries.findStockItems(lowStockOnly, 100, 0);
-            assertSamePage(expected, inventoryQueries.countStockItems(lowStockOnly),
-                    found.stream().map(StockItemRow::id).toList());
-            assertTrue(found.stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
+            PagedList<StockItemRow> page = inventoryQueries.findStockItems(lowStockOnly, PagedList.normalize(1, 100));
+            assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemRow::id).toList());
+            assertTrue(page.items().stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
         }
-        assertTrue(inventoryQueries.countStockItems(true) >= 1);
+        assertTrue(inventoryQueries.findStockItems(true, PagedList.normalize(1, 1)).totalCount() >= 1);
     }
 
     private static <T> List<T> unsetAnd(T value) {

@@ -3,6 +3,7 @@ package io.modularmonolith.modules.catalog.database;
 import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
 import java.sql.ResultSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -74,19 +75,32 @@ public final class CatalogReadQueries {
         }
         String where = filters.where();
 
-        Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM catalog.products p" + where,
-                Integer.class,
-                filters.args());
-        int totalCount = total != null ? total : 0;
-
-        List<ProductRow> items = jdbc.query(
-                "SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency, "
-                        + "p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
+        // The count and the page in one statement: one round trip and one snapshot. A page past the end still
+        // returns the count row, with NULL product columns.
+        Object[] whereArgs = filters.args();
+        Object[] args = new Object[whereArgs.length * 2 + 2];
+        System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
+        System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
+        args[args.length - 2] = pageSize;
+        args[args.length - 1] = (long) (page - 1) * pageSize;
+        int[] total = {0};
+        List<ProductRow> items = new ArrayList<>();
+        jdbc.query(
+                "SELECT t.total_count, p.* "
+                        + "FROM (SELECT COUNT(*)::int AS total_count FROM catalog.products p" + where + ") t "
+                        + "LEFT JOIN (SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, "
+                        + "p.unit_price, p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
-                        + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?",
-                (rs, n) -> mapProductRow(rs),
-                filters.args(pageSize, (long) (page - 1) * pageSize));
+                        + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?) p ON true"
+                        + " ORDER BY p.created_at_utc DESC",
+                (ResultSet rs) -> {
+                    total[0] = rs.getInt("total_count");
+                    if (rs.getObject("id") != null) {
+                        items.add(mapProductRow(rs));
+                    }
+                },
+                args);
+        int totalCount = total[0];
 
         return PagedList.of(items, page, pageSize, totalCount);
     }

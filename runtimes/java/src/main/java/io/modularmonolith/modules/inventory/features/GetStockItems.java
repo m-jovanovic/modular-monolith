@@ -31,13 +31,9 @@ public final class GetStockItems {
         }
         public Result<PagedList<StockItemResponse>> handle(GetStockItemsQuery query) {
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
-            int total = readQueries.countStockItems(query.lowStockOnly());
+            PagedList<StockItemRow> stock = readQueries.findStockItems(query.lowStockOnly(), paging);
             return Result.success(PagedList.of(
-                    readQueries.findStockItems(query.lowStockOnly(), paging.pageSize(), paging.offset()).stream()
-                            .map(StockItemResponse::fromRow)
-                            .toList(),
-                    paging,
-                    total));
+                    stock.items().stream().map(StockItemResponse::fromRow).toList(), paging, stock.totalCount()));
         }
     }
 
