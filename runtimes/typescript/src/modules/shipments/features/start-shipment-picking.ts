@@ -1,7 +1,7 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
 import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { type ShipmentFulfilmentStartedDomainEvent, ShipmentErrors } from "../domain/index.js";
+import { type ShipmentFulfilmentStartedDomainEvent } from "../domain/index.js";
 import { createShipmentFulfilmentStartedIntegrationEvent } from "../contracts/shipment-fulfilment-started-integration-event.js";
 import type { DomainEventHandler } from "../../../common/kernel.js";
 import type { IEventBus } from "../../../common/event-bus/events.js";
@@ -33,18 +33,7 @@ export class StartShipmentPickingCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (tx) => {
-      const shipment = await tx.getShipment(command.shipmentId);
-      if (!shipment) {
-        return Result.fail(ShipmentErrors.notFound(command.shipmentId));
-      }
-      const res = shipment.startPicking(this.deps.clock());
-      if (res.isFailure) {
-        return res;
-      }
-      await tx.updateShipment(shipment);
-      return Result.ok();
-    });
+    return this.deps.db.changeShipment(command.shipmentId, (shipment) => shipment.startPicking(this.deps.clock()));
   }
 }
 

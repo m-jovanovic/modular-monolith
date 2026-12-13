@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 export interface ShipmentItemResponse {
   readonly id: string;
   readonly productId: string;
@@ -70,9 +71,9 @@ export function mapShipmentHead(
     status: row.status,
     carrier: row.carrier ?? null,
     trackingCode: row.tracking_code ?? null,
-    createdAtUtc: new Date(row.created_at_utc).toISOString(),
-    dispatchedAtUtc: row.dispatched_at_utc ? new Date(row.dispatched_at_utc).toISOString() : null,
-    deliveredAtUtc: row.delivered_at_utc ? new Date(row.delivered_at_utc).toISOString() : null,
+    createdAtUtc: toIsoUtc(row.created_at_utc),
+    dispatchedAtUtc: row.dispatched_at_utc ? toIsoUtc(row.dispatched_at_utc) : null,
+    deliveredAtUtc: row.delivered_at_utc ? toIsoUtc(row.delivered_at_utc) : null,
     items,
   };
 }

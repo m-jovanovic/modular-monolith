@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
@@ -50,7 +51,7 @@ export class GetCategoriesQueryHandler {
         name: r.name,
         description: r.description,
         productCount: Number(r.product_count),
-        createdAtUtc: new Date(r.created_at_utc).toISOString(),
+        createdAtUtc: toIsoUtc(r.created_at_utc),
       })),
     );
   }

@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { isValidUuid } from "../../../common/kernel.js";
 import { Errors, Result } from "../../../common/domain/index.js";
@@ -70,7 +71,7 @@ export class GetStockMovementsQueryHandler {
         movementType: m.movement_type,
         quantityDelta: Number(m.quantity_delta),
         reference: m.reference,
-        occurredAtUtc: new Date(m.occurred_at_utc).toISOString(),
+        occurredAtUtc: toIsoUtc(m.occurred_at_utc),
       })),
     );
   }

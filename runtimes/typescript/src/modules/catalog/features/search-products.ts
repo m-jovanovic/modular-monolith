@@ -40,6 +40,26 @@ export class SearchProductsQueryHandler {
         ? `%${query.searchTerm.trim()}%`
         : null;
 
+    // Only the filters that apply go into the statement, so PostgreSQL plans each combination for what it does
+    // instead of one plan full of `$n IS NULL OR ...` branches.
+    const params: unknown[] = [];
+    const filters: string[] = [];
+    if (categoryId !== null) {
+      params.push(categoryId);
+      filters.push(`p.category_id = $${params.length}::uuid`);
+    }
+    if (status !== null) {
+      params.push(status);
+      filters.push(`p.status = $${params.length}::varchar`);
+    }
+    if (searchPattern !== null) {
+      params.push(searchPattern);
+      filters.push(`(p.name ILIKE $${params.length}::varchar OR p.sku ILIKE $${params.length}::varchar)`);
+    }
+    const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
+    params.push(pageSize, offset);
+    const limit = `LIMIT $${params.length - 1} OFFSET $${params.length}`;
+
     // The count and the page in one statement: one round trip and one snapshot. A page past the end still
     // returns the count row, with NULL product columns.
     const sql = `
@@ -47,9 +67,7 @@ export class SearchProductsQueryHandler {
       FROM (
         SELECT COUNT(*)::int AS total_count
         FROM catalog.products p
-        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
-          AND ($2::varchar IS NULL OR p.status = $2::varchar)
-          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+        ${where}
       ) t
       LEFT JOIN (
         SELECT
@@ -67,21 +85,17 @@ export class SearchProductsQueryHandler {
           p.updated_at_utc
         FROM catalog.products p
         JOIN catalog.categories c ON c.id = p.category_id
-        WHERE ($1::uuid IS NULL OR p.category_id = $1::uuid)
-          AND ($2::varchar IS NULL OR p.status = $2::varchar)
-          AND ($3::varchar IS NULL OR p.name ILIKE $3::varchar OR p.sku ILIKE $3::varchar)
+        ${where}
         ORDER BY p.created_at_utc DESC
-        LIMIT $4 OFFSET $5
+        ${limit}
       ) p ON true
       ORDER BY p.created_at_utc DESC
     `;
-    const rows = await this.db.query<ProductSqlRow & { total_count: number }>(sql, [
-      categoryId,
-      status,
-      searchPattern,
-      pageSize,
-      offset,
-    ]);
+    // The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan for a
+    // broad one), so a search is planned for its term instead of reusing a prepared statement's generic plan.
+    const rows = await this.db.query<ProductSqlRow & { total_count: number }>(sql, params, {
+      prepare: searchPattern === null,
+    });
     const totalCount = Number(rows[0]?.total_count ?? 0);
     const items = rows.filter((r) => r.id !== null).map(mapProductRow);
 

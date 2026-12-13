@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 export interface StockItemResponse {
   readonly id: string;
   readonly productId: string;
@@ -39,6 +40,6 @@ export function mapStockRow(r: StockSqlRow): StockItemResponse {
     reorderThreshold: Number(r.reorder_threshold),
     isLowStock: Boolean(r.is_low_stock),
     isDiscontinued: Boolean(r.is_discontinued),
-    updatedAtUtc: new Date(r.updated_at_utc).toISOString(),
+    updatedAtUtc: toIsoUtc(r.updated_at_utc),
   };
 }
