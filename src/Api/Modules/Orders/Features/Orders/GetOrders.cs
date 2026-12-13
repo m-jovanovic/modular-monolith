@@ -24,9 +24,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
         GetOrdersQuery query,
         CancellationToken cancellationToken = default)
     {
-        int page = Math.Max(1, query.Page);
-        int pageSize = Math.Clamp(query.PageSize, 1, 100);
-        int offset = (page - 1) * pageSize;
+        (int page, int pageSize, long offset) = Paging.Normalize(query.Page, query.PageSize);
 
         string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         string where = SqlFilters.Where(
@@ -111,7 +109,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
             o.updated_at_utc AS UpdatedAtUtc
         FROM orders.orders o
         {where}
-        ORDER BY o.created_at_utc DESC
+        ORDER BY o.created_at_utc DESC, o.id DESC
         LIMIT @PageSize OFFSET @Offset;
         """;
 

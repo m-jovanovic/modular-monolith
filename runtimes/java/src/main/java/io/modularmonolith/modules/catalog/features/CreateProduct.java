@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -58,7 +59,7 @@ public final class CreateProduct {
                     .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
                     .maxLength("Description", desc, 2000)
                     .greaterThanZero("UnitPrice", cmd.unitPrice())
-                    .notBlank("Currency", curr).exactLength("Currency", curr, 3)
+                    .notBlank("Currency", curr).exactLength("Currency", curr.toUpperCase(Locale.ROOT), 3)
                     .greaterThanZero("WeightGrams", cmd.weightGrams())
                     .build();
             if (err.isPresent()) {
@@ -66,6 +67,18 @@ public final class CreateProduct {
             }
 
             String normalizedSku = cmd.sku().trim().toUpperCase(Locale.ROOT);
+            try {
+                return create(cmd, normalizedSku, desc, curr);
+            } catch (DataIntegrityViolationException e) {
+                if (!CatalogDb.isUniqueViolation(e, CatalogDb.SKU_INDEX)) {
+                    throw e;
+                }
+                // A concurrent request created a product with this SKU first.
+                return Result.failure(ProductErrors.duplicateSku(normalizedSku));
+            }
+        }
+
+        private Result<UUID> create(CreateProductCommand cmd, String normalizedSku, String desc, String curr) {
             return uow.inTransaction(() -> {
                 if (uow.getCategoryById(cmd.categoryId()).isEmpty()) {
                     return Result.failure(CategoryErrors.notFound(cmd.categoryId()));

@@ -74,6 +74,10 @@ func (h *RegisterUserHandler) HandleWithRole(ctx context.Context, cmd RegisterUs
 	}
 
 	if err := h.db.InsertUser(ctx, created.Value()); err != nil {
+		// A concurrent registration of the same email passed the check above and committed first.
+		if database.IsDuplicateEmail(err) {
+			return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
+		}
 		return domain.Result[uuid.UUID]{}, err
 	}
 

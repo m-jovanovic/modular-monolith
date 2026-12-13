@@ -46,6 +46,7 @@ from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
 from modular_monolith.common.telemetry import OtlpHttpExporter, trace_span
 from modular_monolith.common.web import (
     FixedWindowRateLimiter,
+    RequestBodyLimitMiddleware,
     format_utc,
     no_content_response,
     register_exception_handlers,
@@ -438,6 +439,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
 
+    # Added first, so it runs inside CORS and tracing: a 413 still carries their headers and is traced.
+    app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_allowed_origins,

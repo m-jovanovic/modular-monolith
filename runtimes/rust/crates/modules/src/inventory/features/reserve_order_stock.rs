@@ -88,7 +88,7 @@ impl ReserveOrderStockHandler {
                 cmd.order_id,
                 cmd.order_number,
                 cmd.recipient_name,
-                shortages.join(" "),
+                rejection_reason(&shortages),
                 utc_now,
             );
             let events = rejected.take_domain_events();
@@ -138,6 +138,49 @@ impl ReserveOrderStockHandler {
         db.save_new_reservation_atomic(&updated_items, &movements, &reservation, &all_events)
             .await
     }
+}
+
+/// The stored reason is `varchar(1000)` on both the reservation and the order.
+const MAX_REJECTION_REASON_CHARS: usize = 1000;
+/// Room kept for the summary of the shortages that do not fit.
+const OMITTED_SUMMARY_RESERVE: usize = 60;
+
+/// Joins the shortages into one reason that always fits the column: the shortages that fit are
+/// listed and the rest are counted.
+fn rejection_reason(shortages: &[String]) -> String {
+    let joined = shortages.join(" ");
+    if joined.chars().count() <= MAX_REJECTION_REASON_CHARS {
+        return joined;
+    }
+    let budget = MAX_REJECTION_REASON_CHARS - OMITTED_SUMMARY_RESERVE;
+    let mut reason = String::new();
+    let mut length = 0;
+    let mut listed = 0;
+    for shortage in shortages {
+        let added = shortage.chars().count() + usize::from(listed > 0);
+        if length + added > budget {
+            break;
+        }
+        if listed > 0 {
+            reason.push(' ');
+        }
+        reason.push_str(shortage);
+        length += added;
+        listed += 1;
+    }
+    if listed == 0 {
+        reason = shortages[0].chars().take(budget).collect();
+        listed = 1;
+    }
+    let omitted = shortages.len() - listed;
+    if omitted > 0 {
+        reason.push_str(&if omitted == 1 {
+            " 1 more line cannot be reserved.".to_string()
+        } else {
+            format!(" {omitted} more lines cannot be reserved.")
+        });
+    }
+    reason
 }
 
 pub struct OrderPlacedIntegrationEventHandler;
@@ -236,5 +279,31 @@ impl OrderStockRejectedDomainEventHandler {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_reason_lists_what_fits_and_counts_the_rest() {
+        let few: Vec<String> = (0..3).map(|i| format!("SKU 'S-{i}' short.")).collect();
+        assert_eq!(rejection_reason(&few), few.join(" "));
+
+        let many: Vec<String> = (0..200)
+            .map(|i| format!("SKU 'SKU-{i:08}' requested 10000 but only 0 available."))
+            .collect();
+        let reason = rejection_reason(&many);
+        assert!(reason.chars().count() <= MAX_REJECTION_REASON_CHARS);
+        assert!(reason.starts_with(&many[0]));
+        let listed = reason.matches("requested").count();
+        assert!(listed > 1);
+        assert!(reason.ends_with(&format!(" {} more lines cannot be reserved.", 200 - listed)));
+
+        let huge = vec!["x".repeat(5000), "y".to_string()];
+        let reason = rejection_reason(&huge);
+        assert!(reason.chars().count() <= MAX_REJECTION_REASON_CHARS);
+        assert!(reason.ends_with(" 1 more line cannot be reserved."));
     }
 }

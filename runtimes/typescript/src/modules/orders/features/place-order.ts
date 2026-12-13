@@ -26,6 +26,9 @@ export interface PlaceOrderCommand {
   readonly idempotencyKey?: string | null;
 }
 
+/** The most line items one order may carry. */
+export const MAX_ORDER_LINES = 100;
+
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
   const v = new Validator();
   v.notEmptyUuid("CustomerId", cmd.customerId);
@@ -37,6 +40,7 @@ export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError
   v.maxLength("IdempotencyKey", (cmd.idempotencyKey ?? "").trim(), 100);
   const items = cmd.items ?? [];
   v.rule("Items", "NotEmpty", items.length > 0, "At least one order line item is required.");
+  v.rule("Items", "MaxLength", items.length <= MAX_ORDER_LINES, `'Items' must not contain more than ${MAX_ORDER_LINES} line items.`);
   items.forEach((line, i) => {
     v.notEmptyUuid(`Items[${i}].ProductId`, line.productId);
     v.greaterThan(`Items[${i}].Quantity`, line.quantity, 0).lessThanOrEqual(`Items[${i}].Quantity`, line.quantity, 10_000);

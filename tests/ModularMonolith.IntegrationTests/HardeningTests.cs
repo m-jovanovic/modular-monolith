@@ -157,6 +157,56 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync("/api/inventory/movements")).StatusCode);
     }
 
+    [Fact]
+    public async Task PlaceOrder_WithMissingNullOrTooManyItems_IsAValidationError()
+    {
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        const string address =
+            "\"shippingStreet\":\"1 Hardening Way\",\"shippingCity\":\"Austin\",\"shippingCountry\":\"USA\",\"shippingPostalCode\":\"78701\"";
+        string line = $"{{\"productId\":\"{Guid.NewGuid()}\",\"quantity\":1}}";
+
+        (string Body, string ErrorCode)[] cases =
+        [
+            ($"{{{address}}}", "Items.NotEmpty"),
+            ($"{{{address},\"items\":null}}", "Items.NotEmpty"),
+            ($"{{{address},\"items\":[null]}}", "Items[0].ProductId.NotEmpty"),
+            ($"{{{address},\"items\":[{string.Join(',', Enumerable.Repeat(line, 101))}]}}", "Items.MaxLength")
+        ];
+
+        foreach ((string body, string errorCode) in cases)
+        {
+            using StringContent content = new(body, System.Text.Encoding.UTF8, "application/json");
+            using HttpResponseMessage response = await buyer.PostAsync("/api/orders", content);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains(errorCode, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task StockRejection_ForManyLines_IsStoredWithAReasonThatFitsItsColumn()
+    {
+        Guid orderId = Guid.CreateVersion7();
+        ReserveOrderStockLine[] lines = Enumerable.Range(0, 100)
+            .Select(i => new ReserveOrderStockLine(Guid.CreateVersion7(), $"MISSING-SKU-{i:D8}", "Missing", 1))
+            .ToArray();
+
+        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
+        {
+            ReserveOrderStockCommandHandler handler = scope.ServiceProvider.GetRequiredService<ReserveOrderStockCommandHandler>();
+            Assert.True((await handler.Handle(new ReserveOrderStockCommand(
+                orderId, "MANY-LINES", "Buyer", "Street", "City", "Country", "123", lines))).IsSuccess);
+        }
+
+        await factory.WaitForAsyncProcessingAsync();
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        (string Status, string Reason) rejection = await connection.QuerySingleAsync<(string, string)>(
+            "SELECT status, rejection_reason FROM inventory.stock_reservations WHERE order_id = @orderId",
+            new { orderId });
+        Assert.Equal("Rejected", rejection.Status);
+        Assert.InRange(rejection.Reason.Length, 1, ReserveOrderStockCommandHandler.MaxRejectionReasonLength);
+        Assert.EndsWith("more lines cannot be reserved.", rejection.Reason, StringComparison.Ordinal);
+    }
+
     private async Task<Guid> CreateStockedProductAsync(HttpClient admin, HttpClient warehouse, string prefix, int quantity)
     {
         CategoryResponse[] categories = (await admin.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;

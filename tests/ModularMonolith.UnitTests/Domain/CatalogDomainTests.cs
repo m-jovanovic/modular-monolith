@@ -52,8 +52,13 @@ public sealed class CatalogDomainTests
         Assert.Equal("Updated desc", draft.Description);
         Assert.Equal(1, draft.WeightGrams);
 
-        // UpdatePrice with non-positive fails
+        // UpdatePrice with non-positive fails, as does a price that rounds to zero cents
         Assert.Equal(CatalogErrors.NonPositivePrice, draft.UpdatePrice(0m, Now).Error);
+        Assert.Equal(CatalogErrors.NonPositivePrice, draft.UpdatePrice(0.004m, Now).Error);
+        Assert.Equal(CatalogErrors.NonPositivePrice, draft.UpdatePrice(0.005m, Now).Error);
+        Assert.Equal(
+            CatalogErrors.NonPositivePrice,
+            Product.CreateDraft(catId, "SKU-ZERO", "Zero", string.Empty, 0.004m, "USD", 10, Now).Error);
 
         // UpdatePrice with same rounded value is a no-op
         Assert.True(draft.UpdatePrice(100.00m, Now.AddMinutes(2)).IsSuccess);

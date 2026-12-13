@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import { EventEmitter } from "node:events";
 import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
-import { createSign, generateKeyPairSync } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
@@ -21,11 +22,18 @@ import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimStr
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 import { systemClock } from "../src/common/kernel.js";
 import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
-import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
+import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection, parseSslMode } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
 import { logger } from "../src/common/logger.js";
-import { type AppHttpEnv, parseJsonBody, problemResponse, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
+import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse, requestBodyLimit, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
+import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
+import { validateLoginUser } from "../src/modules/users/features/login-user.js";
+import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
+import { isEmailConflict } from "../src/modules/users/database/users-db.js";
+import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/database/catalog-db.js";
+import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
+import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
@@ -400,7 +408,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(adoCfg.database, "modular_monolith2");
     assert.equal(adoCfg.user, "u1");
     assert.equal(adoCfg.password, "p1");
-    assert.equal(adoCfg.ssl, true);
+    assert.equal(adoCfg.sslMode, "require");
 
     // Outside Development, missing or placeholder JWT secret must fail fast
     assert.throws(() => loadAppConfig({}), /at least 64 bytes/);
@@ -819,8 +827,13 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(normalizedBody["a"], 2);
     assert.equal(normalizedBody["name"], null);
     assert.equal(normalizedBody["extra"], undefined);
+    assert.equal((await app.request("/parse", { method: "POST", body: '{"a":2147483647}' })).status, 200);
+    assert.equal((await app.request("/parse", { method: "POST", body: '{"a":-2147483648}' })).status, 200);
     for (const body of [
       '{"a":1.5}',
+      '{"a":2147483648}',
+      '{"a":-2147483649}',
+      '{"a":1e300}',
       '{"a":null}',
       '{"price":"ten"}',
       '{"name":5}',
@@ -2038,5 +2051,227 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     } finally {
       await bus.stop();
     }
+  });
+});
+
+describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
+  it("checks an email in linear time and rejects one over 256 characters before scanning it", () => {
+    for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
+      assert.equal(isValidEmail(valid), true, valid);
+    }
+    for (const invalid of ["", "   ", "plain", "@example.com", "user@", "user@example", "user@.com", "a@b@c.com", "a b@c.com", "user@example.", 7, null]) {
+      assert.equal(isValidEmail(invalid), false, String(invalid));
+    }
+    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH - "@b.co".length)}@b.co`), true);
+    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH)}@b.co`), false);
+
+    const started = performance.now();
+    const hostile = `${"a@".repeat(200_000)}a`;
+    assert.equal(isValidEmail(hostile), false);
+    assert.deepEqual(validateLoginUser({ email: hostile, password: "x" }).map((e) => e.code), ["Email.InvalidFormat"]);
+    assert.deepEqual(
+      validateRegisterUser({ email: hostile, password: "Password1!", firstName: "A", lastName: "B" }).map((e) => e.code),
+      ["Email.MaxLength"],
+    );
+    assert.ok(performance.now() - started < 500, "a long email must not take a quadratic scan");
+  });
+
+  it("logs a lost connection on the pool and on a connected client instead of crashing", async () => {
+    const pool = createPgPool({ host: "127.0.0.1", port: 1, database: "unused", user: "unused" }, 3);
+    try {
+      assert.equal(pool.options.connectionTimeoutMillis, DATABASE_CONNECTION_TIMEOUT_MS);
+      assert.equal(pool.options.max, 3);
+      assert.equal(pool.listenerCount("error"), 1);
+      // Without a listener, either emit would throw (and crash the process in production).
+      pool.emit("error", new Error("terminating connection due to administrator command"));
+      const client = new EventEmitter();
+      pool.emit("connect", client);
+      assert.equal(client.listenerCount("error"), 1);
+      client.emit("error", new Error("Connection terminated unexpectedly"));
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("refuses to start when a process has fewer than two connections per module", () => {
+    assert.doesNotThrow(() => requireConnectionsPerModule(10, 5, 6));
+    assert.throws(
+      () => requireConnectionsPerModule(9, 5, 7),
+      /Server__Workers=7 leaves each process 9 of the 64 database connections, but 5 modules need at least 10\. Run at most 6 workers\./,
+    );
+  });
+
+  it("reads Npgsql and libpq SSL Mode spellings and verifies certificates in the verify modes", () => {
+    for (const [raw, mode] of [
+      ["Disable", "disable"], ["allow", "disable"], ["Prefer", "disable"], ["Require", "require"], ["require", "require"],
+      ["VerifyCA", "verify-ca"], ["verify-ca", "verify-ca"], ["VerifyFull", "verify-full"], ["verify-full", "verify-full"], ["verify_full", "verify-full"],
+    ] as const) {
+      assert.equal(parseSslMode(raw), mode, raw);
+      assert.equal(parseDatabaseConnection(`Host=pg;SSL Mode=${raw}`).sslMode, mode, raw);
+    }
+    assert.equal(parseDatabaseConnection("Host=pg;sslmode=verify-full").sslMode, "verify-full");
+    assert.equal(parseDatabaseConnection("Host=pg").sslMode, "disable");
+    assert.throws(() => parseDatabaseConnection("Host=pg;SSL Mode=Sometimes"), /Unsupported SSL Mode 'Sometimes'/);
+
+    assert.equal(pgSslOptions(undefined), false);
+    assert.equal(pgSslOptions("disable"), false);
+    assert.deepEqual(pgSslOptions("require"), { rejectUnauthorized: false });
+    assert.deepEqual(pgSslOptions("verify-full"), { rejectUnauthorized: true });
+    const verifyCa = pgSslOptions("verify-ca") as { rejectUnauthorized: boolean; checkServerIdentity: () => undefined };
+    assert.equal(verifyCa.rejectUnauthorized, true);
+    assert.equal(verifyCa.checkServerIdentity(), undefined);
+  });
+
+  it("answers 413 ProblemDetails for a body over the limit, with or without a Content-Length", async () => {
+    const app = new Hono<AppHttpEnv>();
+    app.use("*", requestBodyLimit(16));
+    app.post("/echo", async (c) => c.text(await c.req.text()));
+    assert.equal(MAX_REQUEST_BODY_BYTES, 1024 * 1024);
+
+    const small = await app.request("/echo", { method: "POST", body: "0123456789abcdef" });
+    assert.equal(small.status, 200);
+    assert.equal(await small.text(), "0123456789abcdef");
+
+    const declared = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "17" } });
+    assert.equal(declared.status, 413);
+    assert.equal(declared.headers.get("content-type"), "application/problem+json; charset=utf-8");
+    assert.deepEqual(await declared.json(), {
+      type: "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+      title: "Request.TooLarge",
+      status: 413,
+      detail: "The request body must be 16 bytes or fewer.",
+    });
+
+    const streamed = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(10)));
+        controller.enqueue(new TextEncoder().encode("x".repeat(10)));
+        controller.close();
+      },
+    });
+    const chunked = await app.request("/echo", { method: "POST", body: streamed, duplex: "half" } as RequestInit);
+    assert.equal(chunked.status, 413);
+  });
+
+  it("OIDC shares one discovery, keeps the last good metadata when a refresh fails, and honours the identity claim", async (t) => {
+    const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "k1" };
+    let discoveryHits = 0;
+    let discoveryUp = true;
+    const server = http.createServer((req, res) => {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      if (req.url === "/.well-known/openid-configuration") {
+        discoveryHits += 1;
+        if (!discoveryUp) {
+          res.writeHead(503).end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ issuer: base, jwks_uri: `${base}/jwks` }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ keys: [jwk] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const authority = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const sign = (payload: Record<string, unknown>): string => {
+      const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "k1" })).toString("base64url");
+      const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      const signer = createSign("RSA-SHA256");
+      signer.update(`${header}.${body}`);
+      return `${header}.${body}.${signer.sign(rsaPair.privateKey).toString("base64url")}`;
+    };
+    const oidc = {
+      authority,
+      audience: "api",
+      requireHttpsMetadata: false,
+      autoProvisionUsers: true,
+      identityClaimType: "oid",
+      emailClaimType: "email",
+      firstNameClaimType: "given_name",
+      lastNameClaimType: "family_name",
+      fullNameClaimType: "name",
+    };
+
+    try {
+      const token = sign({ sub: "s-1", oid: "o-1", iss: authority, aud: "api", exp: Math.floor(Date.now() / 1000) + 3600 });
+      const verifier = new OidcJwtVerifier(oidc);
+      const results = await Promise.all(Array.from({ length: 5 }, () => verifier.verifyToken(token)));
+      assert.ok(results.every((claims) => claims?.sub === "s-1"));
+      assert.equal(discoveryHits, 1, "concurrent requests share one discovery");
+
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      t.mock.timers.tick(6 * 60_000);
+      discoveryUp = false;
+      assert.equal((await verifier.verifyToken(token))?.sub, "s-1", "the last good metadata is kept when a refresh fails");
+      assert.equal(discoveryHits, 2);
+      assert.equal((await verifier.verifyToken(token))?.sub, "s-1");
+      assert.equal(discoveryHits, 2, "a failed refresh is retried only after a delay");
+      t.mock.timers.tick(31_000);
+      discoveryUp = true;
+      assert.equal((await verifier.verifyToken(token))?.sub, "s-1");
+      assert.equal(discoveryHits, 3);
+      t.mock.timers.reset();
+
+      assert.equal(await new OidcJwtVerifier({ ...oidc, authority: `${authority}/missing`, metadataAddress: `${authority}/down` }).verifyToken(token), null);
+    } finally {
+      t.mock.timers.reset();
+      server.close();
+    }
+
+    const hashOf = (subject: string): string => `oidc:${createHash("sha256").update(`${authority}\0${subject}`).digest("hex")}`;
+    assert.equal(extractExternalIdentity({ iss: authority, sub: "s-1", oid: "o-1" }, oidc)?.identityId, hashOf("o-1"));
+    assert.equal(extractExternalIdentity({ iss: authority, sub: "s-1" }, oidc)?.identityId, hashOf("s-1"));
+    assert.equal(extractExternalIdentity({ iss: authority, oid: "o-2" }, { ...oidc, identityClaimType: "uid" })?.identityId, hashOf("o-2"));
+    assert.equal(
+      extractExternalIdentity({ iss: authority, "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier": "n-1" }, oidc)?.identityId,
+      hashOf("n-1"),
+    );
+    assert.equal(extractExternalIdentity({ iss: authority, sub: "  " }, oidc), null);
+  });
+
+  it("recognises a unique violation only on the named index", () => {
+    assert.equal(isUniqueViolation({ code: "23505", constraint: "ix_users_email" }, "ix_users_email"), true);
+    assert.equal(isUniqueViolation({ code: "23505", constraint: "ix_users_identity_id" }, "ix_users_email"), false);
+    assert.equal(isUniqueViolation({ code: "23503", constraint: "ix_users_email" }, "ix_users_email"), false);
+    assert.equal(isUniqueViolation(null, "ix_users_email"), false);
+    assert.equal(isEmailConflict({ code: "23505", constraint: "ix_users_email" }), true);
+    assert.equal(isSkuConflict({ code: "23505", constraint: "ix_products_sku" }), true);
+    assert.equal(isCategorySlugConflict({ code: "23505", constraint: "ix_categories_slug" }), true);
+    assert.equal(isCategorySlugConflict({ code: "23505", constraint: "ix_products_sku" }), false);
+  });
+
+  it("summarises a stock rejection to fit its column and caps an order at 100 lines", () => {
+    const few = ["SKU 'A' requested 2 but only 1 available.", "SKU 'B' requested 3 but only 0 available."];
+    assert.equal(describeShortages(few), few.join(" "));
+
+    const many = Array.from({ length: 100 }, (_, i) => `SKU 'SKU-${String(i).padStart(8, "0")}' requested 10000 but only 0 available.`);
+    const reason = describeShortages(many);
+    assert.ok(reason.length <= MAX_REJECTION_REASON_LENGTH);
+    assert.ok(reason.startsWith(many[0]!));
+    const listed = reason.split("requested").length - 1;
+    assert.ok(listed > 1);
+    assert.ok(reason.endsWith(` ${100 - listed} more lines cannot be reserved.`), reason);
+
+    assert.ok(describeShortages([many[0]!, "x".repeat(MAX_REJECTION_REASON_LENGTH)]).endsWith(" 1 more line cannot be reserved."));
+    assert.equal(describeShortages(["x".repeat(2000), "y"]), "2 order lines cannot be reserved.");
+
+    const line = { productId: newUuid(), quantity: 1 };
+    const order = {
+      customerId: newUuid(), fallbackEmail: null, fallbackCustomerName: null,
+      shippingStreet: "1 Main St", shippingCity: "Springfield", shippingCountry: "US", shippingPostalCode: "12345",
+    };
+    assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES }, () => line) }), []);
+    assert.deepEqual(
+      validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => line) }).map((e) => e.code),
+      ["Items.MaxLength"],
+    );
+  });
+
+  it("clamps a page number to the int32 range so a huge page is empty, not an error", () => {
+    const paging = normalizePaging(1e20, 100);
+    assert.equal(paging.page, INT32_MAX);
+    assert.equal(paging.offset, (INT32_MAX - 1) * 100);
+    assert.ok(Number.isSafeInteger(paging.offset));
+    assert.equal(INT32_MIN, -(2 ** 31));
   });
 });

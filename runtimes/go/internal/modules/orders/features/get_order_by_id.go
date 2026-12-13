@@ -65,13 +65,13 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	const headSQL = `
 		SELECT o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email,
 		       o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code,
-		       o.currency, o.total_amount::float8, o.status, o.carrier, o.tracking_code,
+		       o.currency, o.total_amount, o.status, o.carrier, o.tracking_code,
 		       o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc
 		FROM orders.orders o
 		WHERE o.id = $1`
 
 	const itemsSQL = `
-		SELECT oi.id, oi.product_id, oi.sku, oi.product_name, oi.quantity, oi.unit_price::float8, oi.line_total::float8
+		SELECT oi.id, oi.product_id, oi.sku, oi.product_name, oi.quantity, oi.unit_price, oi.line_total
 		FROM orders.order_items oi
 		WHERE oi.order_id = $1
 		ORDER BY oi.sku ASC`

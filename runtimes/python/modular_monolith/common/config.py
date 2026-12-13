@@ -91,6 +91,14 @@ DATABASE_POOL_SIZE = 64
 OUTBOX_MODULE_COUNT = 5
 
 
+def max_worker_processes(pool_size: int = DATABASE_POOL_SIZE, module_count: int = OUTBOX_MODULE_COUNT) -> int:
+    """The most worker processes the connection budget allows. Each process needs at least two connections
+    per module with an outbox: one worker per module holds its connection for a whole batch while the handlers
+    it waits for need connections of their own, so a smaller pool can leave every connection held by a batch
+    that waits for a handler that cannot get one."""
+    return max(1, pool_size // (2 * module_count))
+
+
 def effective_outbox_workers(configured: int, pool_max: int, module_count: int) -> int:
     """Outbox__Workers limited by one process's connection pool. A worker holds its connection for the
     whole batch while the handlers it waits for need connections of their own, so the claimed batches of
@@ -249,10 +257,18 @@ class AppSettings:
         if not resolved_http and raw_otlp and protocol != "grpc":
             resolved_http = raw_otlp
 
+        workers = max(1, _parse_int(_env("Server__Workers") or "1", 1))
+        if workers > max_worker_processes():
+            raise ValueError(
+                f"Server__Workers={workers} leaves each process {DATABASE_POOL_SIZE // workers} of the "
+                f"{DATABASE_POOL_SIZE} database connections, fewer than the {2 * OUTBOX_MODULE_COUNT} "
+                f"(two per module) it needs. Use at most {max_worker_processes()} worker processes."
+            )
+
         return AppSettings(
             port=port,
             database_dsn=dsn,
-            workers=max(1, _parse_int(_env("Server__Workers") or "1", 1)),
+            workers=workers,
             access_log=_parse_bool(_env("Server__AccessLog"), False),
             apply_migrations_on_startup=apply_migrations,
             seed_demo_data=is_dev and auth_mode.lower() == "localjwt" and seed_demo,

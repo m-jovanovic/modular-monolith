@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +88,18 @@ func TestBaseDomainEventAggregateAndFormatting(t *testing.T) {
 	formatted := domain.FormatUTC(ts)
 	if !strings.HasSuffix(formatted, "Z") || !strings.HasPrefix(formatted, "2026-12-03T13:04:05") {
 		t.Fatalf("unexpected FormatUTC output: %s", formatted)
+	}
+}
+
+func TestNormalizePagingNeverOverflowsTheOffset(t *testing.T) {
+	page, pageSize, offset := domain.NormalizePaging(math.MaxInt, 100)
+	if page != domain.MaxPage || pageSize != 100 || offset != (domain.MaxPage-1)*100 || offset < 0 {
+		t.Fatalf("NormalizePaging(MaxInt, 100) = %d, %d, %d", page, pageSize, offset)
+	}
+	if list := domain.NewPagedList([]int{}, page, pageSize, 10); list.HasNextPage || !list.HasPreviousPage {
+		t.Fatalf("a page past the end has no next page: %+v", list)
+	}
+	if page, pageSize, offset := domain.NormalizePaging(-5, 0); page != 1 || pageSize != 1 || offset != 0 {
+		t.Fatalf("NormalizePaging(-5, 0) = %d, %d, %d", page, pageSize, offset)
 	}
 }

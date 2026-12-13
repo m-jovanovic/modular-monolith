@@ -8,6 +8,9 @@ from modular_monolith.common.database import ModuleDatabase
 from modular_monolith.modules.catalog.database.schema import CATALOG_SCHEMA
 from modular_monolith.modules.catalog.domain import Category, Product, ProductStatus
 
+CATEGORY_SLUG_INDEX = "ix_categories_slug"
+PRODUCT_SKU_INDEX = "ix_products_sku"
+
 
 class CatalogDb(ModuleDatabase):
     """The catalog module database: its unit of work plus every query and write against the `catalog` schema."""
@@ -60,11 +63,12 @@ class CatalogDb(ModuleDatabase):
 
         scope.stage(_op)
 
-    _PRODUCT_SELECT_BY_ID = """
+    _PRODUCT_SELECT_FOR_UPDATE = """
         SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
                status, created_at_utc, updated_at_utc
         FROM catalog.products
         WHERE id = %s
+        FOR UPDATE
     """
 
     _PRODUCT_EXISTS_BY_SKU = "SELECT 1 FROM catalog.products WHERE sku = %s LIMIT 1"
@@ -88,10 +92,12 @@ class CatalogDb(ModuleDatabase):
         WHERE id = %s
     """
 
-    async def get_product(self, product_id: UUID) -> Product | None:
+    async def get_product_for_update(self, product_id: UUID) -> Product | None:
+        """The product under a row lock: a concurrent change of the same product waits for this transaction,
+        then reads what it committed instead of writing a stale copy back."""
         scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._PRODUCT_SELECT_BY_ID, (product_id,))
+            await cur.execute(self._PRODUCT_SELECT_FOR_UPDATE, (product_id,))
             row = await cur.fetchone()
         if row is None:
             return None

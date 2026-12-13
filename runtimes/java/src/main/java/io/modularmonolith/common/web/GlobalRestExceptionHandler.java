@@ -13,6 +13,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,11 +30,30 @@ public final class GlobalRestExceptionHandler {
     /** Unreadable bodies and parameters: a 400 with a single Request.InvalidJson error (spec 5.1). */
     @ExceptionHandler({
         HttpMessageNotReadableException.class,
-        MissingServletRequestParameterException.class,
-        IllegalArgumentException.class
+        MissingServletRequestParameterException.class
     })
     public ResponseEntity<Object> handleBadRequest(Exception ex) {
         return invalidJson();
+    }
+
+    @ExceptionHandler(MissingFieldDefaults.RequestBodyTooLargeException.class)
+    public ResponseEntity<Object> handleBodyTooLarge(MissingFieldDefaults.RequestBodyTooLargeException ex) {
+        return requestProblem(413, "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+                "Request.TooLarge", ex.getMessage());
+    }
+
+    /** A body that is not JSON (for example {@code curl -d} form data). */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Object> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        return requestProblem(415, "https://tools.ietf.org/html/rfc9110#section-15.5.16",
+                "Request.UnsupportedMediaType", "The request body must be application/json.");
+    }
+
+    /** An {@code Accept} header that excludes JSON on an endpoint whose response type is negotiated. */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<Object> handleNotAcceptable(HttpMediaTypeNotAcceptableException ex) {
+        return requestProblem(406, "https://tools.ietf.org/html/rfc9110#section-15.5.7",
+                "Request.NotAcceptable", "The response is only available as application/json.");
     }
 
     /** A path id that is not a UUID matches no resource (404); a bad query parameter is unreadable input. */
@@ -57,6 +78,15 @@ public final class GlobalRestExceptionHandler {
     private static ResponseEntity<Object> invalidJson() {
         return ApiResults.problem(new ValidationDomainError(List.of(new DomainError(
                 "Request.InvalidJson", "The request body is not valid JSON for this endpoint.", ErrorType.VALIDATION))));
+    }
+
+    private static ResponseEntity<Object> requestProblem(int status, String type, String title, String detail) {
+        Map<String, Object> problem = new LinkedHashMap<>();
+        problem.put("type", type);
+        problem.put("title", title);
+        problem.put("status", status);
+        problem.put("detail", detail);
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
     }
 
     private static ResponseEntity<Object> routingProblem(HttpStatus status) {

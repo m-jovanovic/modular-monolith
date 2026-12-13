@@ -23,6 +23,7 @@ from modular_monolith.modules.catalog.contracts import ProductPriceUpdatedIntegr
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, ProductPriceUpdatedDomainEvent
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
+from modular_monolith.modules.catalog.features.validation import check_unit_price
 
 
 @dataclass(frozen=True)
@@ -37,16 +38,13 @@ class UpdateProductPriceCommandHandler:
         self._db = db
 
     async def handle(self, command: UpdateProductPriceCommand) -> Result[None]:
-        err = (
-            Validator()
-            .not_empty_uuid("ProductId", command.product_id)
-            .greater_than("UnitPrice", command.unit_price, Decimal("0"))
-            .build_error()
-        )
+        err = check_unit_price(
+            Validator().not_empty_uuid("ProductId", command.product_id), command.unit_price
+        ).build_error()
         if err is not None:
             return Result.failure(err)
 
-        product = await self._db.get_product(command.product_id)
+        product = await self._db.get_product_for_update(command.product_id)
         if product is None:
             return Result.failure(CatalogErrors.product_not_found(command.product_id))
 

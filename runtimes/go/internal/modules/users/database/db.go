@@ -27,6 +27,16 @@ func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) err
 	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
 
+// IsDuplicateEmail reports whether err is the unique violation of users.email.
+func IsDuplicateEmail(err error) bool {
+	return common.IsUniqueViolation(err, "ix_users_email")
+}
+
+// IsDuplicateIdentityID reports whether err is the unique violation of users.identity_id.
+func IsDuplicateIdentityID(err error) bool {
+	return common.IsUniqueViolation(err, "ix_users_identity_id")
+}
+
 func (s *DB) ExistsByEmail(ctx context.Context, email string) (bool, error) {
 	const sql = `SELECT EXISTS (SELECT 1 FROM users.users WHERE email = $1)`
 	var exists bool
@@ -155,6 +165,18 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 		s.signal.Notify()
 	}
 	return nil
+}
+
+// ReplaceRoles writes only the user's roles, inside the ambient transaction when there is one.
+func (s *DB) ReplaceRoles(ctx context.Context, user *usersdomain.User) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		batch := &pgx.Batch{}
+		batch.Queue(`DELETE FROM users.user_roles WHERE user_id = $1`, user.ID)
+		for _, r := range user.Roles {
+			batch.Queue(`INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`, user.ID, string(r))
+		}
+		return tx.SendBatch(ctx, batch).Close()
+	})
 }
 
 func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {

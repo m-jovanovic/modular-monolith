@@ -9,13 +9,16 @@ COPY runtimes/java/src ./src
 RUN mvn -B package -Dmaven.test.skip=true
 
 FROM eclipse-temurin:27-jre-alpine AS runtime
+RUN adduser -D -u 10001 modular_monolith
 WORKDIR /app
 
 COPY --from=build /src/target/modular-monolith-api-java.jar /app/modular-monolith-api-java.jar
 
+USER modular_monolith
 ENV PORT=8080
 EXPOSE 8080
 
 # The JVM's default heap limit is a quarter of the container's memory, which leaves most of it unused while the
 # collector runs far more often than it has to. This process is the only one in the container.
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-jar", "/app/modular-monolith-api-java.jar"]
+# An OutOfMemoryError ends the process so the orchestrator restarts it, instead of leaving threads half-dead.
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/modular-monolith-api-java.jar"]

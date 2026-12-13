@@ -23,6 +23,7 @@ from modular_monolith.common.config import (
     _parse_int,
     effective_outbox_workers,
     is_known_insecure_jwt_secret,
+    max_worker_processes,
     parse_database_dsn,
 )
 from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
@@ -48,7 +49,7 @@ from modular_monolith.common.telemetry import (
     set_span_sink,
     trace_span,
 )
-from modular_monolith.common.web import FixedWindowRateLimiter
+from modular_monolith.common.web import FixedWindowRateLimiter, RequestModel
 from modular_monolith.modules.catalog.contracts import (
     ProductDiscontinuedIntegrationEvent,
     ProductPublishedIntegrationEvent,
@@ -472,7 +473,8 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 algorithm="ES256",
                 headers={"kid": kid},
             )
-            self.assertIsNone(strict_verifier.verify_token(oidc_tok))
+            with self.assertLogs("modular_monolith.auth", "WARNING"):
+                self.assertIsNone(strict_verifier.verify_token(oidc_tok))
 
             verifier = OidcJwtVerifier(
                 authority=authority, audience="modular-monolith-web", require_https_metadata=False
@@ -619,7 +621,7 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
 class ParallelSagaSettingsTests(unittest.TestCase):
     _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
 
-    def test_outbox_pool_guard_keeps_claimed_batches_to_half_the_pool(self) -> None:
+    def test_outbox_pool_guard_keeps_claimed_batches_to_half_the_pool_and_one_worker_per_module(self) -> None:
         # (configured, pool limit of this process, modules with an outbox) -> workers per module
         cases = {
             (4, 64, 5): 4,  # the default on the benchmark's 64 connections
@@ -636,7 +638,25 @@ class ParallelSagaSettingsTests(unittest.TestCase):
         }
         for (configured, pool_max, modules), expected in cases.items():
             with self.subTest(configured=configured, pool_max=pool_max, modules=modules):
-                self.assertEqual(expected, effective_outbox_workers(configured, pool_max, modules))
+                workers = effective_outbox_workers(configured, pool_max, modules)
+                self.assertEqual(expected, workers)
+                self.assertGreaterEqual(workers, 1)
+                if pool_max >= 2 * modules:
+                    # The claimed batches of all modules together hold at most half the pool.
+                    self.assertLessEqual(workers * modules, pool_max // 2)
+                else:
+                    # A pool this small cannot keep that promise; startup refuses it (see the test below).
+                    self.assertGreater(workers * modules, pool_max // 2)
+
+    def test_startup_refuses_worker_processes_with_under_two_connections_per_module(self) -> None:
+        self.assertEqual(6, max_worker_processes())
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "6"}, clear=True):
+            self.assertEqual(10, AppSettings.from_env().pool_size_per_worker)
+        with (
+            patch.dict(os.environ, {**self._DEV, "Server__Workers": "7"}, clear=True),
+            self.assertRaisesRegex(ValueError, "Server__Workers=7 .* at most 6 worker processes"),
+        ):
+            AppSettings.from_env()
 
     def test_settings_default_to_four_and_treat_values_below_one_as_one(self) -> None:
         with patch.dict(os.environ, self._DEV, clear=True):
@@ -699,6 +719,269 @@ class ParallelSagaSettingsTests(unittest.TestCase):
         self.assertEqual(2, outbox_options.workers)
 
 
+class _EchoBody(RequestModel):
+    text: str = ""
+
+
+class RequestBodyLimitTests(unittest.TestCase):
+    def test_bodies_over_the_limit_are_refused_with_413_whether_declared_or_streamed(self) -> None:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.common.web import RequestBodyLimitMiddleware, register_exception_handlers
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.add_middleware(RequestBodyLimitMiddleware, max_bytes=64)
+
+        @app.post("/echo")
+        async def _echo(body: _EchoBody) -> dict[str, int]:
+            return {"length": len(body.text)}
+
+        with TestClient(app) as client:  # the lifespan scope passes straight through
+            self.assertEqual({"length": 10}, client.post("/echo", json={"text": "x" * 10}).json())
+            declared = client.post("/echo", json={"text": "x" * 100})
+            streamed = client.post(
+                "/echo",
+                content=iter([b'{"text": "', b"x" * 100, b'"}']),
+                headers={"content-type": "application/json"},
+            )
+        self.assertNotIn("content-length", {k.lower() for k in streamed.request.headers})
+        for response in (declared, streamed):
+            self.assertEqual(413, response.status_code)
+            self.assertEqual("Request.TooLarge", response.json()["title"])
+
+    def test_the_application_installs_the_limit_of_one_megabyte(self) -> None:
+        from modular_monolith.api.main import create_app
+        from modular_monolith.common.web import MAX_REQUEST_BODY_BYTES, RequestBodyLimitMiddleware
+
+        with patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True):
+            app = create_app(AppSettings.from_env())
+        self.assertIn(RequestBodyLimitMiddleware, [m.cls for m in app.user_middleware])
+        self.assertEqual(1024 * 1024, MAX_REQUEST_BODY_BYTES)
+
+
+class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
+    """Values a column cannot hold are validation errors (400), never a database error (500)."""
+
+    @staticmethod
+    def _codes(res: Result[Any]) -> list[str]:
+        assert isinstance(res.error, ValidationError)
+        return [e.code for e in res.error.errors]
+
+    async def test_catalog_prices_and_weights_are_bounded_by_their_columns(self) -> None:
+        from modular_monolith.modules.catalog.features.create_product import (
+            CreateProductCommand,
+            CreateProductCommandHandler,
+        )
+        from modular_monolith.modules.catalog.features.update_product_details import (
+            UpdateProductDetailsCommand,
+            UpdateProductDetailsCommandHandler,
+        )
+        from modular_monolith.modules.catalog.features.update_product_price import (
+            UpdateProductPriceCommand,
+            UpdateProductPriceCommandHandler,
+        )
+
+        price = UpdateProductPriceCommandHandler(system_clock, None)  # type: ignore[arg-type]
+        for value, code in (
+            (Decimal("1e30"), "UnitPrice.LessThanOrEqual"),
+            (Decimal("0.004"), "UnitPrice.GreaterThan"),
+            (Decimal("0"), "UnitPrice.GreaterThan"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual([code], self._codes(await price.handle(UpdateProductPriceCommand(uuid4(), value))))
+
+        create = CreateProductCommandHandler(system_clock, None)  # type: ignore[arg-type]
+        res = await create.handle(
+            CreateProductCommand(uuid4(), "SKU-1", "Name", "", Decimal("0.005"), "USD", 2**31, False)
+        )
+        self.assertEqual(["UnitPrice.GreaterThan", "WeightGrams.LessThanOrEqual"], self._codes(res))
+
+        details = UpdateProductDetailsCommandHandler(system_clock, None)  # type: ignore[arg-type]
+        res = await details.handle(UpdateProductDetailsCommand(uuid4(), "Name", "", 2**31))
+        self.assertEqual(["WeightGrams.LessThanOrEqual"], self._codes(res))
+
+    async def test_stock_quantities_are_bounded_by_their_columns(self) -> None:
+        from modular_monolith.modules.inventory.features.adjust_stock import (
+            AdjustStockCommand,
+            AdjustStockCommandHandler,
+        )
+        from modular_monolith.modules.inventory.features.restock_item import (
+            RestockItemCommand,
+            RestockItemCommandHandler,
+        )
+
+        restock = RestockItemCommandHandler(system_clock, None)  # type: ignore[arg-type]
+        res = await restock.handle(RestockItemCommand(uuid4(), 2**31, "PO-1"))
+        self.assertEqual(["Quantity.LessThanOrEqual"], self._codes(res))
+
+        adjust = AdjustStockCommandHandler(system_clock, None)  # type: ignore[arg-type]
+        res = await adjust.handle(AdjustStockCommand(uuid4(), -(2**31), 2**31, "Count"))
+        self.assertEqual(["QuantityDelta.OutOfRange", "ReorderThreshold.LessThanOrEqual"], self._codes(res))
+
+        item = StockItem.provision(uuid4(), "SKU", "Name", 2_147_483_000, 0, utc_now())[0]
+        self.assertEqual(InventoryErrors.STOCK_CAPACITY_EXCEEDED, item.restock(1_000, "PO-2", utc_now()).error)
+        self.assertEqual(InventoryErrors.STOCK_CAPACITY_EXCEEDED, item.adjust(1_000, None, "Count", utc_now()).error)
+        self.assertTrue(item.restock(647, "PO-3", utc_now()).is_success)
+        self.assertEqual(2_147_483_647, item.quantity_on_hand)
+
+    def test_a_price_that_rounds_to_zero_cents_is_not_positive(self) -> None:
+        self.assertEqual(
+            CatalogErrors.NON_POSITIVE_PRICE,
+            Product.create_draft(uuid4(), "SKU", "Name", "", Decimal("0.004"), "USD", 1, utc_now()).error,
+        )
+        product = Product.create_draft(uuid4(), "SKU", "Name", "", Decimal("0.006"), "USD", 1, utc_now()).value
+        self.assertEqual(Decimal("0.01"), product.unit_price)
+        self.assertEqual(CatalogErrors.NON_POSITIVE_PRICE, product.update_price(Decimal("0.005"), utc_now()).error)
+
+    async def test_an_order_has_at_most_one_hundred_lines(self) -> None:
+        from modular_monolith.modules.orders.features.place_order import (
+            MAX_ORDER_LINES,
+            PlaceOrderCommand,
+            PlaceOrderCommandHandler,
+            PlaceOrderLineRequest,
+        )
+
+        self.assertEqual(100, MAX_ORDER_LINES)
+        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES + 1))
+        handler = PlaceOrderCommandHandler(None, system_clock, None)  # type: ignore[arg-type]
+        res = await handler.handle(PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines))
+        self.assertEqual(["Items.MaxLength"], self._codes(res))
+        self.assertIsNone(Validator().max_items("Items", lines[:MAX_ORDER_LINES], MAX_ORDER_LINES).build_error())
+
+    def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:
+        from modular_monolith.common.kernel import INT32_MAX, MAX_PAGE, normalize_paging
+
+        page, size, offset = normalize_paging(10**30, 100)
+        self.assertEqual((MAX_PAGE, 100), (page, size))
+        self.assertLessEqual(offset, INT32_MAX)
+
+    def test_a_long_stock_rejection_is_summarized_to_fit_its_column(self) -> None:
+        from modular_monolith.modules.inventory.features.reserve_order_stock import (
+            MAX_REJECTION_REASON_LENGTH,
+            summarize_shortages,
+        )
+
+        shortages = [f"SKU 'SKU-{i:08d}' requested 5 but only 1 available." for i in range(100)]
+        self.assertEqual("A. B.", summarize_shortages(["A.", "B."]))
+        reason = summarize_shortages(shortages)
+        self.assertLessEqual(len(reason), MAX_REJECTION_REASON_LENGTH)
+        self.assertTrue(reason.startswith(shortages[0]))
+        kept = sum(1 for s in shortages if s in reason)
+        self.assertTrue(reason.endswith(f" {len(shortages) - kept} more lines cannot be reserved."))
+        self.assertEqual("1 more line cannot be reserved.", summarize_shortages(["x" * 2000]))
+
+
+class OidcLastKnownGoodTests(unittest.TestCase):
+    def test_a_failed_refresh_keeps_serving_the_last_discovery_document_and_key_set(self) -> None:
+        import http.server
+        import threading
+
+        import jwt as pyjwt
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        priv_key = ec.generate_private_key(ec.SECP256R1())
+        numbers = priv_key.public_key().public_numbers()
+        jwk = {
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": "k1",
+            "x": base64.urlsafe_b64encode(numbers.x.to_bytes(32, "big")).rstrip(b"=").decode(),
+            "y": base64.urlsafe_b64encode(numbers.y.to_bytes(32, "big")).rstrip(b"=").decode(),
+        }
+        up = {"discovery": True, "jwks": True}
+        fetches: list[str] = []
+
+        class _Idp(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+                fetches.append(self.path)
+                if self.path == "/.well-known/openid-configuration" and up["discovery"]:
+                    body = json.dumps({"issuer": base_url, "jwks_uri": f"{base_url}/jwks"}).encode()
+                elif self.path == "/jwks" and up["jwks"]:
+                    body = json.dumps({"keys": [jwk]}).encode()
+                else:
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Idp)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        authority = f"http://127.0.0.1:{srv.server_address[1]}"
+        future = int(time.time()) + 3600
+
+        def _token(kid: str = "k1", exp: int = future) -> str:
+            claims = {"sub": "ext-1", "iss": authority, "aud": "web", "exp": exp}
+            return pyjwt.encode(claims, priv_key, algorithm="ES256", headers={"kid": kid})
+
+        # With nothing fetched yet, an unreachable JWKS endpoint fails the token.
+        up["jwks"] = False
+        cold = OidcJwtVerifier(authority=authority, audience="web", require_https_metadata=False)
+        with self.assertLogs("modular_monolith.auth", "WARNING") as logs:
+            self.assertIsNone(cold.verify_token(_token()))
+        self.assertIn("JWKS endpoint is unreachable (PyJWKClientConnectionError)", logs.output[0])
+        up["jwks"] = True
+
+        verifier = OidcJwtVerifier(authority=authority, audience="web", require_https_metadata=False)
+        self.assertIsNotNone(verifier.verify_token(_token()))
+        client = verifier._jwks_client
+        assert client is not None and client.jwk_set_cache is not None
+
+        # The identity provider goes down and both caches expire: the last document and key set still verify.
+        up.update(discovery=False, jwks=False)
+        verifier._discovery_expires_at = 0.0
+        client.jwk_set_cache.lifespan = 0.000001
+        with self.assertLogs("modular_monolith.auth", "WARNING") as logs:
+            self.assertIsNotNone(verifier.verify_token(_token()))
+        self.assertIn("discovery refresh failed (HTTPError)", logs.output[0])
+        self.assertIn("JWKS refresh failed (PyJWKClientConnectionError)", logs.output[1])
+        client.jwk_set_cache.lifespan = 300.0
+
+        # A failed refresh is retried after a pause, not on every request.
+        fetches.clear()
+        self.assertIsNotNone(verifier.verify_token(_token()))
+        self.assertEqual([], fetches)
+
+        # While another thread refreshes, an expired document is served without waiting for it.
+        verifier._discovery_expires_at = 0.0
+        with verifier._refresh_lock:
+            self.assertIsNotNone(verifier.verify_token(_token()))
+        self.assertEqual([], fetches)
+
+        # A refresh that finds the document already fresh fetches nothing.
+        verifier._discovery_expires_at = time.monotonic() + 300
+        self.assertEqual((authority, client), verifier._refresh_discovery())
+        self.assertEqual([], fetches)
+
+        # Back up: the same jwks_uri keeps its key client and cache.
+        up.update(discovery=True, jwks=True)
+        verifier._discovery_expires_at = 0.0
+        self.assertIsNotNone(verifier.verify_token(_token()))
+        self.assertIs(client, verifier._jwks_client)
+        self.assertEqual(["/.well-known/openid-configuration"], fetches)
+
+        # A bad token is logged at INFO with its class only.
+        with self.assertLogs("modular_monolith.auth", "INFO") as logs:
+            self.assertIsNone(verifier.verify_token(_token(exp=int(time.time()) - 3600)))
+            self.assertIsNone(verifier.verify_token(_token(kid="unknown")))
+        self.assertEqual(
+            ["OIDC token rejected (ExpiredSignatureError).", "OIDC token rejected (PyJWKClientError)."],
+            [record.getMessage() for record in logs.records],
+        )
+
+
 class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
     async def test_wakeup_signal_wakes_one_idle_waiter_per_pulse_and_keeps_one_pulse(self) -> None:
         signal = WakeupSignal()
@@ -746,6 +1029,14 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
 
         await cache.set("expiring", "v2", ttl_seconds=0)
         self.assertIsNone(await cache.get("expiring"))
+
+        # An expired entry nobody reads again is swept on a later write.
+        await cache.set("abandoned", "v3", ttl_seconds=0)
+        await cache.set("kept", "v4", ttl_seconds=60)
+        self.assertIn("abandoned", cache._entries)
+        cache._next_sweep_at = 0.0
+        await cache.set("trigger", "v5", ttl_seconds=60)
+        self.assertEqual({"kept", "trigger"}, set(cache._entries))
 
     async def test_unit_of_work_scope_and_identifier_guard(self) -> None:
         self.assertEqual("orders.outbox_messages", qualified_table("orders", "outbox_messages"))

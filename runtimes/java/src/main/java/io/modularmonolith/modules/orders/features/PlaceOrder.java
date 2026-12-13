@@ -91,6 +91,9 @@ public final class PlaceOrder {
     }
 
     public static final class PlaceOrderCommandHandler {
+        /** The most lines one order can have, so a stock rejection and its saga stay bounded. */
+        public static final int MAX_LINES = 100;
+
                 private final ICatalogPublicApi catalogPublicApi;
         private final Clock clock;
         private final OrdersDb uow;
@@ -110,6 +113,9 @@ public final class PlaceOrder {
                     .notBlank("ShippingPostalCode", cmd.shippingPostalCode()).maxLength("ShippingPostalCode", cmd.shippingPostalCode(), 30)
                     .notEmptyCollection("Items", cmd.items())
                     .maxLength("IdempotencyKey", cmd.idempotencyKey() == null ? "" : cmd.idempotencyKey().trim(), 100);
+            if (cmd.items() != null && cmd.items().size() > MAX_LINES) {
+                v.addError("Items.MaxLength", "An order can have at most " + MAX_LINES + " lines.");
+            }
             if (cmd.items() != null) {
                 for (int i = 0; i < cmd.items().size(); i++) {
                     PlaceOrderLineRequest line = cmd.items().get(i);
@@ -243,7 +249,9 @@ public final class PlaceOrder {
         IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             List<PlaceOrderLineRequest> lines = p.items() == null
                     ? List.of()
-                    : p.items().stream().map(i -> new PlaceOrderLineRequest(i.productId(), i.quantity())).toList();
+                    : p.items().stream()
+                            .map(i -> i == null ? null : new PlaceOrderLineRequest(i.productId(), i.quantity()))
+                            .toList();
             return placeOrderHandler.handle(new PlaceOrderCommand(
                             caller.userId(),
                             caller.email(),

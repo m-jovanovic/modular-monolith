@@ -8,15 +8,19 @@ pub struct CancelShipmentByOrderHandler;
 
 impl CancelShipmentByOrderHandler {
     pub async fn handle(db: &ShipmentsDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
-        let Some(mut shipment) = db.get_shipment_by_order(order_id).await? else {
-            return Ok(());
-        };
-        if shipment.cancel_before_dispatch(clock.utc_now()).is_err() {
-            // If already dispatched or delivered, keep shipment active and preserve warehouse integrity.
-            return Ok(());
-        }
-        let events = shipment.take_domain_events();
-        db.update(&shipment, &events).await
+        db.in_tx(async {
+            // Locked, so a concurrent dispatch either commits first and is seen here, or waits.
+            let Some(mut shipment) = db.get_shipment_by_order_for_update(order_id).await? else {
+                return Ok(());
+            };
+            if shipment.cancel_before_dispatch(clock.utc_now()).is_err() {
+                // If already dispatched or delivered, keep shipment active and preserve warehouse integrity.
+                return Ok(());
+            }
+            let events = shipment.take_domain_events();
+            db.update(&shipment, &events).await
+        })
+        .await
     }
 }
 

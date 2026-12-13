@@ -20,6 +20,28 @@ from modular_monolith.modules.inventory.domain import (
 )
 from modular_monolith.modules.orders.contracts import OrderPlacedIntegrationEvent
 
+MAX_REJECTION_REASON_LENGTH = 1000
+"""The length of `rejection_reason` in `inventory.stock_reservations` and `orders.orders`."""
+
+
+def summarize_shortages(shortages: list[str], max_length: int = MAX_REJECTION_REASON_LENGTH) -> str:
+    """The shortage sentences joined into one reason that fits the column: as many whole sentences as fit,
+    then how many more lines cannot be reserved. An order with many lines would otherwise fail its insert on
+    every delivery and never be rejected."""
+    reason = " ".join(shortages)
+    if len(reason) <= max_length:
+        return reason
+
+    def left_out(count: int) -> str:
+        return "1 more line cannot be reserved." if count == 1 else f"{count} more lines cannot be reserved."
+
+    kept: list[str] = []
+    for index, sentence in enumerate(shortages):
+        if len(" ".join([*kept, sentence, left_out(len(shortages) - index - 1)])) > max_length:
+            break
+        kept.append(sentence)
+    return " ".join([*kept, left_out(len(shortages) - len(kept))])
+
 
 @dataclass(frozen=True)
 class ReserveOrderStockLine:
@@ -75,7 +97,7 @@ class ReserveOrderStockCommandHandler:
                 order_id=command.order_id,
                 order_number=command.order_number,
                 recipient_name=command.recipient_name,
-                reason=" ".join(shortages),
+                reason=summarize_shortages(shortages),
                 utc_now=now,
             )
             self._db.insert_reservation(rejected)

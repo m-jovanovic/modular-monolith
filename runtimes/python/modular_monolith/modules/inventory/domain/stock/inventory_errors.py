@@ -11,6 +11,10 @@ class InventoryErrors:
         "Inventory.DiscontinuedProduct",
         "Cannot restock a discontinued product.",
     )
+    STOCK_CAPACITY_EXCEEDED = Error.conflict(
+        "Inventory.StockCapacityExceeded",
+        "Stock on hand would exceed its capacity.",
+    )
     NEGATIVE_ON_HAND = Error.problem(
         "Inventory.NegativeOnHand",
         "Stock adjustment cannot reduce available stock below zero.",

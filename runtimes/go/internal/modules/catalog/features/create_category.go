@@ -51,6 +51,10 @@ func (h *CreateCategoryHandler) Handle(ctx context.Context, cmd CreateCategoryCo
 		return domain.Failure[uuid.UUID](res.Error()), nil
 	}
 	if err := h.db.InsertCategory(ctx, res.Value()); err != nil {
+		// A concurrent create of the same slug passed the check above and committed first.
+		if database.IsDuplicateCategorySlug(err) {
+			return domain.Failure[uuid.UUID](catdomain.ErrCategorySlugExists), nil
+		}
 		return domain.Result[uuid.UUID]{}, err
 	}
 	return domain.Success(res.Value().ID), nil

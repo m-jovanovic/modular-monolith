@@ -3,6 +3,7 @@ using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Users.Database;
 using ModularMonolith.Modules.Users.Domain.Users;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
@@ -26,7 +27,8 @@ internal sealed class ProvisionExternalUserCommandHandler(
             return validationError;
         }
 
-        User? byIdentity = await db.GetByIdentityIdAsync(command.IdentityId.Trim(), cancellationToken);
+        string identityId = command.IdentityId.Trim();
+        User? byIdentity = await db.GetByIdentityIdAsync(identityId, cancellationToken);
         if (byIdentity is not null)
         {
             return byIdentity.Id;
@@ -51,7 +53,20 @@ internal sealed class ProvisionExternalUserCommandHandler(
             return created.Error;
         }
 
-        await db.Session.InTransactionAsync(() => db.InsertAsync(provisionedUser, cancellationToken), cancellationToken);
+        try
+        {
+            await db.Session.InTransactionAsync(() => db.InsertAsync(provisionedUser, cancellationToken), cancellationToken);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            // A concurrent first sign-in of the same identity provisioned it first, or another account took the email.
+            if (await db.GetByIdentityIdAsync(identityId, cancellationToken) is User provisionedConcurrently)
+            {
+                return provisionedConcurrently.Id;
+            }
+
+            return UserErrors.EmailAlreadyInUse;
+        }
 
         return provisionedUser.Id;
     }

@@ -14,15 +14,19 @@ export interface PagedList<T> {
   readonly hasPreviousPage: boolean;
 }
 
+/** The range of a PostgreSQL `integer` (and a .NET `int`): request integers outside it are refused. */
+export const INT32_MIN = -2_147_483_648;
+export const INT32_MAX = 2_147_483_647;
+
 export const DEFAULT_PAGE_SIZE = 25;
 export const MAX_PAGE_SIZE = 100;
 
-/** Clamps a requested page to at least 1 and the page size to 1..MAX_PAGE_SIZE. */
+/** Clamps a requested page to 1..INT32_MAX (a page past the end is empty) and the page size to 1..MAX_PAGE_SIZE. */
 export function normalizePaging(
   page: number | undefined,
   pageSize: number | undefined,
 ): { readonly page: number; readonly pageSize: number; readonly offset: number } {
-  const p = Math.max(1, Math.trunc(Number.isFinite(page) ? (page as number) : 1));
+  const p = Math.min(INT32_MAX, Math.max(1, Math.trunc(Number.isFinite(page) ? (page as number) : 1)));
   const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(Number.isFinite(pageSize) ? (pageSize as number) : DEFAULT_PAGE_SIZE)));
   return { page: p, pageSize: size, offset: (p - 1) * size };
 }
@@ -58,14 +62,28 @@ export interface DomainEventHandler<TEvent extends IDomainEvent = IDomainEvent> 
 
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Longest email address any validator accepts; longer input is rejected before it is scanned. */
+export const MAX_EMAIL_LENGTH = 256;
 
 export function isValidUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_REGEX.test(value.trim());
 }
 
+/** One `@` with text on both sides, no whitespace, and a dot inside the domain. Runs in linear time. */
 export function isValidEmail(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && EMAIL_REGEX.test(value.trim());
+  if (typeof value !== "string") {
+    return false;
+  }
+  const email = value.trim();
+  if (email.length === 0 || email.length > MAX_EMAIL_LENGTH || /\s/.test(email)) {
+    return false;
+  }
+  const at = email.indexOf("@");
+  if (at <= 0 || at !== email.lastIndexOf("@")) {
+    return false;
+  }
+  return email.slice(at + 2, -1).includes(".");
 }
 
 /**

@@ -74,7 +74,7 @@ public final class UpdateProductPrice {
             }
 
             return uow.inTransaction(() -> {
-                Optional<Product> opt = uow.getProductById(cmd.productId());
+                Optional<Product> opt = uow.getProductForUpdate(cmd.productId());
                 if (opt.isEmpty()) {
                     return Result.failure(ProductErrors.notFound(cmd.productId()));
                 }

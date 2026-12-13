@@ -24,9 +24,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         SearchProductsQuery query,
         CancellationToken cancellationToken = default)
     {
-        int page = Math.Max(1, query.Page);
-        int pageSize = Math.Clamp(query.PageSize, 1, 100);
-        int offset = (page - 1) * pageSize;
+        (int page, int pageSize, long offset) = Paging.Normalize(query.Page, query.PageSize);
 
         string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         string? searchPattern = string.IsNullOrWhiteSpace(query.SearchTerm)
@@ -85,7 +83,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         FROM catalog.products p
         JOIN catalog.categories c ON c.id = p.category_id
         {where}
-        ORDER BY p.created_at_utc DESC
+        ORDER BY p.created_at_utc DESC, p.id DESC
         LIMIT @PageSize OFFSET @Offset;
 
         {(planPerCall ? "COMMIT;" : string.Empty)}

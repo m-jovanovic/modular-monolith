@@ -195,3 +195,28 @@ func TestTelemetryBatchesLogsAndKeepsAttributesAcrossHandlers(t *testing.T) {
 		t.Fatalf("unexpected debug record: %v", first)
 	}
 }
+
+func TestTelemetryWaitReturnsOnceQueuedSpansAreFlushed(t *testing.T) {
+	sink := &otlpSink{bodies: map[string][]map[string]any{}}
+	srv := httptest.NewServer(http.HandlerFunc(sink.handler))
+	defer srv.Close()
+
+	telemetry := common.NewTelemetry(common.Config{OtelServiceName: "ModularMonolith.Test", OtelHttpEndpoint: srv.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	telemetry.Start(ctx)
+	now := time.Now().UTC()
+	telemetry.RecordSpan("shutdown span", common.SpanKindInternal, "", now, now, nil, "")
+	cancel()
+	telemetry.Wait(5 * time.Second)
+
+	if spans := sink.get("/v1/traces"); len(spans) != 1 ||
+		dig(spans[0], "resourceSpans", 0, "scopeSpans", 0, "spans", 0, "name") != "shutdown span" {
+		t.Fatalf("expected the queued span to be exported before Wait returned, got %v", spans)
+	}
+
+	disabled := common.NewTelemetry(common.Config{})
+	disabled.Start(context.Background())
+	disabled.Wait(time.Minute)
+	var missing *common.Telemetry
+	missing.Wait(time.Minute)
+}

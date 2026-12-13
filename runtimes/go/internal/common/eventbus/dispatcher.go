@@ -2,7 +2,9 @@ package eventbus
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -81,7 +83,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 	key := deadLetterKey{eventID: evt.EventID(), subscription: sub.Name}
 	for attempt := 1; ; attempt++ {
 		start := time.Now().UTC()
-		err := sub.Handle(common.WithTraceParent(ctx, traceParent), evt)
+		err := handleRecovering(common.WithTraceParent(ctx, traceParent), sub, evt)
 		errText := ""
 		if err != nil {
 			errText = err.Error()
@@ -125,6 +127,19 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 		case <-time.After(backoff):
 		}
 	}
+}
+
+// handleRecovering runs the subscription's handler and turns a panic into an error, so it is retried and
+// dead-lettered like any other failure instead of ending the process.
+func handleRecovering(ctx context.Context, sub *Subscription, evt IntegrationEvent) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.ErrorContext(ctx, "subscription handler panicked",
+				"subscription", sub.Name, "eventId", evt.EventID(), "panic", recovered, "stack", string(debug.Stack()))
+			err = fmt.Errorf("subscription %s panicked: %v", sub.Name, recovered)
+		}
+	}()
+	return sub.Handle(ctx, evt)
 }
 
 func (d *Dispatcher) recordDeadLetter(key deadLetterKey, sub *Subscription, evt IntegrationEvent, attempts int, err error) {

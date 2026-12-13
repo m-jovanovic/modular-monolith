@@ -1,4 +1,4 @@
-import { CatalogDb } from "../database/catalog-db.js";
+import { CatalogDb, isSkuConflict } from "../database/catalog-db.js";
 import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
@@ -45,6 +45,18 @@ export class CreateProductCommandHandler {
     }
 
     const normalizedSku = command.sku.trim().toUpperCase();
+    try {
+      return await this.create(command, normalizedSku);
+    } catch (error) {
+      // A concurrent create of the same SKU committed between the check and the insert.
+      if (isSkuConflict(error)) {
+        return Result.fail<string>(CatalogErrors.duplicateSku(normalizedSku));
+      }
+      throw error;
+    }
+  }
+
+  private create(command: CreateProductCommand, normalizedSku: string): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
       const category = await tx.getCategory(command.categoryId);
       if (!category) {

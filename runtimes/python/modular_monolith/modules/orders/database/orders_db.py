@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from modular_monolith.common.database import ModuleDatabase
+from modular_monolith.common.database import ModuleDatabase, is_unique_violation
 from modular_monolith.modules.orders.database.schema import ORDERS_SCHEMA
 from modular_monolith.modules.orders.domain import Customer, Order, OrderItem, OrderStatus
 
@@ -14,10 +14,7 @@ IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key"
 
 def is_idempotency_key_conflict(error: BaseException) -> bool:
     """True when `error` is the unique violation of (customer_id, idempotency_key)."""
-    diag = getattr(error, "diag", None)
-    return getattr(error, "sqlstate", None) == "23505" and getattr(diag, "constraint_name", None) == (
-        IDEMPOTENCY_KEY_INDEX
-    )
+    return is_unique_violation(error, IDEMPOTENCY_KEY_INDEX)
 
 
 class OrdersDb(ModuleDatabase):

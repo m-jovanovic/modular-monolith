@@ -58,8 +58,7 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
         String authHeader = request.getHeader("Authorization");
         RequestAuthenticator.AuthResult authResult = authenticator.authenticate(authHeader);
         if (authResult.status() != RequestAuthenticator.Status.AUTHORIZED || authResult.user() == null) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            return false;
+            return reject(request, response, HttpServletResponse.SC_UNAUTHORIZED);
         }
 
         IPermissionService.AuthenticatedUser user = authResult.user();
@@ -67,11 +66,20 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
 
         String needed = requirePermission.value();
         if (!user.permissions().contains(needed)) {
-            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
-            return false;
+            return reject(request, response, HttpServletResponse.SC_FORBIDDEN);
         }
 
         return true;
+    }
+
+    /**
+     * Spring calls {@code afterCompletion} only on interceptors whose {@code preHandle} returned true, so a request
+     * this interceptor turns away is recorded and its span closed here.
+     */
+    private static boolean reject(HttpServletRequest request, HttpServletResponse response, int status) {
+        response.setStatus(status);
+        finish(request, response, null);
+        return false;
     }
 
     @Override
@@ -80,8 +88,14 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
             HttpServletResponse response,
             Object handler,
             Exception ex) {
+        finish(request, response, ex);
+    }
+
+    private static void finish(HttpServletRequest request, HttpServletResponse response, Exception ex) {
         recordRequestDuration(request, response);
+        request.removeAttribute(ATTR_STARTED);
         Object attr = request.getAttribute(ATTR_SPAN);
+        request.removeAttribute(ATTR_SPAN);
         if (attr instanceof TraceContext.SpanScope span) {
             if (ex != null || response.getStatus() >= 500) {
                 span.recordError(ex);

@@ -31,27 +31,14 @@ func NewUpdateProductPriceHandler(db *database.DB, clock common.Clock) *UpdatePr
 func (h *UpdateProductPriceHandler) Handle(ctx context.Context, cmd UpdateProductPriceCommand) (domain.Result[struct{}], error) {
 	v := domain.NewValidator()
 	v.NotEmptyUUID("ProductId", cmd.ProductID)
-	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
+	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	if verr, failed := v.Err(); failed {
 		return domain.FailureUnit(verr), nil
 	}
 
-	prod, err := h.db.GetProductByID(ctx, cmd.ProductID)
-	if err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	if prod == nil {
-		return domain.FailureUnit(catdomain.ErrProductNotFound(cmd.ProductID)), nil
-	}
-
-	res := prod.UpdatePrice(cmd.UnitPrice, h.clock.NowUTC())
-	if res.IsFailure() {
-		return res, nil
-	}
-	if err := h.db.SaveProduct(ctx, prod); err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	return domain.SuccessUnit(), nil
+	return h.db.ChangeProduct(ctx, cmd.ProductID, func(prod *catdomain.Product) domain.Result[struct{}] {
+		return prod.UpdatePrice(cmd.UnitPrice, h.clock.NowUTC())
+	})
 }
 
 type ProductPriceUpdatedDomainEventHandler struct {

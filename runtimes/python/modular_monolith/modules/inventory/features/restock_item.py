@@ -9,7 +9,7 @@ from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.kernel import INT32_MAX, Clock, Validator
 from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import InventoryErrors
@@ -33,6 +33,7 @@ class RestockItemCommandHandler:
             Validator()
             .not_empty_uuid("ProductId", command.product_id)
             .greater_than("Quantity", command.quantity, 0)
+            .less_than_or_equal("Quantity", command.quantity, INT32_MAX)
             .max_length("Reference", command.reference, 250)
             .build_error()
         )

@@ -22,13 +22,19 @@ class AppException(RuntimeError):
         self.error = error
 
 
+INT32_MAX = 2_147_483_647
+"""The largest value of a PostgreSQL `integer` column (quantities, weights)."""
+
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
+MAX_PAGE = INT32_MAX // MAX_PAGE_SIZE
+"""Pages past this one are clamped to it: the offset then always fits PostgreSQL's OFFSET, and no table here
+comes near two billion rows, so the page is empty either way."""
 
 
 def normalize_paging(page: int | None, page_size: int | None) -> tuple[int, int, int]:
-    """Clamps paging input to page >= 1 and 1 <= page_size <= 100; returns (page, page_size, offset)."""
-    clean_page = max(1, page if page is not None else 1)
+    """Clamps paging input to 1 <= page <= MAX_PAGE and 1 <= page_size <= 100; returns (page, page_size, offset)."""
+    clean_page = min(MAX_PAGE, max(1, page if page is not None else 1))
     clean_size = min(MAX_PAGE_SIZE, max(1, page_size if page_size is not None else DEFAULT_PAGE_SIZE))
     return clean_page, clean_size, (clean_page - 1) * clean_size
 
@@ -144,6 +150,11 @@ class Validator:
     def not_empty_collection(self, field_name: str, items: Sequence[Any] | None) -> Validator:
         if not items:
             self.add(f"{field_name}.NotEmpty", f"'{field_name}' must contain at least one element.")
+        return self
+
+    def max_items(self, field_name: str, items: Sequence[Any] | None, limit: int) -> Validator:
+        if items is not None and len(items) > limit:
+            self.add(f"{field_name}.MaxLength", f"'{field_name}' must contain at most {limit} elements.")
         return self
 
     def build_error(self) -> ValidationError | None:

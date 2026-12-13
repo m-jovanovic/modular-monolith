@@ -91,7 +91,10 @@ internal sealed class CreateProductCommandValidator : AbstractValidator<CreatePr
         RuleFor(c => c.Sku).NotEmpty().MaximumLength(40).Matches("^[a-zA-Z0-9-]+$");
         RuleFor(c => c.Name).NotEmpty().MaximumLength(200);
         RuleFor(c => c.Description).MaximumLength(2000);
-        RuleFor(c => c.UnitPrice).GreaterThan(0);
+        RuleFor(c => c.UnitPrice).GreaterThan(0)
+            .Must(price => decimal.Round(price, 2) > 0)
+            .WithErrorCode(ValidationRules.GreaterThan)
+            .WithMessage("Unit price must be at least 0.01 once rounded to cents.");
         RuleFor(c => c.Currency).NotEmpty().Length(3);
         RuleFor(c => c.WeightGrams).GreaterThan(0);
     }

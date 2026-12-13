@@ -139,7 +139,8 @@ public final class OutboxProcessor implements AutoCloseable {
                 do {
                     claimed = processBatch();
                 } while (claimed == BATCH_SIZE && running.get());
-            } catch (RuntimeException ex) {
+            } catch (Throwable ex) {
+                // Any failure, an Error included, ends this cycle only; the worker keeps running.
                 if (!running.get()) {
                     break;
                 }

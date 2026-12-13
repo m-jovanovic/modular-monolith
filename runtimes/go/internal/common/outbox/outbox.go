@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -192,6 +195,7 @@ type Processor struct {
 	opts     Options
 	workers  int
 	busy     atomic.Int64
+	running  sync.WaitGroup
 
 	nextPurge time.Time
 }
@@ -217,7 +221,7 @@ func (p *Processor) IsBusy() bool {
 // commit signal and every two seconds, and purges expired messages. The others have no timer: they wait
 // for the signal only, so an idle module still polls the database once every two seconds.
 func (p *Processor) Start(ctx context.Context) {
-	go func() {
+	p.running.Go(func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -237,9 +241,9 @@ func (p *Processor) Start(ctx context.Context) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 	for range p.workers - 1 {
-		go func() {
+		p.running.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -248,8 +252,13 @@ func (p *Processor) Start(ctx context.Context) {
 				}
 				p.drain(ctx)
 			}
-		}()
+		})
 	}
+}
+
+// Wait blocks until every worker started by Start has returned after its context was cancelled.
+func (p *Processor) Wait() {
+	p.running.Wait()
 }
 
 func (p *Processor) drain(ctx context.Context) {
@@ -385,7 +394,7 @@ func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error
 			continue
 		}
 		start := time.Now().UTC()
-		handlerErr := h.Dispatch(msgCtx, msg.content)
+		handlerErr := dispatchRecovering(msgCtx, h, msg.content)
 		errText := ""
 		if handlerErr != nil {
 			errText = handlerErr.Error()
@@ -403,6 +412,18 @@ func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error
 		}
 	}
 	return nil, nil
+}
+
+// dispatchRecovering runs one handler and turns a panic into an error, so the message is retried and
+// parked like any other failure instead of ending the process.
+func dispatchRecovering(ctx context.Context, h Handler, raw []byte) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.ErrorContext(ctx, "outbox handler panicked", "handler", h.Name, "panic", recovered, "stack", string(debug.Stack()))
+			err = fmt.Errorf("handler %s panicked: %v", h.Name, recovered)
+		}
+	}()
+	return h.Dispatch(ctx, raw)
 }
 
 func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
@@ -425,9 +446,16 @@ func contains(values []string, v string) bool {
 	return false
 }
 
+// truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any
+// invalid byte, because PostgreSQL rejects text that is not valid UTF-8.
 func truncate(s string) string {
-	if len(s) > maxErrorLength {
-		return s[:maxErrorLength]
+	s = strings.ToValidUTF8(s, "?")
+	if len(s) <= maxErrorLength {
+		return s
 	}
-	return s
+	cut := maxErrorLength
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

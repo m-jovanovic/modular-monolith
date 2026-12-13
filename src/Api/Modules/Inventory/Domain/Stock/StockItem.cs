@@ -78,6 +78,11 @@ public sealed class StockItem : Entity
             return Result.Failure<StockMovement>(InventoryErrors.InvalidQuantity);
         }
 
+        if (QuantityOnHand > int.MaxValue - quantity)
+        {
+            return Result.Failure<StockMovement>(InventoryErrors.StockCapacityExceeded);
+        }
+
         QuantityOnHand += quantity;
         UpdatedAtUtc = utcNow;
 
@@ -93,13 +98,18 @@ public sealed class StockItem : Entity
 
     public Result<StockMovement> Adjust(int quantityDelta, int? newReorderThreshold, string reason, DateTime utcNow)
     {
-        int projectedOnHand = QuantityOnHand + quantityDelta;
+        long projectedOnHand = (long)QuantityOnHand + quantityDelta;
         if (projectedOnHand < QuantityReserved)
         {
             return Result.Failure<StockMovement>(InventoryErrors.NegativeOnHandResult);
         }
 
-        QuantityOnHand = projectedOnHand;
+        if (projectedOnHand > int.MaxValue)
+        {
+            return Result.Failure<StockMovement>(InventoryErrors.StockCapacityExceeded);
+        }
+
+        QuantityOnHand = (int)projectedOnHand;
         if (newReorderThreshold.HasValue)
         {
             ReorderThreshold = Math.Max(0, newReorderThreshold.Value);

@@ -31,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -283,6 +284,53 @@ class OutboxWorkersAndConsumerConcurrencyTests {
             first.get(10, TimeUnit.SECONDS);
             second.get(10, TimeUnit.SECONDS);
             assertEquals(List.of("first", "second"), handled);
+        }
+    }
+
+    @Test
+    void anErrorInAHandlerFailsItsPublishAndAStuckDeliveryTimesOut() throws Exception {
+        CountDownLatch releaseStuck = new CountDownLatch(1);
+        List<String> handled = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions registry = new EventBusSubscriptions();
+        registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.faulty", "FaultyProbe",
+                new IIntegrationEventHandler<>() {
+                    @Override
+                    public Class<ParallelProbeIntegrationEvent> eventType() {
+                        return ParallelProbeIntegrationEvent.class;
+                    }
+
+                    @Override
+                    public void handle(ParallelProbeIntegrationEvent event) {
+                        switch (event.payload()) {
+                            case "error" -> throw new AssertionError("Simulated handler error");
+                            case "stuck" -> await(releaseStuck);
+                            default -> handled.add(event.payload());
+                        }
+                    }
+                });
+
+        Logger busLogger = (Logger) org.slf4j.LoggerFactory.getLogger(InMemoryEventBus.class);
+        Level previousLevel = busLogger.getLevel();
+        busLogger.setLevel(Level.OFF);
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 1, 1, 1));
+        try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 64, 1, Duration.ofMillis(300))) {
+            bus.start();
+
+            // The Error fails this publish at once and the consumer keeps running.
+            assertThrows(IllegalStateException.class,
+                    () -> bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "error")));
+            bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "after-error"));
+            assertEquals(List.of("after-error"), handled);
+
+            // A delivery that never finishes fails the publish after the timeout instead of blocking it forever.
+            IllegalStateException timedOut = assertThrows(IllegalStateException.class,
+                    () -> bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "stuck")));
+            assertInstanceOf(TimeoutException.class, timedOut.getCause());
+            releaseStuck.countDown();
+            bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "after-stuck"));
+            assertEquals(List.of("after-error", "after-stuck"), handled);
+        } finally {
+            busLogger.setLevel(previousLevel);
         }
     }
 }

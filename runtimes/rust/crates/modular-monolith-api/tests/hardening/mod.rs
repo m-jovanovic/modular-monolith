@@ -3,13 +3,20 @@
 
 use chrono::Utc;
 use modular_monolith_api::{build_app, ModularMonolithApp};
+use modular_monolith_common::auth::permissions_cache_key;
 use modular_monolith_common::event_bus::publish_integration_event;
+use modular_monolith_common::kernel::Clock;
+use modular_monolith_modules::catalog::features::update_product_price::UpdateProductPriceHandler;
 use modular_monolith_modules::orders::contracts::{
     OrderCancelledIntegrationEvent, OrderLineItemContract, OrderPlacedIntegrationEvent,
 };
 use modular_monolith_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
 use modular_monolith_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
 use modular_monolith_modules::shipments::contracts::ShipmentDispatchedIntegrationEvent;
+use modular_monolith_modules::shipments::features::cancel_shipment_by_order::CancelShipmentByOrderHandler;
+use modular_monolith_modules::users::features::change_user_role::{
+    ChangeUserRoleCommand, ChangeUserRoleHandler,
+};
 use reqwest::{Client, StatusCode};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -176,6 +183,8 @@ async fn review_hardening() {
     dispatch_after_release_takes_only_on_hand_stock(&h).await;
     dispatch_handled_after_delivery_still_stores_carrier_and_tracking_code(&h).await;
     retention_purges_only_expired_messages(&h).await;
+    commands_wait_for_a_concurrent_writer_and_see_its_change(&h).await;
+    permission_lookup_faults_are_server_errors(&h).await;
 
     // Customers see their orders and shipments, not the warehouse ledger.
     let movements = h
@@ -469,4 +478,151 @@ async fn retention_purges_only_expired_messages(h: &Harness) {
         .execute(pool)
         .await
         .unwrap();
+}
+
+/// Runs `command` while another transaction holds the row (after running `change` on it) and
+/// commits only after a pause, so a command that loads without a lock would act on the old row.
+async fn while_row_is_held<T>(
+    h: &Harness,
+    change: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    command: impl std::future::Future<Output = T>,
+) -> T {
+    let mut held = h.app.pool.begin().await.unwrap();
+    change.execute(&mut *held).await.unwrap();
+    let (result, ()) = tokio::join!(command, async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        held.commit().await.unwrap();
+    });
+    result
+}
+
+async fn commands_wait_for_a_concurrent_writer_and_see_its_change(h: &Harness) {
+    let clock = Clock::system();
+
+    // A price update racing a discontinue never brings the product back to Active.
+    let product_id = h.create_product(5).await;
+    let repriced = while_row_is_held(
+        h,
+        sqlx::query("UPDATE catalog.products SET status = 'Discontinued' WHERE id = $1")
+            .bind(product_id),
+        UpdateProductPriceHandler::handle(&h.app.catalog.db, &clock, product_id, Decimal::TEN),
+    )
+    .await;
+    assert_eq!(
+        repriced.expect_err("discontinued meanwhile").code,
+        "Catalog.ProductDiscontinued"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM catalog.products WHERE id = $1")
+        .bind(product_id)
+        .fetch_one(&h.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "Discontinued");
+
+    // A cancellation racing a dispatch leaves the dispatched shipment alone.
+    let product_id = h.create_product(5).await;
+    let (status, order_id) = h.place_order(product_id, None, 1).await;
+    assert_eq!(status, StatusCode::CREATED);
+    wait_for_async_drain(&h.app).await;
+    let order_id = Uuid::parse_str(&order_id).unwrap();
+    while_row_is_held(
+        h,
+        sqlx::query(
+            "UPDATE shipments.shipments SET status = 'Dispatched', carrier = 'DHL', tracking_code = 'RACE-1' WHERE order_id = $1",
+        )
+        .bind(order_id),
+        CancelShipmentByOrderHandler::handle(&h.app.shipments.db, &clock, order_id),
+    )
+    .await
+    .expect("cancel handled");
+    let (status, carrier): (String, Option<String>) =
+        sqlx::query_as("SELECT status, carrier FROM shipments.shipments WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_one(&h.app.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), carrier.as_deref()),
+        ("Dispatched", Some("DHL"))
+    );
+
+    // A role change racing a profile update keeps the new name.
+    let user_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc) VALUES ($1, $2, 'Old', 'Name', '', $3, TRUE, now())",
+    )
+    .bind(user_id)
+    .bind(format!("race-{}@example.com", user_id.simple()))
+    .bind(user_id.to_string())
+    .execute(&h.app.pool)
+    .await
+    .unwrap();
+    while_row_is_held(
+        h,
+        sqlx::query("UPDATE users.users SET first_name = 'New' WHERE id = $1").bind(user_id),
+        ChangeUserRoleHandler::handle(
+            &h.app.users.db,
+            &h.app.cache,
+            ChangeUserRoleCommand {
+                user_id,
+                role_name: "WarehouseOperator".into(),
+            },
+        ),
+    )
+    .await
+    .expect("role changed");
+    let first_name: String = sqlx::query_scalar("SELECT first_name FROM users.users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&h.app.pool)
+        .await
+        .unwrap();
+    assert_eq!(first_name, "New");
+    let roles: Vec<String> =
+        sqlx::query_scalar("SELECT role_name FROM users.user_roles WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&h.app.pool)
+            .await
+            .unwrap();
+    assert_eq!(roles, ["WarehouseOperator"]);
+}
+
+async fn permission_lookup_faults_are_server_errors(h: &Harness) {
+    let (token, user_id) = login(&h.client, &h.base, "buyer@example.com", "Demo!Buyer123").await;
+    let me = |token: String| {
+        let request = h
+            .client
+            .get(format!("{}/api/users/me", h.base))
+            .bearer_auth(token);
+        async move { request.send().await.unwrap() }
+    };
+
+    h.app
+        .cache
+        .remove(&permissions_cache_key(&user_id.to_string()));
+    sqlx::query("ALTER TABLE users.role_permissions RENAME TO zz_role_permissions_unavailable")
+        .execute(&h.app.pool)
+        .await
+        .unwrap();
+    let failed = me(token.clone()).await;
+    sqlx::query("ALTER TABLE users.zz_role_permissions_unavailable RENAME TO role_permissions")
+        .execute(&h.app.pool)
+        .await
+        .unwrap();
+    // A valid token is not answered with 401 just because the database is unavailable.
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        failed.json::<Value>().await.unwrap()["title"],
+        "Server failure"
+    );
+
+    assert_eq!(me(token).await.status(), StatusCode::OK);
+    let unknown = modular_monolith_common::auth::issue_hs512_jwt(
+        &h.app.auth_config,
+        Uuid::now_v7(),
+        &Uuid::now_v7().to_string(),
+        "nobody@example.com",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(me(unknown).await.status(), StatusCode::UNAUTHORIZED);
 }

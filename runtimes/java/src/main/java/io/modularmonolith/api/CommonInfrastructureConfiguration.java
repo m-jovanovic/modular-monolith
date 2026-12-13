@@ -68,6 +68,11 @@ public class CommonInfrastructureConfiguration {
             hc.setPassword(db.password());
         }
         hc.setDriverClassName("org.postgresql.Driver");
+        // A connection the network dropped silently fails a read after socketTimeout seconds instead of blocking
+        // its thread (and whatever it holds) forever; keepalive lets the OS notice dead peers on idle connections.
+        // A value in the connection string's own query wins over these.
+        hc.addDataSourceProperty("socketTimeout", "300");
+        hc.addDataSourceProperty("tcpKeepAlive", "true");
         // pgjdbc server-prepares a statement after five runs and keeps 256 of them per connection, and PostgreSQL
         // (`plan_cache_mode = auto`) then reuses one cached plan unless per-call plans are estimated to run cheaper.
         // Every query holds only the filters its caller set (see SqlFilters), so none needs a plan made per call.

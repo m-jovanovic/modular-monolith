@@ -106,7 +106,10 @@ impl StockItem {
         if quantity <= 0 {
             return Err(InventoryErrors::invalid_quantity());
         }
-        self.quantity_on_hand += quantity;
+        self.quantity_on_hand = self
+            .quantity_on_hand
+            .checked_add(quantity)
+            .ok_or_else(InventoryErrors::stock_capacity_exceeded)?;
         self.updated_at_utc = utc_now;
         let clean_ref = if reference.trim().is_empty() {
             "Manual warehouse restock".to_string()
@@ -131,7 +134,10 @@ impl StockItem {
         reason: &str,
         utc_now: DateTime<Utc>,
     ) -> AppResult<StockMovement> {
-        let projected_on_hand = self.quantity_on_hand + quantity_delta;
+        let projected_on_hand = self
+            .quantity_on_hand
+            .checked_add(quantity_delta)
+            .ok_or_else(InventoryErrors::stock_capacity_exceeded)?;
         if projected_on_hand < self.quantity_reserved {
             return Err(InventoryErrors::negative_on_hand());
         }
@@ -282,6 +288,7 @@ impl StockItem {
 mod tests {
     use super::*;
     use crate::inventory::domain::{ReservationStatus, ReservedLineSnapshot, StockReservation};
+    use modular_monolith_common::domain::ErrorType;
 
     #[test]
     fn dispatching_a_released_order_takes_only_on_hand_stock() {
@@ -373,6 +380,15 @@ mod tests {
             .adjust(5, None, "found box", now)
             .expect("adjust custom");
         assert_eq!(adj_custom.reference, "found box");
+
+        // Stock past i32 is refused as a conflict, and leaves the item as it was.
+        let on_hand = item.quantity_on_hand;
+        let overflow = item.restock(i32::MAX, "PO-MAX", now).unwrap_err();
+        assert_eq!(overflow.code, "Inventory.StockCapacityExceeded");
+        assert_eq!(overflow.error_type, ErrorType::Conflict);
+        let overflow = item.adjust(i32::MAX, None, "miscount", now).unwrap_err();
+        assert_eq!(overflow.code, "Inventory.StockCapacityExceeded");
+        assert_eq!(item.quantity_on_hand, on_hand);
 
         item.mark_discontinued(now);
         assert!(item.restock(1, "blocked", now).is_err());

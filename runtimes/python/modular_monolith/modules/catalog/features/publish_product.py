@@ -32,7 +32,7 @@ class PublishProductCommandHandler:
         if err is not None:
             return Result.failure(err)
 
-        product = await self._db.get_product(command.product_id)
+        product = await self._db.get_product_for_update(command.product_id)
         if product is None:
             return Result.failure(CatalogErrors.product_not_found(command.product_id))
 

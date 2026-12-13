@@ -199,16 +199,20 @@ func main() {
 		fatal("configuration error", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := connectPoolWithRetry(ctx, cfg.DatabaseURL, 20*time.Second)
+	pool, err := connectPoolWithRetry(signalCtx, cfg.DatabaseURL, 20*time.Second)
 	if err != nil {
 		fatal("database connection failed", err)
 	}
 	defer pool.Close()
 
-	app, err := newApp(ctx, pool, cfg)
+	// The outbox workers, bus consumers and telemetry exporter outlive the signal: they stop only once the
+	// HTTP server has drained, so in-flight requests can still commit and publish.
+	appCtx, stopApp := context.WithCancel(context.Background())
+	defer stopApp()
+	app, err := newApp(appCtx, pool, cfg)
 	if err != nil {
 		fatal("application startup failed", err)
 	}
@@ -217,19 +221,48 @@ func main() {
 		Addr:              "0.0.0.0:" + cfg.Port,
 		Handler:           app.Handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
+	shutdownDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		defer close(shutdownDone)
+		<-signalCtx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		if err := srv.Shutdown(shutCtx); err != nil {
+			slog.Warn("http server did not drain in time", "error", err)
+		}
 	}()
 
 	slog.Info("modular monolith listening", "runtime", runtime.Version(), "address", srv.Addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fatal("http server error", err)
 	}
+	<-shutdownDone
+	stopApp()
+	app.waitForWorkers(5 * time.Second)
+	slog.Info("modular monolith stopped")
+}
+
+// waitForWorkers waits, after the context given to newApp is cancelled, for every module's outbox workers to
+// return and for the telemetry exporter to flush, so the pool closes only once nothing is using it.
+func (a *App) waitForWorkers(timeout time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for _, processor := range []*outbox.Processor{a.Users.Outbox, a.Catalog.Outbox, a.Inventory.Outbox, a.Orders.Outbox, a.Shipments.Outbox} {
+			processor.Wait()
+		}
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(timeout):
+		slog.Warn("outbox workers did not stop in time", "timeout", timeout)
+	}
+	a.Tracer.Wait(timeout)
 }
 
 func fatal(msg string, err error) {

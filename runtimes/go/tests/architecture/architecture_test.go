@@ -141,6 +141,9 @@ func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
 			if isModule && targetModule != sourceModule && targetKind != "contracts" {
 				t.Errorf("module isolation violation: '%s' imports '%s'; other modules may only be used through their contracts package", relPkg, imp)
 			}
+			if !isModule && targetKind != "" && targetKind != "contracts" {
+				t.Errorf("host violation: '%s' imports '%s'; code outside the modules only uses a module's root and contracts", relPkg, imp)
+			}
 		}
 	}
 }
@@ -153,10 +156,24 @@ func TestLayerDependencies(t *testing.T) {
 		_, k, ok := modulePackage(strings.TrimPrefix(imp, modulePrefix+"/"))
 		return ok && strings.HasPrefix(imp, modulePrefix+"/") && k == kind
 	}
+	// isCommon reports an import of internal/common ("" for its root package) or one of its sub-packages.
+	isCommon := func(imp string, names ...string) bool {
+		for _, name := range names {
+			pkg := modulePrefix + "/internal/common"
+			if name != "" {
+				pkg += "/" + name
+			}
+			if imp == pkg {
+				return true
+			}
+		}
+		return false
+	}
+	// Everything in common except the domain shared kernel does I/O: the root package holds the database,
+	// configuration and telemetry; web and auth are the HTTP edge; eventbus, outbox and inbox are messaging.
 	isFrameworkOrIO := func(imp string) bool {
 		return strings.Contains(imp, "jackc/pgx") || imp == "net/http" ||
-			strings.HasSuffix(imp, "/common/infrastructure") || strings.HasSuffix(imp, "/common/presentation") ||
-			strings.HasSuffix(imp, "/common/eventbus")
+			isCommon(imp, "", "web", "auth", "eventbus", "outbox", "inbox")
 	}
 
 	for relPkg, pkg := range pkgs {
@@ -168,7 +185,7 @@ func TestLayerDependencies(t *testing.T) {
 			switch kind {
 			case "domain":
 				if isFrameworkOrIO(imp) || isModuleKind(imp, "features") || isModuleKind(imp, "database") ||
-					isModuleKind(imp, "contracts") || strings.HasSuffix(imp, "/common/application") {
+					isModuleKind(imp, "contracts") {
 					t.Errorf("domain purity violation: '%s' imports '%s'", relPkg, imp)
 				}
 			case "contracts":
@@ -176,7 +193,7 @@ func TestLayerDependencies(t *testing.T) {
 					t.Errorf("contract purity violation: '%s' imports '%s'", relPkg, imp)
 				}
 			case "database":
-				if isModuleKind(imp, "features") || imp == "net/http" || strings.HasSuffix(imp, "/common/presentation") {
+				if isModuleKind(imp, "features") || imp == "net/http" || isCommon(imp, "web", "auth") {
 					t.Errorf("database layer violation: '%s' imports '%s' (it must not depend on features or HTTP)", relPkg, imp)
 				}
 			}

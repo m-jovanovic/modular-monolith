@@ -1,3 +1,4 @@
+using System.Text;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -27,6 +28,9 @@ internal sealed class ReserveOrderStockCommandHandler(
     TimeProvider timeProvider,
     InventoryDb db)
 {
+    /// <summary>The width of <c>rejection_reason</c> in <c>inventory.stock_reservations</c> and <c>orders.orders</c>.</summary>
+    internal const int MaxRejectionReasonLength = 1000;
+
     public Task<Result> Handle(
         ReserveOrderStockCommand command,
         CancellationToken cancellationToken = default) =>
@@ -78,7 +82,7 @@ internal sealed class ReserveOrderStockCommandHandler(
                 command.OrderId,
                 command.OrderNumber,
                 command.RecipientName,
-                string.Join(" ", shortages),
+                DescribeShortages(shortages),
                 utcNow);
 
             await db.InsertReservationAsync(rejected, cancellationToken);
@@ -120,6 +124,40 @@ internal sealed class ReserveOrderStockCommandHandler(
         await db.InsertReservationAsync(reservation, cancellationToken);
 
         return Result.Success();
+    }
+
+    /// <summary>
+    /// Joins one sentence per short line. When they do not all fit in <see cref="MaxRejectionReasonLength"/>, keeps
+    /// as many whole sentences as fit and ends with how many lines were left out.
+    /// </summary>
+    internal static string DescribeShortages(List<string> shortages)
+    {
+        string reason = string.Join(" ", shortages);
+        if (reason.Length <= MaxRejectionReasonLength)
+        {
+            return reason;
+        }
+
+        StringBuilder summary = new();
+        int shown = 0;
+        while (shown < shortages.Count)
+        {
+            string next = summary.Length == 0 ? shortages[shown] : $" {shortages[shown]}";
+            string omittedIfStoppedHere = $" {MoreLinesShort(shortages.Count - shown - 1)}";
+            if (summary.Length + next.Length + omittedIfStoppedHere.Length > MaxRejectionReasonLength)
+            {
+                break;
+            }
+
+            summary.Append(next);
+            shown++;
+        }
+
+        string omitted = MoreLinesShort(shortages.Count - shown);
+        return summary.Length == 0 ? omitted : summary.Append(' ').Append(omitted).ToString();
+
+        static string MoreLinesShort(int count) =>
+            count == 1 ? "1 more line cannot be reserved." : $"{count} more lines cannot be reserved.";
     }
 }
 

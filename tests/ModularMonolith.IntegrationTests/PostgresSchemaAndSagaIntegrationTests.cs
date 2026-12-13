@@ -6,6 +6,7 @@ using Dapper;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.EventBus;
@@ -74,27 +75,32 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
         NpgsqlDataSource dbFactory = Services.GetRequiredService<NpgsqlDataSource>();
         EventBusDiagnostics busDiagnostics = Services.GetRequiredService<EventBusDiagnostics>();
         OutboxActivityTracker outboxTracker = Services.GetRequiredService<OutboxActivityTracker>();
+        int maxAttempts = Services.GetRequiredService<IOptions<OutboxOptions>>().Value.MaxAttempts;
 
+        // Parked rows (attempts used up) are never claimed again, so they do not count as pending work.
         const string pendingOutboxSql =
             """
             SELECT
-                (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL) +
-                (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL);
+                (SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < @MaxAttempts) +
+                (SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < @MaxAttempts) +
+                (SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < @MaxAttempts) +
+                (SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < @MaxAttempts) +
+                (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < @MaxAttempts);
             """;
+        var pendingOutboxParameters = new { MaxAttempts = maxAttempts };
 
+        long pendingOutbox = -1;
+        bool busIdle = false;
         while (sw.Elapsed < maxWait)
         {
             await using DbConnection conn = await dbFactory.OpenConnectionAsync();
-            long pendingOutbox = await conn.ExecuteScalarAsync<long>(pendingOutboxSql);
-            bool busIdle = await busDiagnostics.WaitForIdleAsync(TimeSpan.FromMilliseconds(200));
+            pendingOutbox = await conn.ExecuteScalarAsync<long>(pendingOutboxSql, pendingOutboxParameters);
+            busIdle = await busDiagnostics.WaitForIdleAsync(TimeSpan.FromMilliseconds(200));
 
             if (pendingOutbox == 0 && busIdle && !outboxTracker.IsBusy)
             {
                 await Task.Delay(50);
-                long recheckOutbox = await conn.ExecuteScalarAsync<long>(pendingOutboxSql);
+                long recheckOutbox = await conn.ExecuteScalarAsync<long>(pendingOutboxSql, pendingOutboxParameters);
                 if (recheckOutbox == 0 && await busDiagnostics.WaitForIdleAsync(TimeSpan.FromMilliseconds(200)) && !outboxTracker.IsBusy)
                 {
                     IReadOnlyCollection<DeadLetterItem> deadLetters = busDiagnostics.GetDeadLetters();
@@ -112,6 +118,10 @@ public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program
 
             await Task.Delay(50);
         }
+
+        throw new TimeoutException(
+            $"Async processing did not settle within {maxWait}: {pendingOutbox} outbox message(s) pending, " +
+            $"event bus idle: {busIdle}, outbox batch in flight: {outboxTracker.IsBusy}.");
     }
 
     public async Task<HttpClient> CreateAuthenticatedClientAsync(string email, string password)

@@ -10,12 +10,13 @@ from fastapi.responses import JSONResponse
 from pydantic import ConfigDict
 
 from modular_monolith.common.auth import Argon2idPasswordHasher
+from modular_monolith.common.database import is_unique_violation
 from modular_monolith.common.domain import Error, Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import AppException, Clock, Validator
 from modular_monolith.common.web import RequestModel, problem_response
 from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
-from modular_monolith.modules.users.database.users_db import UsersDb
+from modular_monolith.modules.users.database.users_db import EMAIL_INDEX, UsersDb
 from modular_monolith.modules.users.domain import Role, User, UserErrors, UserRegisteredDomainEvent
 from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
 
@@ -61,6 +62,7 @@ class RegisterUserCommandHandler:
         if await self._db.user_exists_by_email(normalized_email):
             return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE)
 
+        # Argon2id takes tens of milliseconds of CPU: no connection is held until the insert.
         pw_hash = await asyncio.to_thread(self._hasher.hash_password, command.password)
         created = User.create(
             email=normalized_email,
@@ -73,8 +75,15 @@ class RegisterUserCommandHandler:
         if created.is_failure:
             return Result.failure(created.error)
 
-        self._db.insert_user(created.value)
-        await self._db.save_changes()
+        try:
+            async with self._db.transaction_scope():
+                self._db.insert_user(created.value)
+                await self._db.save_changes()
+        except Exception as exc:
+            if not is_unique_violation(exc, EMAIL_INDEX):
+                raise
+            # A concurrent registration took the email between the check above and this insert.
+            return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE)
         return Result.success(created.value.id)
 
 

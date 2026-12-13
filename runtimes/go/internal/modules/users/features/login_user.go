@@ -47,8 +47,8 @@ func NewLoginUserHandler(db *database.DB, pool *pgxpool.Pool, passwordHasher *au
 
 func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (domain.Result[AuthTokenResponse], error) {
 	v := domain.NewValidator()
-	v.NotEmpty("Email", cmd.Email).Format("Email", validateEmailBasic(cmd.Email))
-	v.NotEmpty("Password", cmd.Password)
+	v.NotEmpty("Email", cmd.Email).MaxLength("Email", cmd.Email, 256).Format("Email", validateEmailBasic(cmd.Email))
+	v.NotEmpty("Password", cmd.Password).MaxLength("Password", cmd.Password, 128)
 	if verr, failed := v.Err(); failed {
 		return domain.Failure[AuthTokenResponse](verr), nil
 	}

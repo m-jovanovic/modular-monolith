@@ -13,7 +13,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, model_validator
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Error, ErrorType, ValidationError
@@ -95,6 +97,59 @@ def routing_problem_response(status_code: int, headers: dict[str, str] | None = 
     return JSONResponse(status_code=status_code, content=body, media_type="application/problem+json", headers=headers)
 
 
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+"""The largest request body any endpoint accepts. The biggest real one, an order with its lines, is a few KB."""
+
+
+def payload_too_large_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={
+            "type": "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+            "title": "Request.TooLarge",
+            "status": 413,
+            "detail": f"The request body must not exceed {MAX_REQUEST_BODY_BYTES} bytes.",
+        },
+        media_type="application/problem+json",
+    )
+
+
+class RequestBodyLimitMiddleware:
+    """Answers 413 to a request body over `max_bytes` before the application buffers it.
+
+    A larger `Content-Length` is refused before the application runs. A body sent without one (chunked) is
+    counted as it arrives, and reading past the limit raises a 413 `HTTPException`, which FastAPI passes
+    through from its body parsing to the exception handlers. A plain ASGI middleware, like
+    `W3cTracingMiddleware`, so the body is not copied through a second task."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        declared = Headers(scope=scope).get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self._max_bytes:
+            await payload_too_large_response()(scope, receive, send)
+            return
+
+        received = 0
+
+        async def receive_limited() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self._max_bytes:
+                    raise StarletteHTTPException(status_code=413)
+            return message
+
+        await self._app(scope, receive_limited, send)
+
+
 def _require_json_number(value: object) -> object:
     if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
         raise ValueError("Expected a JSON number.")
@@ -143,6 +198,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             return Response(status_code=exc.status_code, headers=exc.headers)
         if exc.status_code in (404, 405):
             return routing_problem_response(exc.status_code, exc.headers)
+        if exc.status_code == 413:
+            return payload_too_large_response()
         return problem_response(Error.problem("General.BadRequest", str(exc.detail or "Bad request.")))
 
     @app.exception_handler(RateLimitExceeded)

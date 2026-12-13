@@ -46,7 +46,7 @@ export class ChangeUserRoleCommandHandler {
       }
       targetIdentityId = user.identityId;
       user.setSingleRole(role);
-      await tx.updateUser(user);
+      await tx.replaceRoles(user);
       return Result.ok();
     });
 

@@ -5,6 +5,7 @@ import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.outbox.OutboxOptions;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -256,8 +257,21 @@ public final class AppEnvironmentConfig {
         String db = kv.getOrDefault("database", "modular_monolith");
         String user = kv.getOrDefault("username", kv.getOrDefault("user id", kv.getOrDefault("userid", kv.get("uid"))));
         String pass = kv.getOrDefault("password", kv.get("pwd"));
-        String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + db;
+        String sslMode = kv.getOrDefault("ssl mode", kv.get("sslmode"));
+        String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + db
+                + (sslMode != null && !sslMode.isBlank() ? "?sslmode=" + pgjdbcSslMode(sslMode) : "");
         return new DatabaseConnectionSpec(jdbc, user, pass);
+    }
+
+    /** Npgsql's {@code SSL Mode} values ({@code VerifyFull}) in pgjdbc's spelling ({@code verify-full}). */
+    private static String pgjdbcSslMode(String npgsqlMode) {
+        String mode = npgsqlMode.trim().toLowerCase(Locale.ROOT).replace("-", "");
+        String mapped = switch (mode) {
+            case "verifyca" -> "verify-ca";
+            case "verifyfull" -> "verify-full";
+            default -> mode;
+        };
+        return URLEncoder.encode(mapped, StandardCharsets.UTF_8);
     }
 
     private static String normalizeTracesUrl(String base) {

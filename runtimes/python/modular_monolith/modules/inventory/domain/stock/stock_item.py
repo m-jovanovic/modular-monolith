@@ -9,6 +9,9 @@ from modular_monolith.modules.inventory.domain.stock.low_stock_detected_domain_e
 from modular_monolith.modules.inventory.domain.stock.stock_movement import StockMovement
 from modular_monolith.modules.inventory.domain.stock.stock_movement_type import StockMovementType
 
+MAX_QUANTITY_ON_HAND = 2_147_483_647
+"""`quantity_on_hand` is a PostgreSQL `integer`."""
+
 
 class StockItem(Entity):
     def __init__(
@@ -81,6 +84,8 @@ class StockItem(Entity):
             return Result.failure(InventoryErrors.DISCONTINUED_PRODUCT)
         if quantity <= 0:
             return Result.failure(InventoryErrors.INVALID_QUANTITY)
+        if quantity > MAX_QUANTITY_ON_HAND - self.quantity_on_hand:
+            return Result.failure(InventoryErrors.STOCK_CAPACITY_EXCEEDED)
 
         self.quantity_on_hand += quantity
         self.updated_at_utc = utc_now
@@ -107,6 +112,8 @@ class StockItem(Entity):
         projected = self.quantity_on_hand + quantity_delta
         if projected < self.quantity_reserved:
             return Result.failure(InventoryErrors.NEGATIVE_ON_HAND)
+        if projected > MAX_QUANTITY_ON_HAND:
+            return Result.failure(InventoryErrors.STOCK_CAPACITY_EXCEEDED)
 
         self.quantity_on_hand = projected
         if new_reorder_threshold is not None:

@@ -39,17 +39,22 @@ func (h *ChangeUserRoleHandler) Handle(ctx context.Context, cmd ChangeUserRoleCo
 		return domain.FailureUnit(usersdomain.ErrInvalidRole(cmd.RoleName)), nil
 	}
 
-	user, err := h.db.GetByID(ctx, cmd.UserID)
+	// The user's row stays locked until commit, so a concurrent profile update cannot interleave, and only the
+	// roles are written.
+	var user *usersdomain.User
+	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
+		var err error
+		if user, err = h.db.GetByID(txCtx, cmd.UserID); err != nil || user == nil {
+			return err
+		}
+		user.SetSingleRole(role)
+		return h.db.ReplaceRoles(txCtx, user)
+	})
 	if err != nil {
 		return domain.Result[struct{}]{}, err
 	}
 	if user == nil {
 		return domain.FailureUnit(usersdomain.ErrUserNotFound(cmd.UserID)), nil
-	}
-
-	user.SetSingleRole(role)
-	if err := h.db.SaveUser(ctx, user); err != nil {
-		return domain.Result[struct{}]{}, err
 	}
 
 	h.cache.Remove("auth:permissions:" + user.IdentityID)

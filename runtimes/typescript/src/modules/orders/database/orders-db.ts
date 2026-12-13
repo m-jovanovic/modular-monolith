@@ -1,4 +1,4 @@
-import { type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
+import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Customer, Order, type OrderItem, type OrderStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { ORDERS_SCHEMA } from "./schema.js";
@@ -9,8 +9,7 @@ const IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key";
 
 /** True when `error` is the unique violation of (customer_id, idempotency_key). */
 export function isIdempotencyKeyConflict(error: unknown): boolean {
-  const pgError = error as { code?: string; constraint?: string } | null;
-  return pgError?.code === "23505" && pgError.constraint === IDEMPOTENCY_KEY_INDEX;
+  return isUniqueViolation(error, IDEMPOTENCY_KEY_INDEX);
 }
 
 /** The orders module database: runs a unit of work inside one `orders` schema transaction. */

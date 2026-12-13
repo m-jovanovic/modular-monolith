@@ -86,7 +86,7 @@ public final class CatalogReadQueries {
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
                         + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?",
                 (rs, n) -> mapProductRow(rs),
-                filters.args(pageSize, (page - 1) * pageSize));
+                filters.args(pageSize, (long) (page - 1) * pageSize));
 
         return PagedList.of(items, page, pageSize, totalCount);
     }

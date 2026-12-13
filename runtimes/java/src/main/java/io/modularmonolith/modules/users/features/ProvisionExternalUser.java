@@ -11,6 +11,7 @@ import io.modularmonolith.modules.users.domain.users.UserErrors;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 
 /** The ProvisionExternalUser use case: its request types, handler, endpoint and event handlers. */
 public final class ProvisionExternalUser {
@@ -35,7 +36,8 @@ public final class ProvisionExternalUser {
         public Result<UUID> handle(ProvisionExternalUserCommand cmd) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notBlank("IdentityId", cmd.identityId()).maxLength("IdentityId", cmd.identityId(), 128)
-                    .notBlank("Email", cmd.email()).maxLength("Email", cmd.email(), 256)
+                    .notBlank("Email", cmd.email())
+                    .maxLength("Email", cmd.email() == null ? null : cmd.email().toLowerCase(Locale.ROOT), 256)
                     .notBlank("FirstName", cmd.firstName()).maxLength("FirstName", cmd.firstName(), 100)
                     .notBlank("LastName", cmd.lastName()).maxLength("LastName", cmd.lastName(), 100)
                     .build();
@@ -43,6 +45,24 @@ public final class ProvisionExternalUser {
                 return Result.failure(err.get());
             }
 
+            try {
+                return provision(cmd);
+            } catch (DataIntegrityViolationException e) {
+                if (!UsersDb.isUniqueViolation(e, UsersDb.IDENTITY_ID_INDEX)
+                        && !UsersDb.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
+                    throw e;
+                }
+                // A concurrent first sign-in of the same identity provisioned it first,
+                // or another account took the email.
+                Optional<User> provisioned = uow.getByIdentityId(cmd.identityId().trim());
+                if (provisioned.isPresent()) {
+                    return Result.success(provisioned.get().id());
+                }
+                return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
+            }
+        }
+
+        private Result<UUID> provision(ProvisionExternalUserCommand cmd) {
             return uow.inTransaction(() -> {
                 Optional<User> bySub = uow.getByIdentityId(cmd.identityId().trim());
                 if (bySub.isPresent()) {

@@ -65,6 +65,7 @@ class LoginUserCommandHandler:
             return Result.failure(err)
 
         normalized_email = command.email.strip().lower()
+        # The read returns its connection to the pool before Argon2id spends tens of milliseconds of CPU.
         user = await self._db.get_user_by_email(normalized_email)
         if user is None or not user.password_hash:
             await asyncio.to_thread(self._hasher.verify_password, command.password, _DUMMY_ARGON2ID_HASH)

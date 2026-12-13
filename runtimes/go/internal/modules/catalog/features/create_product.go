@@ -39,7 +39,7 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.NotEmpty("Sku", cmd.SKU).MaxLength("Sku", cmd.SKU, 40).Format("Sku", slugAndSKURegex.MatchString(cmd.SKU))
 	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 200)
 	v.MaxLength("Description", cmd.Description, 2000)
-	v.GreaterThanZeroMoney("UnitPrice", cmd.UnitPrice)
+	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
 	if verr, failed := v.Err(); failed {
@@ -87,6 +87,10 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	}
 
 	if err := h.db.InsertProduct(ctx, prod); err != nil {
+		// A concurrent create of the same SKU passed the check above and committed first.
+		if database.IsDuplicateSKU(err) {
+			return domain.Failure[uuid.UUID](catdomain.ErrDuplicateSKU(normSKU)), nil
+		}
 		return domain.Result[uuid.UUID]{}, err
 	}
 	return domain.Success(prod.ID), nil
@@ -115,7 +119,7 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 		if req.Description != nil {
 			desc = *req.Description
 		}
-		currency := ""
+		currency := "USD"
 		if req.Currency != nil {
 			currency = *req.Currency
 		}

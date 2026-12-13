@@ -58,6 +58,7 @@ class ReviewHardeningUnitTests {
         assertEquals(new PagedList.Paging(1, 1), PagedList.normalize(-3, 0));
         assertEquals(new PagedList.Paging(4, PagedList.MAX_PAGE_SIZE), PagedList.normalize(4, 1000));
         assertEquals(20, new PagedList.Paging(3, 10).offset());
+        assertEquals(214_748_364_600L, PagedList.normalize(Integer.MAX_VALUE, 1000).offset());
 
         PagedList<String> middle = PagedList.of(List.of("a", "b"), new PagedList.Paging(2, 2), 5);
         assertTrue(middle.hasNextPage());

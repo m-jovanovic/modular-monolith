@@ -1,6 +1,5 @@
 use crate::catalog::contracts::ProductPublishedIntegrationEvent;
 use crate::catalog::database::CatalogDb;
-use crate::catalog::domain::CatalogErrors;
 use crate::catalog::domain::ProductPublishedDomainEvent;
 use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
 use crate::catalog::CatalogModule;
@@ -32,12 +31,8 @@ impl PublishProductHandler {
         v.not_nil_uuid(product_id, "ProductId");
         v.finish()?;
 
-        let Some(mut product) = db.get_product_by_id(product_id).await? else {
-            return Err(CatalogErrors::product_not_found(product_id));
-        };
-        product.publish(clock.utc_now())?;
-        let events = product.take_domain_events();
-        db.update_product(&product, &events).await
+        db.change_product(product_id, |product| product.publish(clock.utc_now()))
+            .await
     }
 }
 

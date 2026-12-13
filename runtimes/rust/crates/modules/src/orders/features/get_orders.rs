@@ -14,6 +14,7 @@ use axum::Json;
 use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
@@ -39,14 +40,13 @@ impl GetOrdersHandler {
         pool: &PgPool,
         query: GetOrdersQuery,
     ) -> AppResult<PagedList<OrderResponse>> {
-        let page = query.page.max(1);
-        let page_size = query.page_size.clamp(1, 100);
+        let (page, page_size, offset) = normalize_paging(Some(query.page), Some(query.page_size));
         let status = query
             .status
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        query_get_orders(pool, query.customer_id, status, page, page_size).await
+        query_get_orders(pool, query.customer_id, status, page, page_size, offset).await
     }
 }
 
@@ -98,8 +98,8 @@ pub(crate) async fn query_get_orders(
     status: Option<&str>,
     page: i32,
     page_size: i32,
+    offset: i64,
 ) -> AppResult<PagedList<OrderResponse>> {
-    let offset = (page - 1) * page_size;
     let mut filters = Vec::new();
     if customer_id.is_some() {
         filters.push("o.customer_id = $1");
@@ -153,7 +153,7 @@ pub(crate) async fn query_get_orders(
         .bind(customer_id)
         .bind(status)
         .bind(page_size as i64)
-        .bind(offset as i64)
+        .bind(offset)
         .fetch_all(pool)
         .await
         .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;

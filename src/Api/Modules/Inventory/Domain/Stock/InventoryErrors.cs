@@ -21,6 +21,9 @@ public static class InventoryErrors
             "Inventory.InsufficientStock",
             $"Insufficient available stock for SKU '{sku}': requested {requested}, available {available}.");
 
+    public static readonly Error StockCapacityExceeded =
+        Error.Conflict("Inventory.StockCapacityExceeded", "Stock on hand would exceed its capacity.");
+
     public static readonly Error NegativeOnHandResult =
         Error.Problem("Inventory.NegativeOnHand", "Stock adjustment cannot reduce available stock below zero.");
 }

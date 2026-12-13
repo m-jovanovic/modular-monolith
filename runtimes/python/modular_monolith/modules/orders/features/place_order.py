@@ -25,6 +25,9 @@ from modular_monolith.modules.orders.domain import (
 )
 from modular_monolith.modules.orders.features.permissions import ORDERS_CREATE
 
+MAX_ORDER_LINES = 100
+"""The most lines one order may have. Every line costs work in the saga, and a stock rejection lists each one."""
+
 
 @dataclass(frozen=True)
 class PlaceOrderLineRequest:
@@ -65,6 +68,7 @@ class PlaceOrderCommandHandler:
             .not_empty("ShippingPostalCode", command.shipping_postal_code)
             .max_length("ShippingPostalCode", command.shipping_postal_code, 30)
             .not_empty_collection("Items", command.items)
+            .max_items("Items", command.items, MAX_ORDER_LINES)
             .max_length("IdempotencyKey", (command.idempotency_key or "").strip(), 100)
         )
         for idx, line in enumerate(command.items):

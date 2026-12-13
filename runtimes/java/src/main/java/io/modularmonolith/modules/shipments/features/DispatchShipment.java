@@ -11,6 +11,7 @@ import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDispatchedDomainEvent;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -42,7 +43,9 @@ public final class DispatchShipment {
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notEmptyUuid("ShipmentId", cmd.shipmentId())
                     .notBlank("Carrier", cmd.carrier()).maxLength("Carrier", cmd.carrier(), 80)
-                    .maxLength("TrackingCode", cmd.trackingCode(), 80)
+                    // Checked as stored: upper-casing can lengthen a string ("ß" becomes "SS").
+                    .maxLength("TrackingCode",
+                            cmd.trackingCode() == null ? null : cmd.trackingCode().toUpperCase(Locale.ROOT), 80)
                     .build();
             if (err.isPresent()) {
                 return Result.failure(err.get());

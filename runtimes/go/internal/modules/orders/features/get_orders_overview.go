@@ -47,7 +47,7 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 			COUNT(*) FILTER (WHERE status = 'Shipped')::int,
 			COUNT(*) FILTER (WHERE status = 'Delivered')::int,
 			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int,
-			COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0)::float8
+			COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0)
 		FROM orders.orders ` + filter.Where()
 	var ov OrdersOverviewResponse
 	if err := h.pool.QueryRow(ctx, sql, filter.Args()...).Scan(

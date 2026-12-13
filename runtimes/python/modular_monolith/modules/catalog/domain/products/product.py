@@ -59,7 +59,8 @@ class Product(Entity):
         weight_grams: int,
         created_at_utc: datetime,
     ) -> Result[Product]:
-        if unit_price <= Decimal("0"):
+        rounded_price = _round_money(unit_price)
+        if rounded_price <= Decimal("0"):
             return Result.failure(CatalogErrors.NON_POSITIVE_PRICE)
         clean_currency = currency.strip().upper() if currency and currency.strip() else "USD"
         return Result.success(
@@ -69,7 +70,7 @@ class Product(Entity):
                 sku=sku.strip().upper(),
                 name=name.strip(),
                 description=description.strip(),
-                unit_price=_round_money(unit_price),
+                unit_price=rounded_price,
                 currency=clean_currency,
                 weight_grams=max(1, weight_grams),
                 status=ProductStatus.DRAFT,
@@ -111,10 +112,10 @@ class Product(Entity):
     def update_price(self, new_unit_price: Decimal, utc_now: datetime) -> Result[None]:
         if self.status == ProductStatus.DISCONTINUED:
             return Result.failure(CatalogErrors.PRODUCT_DISCONTINUED)
-        if new_unit_price <= Decimal("0"):
+        rounded = _round_money(new_unit_price)
+        if rounded <= Decimal("0"):
             return Result.failure(CatalogErrors.NON_POSITIVE_PRICE)
 
-        rounded = _round_money(new_unit_price)
         if self.unit_price == rounded:
             return Result.success()
 

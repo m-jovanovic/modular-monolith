@@ -1,5 +1,4 @@
 use crate::catalog::database::CatalogDb;
-use crate::catalog::domain::CatalogErrors;
 use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
 use crate::catalog::CatalogModule;
 use axum::extract::Extension;
@@ -49,17 +48,15 @@ impl UpdateProductDetailsHandler {
         );
         v.finish()?;
 
-        let Some(mut product) = db.get_product_by_id(cmd.product_id).await? else {
-            return Err(CatalogErrors::product_not_found(cmd.product_id));
-        };
-        product.update_details(
-            &cmd.name,
-            &cmd.description,
-            cmd.weight_grams,
-            clock.utc_now(),
-        )?;
-        let events = product.take_domain_events();
-        db.update_product(&product, &events).await
+        db.change_product(cmd.product_id, |product| {
+            product.update_details(
+                &cmd.name,
+                &cmd.description,
+                cmd.weight_grams,
+                clock.utc_now(),
+            )
+        })
+        .await
     }
 }
 

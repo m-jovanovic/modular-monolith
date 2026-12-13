@@ -1,6 +1,6 @@
 import { GetUserQueryHandler } from "./get-user.js";
-import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, isValidEmail, AppError, Validator } from "../../../common/kernel.js";
+import { isEmailConflict, UsersDb } from "../database/users-db.js";
+import { type Clock, type DomainEventHandler, isValidEmail, AppError, MAX_EMAIL_LENGTH, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
 import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
@@ -19,7 +19,7 @@ export interface RegisterUserCommand {
 
 export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainError[] {
   const v = new Validator();
-  v.notEmpty("Email", cmd.email).maxLength("Email", cmd.email, 256).format("Email", isValidEmail(cmd.email));
+  v.notEmpty("Email", cmd.email).maxLength("Email", cmd.email, MAX_EMAIL_LENGTH).format("Email", isValidEmail(cmd.email));
   v.notEmpty("Password", cmd.password).minLength("Password", cmd.password, 8).maxLength("Password", cmd.password, 128);
   v.notEmpty("FirstName", cmd.firstName).maxLength("FirstName", cmd.firstName, 100);
   v.notEmpty("LastName", cmd.lastName).maxLength("LastName", cmd.lastName, 100);
@@ -49,6 +49,18 @@ export class RegisterUserCommandHandler {
 
     const normalizedEmail = command.email.trim().toLowerCase();
     const passwordHash = await this.deps.passwordHasher.hash(command.password);
+    try {
+      return await this.register(command, normalizedEmail, passwordHash, targetRole);
+    } catch (error) {
+      // A concurrent registration of the same email committed between the check and the insert.
+      if (isEmailConflict(error)) {
+        return Result.fail<string>(UserErrors.emailAlreadyInUse);
+      }
+      throw error;
+    }
+  }
+
+  private register(command: RegisterUserCommand, normalizedEmail: string, passwordHash: string, targetRole: Role): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
       if (await tx.userExistsByEmail(normalizedEmail)) {
         return Result.fail<string>(UserErrors.emailAlreadyInUse);

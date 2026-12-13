@@ -73,6 +73,9 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 		if fbName == "" {
 			fbName = strings.Split(cmd.FallbackEmail, "@")[0]
 		}
+		if runes := []rune(fbName); len(runes) > fallbackCustomerNameMaxLength {
+			fbName = strings.TrimSpace(string(runes[:fallbackCustomerNameMaxLength]))
+		}
 		fallbackCustomer = orddomain.CreateCustomer(cmd.CustomerID, cmd.FallbackEmail, fbName, "", now)
 		customer = fallbackCustomer
 	}
@@ -148,6 +151,12 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 	return domain.Success(created.Value().ID), nil
 }
 
+// MaxOrderLines bounds the lines of one order, so a stock rejection can always describe them.
+const MaxOrderLines = 100
+
+// fallbackCustomerNameMaxLength is the width of orders.customers.first_name, which holds the whole fallback name.
+const fallbackCustomerNameMaxLength = 100
+
 func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	v := domain.NewValidator()
 	v.NotEmptyUUID("CustomerId", cmd.CustomerID)
@@ -157,7 +166,8 @@ func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	v.NotEmpty("ShippingCountry", cmd.ShippingCountry).MaxLength("ShippingCountry", cmd.ShippingCountry, 100)
 	v.NotEmpty("ShippingPostalCode", cmd.ShippingPostalCode).MaxLength("ShippingPostalCode", cmd.ShippingPostalCode, 30)
 	v.MaxLength("IdempotencyKey", strings.TrimSpace(cmd.IdempotencyKey), 100)
-	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.")
+	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.").
+		Rule("Items", domain.RuleMaxLength, len(cmd.Items) <= MaxOrderLines, fmt.Sprintf("An order can have at most %d lines.", MaxOrderLines))
 	for i, item := range cmd.Items {
 		prefix := fmt.Sprintf("Items[%d].", i)
 		v.NotEmptyUUID(prefix+"ProductId", item.ProductID)

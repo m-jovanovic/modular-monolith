@@ -10,13 +10,14 @@ from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
+from modular_monolith.common.database import is_unique_violation
 from modular_monolith.common.domain import Result
-from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.kernel import INT32_MAX, Clock, Validator
 from modular_monolith.common.web import EMPTY_UUID, JsonDecimal, RequestModel, problem_response, require_permission
-from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
+from modular_monolith.modules.catalog.database.catalog_db import PRODUCT_SKU_INDEX, CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Product
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
-from modular_monolith.modules.catalog.features.validation import SLUG_SKU_RE
+from modular_monolith.modules.catalog.features.validation import SLUG_SKU_RE, check_unit_price
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ class CreateProductCommandHandler:
         self._db = db
 
     async def handle(self, command: CreateProductCommand) -> Result[UUID]:
-        err = (
+        v = (
             Validator()
             .not_empty_uuid("CategoryId", command.category_id)
             .not_empty("Sku", command.sku)
@@ -46,20 +47,33 @@ class CreateProductCommandHandler:
             .not_empty("Name", command.name)
             .max_length("Name", command.name, 200)
             .max_length("Description", command.description, 2000)
-            .greater_than("UnitPrice", command.unit_price, Decimal("0"))
+        )
+        err = (
+            check_unit_price(v, command.unit_price)
             .not_empty("Currency", command.currency)
             .exact_length("Currency", command.currency, 3)
             .greater_than("WeightGrams", command.weight_grams, 0)
+            .less_than_or_equal("WeightGrams", command.weight_grams, INT32_MAX)
             .build_error()
         )
         if err is not None:
             return Result.failure(err)
 
+        normalized_sku = command.sku.strip().upper()
+        try:
+            async with self._db.transaction_scope():
+                return await self._create(command, normalized_sku)
+        except Exception as exc:
+            if not is_unique_violation(exc, PRODUCT_SKU_INDEX):
+                raise
+            # A concurrent request created the same SKU between the check and the insert.
+            return Result.failure(CatalogErrors.duplicate_sku(normalized_sku))
+
+    async def _create(self, command: CreateProductCommand, normalized_sku: str) -> Result[UUID]:
         category = await self._db.get_category(command.category_id)
         if category is None:
             return Result.failure(CatalogErrors.category_not_found(command.category_id))
 
-        normalized_sku = command.sku.strip().upper()
         if await self._db.product_exists_by_sku(normalized_sku):
             return Result.failure(CatalogErrors.duplicate_sku(normalized_sku))
 

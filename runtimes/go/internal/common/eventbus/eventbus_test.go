@@ -772,3 +772,26 @@ func TestRabbitMQBusLeavesInFlightDeliveriesInTheQueueOnShutdown(t *testing.T) {
 		t.Fatalf("expected an empty dead-letter queue, got %d messages (err=%v)", q.Messages, err)
 	}
 }
+
+func TestAPanickingHandlerIsRetriedAndDeadLetteredInsteadOfCrashing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	var calls atomic.Int32
+	eventbus.Subscribe(subs, "shipments.order-stock-reserved", "PanickingHandler", func(context.Context, stockReserved) error {
+		calls.Add(1)
+		panic("handler bug")
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewInMemoryBus(subs, dispatcher, nil)
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	bus.Start(ctx)
+
+	if err := bus.Publish(ctx, newEvent()); err == nil {
+		t.Fatal("a panicking subscriber must fail the publish")
+	}
+	dl := diagnostics.DeadLetters()
+	if calls.Load() != 3 || len(dl) != 1 || !strings.Contains(dl[0].ErrorMessage, "panicked: handler bug") {
+		t.Fatalf("expected 3 attempts and one dead letter naming the panic, got %d and %+v", calls.Load(), dl)
+	}
+}

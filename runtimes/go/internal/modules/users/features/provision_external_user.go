@@ -68,6 +68,19 @@ func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd Provision
 		return domain.Failure[uuid.UUID](created.Error()), nil
 	}
 	if err := h.db.InsertUser(ctx, created.Value()); err != nil {
+		switch {
+		case database.IsDuplicateIdentityID(err):
+			// A concurrent first sign-in of the same identity provisioned the user first.
+			winner, getErr := h.db.GetByIdentityID(ctx, created.Value().IdentityID)
+			if getErr != nil {
+				return domain.Result[uuid.UUID]{}, getErr
+			}
+			if winner != nil {
+				return domain.Success(winner.ID), nil
+			}
+		case database.IsDuplicateEmail(err):
+			return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
+		}
 		return domain.Result[uuid.UUID]{}, err
 	}
 	return domain.Success(created.Value().ID), nil

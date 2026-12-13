@@ -146,7 +146,7 @@ public final class ReserveOrderStock {
 
                 if (!shortages.isEmpty()) {
                     StockReservation rejected = StockReservation.createRejected(
-                            cmd.orderId(), cmd.orderNumber(), cmd.recipientName(), String.join(" ", shortages), now);
+                            cmd.orderId(), cmd.orderNumber(), cmd.recipientName(), describeShortages(shortages), now);
                     uow.insertReservation(rejected);
                     return Result.success();
                 }
@@ -172,6 +172,37 @@ public final class ReserveOrderStock {
                 return Result.success();
             });
         }
+    }
+
+    /** The width of {@code rejection_reason} in {@code inventory.stock_reservations} and {@code orders.orders}. */
+    public static final int MAX_REJECTION_REASON_LENGTH = 1000;
+
+    /**
+     * Joins one sentence per short line. When they do not all fit in {@link #MAX_REJECTION_REASON_LENGTH}, keeps as
+     * many whole sentences as fit and ends with how many lines were left out.
+     */
+    public static String describeShortages(List<String> shortages) {
+        String reason = String.join(" ", shortages);
+        if (reason.length() <= MAX_REJECTION_REASON_LENGTH) {
+            return reason;
+        }
+        StringBuilder summary = new StringBuilder();
+        int shown = 0;
+        while (shown < shortages.size()) {
+            String next = summary.isEmpty() ? shortages.get(shown) : " " + shortages.get(shown);
+            String omittedIfStoppedHere = " " + moreLinesShort(shortages.size() - shown - 1);
+            if (summary.length() + next.length() + omittedIfStoppedHere.length() > MAX_REJECTION_REASON_LENGTH) {
+                break;
+            }
+            summary.append(next);
+            shown++;
+        }
+        String omitted = moreLinesShort(shortages.size() - shown);
+        return summary.isEmpty() ? omitted : summary.append(' ').append(omitted).toString();
+    }
+
+    private static String moreLinesShort(int count) {
+        return count == 1 ? "1 more line cannot be reserved." : count + " more lines cannot be reserved.";
     }
 
     public static record ReserveOrderStockLine(UUID productId, String sku, String productName, int quantity) {

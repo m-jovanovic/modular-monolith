@@ -1,4 +1,4 @@
-import { type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
+import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Category, Product, type ProductStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { CATALOG_SCHEMA } from "./schema.js";
@@ -15,6 +15,16 @@ interface ProductDbRow {
   status: ProductStatus;
   created_at_utc: Date | string;
   updated_at_utc: Date | string;
+}
+
+/** True when `error` is a concurrent insert of the same category slug winning the unique index. */
+export function isCategorySlugConflict(error: unknown): boolean {
+  return isUniqueViolation(error, "ix_categories_slug");
+}
+
+/** True when `error` is a concurrent insert of the same SKU winning the unique index. */
+export function isSkuConflict(error: unknown): boolean {
+  return isUniqueViolation(error, "ix_products_sku");
 }
 
 /** The catalog module database: runs a unit of work inside one `catalog` schema transaction. */
@@ -80,12 +90,14 @@ export class CatalogTransaction {
     );
   }
 
+  /** Loads the product and locks its row until the transaction ends, so concurrent commands apply in turn. */
   public async getProduct(id: string): Promise<Product | null> {
     const res = await this.tx.client.query<ProductDbRow>(
       `SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
               status, created_at_utc, updated_at_utc
        FROM catalog.products
-       WHERE id = $1::uuid`,
+       WHERE id = $1::uuid
+       FOR UPDATE`,
       [id],
     );
     const row = res.rows[0];
