@@ -7,7 +7,10 @@
 // PHASE selects the executor:
 //   warmup    constant VUs, not recorded (lets JITs and connection pools settle)
 //   steady    open model at a fixed arrival rate: latency, CPU and memory at the same load for every runtime
-//   capacity  closed model, VUs with no think time: the most throughput the runtime reaches
+//   capacity  closed model, VUs with no think time: the most throughput the runtime reaches. Sign-in and
+//             registration are left out: each is one Argon2id hash, a fixed cost that is the same in every
+//             language, and in a closed loop a queue of hashes would hold back every other request
+//   signin    closed model of sign-ins only: how many Argon2id-hashed sign-ins per second the runtime serves
 //   sustained open model at the arrival rate run.sh is probing or holding: the most throughput the runtime
 //             keeps up with (latency in bounds and the saga backlog flat), so it could go on indefinitely
 import http from 'k6/http';
@@ -29,6 +32,7 @@ const SCENARIOS = {
   warmup: { executor: 'constant-vus', vus: Number(__ENV.WARMUP_VUS || 16), duration: __ENV.WARMUP_DURATION || '30s' },
   steady: { executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION, preAllocatedVUs: 100, maxVUs: 1000 },
   capacity: { executor: 'constant-vus', vus: VUS, duration: DURATION },
+  signin: { executor: 'constant-vus', vus: Number(__ENV.SIGNIN_VUS || 32), duration: DURATION },
   // Enough VUs that the arrival rate is never limited by k6 while latency is inside the limit; when the
   // runtime falls behind, k6 runs out of VUs and reports the iterations it could not start as dropped.
   sustained: { executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION, preAllocatedVUs: 500, maxVUs: 2000 },
@@ -57,8 +61,14 @@ const ACTIONS = [
   ['deliverShipment', 1],
   ['restock', 0.5],
 ];
+// The capacity phase measures the request path without password hashing, which the signin phase measures on its
+// own; the sign-in phase runs nothing else.
+const PHASE_WEIGHTS = {
+  capacity: { login: 0, register: 0 },
+  signin: Object.fromEntries(ACTIONS.map((a) => [a[0], a[0] === 'login' ? 1 : 0])),
+};
 // WEIGHTS='{"login":0}' overrides weights for experiments; published runs use the defaults above.
-const OVERRIDES = __ENV.WEIGHTS ? JSON.parse(__ENV.WEIGHTS) : {};
+const OVERRIDES = Object.assign({}, PHASE_WEIGHTS[PHASE] || {}, __ENV.WEIGHTS ? JSON.parse(__ENV.WEIGHTS) : {});
 ACTIONS.forEach((a) => { if (OVERRIDES[a[0]] !== undefined) a[1] = Number(OVERRIDES[a[0]]); });
 const TOTAL_WEIGHT = ACTIONS.reduce((s, a) => s + a[1], 0);
 

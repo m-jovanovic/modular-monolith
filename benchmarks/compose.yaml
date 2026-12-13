@@ -83,7 +83,7 @@ services:
       - "8080"
 
   k6:
-    image: grafana/k6:${BENCH_K6_VERSION:-1.4.2}
+    image: grafana/k6:${BENCH_K6_VERSION:-2.4.0}
     profiles: ["load"]
     cpuset: "${BENCH_K6_CPUSET:-}"
     user: "${BENCH_UID:-0}"
