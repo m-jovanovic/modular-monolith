@@ -65,8 +65,21 @@ export class Metrics {
   private readonly startTimeUnixNano = BigInt(Date.now()) * 1_000_000n;
   private readonly counters = new Map<string, Map<string, CounterPoint>>();
   private readonly histograms = new Map<string, Map<string, HistogramPoint>>();
+  private recordingEnabled = true;
+
+  /** While false, add and record return at once; an OTLP exporter turns it on for the registry it exports. */
+  public setRecording(recording: boolean): void {
+    this.recordingEnabled = recording;
+  }
+
+  public get recording(): boolean {
+    return this.recordingEnabled;
+  }
 
   public add(name: string, delta: number, attributes: MetricAttributes = {}): void {
+    if (!this.recordingEnabled) {
+      return;
+    }
     let points = this.counters.get(name);
     if (!points) {
       points = new Map();
@@ -79,6 +92,9 @@ export class Metrics {
   }
 
   public record(name: string, value: number, attributes: MetricAttributes = {}): void {
+    if (!this.recordingEnabled) {
+      return;
+    }
     let points = this.histograms.get(name);
     if (!points) {
       points = new Map();
@@ -135,5 +151,9 @@ export class Metrics {
   }
 }
 
-/** The process-wide registry. Recording is cheap and always on; only export needs an OTLP endpoint. */
+/**
+ * The process-wide registry. It records only once an OTLP exporter runs, so a process that exports nothing pays
+ * nothing per request, as in .NET, Go and Java.
+ */
 export const metrics = new Metrics();
+metrics.setRecording(false);

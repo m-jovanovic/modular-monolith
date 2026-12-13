@@ -43,6 +43,9 @@ export interface AppRuntimeInstance {
 
 /** http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path. */
 function recordRequestDuration(method: string, matchedRoute: string, status: number, startedMs: number): void {
+  if (!metrics.recording) {
+    return;
+  }
   const attributes: Record<string, string> = {
     "http.request.method": method,
     "http.response.status_code": status.toString(),

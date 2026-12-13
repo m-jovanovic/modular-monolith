@@ -578,6 +578,8 @@ def _camel_param(match: re.Match[str]) -> str:
 
 def _record_request_duration(scope: Scope, status_code: int, started: float) -> None:
     """http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path."""
+    if not metrics.recording:
+        return
     attributes = {"http.request.method": scope["method"], "http.response.status_code": str(status_code)}
     route = scope.get("route")
     path = getattr(route, "path", None)

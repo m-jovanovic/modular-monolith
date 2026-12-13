@@ -3,6 +3,7 @@
 //! Every runtime emits the same instruments as the .NET reference.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use crate::telemetry::unix_time_nanos;
@@ -41,13 +42,19 @@ struct HistogramPoint {
 
 pub struct Metrics {
     start_unix_nano: u64,
+    recording: AtomicBool,
     counters: Mutex<BTreeMap<SeriesKey, i64>>,
     histograms: Mutex<BTreeMap<SeriesKey, HistogramPoint>>,
 }
 
-static METRICS: LazyLock<Metrics> = LazyLock::new(Metrics::new);
+static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
+    let metrics = Metrics::new();
+    metrics.set_recording(false);
+    metrics
+});
 
-/// The process-wide registry. Recording is always on; only export needs an OTLP endpoint.
+/// The process-wide registry. It records only once an OTLP exporter is running (see
+/// [`Metrics::set_recording`]), so a process that exports nothing pays nothing per request, as in .NET, Go and Java.
 pub fn metrics() -> &'static Metrics {
     &METRICS
 }
@@ -78,13 +85,26 @@ impl Metrics {
     pub fn new() -> Self {
         Self {
             start_unix_nano: unix_time_nanos(),
+            recording: AtomicBool::new(true),
             counters: Mutex::new(BTreeMap::new()),
             histograms: Mutex::new(BTreeMap::new()),
         }
     }
 
+    /// Turns recording on or off; while it is off, [`Metrics::add`] and [`Metrics::record`] return at once.
+    pub fn set_recording(&self, recording: bool) {
+        self.recording.store(recording, Ordering::Relaxed);
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.load(Ordering::Relaxed)
+    }
+
     /// Increments a monotonic counter.
     pub fn add(&self, name: &str, delta: i64, attributes: &[(&str, &str)]) {
+        if !self.is_recording() {
+            return;
+        }
         if let Ok(mut counters) = self.counters.lock() {
             *counters.entry(series(name, attributes)).or_insert(0) += delta;
         }
@@ -92,6 +112,9 @@ impl Metrics {
 
     /// Adds one measurement to an explicit-bucket histogram ([`HTTP_DURATION_BOUNDS`]).
     pub fn record(&self, name: &str, value: f64, attributes: &[(&str, &str)]) {
+        if !self.is_recording() {
+            return;
+        }
         if let Ok(mut histograms) = self.histograms.lock() {
             let point = histograms
                 .entry(series(name, attributes))
@@ -168,6 +191,11 @@ mod tests {
     #[test]
     fn counters_and_histograms_render_as_cumulative_otlp() {
         let m = Metrics::default();
+        m.set_recording(false);
+        m.add(OUTBOX_DISPATCHED, 5, &[("context", "orders")]);
+        m.record(HTTP_SERVER_REQUEST_DURATION, 1.0, &[("http.route", "/a")]);
+        assert!(m.collect(1).is_empty());
+        m.set_recording(true);
         assert!(m.collect(1).is_empty());
         m.add(OUTBOX_DISPATCHED, 2, &[("context", "orders")]);
         m.add(OUTBOX_DISPATCHED, 1, &[("context", "orders")]);

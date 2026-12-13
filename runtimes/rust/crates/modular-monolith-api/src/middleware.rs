@@ -131,6 +131,9 @@ fn record_request_duration(
     start_ns: u64,
     end_ns: u64,
 ) {
+    if !metrics().is_recording() {
+        return;
+    }
     let status = status.to_string();
     let mut attributes = vec![
         ("http.request.method", method),

@@ -50,13 +50,18 @@ class Metrics:
         self._lock = threading.Lock()
         self._counters: dict[_Series, int] = {}
         self._histograms: dict[_Series, _Histogram] = {}
+        self.recording = True
 
     def add(self, name: str, delta: int = 1, attributes: Mapping[str, str] | None = None) -> None:
+        if not self.recording:
+            return
         key = (name, tuple(sorted((attributes or {}).items())))
         with self._lock:
             self._counters[key] = self._counters.get(key, 0) + delta
 
     def record(self, name: str, value: float, attributes: Mapping[str, str] | None = None) -> None:
+        if not self.recording:
+            return
         key = (name, tuple(sorted((attributes or {}).items())))
         with self._lock:
             point = self._histograms.setdefault(key, _Histogram())
@@ -111,5 +116,7 @@ class Metrics:
         return [out[name] for name in sorted(out)]
 
 
+# The process-wide registry. It records only once an OTLP exporter with an endpoint is created, so a process that
+# exports nothing pays nothing per request, as in .NET, Go and Java.
 metrics = Metrics()
-"""The process-wide registry. Recording is always on; only export needs an OTLP endpoint."""
+metrics.recording = False

@@ -187,6 +187,8 @@ class OtlpHttpExporter:
             ]
         }
         self._metrics = registry if registry is not None else process_metrics
+        if self._base_url is not None:
+            self._metrics.recording = True
         self._metric_interval = max(0.1, metric_interval_seconds)
         # deques are thread-safe for append/popleft, so logging from worker threads is fine.
         self._spans: deque[SpanRecord] = deque(maxlen=2048)

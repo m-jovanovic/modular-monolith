@@ -190,6 +190,7 @@ impl SpanSink {
             .build()
             .ok()?;
 
+        crate::metrics::metrics().set_recording(true);
         let (sender, mut spans) = mpsc::channel::<RecordedSpan>(2048);
         let (log_sender, mut logs) = mpsc::channel::<serde_json::Value>(2048);
         if let Ok(mut slot) = LOG_SENDER.lock() {
