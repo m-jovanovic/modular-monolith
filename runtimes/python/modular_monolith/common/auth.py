@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
+import threading
 import time
 import urllib.request
 from collections.abc import Sequence
@@ -14,6 +16,8 @@ from argon2 import PasswordHasher as Argon2LibraryHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from argon2.low_level import Type as Argon2Type
 from argon2.low_level import hash_secret as argon2_hash_secret
+
+logger = logging.getLogger("modular_monolith.auth")
 
 
 @dataclass(frozen=True)
@@ -168,6 +172,35 @@ class Hs512JwtProvider:
             return None
 
 
+# How long a discovery document and a JWK Set are used before they are fetched again, and how long a
+# failed discovery refresh waits before the next attempt.
+_OIDC_CACHE_SECONDS = 300.0
+_OIDC_RETRY_SECONDS = 30.0
+
+
+class _LastKnownGoodJwkClient(jwt.PyJWKClient):
+    """A JWKS client that keeps serving the last key set it fetched when a refresh fails, so an outage of the
+    identity provider does not turn every request into a 401 once the cached set expires."""
+
+    def __init__(self, uri: str) -> None:
+        super().__init__(uri, cache_jwk_set=True, lifespan=_OIDC_CACHE_SECONDS, timeout=10)
+        self._last_good: Any = None
+
+    def fetch_data(self) -> Any:
+        try:
+            data = super().fetch_data()
+        except jwt.PyJWKClientConnectionError as exc:
+            if self._last_good is None:
+                raise
+            logger.warning("OIDC JWKS refresh failed (%s); serving the last key set.", type(exc).__name__)
+            # Cached again for a full lifespan: the next attempt waits instead of retrying on every request.
+            assert self.jwk_set_cache is not None
+            self.jwk_set_cache.put(self._last_good)
+            return self._last_good
+        self._last_good = data
+        return data
+
+
 class OidcJwtVerifier:
     def __init__(
         self,
@@ -183,6 +216,8 @@ class OidcJwtVerifier:
         self._issuer: str | None = None
         self._jwks_client: jwt.PyJWKClient | None = None
         self._discovery_expires_at: float = 0.0
+        # One thread refreshes discovery at a time; the others keep using the document they have.
+        self._refresh_lock = threading.Lock()
 
     def verify_token(self, token: str) -> dict[str, Any] | None:
         try:
@@ -212,14 +247,52 @@ class OidcJwtVerifier:
                 },
             )
             return decoded if isinstance(decoded, dict) else None
-        except Exception:
+        except jwt.PyJWKClientConnectionError as exc:
+            logger.warning("OIDC token not verified: the JWKS endpoint is unreachable (%s).", type(exc).__name__)
+            return None
+        except jwt.PyJWTError as exc:
+            # The token itself: expired, wrong audience, bad signature, unknown key. Only the class is logged.
+            logger.info("OIDC token rejected (%s).", type(exc).__name__)
+            return None
+        except Exception as exc:
+            # Discovery failed with no earlier document to fall back on.
+            logger.warning("OIDC token not verified (%s).", type(exc).__name__)
             return None
 
     def _ensure_discovery(self) -> tuple[str, jwt.PyJWKClient]:
+        issuer, jwks_client = self._issuer, self._jwks_client
+        if issuer is not None and jwks_client is not None:
+            if time.monotonic() < self._discovery_expires_at or not self._refresh_lock.acquire(blocking=False):
+                return issuer, jwks_client
+        else:
+            self._refresh_lock.acquire()
+        try:
+            return self._refresh_discovery()
+        finally:
+            self._refresh_lock.release()
+
+    def _refresh_discovery(self) -> tuple[str, jwt.PyJWKClient]:
         now = time.monotonic()
         if self._issuer is not None and self._jwks_client is not None and now < self._discovery_expires_at:
             return self._issuer, self._jwks_client
+        try:
+            issuer, jwks_uri = self._fetch_discovery()
+        except Exception as exc:
+            if self._issuer is None or self._jwks_client is None:
+                raise
+            logger.warning(
+                "OIDC discovery refresh failed (%s); keeping the last discovery document.", type(exc).__name__
+            )
+            self._discovery_expires_at = now + _OIDC_RETRY_SECONDS
+            return self._issuer, self._jwks_client
 
+        if self._jwks_client is None or self._jwks_client.uri != jwks_uri:
+            self._jwks_client = _LastKnownGoodJwkClient(jwks_uri)
+        self._issuer = issuer
+        self._discovery_expires_at = now + _OIDC_CACHE_SECONDS
+        return self._issuer, self._jwks_client
+
+    def _fetch_discovery(self) -> tuple[str, str]:
         if not self._authority:
             raise ValueError("OIDC authority is not configured.")
         if self._require_https and not self._authority.lower().startswith("https://"):
@@ -238,16 +311,15 @@ class OidcJwtVerifier:
             raise ValueError("OIDC discovery document missing issuer or jwks_uri.")
         if self._require_https and not jwks_uri.lower().startswith("https://"):
             raise ValueError("OIDC jwks_uri must use HTTPS when RequireHttpsMetadata is enabled.")
-
-        self._issuer = issuer
-        self._jwks_client = jwt.PyJWKClient(jwks_uri, cache_jwk_set=True, lifespan=300, timeout=10)
-        self._discovery_expires_at = now + 300.0
-        return self._issuer, self._jwks_client
+        return issuer, jwks_uri
 
 
 class InMemoryCacheService:
+    SWEEP_INTERVAL_SECONDS = 60.0
+
     def __init__(self) -> None:
         self._entries: dict[str, tuple[float, Any]] = {}
+        self._next_sweep_at = time.monotonic() + self.SWEEP_INTERVAL_SECONDS
 
     async def get(self, key: str) -> Any | None:
         entry = self._entries.get(key)
@@ -260,7 +332,12 @@ class InMemoryCacheService:
         return val
 
     async def set(self, key: str, value: Any, ttl_seconds: int = 300) -> None:
-        self._entries[key] = (time.monotonic() + ttl_seconds, value)
+        now = time.monotonic()
+        if now >= self._next_sweep_at:
+            # An entry nobody reads again is otherwise only dropped when its key is read.
+            self._entries = {k: entry for k, entry in self._entries.items() if entry[0] > now}
+            self._next_sweep_at = now + self.SWEEP_INTERVAL_SECONDS
+        self._entries[key] = (now + ttl_seconds, value)
 
     async def remove(self, key: str) -> None:
         self._entries.pop(key, None)

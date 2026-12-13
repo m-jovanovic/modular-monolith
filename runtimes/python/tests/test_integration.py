@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 
@@ -2346,6 +2347,266 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DELETE FROM users.users WHERE id = %s", (user_id,))
 
 
+async def _wait_until_blocked_on(test: unittest.TestCase, pool: Any, table: str, task: asyncio.Task[Any]) -> None:
+    """Returns once a statement touching `table` waits for a lock, failing if `task` finished first."""
+    async with pool.connection() as observer:
+        while True:
+            cur = await observer.execute(
+                "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                "WHERE NOT l.granted AND a.query LIKE %s",
+                (f"%{table}%",),
+            )
+            if (await cur.fetchone())["n"] > 0:
+                return
+            test.assertFalse(task.done(), f"The command did not wait for the {table} row lock.")
+            await asyncio.sleep(0.01)
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
+    """Commands that read an aggregate, change it and write it back hold its row lock; check-then-insert races
+    end in the conflict error, not a 500."""
+
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.modules.catalog.database.migrations import apply_catalog_migrations
+        from modular_monolith.modules.users.database.migrations import apply_users_migrations
+
+        self.pool = create_async_pool(TEST_DB_URL, 6)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_users_migrations(self.pool)
+        await apply_catalog_migrations(self.pool)
+
+    async def _product(self, status: str = "Active") -> tuple[UUID, UUID]:
+        category_id, product_id = uuid4(), uuid4()
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) "
+                "VALUES (%s, %s, 'Locks', '', now())",
+                (category_id, f"locks-{category_id.hex}"),
+            )
+            await conn.execute(
+                "INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, "
+                "weight_grams, status, created_at_utc, updated_at_utc) "
+                "VALUES (%s, %s, %s, 'Lock', '', 10.00, 'USD', 100, %s, now(), now())",
+                (product_id, category_id, f"LOCK-{product_id.hex[:12].upper()}", status),
+            )
+        return category_id, product_id
+
+    async def _user(self, identity_id: str | None = None) -> tuple[UUID, str]:
+        user_id = uuid4()
+        email = f"{user_id.hex}@example.com"
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, "
+                "created_at_utc) VALUES (%s, %s, 'Ada', 'Byron', NULL, %s, TRUE, now())",
+                (user_id, email, identity_id or str(user_id)),
+            )
+            await conn.execute("INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, 'Customer')", (user_id,))
+        return user_id, email
+
+    async def test_price_update_waiting_on_a_discontinue_does_not_write_the_product_back_as_active(self) -> None:
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
+        from modular_monolith.modules.catalog.domain import ProductPriceUpdatedDomainEvent
+        from modular_monolith.modules.catalog.features.update_product_price import (
+            UpdateProductPriceCommand,
+            UpdateProductPriceCommandHandler,
+        )
+
+        _, product_id = await self._product()
+        db = CatalogDb(self.pool)
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        db.on(ProductPriceUpdatedDomainEvent, "Test", _published)
+        update_price = db.transactional(UpdateProductPriceCommandHandler(system_clock, db).handle)
+
+        # A discontinue holds the product's row while the price update starts.
+        async with self.pool.connection() as holder, holder.transaction():
+            await holder.execute("SELECT id FROM catalog.products WHERE id = %s FOR UPDATE", (product_id,))
+            update = asyncio.create_task(update_price(UpdateProductPriceCommand(product_id, Decimal("12.50"))))
+            await _wait_until_blocked_on(self, self.pool, "catalog.products", update)
+            await holder.execute("UPDATE catalog.products SET status = 'Discontinued' WHERE id = %s", (product_id,))
+
+        res = await update
+        self.assertEqual("Catalog.ProductDiscontinued", res.error.code)
+        async with self.pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT status, unit_price FROM catalog.products WHERE id = %s", (product_id,))
+            ).fetchone()
+        self.assertEqual(("Discontinued", Decimal("10.00")), (row["status"], row["unit_price"]))
+
+    async def test_role_change_waits_for_the_user_row_writes_only_roles_and_evicts_after_commit(self) -> None:
+        from modular_monolith.common.auth import InMemoryCacheService
+        from modular_monolith.modules.users.database.users_db import UsersDb
+        from modular_monolith.modules.users.features.change_user_role import (
+            ChangeUserRoleCommand,
+            ChangeUserRoleCommandHandler,
+        )
+
+        user_id, _ = await self._user()
+        pool = self.pool
+        roles_seen_at_eviction: list[list[str]] = []
+
+        class _Cache(InMemoryCacheService):
+            async def remove(self, key: str) -> None:
+                async with pool.connection() as conn:
+                    cur = await conn.execute("SELECT role_name FROM users.user_roles WHERE user_id = %s", (user_id,))
+                    roles_seen_at_eviction.append([r["role_name"] for r in await cur.fetchall()])
+                await super().remove(key)
+
+        handler = ChangeUserRoleCommandHandler(_Cache(), UsersDb(self.pool))
+
+        # The user's own profile update holds the row and commits a new name while the role change waits.
+        async with self.pool.connection() as holder, holder.transaction():
+            await holder.execute("SELECT id FROM users.users WHERE id = %s FOR UPDATE", (user_id,))
+            change = asyncio.create_task(handler.handle(ChangeUserRoleCommand(user_id, "WarehouseOperator")))
+            await _wait_until_blocked_on(self, self.pool, "users.users", change)
+            await holder.execute("UPDATE users.users SET first_name = 'Grace' WHERE id = %s", (user_id,))
+
+        self.assertTrue((await change).is_success)
+        async with self.pool.connection() as conn:
+            name = await (await conn.execute("SELECT first_name FROM users.users WHERE id = %s", (user_id,))).fetchone()
+        self.assertEqual("Grace", name["first_name"])
+        self.assertEqual([["WarehouseOperator"]], roles_seen_at_eviction)
+        self.assertTrue((await handler.handle(ChangeUserRoleCommand(uuid4(), "Admin"))).is_failure)
+
+    async def test_registration_and_login_hash_with_no_pooled_connection_and_a_lost_email_race_is_a_conflict(
+        self,
+    ) -> None:
+        from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
+        from modular_monolith.common.database import PostgresQueryExecutor
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.users.database.users_db import UsersDb
+        from modular_monolith.modules.users.domain import UserRegisteredDomainEvent
+        from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
+        from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
+        from modular_monolith.modules.users.features.register_user import (
+            RegisterUserCommand,
+            RegisterUserCommandHandler,
+        )
+
+        pool = self.pool
+        connections_out_while_hashing: list[int] = []
+
+        class _Hasher(Argon2idPasswordHasher):
+            def _record(self) -> None:
+                stats = pool.get_stats()
+                connections_out_while_hashing.append(stats["pool_size"] - stats["pool_available"])
+
+            def hash_password(self, password: str, salt: bytes | None = None) -> str:
+                self._record()
+                return super().hash_password(password, salt)
+
+            def verify_password(self, password: str, password_hash: str) -> bool:
+                self._record()
+                return super().verify_password(password, password_hash)
+
+        db = UsersDb(self.pool)
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        db.on(UserRegisteredDomainEvent, "Test", _published)
+        register = RegisterUserCommandHandler(_Hasher(), system_clock, db)
+        jwt = Hs512JwtProvider("iss", "aud", "x" * 64)
+        login = LoginUserCommandHandler(_Hasher(), jwt, GetUserPermissionsQueryHandler(PostgresQueryExecutor(pool)), db)
+
+        email = f"{uuid4().hex}@example.com"
+        registered = await register.handle(RegisterUserCommand(email, "Demo!User123", "Ada", "Byron"))
+        self.assertTrue(registered.is_success)
+        self.assertTrue((await login.handle(LoginUserCommand(email, "Demo!User123"))).is_success)
+        self.assertEqual([0, 0], connections_out_while_hashing)
+
+        # A concurrent registration inserted the email after this one checked it.
+        async def _not_taken(_email: str) -> bool:
+            return False
+
+        with patch.object(db, "user_exists_by_email", _not_taken):
+            lost = await register.handle(RegisterUserCommand(email.upper(), "Demo!User123", "Ada", "Byron"))
+        self.assertEqual("Users.EmailAlreadyInUse", lost.error.code)
+
+    async def test_first_sign_ins_of_one_identity_racing_return_the_user_the_other_one_provisioned(self) -> None:
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.users.database.users_db import UsersDb
+        from modular_monolith.modules.users.domain import UserRegisteredDomainEvent
+        from modular_monolith.modules.users.features.provision_external_user import (
+            ProvisionExternalUserCommand,
+            ProvisionExternalUserCommandHandler,
+        )
+
+        identity = f"ext-{uuid4().hex}"
+        user_id, email = await self._user(identity)
+        _, other_email = await self._user()
+        db = UsersDb(self.pool)
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        db.on(UserRegisteredDomainEvent, "Test", _published)
+        provision = ProvisionExternalUserCommandHandler(system_clock, db)
+        real_by_identity = db.get_user_by_identity_id
+        lookups = 0
+
+        async def _not_there_yet(identity_id: str) -> Any:
+            # The first lookup ran before the other request committed; the re-read after the conflict sees it.
+            nonlocal lookups
+            lookups += 1
+            return None if lookups == 1 else await real_by_identity(identity_id)
+
+        async def _no_email(_email: str) -> Any:
+            return None
+
+        with (
+            patch.object(db, "get_user_by_identity_id", _not_there_yet),
+            patch.object(db, "get_user_by_email", _no_email),
+        ):
+            same = await provision.handle(ProvisionExternalUserCommand(identity, email, "Ada", "Byron"))
+            lookups = 0
+            taken = await provision.handle(ProvisionExternalUserCommand(f"ext-{uuid4().hex}", other_email, "A", "B"))
+        self.assertEqual(user_id, same.value)
+        self.assertEqual("Users.EmailAlreadyInUse", taken.error.code)
+
+    async def test_category_and_product_created_by_a_concurrent_request_are_conflicts(self) -> None:
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
+        from modular_monolith.modules.catalog.features.create_category import (
+            CreateCategoryCommand,
+            CreateCategoryCommandHandler,
+        )
+        from modular_monolith.modules.catalog.features.create_product import (
+            CreateProductCommand,
+            CreateProductCommandHandler,
+        )
+
+        category_id, product_id = await self._product(status="Draft")
+        db = CatalogDb(self.pool)
+        async with self.pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT c.slug, p.sku FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id "
+                    "WHERE p.id = %s",
+                    (product_id,),
+                )
+            ).fetchone()
+
+        async def _free(_value: str) -> bool:
+            return False
+
+        with patch.object(db, "category_exists_by_slug", _free), patch.object(db, "product_exists_by_sku", _free):
+            category = await CreateCategoryCommandHandler(system_clock, db).handle(
+                CreateCategoryCommand(row["slug"], "Locks", "")
+            )
+            product = await CreateProductCommandHandler(system_clock, db).handle(
+                CreateProductCommand(category_id, row["sku"], "Lock", "", Decimal("1"), "USD", 1, False)
+            )
+        self.assertEqual("Catalog.CategorySlugExists", category.error.code)
+        self.assertEqual("Catalog.DuplicateSku", product.error.code)
+
+
 @unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
 class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
@@ -2726,11 +2987,9 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
 
             # Users edge cases: deactivated user login, external user provisioning/linking
             get_perms_q = GetUserPermissionsQueryHandler(qe)
-            login = users_db.transactional(
-                LoginUserCommandHandler(Argon2idPasswordHasher(), jwt, get_perms_q, users_db).handle
-            )
-            provision = users_db.transactional(ProvisionExternalUserCommandHandler(clock, users_db).handle)
-            register = users_db.transactional(users_app.register_user.handle)
+            login = LoginUserCommandHandler(Argon2idPasswordHasher(), jwt, get_perms_q, users_db).handle
+            provision = ProvisionExternalUserCommandHandler(clock, users_db).handle
+            register = users_app.register_user.handle
             self.assertTrue((await GetUserQueryHandler(qe).handle(uuid4())).is_failure)
 
             deact_email = f"deact-{uuid4().hex[:6]}@example.com"

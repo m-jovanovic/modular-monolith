@@ -100,10 +100,10 @@ def build_catalog_module(
 
     router = APIRouter(tags=["Catalog"])
     register_get_categories_endpoint(router, get_cats_q.handle)
-    register_create_category_endpoint(router, db.transactional(create_cat_h.handle))
+    register_create_category_endpoint(router, create_cat_h.handle)
     register_search_products_endpoint(router, search_q.handle)
     register_get_product_by_id_endpoint(router, get_prod_q.handle)
-    register_create_product_endpoint(router, db.transactional(create_prod_h.handle))
+    register_create_product_endpoint(router, create_prod_h.handle)
     register_publish_product_endpoint(router, db.transactional(publish_h.handle))
     register_update_product_details_endpoint(router, db.transactional(update_details_h.handle))
     register_update_product_price_endpoint(router, db.transactional(update_price_h.handle))
@@ -114,8 +114,8 @@ def build_catalog_module(
         db=db,
         outbox=OutboxProcessor(db, outbox_options),
         public_api=public_api,
-        create_category=db.transactional(create_cat_h.handle),
-        create_product=db.transactional(create_prod_h.handle),
+        create_category=create_cat_h.handle,
+        create_product=create_prod_h.handle,
         get_categories=get_cats_q.handle,
     )
 

@@ -61,8 +61,7 @@ class UsersModule:
         role = Role.from_name(role_name)
         if role is None:
             raise ValueError(f"Unknown role '{role_name}'.")
-        async with self.db.transaction_scope():
-            return await self.register_user.handle_with_role(command, role)
+        return await self.register_user.handle_with_role(command, role)
 
 
 def build_users_module(
@@ -102,23 +101,23 @@ def build_users_module(
 
     router = APIRouter(tags=["Users"])
     limited = APIRouter(dependencies=[Depends(auth_rate_limit)])
+    # Register, role change and provisioning open their own transaction and login needs none: registration and
+    # login hash a password with no connection held, and the role change evicts the permission cache after commit.
     register_register_user_endpoint(
-        limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_REGISTER, db.transactional(register_h.handle)
+        limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_REGISTER, register_h.handle
     )
-    register_login_user_endpoint(
-        limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_LOGIN, db.transactional(login_h.handle)
-    )
+    register_login_user_endpoint(limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_LOGIN, login_h.handle)
     router.include_router(limited)
     register_get_current_user_endpoint(router, get_user_q.handle)
     register_get_users_endpoint(router, get_users_q.handle)
     register_update_user_profile_endpoint(router, db.transactional(update_profile_h.handle))
-    register_change_user_role_endpoint(router, db.transactional(change_role_h.handle))
+    register_change_user_role_endpoint(router, change_role_h.handle)
 
     return UsersModule(
         router=router,
         db=db,
         outbox=OutboxProcessor(db, outbox_options),
-        permission_service=UsersPermissionService(get_perms_q, db.transactional(provision_h.handle), cache),
+        permission_service=UsersPermissionService(get_perms_q, provision_h.handle, cache),
         register_user=register_h,
     )
 

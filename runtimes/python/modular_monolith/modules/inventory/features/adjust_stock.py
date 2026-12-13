@@ -10,7 +10,7 @@ from pydantic import ConfigDict, StrictInt
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
-from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.kernel import INT32_MAX, Clock, Validator
 from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.inventory.contracts import LowStockDetectedIntegrationEvent
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
@@ -32,13 +32,16 @@ class AdjustStockCommandHandler:
         self._db = db
 
     async def handle(self, command: AdjustStockCommand) -> Result[None]:
-        err = (
+        v = (
             Validator()
             .not_empty_uuid("ProductId", command.product_id)
             .not_empty("Reason", command.reason)
             .max_length("Reason", command.reason, 250)
-            .build_error()
+            .between("QuantityDelta", command.quantity_delta, -INT32_MAX, INT32_MAX)
         )
+        if command.reorder_threshold is not None:
+            v.less_than_or_equal("ReorderThreshold", command.reorder_threshold, INT32_MAX)
+        err = v.build_error()
         if err is not None:
             return Result.failure(err)
 

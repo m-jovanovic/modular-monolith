@@ -42,13 +42,16 @@ class ChangeUserRoleCommandHandler:
         if role is None:
             return Result.failure(UserErrors.invalid_role(command.role_name))
 
-        user = await self._db.get_user(command.user_id)
-        if user is None:
-            return Result.failure(UserErrors.not_found(command.user_id))
+        async with self._db.transaction_scope():
+            user = await self._db.get_user_for_update(command.user_id)
+            if user is None:
+                return Result.failure(UserErrors.not_found(command.user_id))
 
-        user.set_single_role(role)
-        self._db.update_user(user)
-        await self._db.save_changes()
+            user.set_single_role(role)
+            self._db.replace_roles(user)
+            await self._db.save_changes()
+
+        # Evicted once the new role is committed: a request in between would otherwise cache the old one again.
         await self._cache.remove(f"auth:permissions:{user.identity_id}")
         return Result.success()
 

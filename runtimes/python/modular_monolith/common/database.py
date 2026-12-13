@@ -67,6 +67,16 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
 _ambient_connection: ContextVar[Any | None] = ContextVar("modular_monolith_ambient_connection", default=None)
 
 
+UNIQUE_VIOLATION = "23505"
+
+
+def is_unique_violation(error: BaseException, index_name: str) -> bool:
+    """True when `error` is PostgreSQL's unique violation (SQLSTATE 23505) of the index `index_name`: a
+    concurrent write took the value between a command's existence check and its insert."""
+    diag = getattr(error, "diag", None)
+    return getattr(error, "sqlstate", None) == UNIQUE_VIOLATION and getattr(diag, "constraint_name", None) == index_name
+
+
 Query = tuple[str, Sequence[Any]]
 """A statement and its parameters."""
 
@@ -300,6 +310,10 @@ class ModuleDatabase:
 
     def route(self, wire_name: str) -> DomainEventRoute | None:
         return self._routes.get(wire_name)
+
+    def current_scope(self) -> ActiveUnitOfWorkScope | None:
+        """The transaction scope this task is in, if any."""
+        return self._scope_var.get()
 
     def require_scope(self) -> ActiveUnitOfWorkScope:
         scope = self._scope_var.get()

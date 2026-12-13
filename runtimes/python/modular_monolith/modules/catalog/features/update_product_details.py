@@ -9,7 +9,7 @@ from pydantic import ConfigDict, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
-from modular_monolith.common.kernel import Clock, Validator
+from modular_monolith.common.kernel import INT32_MAX, Clock, Validator
 from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors
@@ -37,12 +37,13 @@ class UpdateProductDetailsCommandHandler:
             .max_length("Name", command.name, 200)
             .max_length("Description", command.description, 2000)
             .greater_than("WeightGrams", command.weight_grams, 0)
+            .less_than_or_equal("WeightGrams", command.weight_grams, INT32_MAX)
             .build_error()
         )
         if err is not None:
             return Result.failure(err)
 
-        product = await self._db.get_product(command.product_id)
+        product = await self._db.get_product_for_update(command.product_id)
         if product is None:
             return Result.failure(CatalogErrors.product_not_found(command.product_id))
 

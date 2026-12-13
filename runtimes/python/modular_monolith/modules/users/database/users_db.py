@@ -7,6 +7,9 @@ from modular_monolith.common.database import ModuleDatabase
 from modular_monolith.modules.users.database.schema import USERS_SCHEMA
 from modular_monolith.modules.users.domain import Role, User
 
+EMAIL_INDEX = "ix_users_email"
+IDENTITY_ID_INDEX = "ix_users_identity_id"
+
 
 class UsersDb(ModuleDatabase):
     """The users module database: its unit of work plus every query and write against the `users` schema."""
@@ -80,7 +83,9 @@ class UsersDb(ModuleDatabase):
             created_at_utc=head["created_at_utc"],
             roles=roles,
         )
-        self.require_scope().track(user)
+        scope = self.current_scope()
+        if scope is not None:
+            scope.track(user)
         return user
 
     async def get_user(self, user_id: UUID) -> User | None:
@@ -96,23 +101,23 @@ class UsersDb(ModuleDatabase):
             await cur.execute(self._USER_LOCK_BY_ID, (user_id,))
         return await self.get_user(user_id)
 
+    # The three reads below also run with no transaction open, on a connection that goes back to the pool
+    # as soon as they return: login and registration hash a password after them, which takes tens of
+    # milliseconds of CPU, and must not hold a connection meanwhile.
     async def get_user_by_identity_id(self, identity_id: str) -> User | None:
-        scope = self.require_scope()
-        async with scope.conn.cursor() as cur:
+        async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_IDENTITY, (identity_id,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
 
     async def get_user_by_email(self, email: str) -> User | None:
-        scope = self.require_scope()
-        async with scope.conn.cursor() as cur:
+        async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_EMAIL, (email,))
             rows = await cur.fetchall()
         return self._rehydrate(list(rows))
 
     async def user_exists_by_email(self, email: str) -> bool:
-        scope = self.require_scope()
-        async with scope.conn.cursor() as cur:
+        async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_EXISTS_BY_EMAIL, (email,))
             return await cur.fetchone() is not None
 
@@ -158,6 +163,19 @@ class UsersDb(ModuleDatabase):
                         user.id,
                     ),
                 )
+                await cur.execute(self._USER_DELETE_ROLES, (user.id,))
+                for role in user.roles:
+                    await cur.execute(self._USER_INSERT_USER_ROLE, (user.id, role.name))
+
+        scope.stage(_op)
+
+    def replace_roles(self, user: User) -> None:
+        """Writes only the user's roles: the profile columns stay as the user's own updates left them."""
+        scope = self.require_scope()
+        scope.track(user)
+
+        async def _op(conn: Any) -> None:
+            async with conn.cursor() as cur:
                 await cur.execute(self._USER_DELETE_ROLES, (user.id,))
                 for role in user.roles:
                     await cur.execute(self._USER_INSERT_USER_ROLE, (user.id, role.name))

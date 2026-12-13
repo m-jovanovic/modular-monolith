@@ -9,10 +9,11 @@ from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, StrictStr
 
 from modular_monolith.common.auth import AuthContext
+from modular_monolith.common.database import is_unique_violation
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.common.web import RequestModel, problem_response, require_permission
-from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
+from modular_monolith.modules.catalog.database.catalog_db import CATEGORY_SLUG_INDEX, CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Category
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
 from modular_monolith.modules.catalog.features.validation import SLUG_SKU_RE
@@ -44,6 +45,16 @@ class CreateCategoryCommandHandler:
         if err is not None:
             return Result.failure(err)
 
+        try:
+            async with self._db.transaction_scope():
+                return await self._create(command)
+        except Exception as exc:
+            if not is_unique_violation(exc, CATEGORY_SLUG_INDEX):
+                raise
+            # A concurrent request created the same slug between the check and the insert.
+            return Result.failure(CatalogErrors.CATEGORY_SLUG_EXISTS)
+
+    async def _create(self, command: CreateCategoryCommand) -> Result[UUID]:
         slug = command.slug.strip().lower()
         if await self._db.category_exists_by_slug(slug):
             return Result.failure(CatalogErrors.CATEGORY_SLUG_EXISTS)
