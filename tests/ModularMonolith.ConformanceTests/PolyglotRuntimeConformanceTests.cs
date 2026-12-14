@@ -188,6 +188,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
         await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
         await Phase("8b Idempotent order placement and the fulfilment cancel lock", () => VerifyIdempotentOrdersAndFulfilmentLockAsync(runtime, baseUri, anonClient, db));
+        await Phase("8c Read contract (fields, filters, paging, ordering, timestamps)", () => VerifyReadContractAsync(runtime, baseUri, anonClient, db));
 
         PurchaseOrderDto? cancelledPurchase = null;
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>

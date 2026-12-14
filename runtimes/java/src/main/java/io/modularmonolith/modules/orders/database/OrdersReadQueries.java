@@ -4,15 +4,11 @@ import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
 import java.math.BigDecimal;
 import java.sql.Array;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,28 +40,31 @@ public final class OrdersReadQueries {
     public OrdersReadQueries(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
+    /**
+     * Joined after an order row source {@code o}: its lines as one array per column, in SKU order, so a read returns
+     * the orders and their lines in one statement. No lines (or no page row) yields NULLs.
+     */
+    private static final String ITEMS_LATERAL = """
+             LEFT JOIN LATERAL (
+                SELECT array_agg(oi.id ORDER BY oi.sku) AS item_ids,
+                       array_agg(oi.product_id ORDER BY oi.sku) AS item_product_ids,
+                       array_agg(oi.sku ORDER BY oi.sku) AS item_skus,
+                       array_agg(oi.product_name ORDER BY oi.sku) AS item_product_names,
+                       array_agg(oi.quantity ORDER BY oi.sku) AS item_quantities,
+                       array_agg(oi.unit_price ORDER BY oi.sku) AS item_unit_prices,
+                       array_agg(oi.line_total ORDER BY oi.sku) AS item_line_totals
+                FROM orders.order_items oi
+                WHERE oi.order_id = o.id
+            ) i ON true""";
+
+    private static final String HEAD_COLUMNS = "o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status, o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc";
+
     public Optional<OrderRow> findOrderById(UUID orderId) {
-        List<HeadRow> heads = jdbc.query(
-                "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc "
-                        + "FROM orders.orders WHERE id = ?",
-                (rs, n) -> mapHead(rs),
+        List<OrderRow> rows = jdbc.query(
+                "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + " WHERE o.id = ?",
+                (rs, n) -> toOrderRow(mapHead(rs), mapItems(rs)),
                 orderId);
-        if (heads.isEmpty()) {
-            return Optional.empty();
-        }
-        List<OrderItemRow> items = jdbc.query(
-                "SELECT id, product_id, sku, product_name, quantity, unit_price, line_total "
-                        + "FROM orders.order_items WHERE order_id = ? ORDER BY sku ASC",
-                (rs, n) -> new OrderItemRow(
-                        rs.getObject("id", UUID.class),
-                        rs.getObject("product_id", UUID.class),
-                        rs.getString("sku"),
-                        rs.getString("product_name"),
-                        rs.getInt("quantity"),
-                        rs.getBigDecimal("unit_price"),
-                        rs.getBigDecimal("line_total")),
-                orderId);
-        return Optional.of(toOrderRow(heads.get(0), items));
+        return rows.stream().findFirst();
     }
     public PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize) {
         SqlFilters filters = new SqlFilters();
@@ -77,29 +76,31 @@ public final class OrdersReadQueries {
         }
         String where = filters.where();
 
-        Integer countObj = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM orders.orders" + where,
-                Integer.class,
-                filters.args());
-        int totalCount = countObj != null ? countObj : 0;
-
-        List<HeadRow> heads = jdbc.query(
-                "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, created_at_utc, updated_at_utc "
-                        + "FROM orders.orders" + where + " ORDER BY created_at_utc DESC LIMIT ? OFFSET ?",
-                (rs, n) -> mapHead(rs),
-                filters.args(pageSize, (long) (page - 1) * pageSize));
-
-        if (heads.isEmpty()) {
-            return PagedList.of(List.of(), page, pageSize, totalCount);
-        }
-
-        UUID[] orderIds = heads.stream().map(HeadRow::id).toArray(UUID[]::new);
-        Map<UUID, List<OrderItemRow>> byOrder = fetchItemsByOrderIds(orderIds);
-
-        List<OrderRow> responses = heads.stream()
-                .map(h -> toOrderRow(h, byOrder.getOrDefault(h.id(), List.of())))
-                .toList();
-        return PagedList.of(responses, page, pageSize, totalCount);
+        // The count, the page and its lines in one statement: one pooled connection, one round trip and one
+        // snapshot. A page past the end still returns the count row, with NULL order columns.
+        int[] totalCount = {0};
+        List<OrderRow> orders = new ArrayList<>();
+        Object[] whereArgs = filters.args();
+        Object[] args = new Object[whereArgs.length * 2 + 2];
+        System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
+        System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
+        args[args.length - 2] = pageSize;
+        args[args.length - 1] = (long) (page - 1) * pageSize;
+        jdbc.query(
+                "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
+                        + "FROM (SELECT COUNT(*)::int AS total_count FROM orders.orders" + where + ") t "
+                        + "LEFT JOIN (SELECT * FROM orders.orders" + where
+                        + " ORDER BY created_at_utc DESC LIMIT ? OFFSET ?) o ON true"
+                        + ITEMS_LATERAL
+                        + " ORDER BY o.created_at_utc DESC",
+                (ResultSet rs) -> {
+                    totalCount[0] = rs.getInt("total_count");
+                    if (rs.getObject("id") != null) {
+                        orders.add(toOrderRow(mapHead(rs), mapItems(rs)));
+                    }
+                },
+                args);
+        return PagedList.of(orders, page, pageSize, totalCount[0]);
     }
     public OrdersOverviewRow computeOverview(UUID customerId) {
         SqlFilters filters = new SqlFilters();
@@ -125,32 +126,25 @@ public final class OrdersReadQueries {
                         rs.getBigDecimal("revenue")), filters.args());
     }
 
-    private Map<UUID, List<OrderItemRow>> fetchItemsByOrderIds(UUID[] orderIds) {
-        return jdbc.execute((Connection conn) -> {
-            Array arr = conn.createArrayOf("uuid", orderIds);
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT order_id, id, product_id, sku, product_name, quantity, unit_price, line_total "
-                            + "FROM orders.order_items WHERE order_id = ANY(?) ORDER BY sku ASC")) {
-                ps.setArray(1, arr);
-                try (ResultSet rs = ps.executeQuery()) {
-                    Map<UUID, List<OrderItemRow>> map = new LinkedHashMap<>();
-                    while (rs.next()) {
-                        UUID oid = rs.getObject("order_id", UUID.class);
-                        map.computeIfAbsent(oid, k -> new ArrayList<>()).add(new OrderItemRow(
-                                rs.getObject("id", UUID.class),
-                                rs.getObject("product_id", UUID.class),
-                                rs.getString("sku"),
-                                rs.getString("product_name"),
-                                rs.getInt("quantity"),
-                                rs.getBigDecimal("unit_price"),
-                                rs.getBigDecimal("line_total")));
-                    }
-                    return map;
-                }
-            } finally {
-                arr.free();
-            }
-        });
+    /** The lines {@link #ITEMS_LATERAL} aggregated onto the current row. */
+    private static List<OrderItemRow> mapItems(ResultSet rs) throws SQLException {
+        Array ids = rs.getArray("item_ids");
+        if (ids == null) {
+            return List.of();
+        }
+        UUID[] itemIds = (UUID[]) ids.getArray();
+        UUID[] productIds = (UUID[]) rs.getArray("item_product_ids").getArray();
+        String[] skus = (String[]) rs.getArray("item_skus").getArray();
+        String[] productNames = (String[]) rs.getArray("item_product_names").getArray();
+        Integer[] quantities = (Integer[]) rs.getArray("item_quantities").getArray();
+        BigDecimal[] unitPrices = (BigDecimal[]) rs.getArray("item_unit_prices").getArray();
+        BigDecimal[] lineTotals = (BigDecimal[]) rs.getArray("item_line_totals").getArray();
+        List<OrderItemRow> items = new ArrayList<>(itemIds.length);
+        for (int k = 0; k < itemIds.length; k++) {
+            items.add(new OrderItemRow(
+                    itemIds[k], productIds[k], skus[k], productNames[k], quantities[k], unitPrices[k], lineTotals[k]));
+        }
+        return items;
     }
 
     private static HeadRow mapHead(ResultSet rs) throws SQLException {

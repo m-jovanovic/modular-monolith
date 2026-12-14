@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 export interface OrderItemResponse {
   readonly id: string;
   readonly productId: string;
@@ -97,8 +98,8 @@ export function mapOrderRow(row: OrderSqlRow): OrderResponse {
     trackingCode: row.tracking_code ?? null,
     rejectionReason: row.rejection_reason ?? null,
     cancellationReason: row.cancellation_reason ?? null,
-    createdAtUtc: new Date(row.created_at_utc).toISOString(),
-    updatedAtUtc: new Date(row.updated_at_utc).toISOString(),
+    createdAtUtc: toIsoUtc(row.created_at_utc),
+    updatedAtUtc: toIsoUtc(row.updated_at_utc),
     items: row.items,
   };
 }

@@ -38,7 +38,8 @@ class NoopSpanExporter implements SpanExporter {
 }
 
 const traceStorage = new AsyncLocalStorage<TraceContext>();
-let activeExporter: SpanExporter = new NoopSpanExporter();
+const noopExporter = new NoopSpanExporter();
+let activeExporter: SpanExporter = noopExporter;
 
 export function setSpanExporter(exporter: SpanExporter): void {
   activeExporter = exporter;
@@ -121,6 +122,10 @@ export async function runWithSpan<T>(
     explicitParentTraceParent !== undefined
       ? createTraceContext(explicitParentTraceParent)
       : createChildTraceContext(traceStorage.getStore());
+  if (activeExporter === noopExporter) {
+    // Nothing exports spans: only the trace context is kept, so traceparent still propagates to the outbox.
+    return traceStorage.run(ctx, () => fn(ctx));
+  }
   const startNano = BigInt(Date.now()) * 1_000_000n;
 
   return traceStorage.run(ctx, async () => {

@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
@@ -56,7 +57,7 @@ export class GetUserQueryHandler {
       firstName: first.first_name,
       lastName: first.last_name,
       isActive: Boolean(first.is_active),
-      createdAtUtc: new Date(first.created_at_utc).toISOString(),
+      createdAtUtc: toIsoUtc(first.created_at_utc),
       roles,
     });
   }

@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 import type { DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
@@ -59,7 +60,7 @@ export class GetUsersQueryHandler {
       firstName: head.first_name,
       lastName: head.last_name,
       isActive: Boolean(head.is_active),
-      createdAtUtc: new Date(head.created_at_utc).toISOString(),
+      createdAtUtc: toIsoUtc(head.created_at_utc),
       roles: Array.from(roles).sort(),
     }));
 

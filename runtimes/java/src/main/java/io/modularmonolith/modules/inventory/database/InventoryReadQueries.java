@@ -1,8 +1,10 @@
 package io.modularmonolith.modules.inventory.database;
 
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,21 +24,28 @@ public final class InventoryReadQueries {
         return filters;
     }
 
-    public int countStockItems(boolean lowStockOnly) {
-        SqlFilters filters = stockItemFilters(lowStockOnly);
-        // Passing the (empty) argument list makes this a prepared statement, which the driver can keep on the server.
-        Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM inventory.stock_items" + filters.where(), Integer.class, filters.args());
-        return total == null ? 0 : total;
-    }
-
-    public List<StockItemRow> findStockItems(boolean lowStockOnly, int limit, long offset) {
-        SqlFilters filters = stockItemFilters(lowStockOnly);
-        String sql = "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
-                + "FROM inventory.stock_items"
-                + filters.where()
-                + " ORDER BY sku ASC LIMIT ? OFFSET ?";
-        return jdbc.query(sql, (rs, n) -> mapStockItemRow(rs), filters.args(limit, offset));
+    /**
+     * One page of stock items and the count of all that match, in one statement: one pooled connection, one round
+     * trip and one snapshot. A page past the end still returns the count row, with NULL item columns.
+     */
+    public PagedList<StockItemRow> findStockItems(boolean lowStockOnly, PagedList.Paging paging) {
+        String where = stockItemFilters(lowStockOnly).where();
+        int[] totalCount = {0};
+        List<StockItemRow> items = new ArrayList<>();
+        jdbc.query(
+                "SELECT t.total_count, s.* "
+                        + "FROM (SELECT COUNT(*)::int AS total_count FROM inventory.stock_items" + where + ") t "
+                        + "LEFT JOIN (SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, "
+                        + "reorder_threshold, is_discontinued, updated_at_utc FROM inventory.stock_items" + where
+                        + " ORDER BY sku ASC LIMIT ? OFFSET ?) s ON true ORDER BY s.sku ASC",
+                (ResultSet rs) -> {
+                    totalCount[0] = rs.getInt("total_count");
+                    if (rs.getObject("id") != null) {
+                        items.add(mapStockItemRow(rs));
+                    }
+                },
+                paging.pageSize(), paging.offset());
+        return PagedList.of(items, paging, totalCount[0]);
     }
     public Optional<StockItemRow> findStockByProductId(UUID productId) {
         List<StockItemRow> rows = jdbc.query(

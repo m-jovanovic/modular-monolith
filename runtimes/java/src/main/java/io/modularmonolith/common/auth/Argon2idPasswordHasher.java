@@ -14,9 +14,10 @@ import org.bouncycastle.crypto.params.Argon2Parameters;
 /**
  * Argon2id password hashing. One hash is pure computation over about 19 MiB for tens of milliseconds, and a virtual
  * thread is never preempted, so on the request's virtual thread it would hold a carrier thread for that long while
- * other requests wait. Hashes therefore run on a few platform threads that the operating system schedules; the
- * calling virtual thread parks until the result is ready. The pool size also caps the memory that concurrent
- * sign-ins and registrations can take.
+ * other requests wait. Hashes therefore run on one platform thread per core, which the operating system schedules;
+ * the calling virtual thread parks until the result is ready. The pool size also caps the memory that concurrent
+ * sign-ins and registrations can take. The hash itself is computed natively by libsodium when it is installed (see
+ * {@link NativeArgon2id}), as in the .NET runtime, and by BouncyCastle otherwise.
  */
 public final class Argon2idPasswordHasher implements AutoCloseable {
     private static final int ARGON2_VERSION = Argon2Parameters.ARGON2_VERSION_13; // 19
@@ -36,7 +37,7 @@ public final class Argon2idPasswordHasher implements AutoCloseable {
 
     private final SecureRandom secureRandom = new SecureRandom();
     private final ExecutorService hashingThreads = Executors.newFixedThreadPool(
-            Math.max(1, Runtime.getRuntime().availableProcessors() / 2),
+            Math.max(1, Runtime.getRuntime().availableProcessors()),
             Thread.ofPlatform().daemon().name("argon2id-", 0).factory());
 
     public String hash(String password) {
@@ -124,6 +125,9 @@ public final class Argon2idPasswordHasher implements AutoCloseable {
             int iterations,
             int parallelism,
             int hashLength) {
+        if (version == ARGON2_VERSION && NativeArgon2id.supports(parallelism, salt.length)) {
+            return NativeArgon2id.derive(password, salt, memoryKib, iterations, hashLength);
+        }
         Argon2Parameters params = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
                 .withVersion(version)
                 .withMemoryAsKB(memoryKib)

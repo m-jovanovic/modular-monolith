@@ -1,3 +1,4 @@
+import { toIsoUtc } from "../../../common/timestamps.js";
 export interface ProductResponse {
   readonly id: string;
   readonly categoryId: string;
@@ -41,7 +42,7 @@ export function mapProductRow(row: ProductSqlRow): ProductResponse {
     currency: row.currency,
     weightGrams: Number(row.weight_grams),
     status: row.status,
-    createdAtUtc: new Date(row.created_at_utc).toISOString(),
-    updatedAtUtc: new Date(row.updated_at_utc).toISOString(),
+    createdAtUtc: toIsoUtc(row.created_at_utc),
+    updatedAtUtc: toIsoUtc(row.updated_at_utc),
   };
 }

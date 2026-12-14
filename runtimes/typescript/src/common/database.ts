@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import type { PgConnectionOptions, PgSslMode } from "./config.js";
 import { logger } from "./logger.js";
+import "./timestamps.js";
 
 const { Pool } = pg;
 export type PgPool = pg.Pool;
@@ -69,11 +70,54 @@ export function createPgPool(options: PgConnectionOptions, max: number = DATABAS
     logger.error("Idle PostgreSQL connection failed and was removed from the pool", { "exception.message": err.message });
   });
   pool.on("connect", (client) => {
+    prepareStatements(client);
     client.on("error", (err) => {
       logger.error("PostgreSQL connection failed", { "exception.message": err.message });
     });
   });
   return pool;
+}
+
+/**
+ * The most distinct statements prepared on each connection, as Npgsql (Max Auto Prepare), SQLx and psycopg cap
+ * theirs. Statements past the limit run unprepared.
+ */
+export const PREPARED_STATEMENT_LIMIT = 256;
+
+const statementNames = new Map<string, string>();
+
+/** The prepared statement name for a statement text, the same on every connection; undefined past the limit. */
+export function preparedStatementName(text: string): string | undefined {
+  let name = statementNames.get(text);
+  if (name === undefined && statementNames.size < PREPARED_STATEMENT_LIMIT) {
+    name = `mm_${statementNames.size}`;
+    statementNames.set(text, name);
+  }
+  return name;
+}
+
+/**
+ * Prepares every parameterized statement this connection runs, the way the other runtimes' drivers do: node-postgres
+ * parses an unnamed statement on every execution, but a named one only once per connection and then only binds and
+ * executes it. A statement passed as a config object (`{ text, values }`) runs unprepared, which is how a caller
+ * opts out.
+ */
+function prepareStatements(client: PgPoolClient): void {
+  if (typeof client.query !== "function") {
+    return;
+  }
+  const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+  (client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
+    const [text, values, callback] = args;
+    if (typeof text === "string" && Array.isArray(values) && values.length > 0) {
+      const name = preparedStatementName(text);
+      if (name !== undefined) {
+        const config = { name, text, values };
+        return typeof callback === "function" ? query(config, callback) : query(config);
+      }
+    }
+    return query(...args);
+  };
 }
 
 /** True when `error` is PostgreSQL's unique violation (23505) of the named index or constraint. */
@@ -90,11 +134,16 @@ export class DbQueryExecutor {
     this.pool = pool;
   }
 
+  /** `prepare: false` plans the statement for its parameters every time instead of preparing it. */
   public async query<TRow extends Record<string, unknown>>(
     sql: string,
     params: readonly unknown[] = [],
+    options: { readonly prepare?: boolean } = {},
   ): Promise<readonly TRow[]> {
-    const res = await this.pool.query<TRow>(sql, [...params]);
+    const res =
+      options.prepare === false
+        ? await this.pool.query<TRow>({ text: sql, values: [...params] })
+        : await this.pool.query<TRow>(sql, [...params]);
     return res.rows;
   }
 }

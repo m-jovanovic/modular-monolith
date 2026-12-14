@@ -42,6 +42,7 @@ export class OtlpHttpExporter implements SpanExporter {
     this.resource = {
       attributes: toOtlpAttributes({ "service.name": serviceName, "telemetry.sdk.language": "nodejs" }),
     };
+    this.metrics.setRecording(true);
     const flushTimer = setInterval(() => void this.flush(), 2000);
     const metricTimer = setInterval(() => void this.exportMetrics(), Math.max(100, metricIntervalMs));
     flushTimer.unref();

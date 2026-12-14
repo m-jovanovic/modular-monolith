@@ -36,6 +36,9 @@ SUSTAINED_ATTEMPTS=4
 SUSTAINED_P99_MS=100
 SUSTAINED_DROPPED_PCT=0.1
 SUSTAINED_DRAIN=5
+REPEATS=3
+SIGNIN_VUS=32
+SIGNIN_DURATION=30s
 K6_HOST=""
 API_ADDRESS=""
 export BENCH_API_CPUS="${BENCH_API_CPUS:-2}"
@@ -56,6 +59,9 @@ Options:
   --runtimes LIST     comma-separated runtimes (default: $RUNTIMES)
   --rate N            steady phase arrival rate, requests/s (default: $RATE)
   --vus N             capacity phase virtual users (default: $VUS)
+  --repeats N         measure every runtime N times, in rounds that rotate the order; the median is reported (default: $REPEATS)
+  --signin-vus N      virtual users of the sign-in phase (default: $SIGNIN_VUS)
+  --signin-duration D length of the sign-in phase (default: $SIGNIN_DURATION)
   --duration D        length of each measured phase (default: $DURATION)
   --warmup D          unmeasured warm-up before the phases (default: $WARMUP)
   --sustained-duration D  how long the sustained rate is held to confirm it (default: $SUSTAINED_DURATION)
@@ -87,6 +93,9 @@ while [ $# -gt 0 ]; do
     --runtimes) RUNTIMES="$2"; shift 2 ;;
     --rate) RATE="$2"; shift 2 ;;
     --vus) VUS="$2"; shift 2 ;;
+    --repeats) REPEATS="$2"; shift 2 ;;
+    --signin-vus) SIGNIN_VUS="$2"; shift 2 ;;
+    --signin-duration) SIGNIN_DURATION="$2"; shift 2 ;;
     --duration) DURATION="$2"; shift 2 ;;
     --warmup) WARMUP="$2"; shift 2 ;;
     --sustained-duration) SUSTAINED_DURATION="$2"; shift 2 ;;
@@ -284,7 +293,7 @@ measure_phase() {
   # A summary left over from an earlier run must never be read as this one's.
   rm -f "$SCRATCH/k6-$phase.json"
   start_sampler "$samples"
-  run_k6 workload.js -e PHASE="$phase" -e RATE="$rate" -e VUS="$VUS" -e DURATION="$duration" -e WEIGHTS="$WEIGHTS"
+  run_k6 workload.js -e PHASE="$phase" -e RATE="$rate" -e VUS="$VUS" -e SIGNIN_VUS="$SIGNIN_VUS" -e DURATION="$duration" -e WEIGHTS="$WEIGHTS"
   stop_sampler
   after="$(psql_q "$DB_STATS_SQL")"
   # Timed from the moment the load stops, before anything else is collected.
@@ -311,6 +320,9 @@ measure_phase() {
     | ($after | with_entries(.value = (.value - ($before[.key] // 0)))) as $d
     | $k + {
         backlogDrainSeconds: $drain,
+        # Requests per second counting the time the saga needs to finish the work they started: a runtime that
+        # answers faster by leaving orders in PendingStock pays for it here. null when the backlog did not drain.
+        settledRps: (if $drain == null then null else $k.requests / ($k.durationSeconds + $drain) end),
         backlogRowsAtEnd: $backlogRows,
         api: $api,
         db: ($db + {
@@ -460,12 +472,14 @@ measure_sustained() {
     "$out/sustained.json" > "$out/sustained.json.tmp" && mv "$out/sustained.json.tmp" "$out/sustained.json"
 }
 
+# One measurement of one runtime: round $2 of $REPEATS, into $RUN_DIR/<runtime>/round-<n>/result.json. The image is
+# built and the compile times are measured in the first round only.
 bench_runtime() {
-  local runtime="$1" out="$RUN_DIR/$runtime" ready_ms idle_samples arch image_bytes
+  local runtime="$1" round="$2" out="$RUN_DIR/$1/round-$2" ready_ms idle_samples arch image_bytes
   mkdir -p "$out"
   export BENCH_RUNTIME="$runtime"
 
-  if [ "$SKIP_BUILD" -eq 0 ]; then
+  if [ "$round" -eq 1 ] && [ "$SKIP_BUILD" -eq 0 ]; then
     log "$runtime: building image"
     docker build -q -f "$REPO_ROOT/runtimes/$runtime/Dockerfile" -t "mm-bench/$runtime:local" "$REPO_ROOT" >/dev/null
   fi
@@ -473,7 +487,7 @@ bench_runtime() {
 
   # Compile times come first, while nothing else runs on the machine. A failure here costs only this number.
   echo null > "$out/compile.json"
-  if [ "$COMPILE" -eq 1 ]; then
+  if [ "$round" -eq 1 ] && [ "$COMPILE" -eq 1 ]; then
     if "$BENCH_DIR/compile.sh" --runtimes "$runtime" --runs "$COMPILE_RUNS" --json "$out/compile-all.json" >/dev/null; then
       jq --arg id "$runtime" '.[$id]' "$out/compile-all.json" > "$out/compile.json"
     else
@@ -486,7 +500,7 @@ bench_runtime() {
   start_stack "$runtime" || return 1
   ready_ms="$READY_MS"
   arch="$(api_get /api/system/architecture)"
-  log "$runtime: ready in ${ready_ms}ms ($(echo "$arch" | jq -r .runtime))"
+  log "$runtime: round $round of $REPEATS, ready in ${ready_ms}ms ($(echo "$arch" | jq -r .runtime))"
 
   sleep 5
   idle_samples="$out/samples-idle.ndjson"; : > "$idle_samples"
@@ -496,8 +510,10 @@ bench_runtime() {
 
   log "$runtime: steady phase ($RATE req/s for $DURATION)"
   measure_phase "$runtime" steady "$out"
-  log "$runtime: capacity phase ($VUS VUs for $DURATION)"
+  log "$runtime: capacity phase ($VUS VUs for $DURATION, without sign-ins)"
   measure_phase "$runtime" capacity "$out"
+  log "$runtime: sign-in phase ($SIGNIN_VUS VUs for $SIGNIN_DURATION)"
+  measure_phase "$runtime" signin "$out" "$RATE" "$SIGNIN_DURATION"
   echo null > "$out/sustained.json"
   if [ "$SUSTAINED" -eq 1 ]; then
     log "$runtime: looking for the sustained rate ($SUSTAINED_PROBES probes of $SUSTAINED_PROBE)"
@@ -508,13 +524,35 @@ bench_runtime() {
   jq -n \
     --arg id "$runtime" --argjson arch "$arch" --argjson readyMs "$ready_ms" --argjson imageBytes "$image_bytes" \
     --argjson idle "$(summarize_samples "$idle_samples" api)" \
-    --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile sustained "$out/sustained.json" \
-    --slurpfile compile "$out/compile.json" '
+    --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile signin "$out/signin.json" \
+    --slurpfile sustained "$out/sustained.json" --slurpfile compile "$out/compile.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
       idleMemoryMiB: ($idle.memoryMiBAvg // null), compile: $compile[0],
-      steady: $steady[0], capacity: $capacity[0], sustained: $sustained[0] }' > "$out/result.json"
-  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
+      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }' > "$out/result.json"
+  rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/signin.json" \
+    "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+}
+
+# Combines the rounds of one runtime into $RUN_DIR/<runtime>/result.json. The round with the median settled capacity
+# rate is reported whole, so its numbers stay consistent with each other, and repeats lists every round's headline
+# numbers to show the spread. The compile times come from the first round.
+combine_rounds() {
+  local runtime="$1" files
+  files="$(ls "$RUN_DIR/$runtime"/round-*/result.json 2>/dev/null || true)"
+  [ -n "$files" ] || return 1
+  # shellcheck disable=SC2086
+  jq -s '
+    def spread(f): (map(f) | map(select(. != null))) as $v
+      | {values: $v, min: ($v | min), max: ($v | max)};
+    (map(select(.compile != null)) | first | .compile // null) as $compile
+    | (sort_by(.capacity.settledRps // -1)) as $sorted
+    | $sorted[(($sorted | length) - 1) / 2 | floor]
+    + { compile: $compile,
+        repeats: { count: length,
+                   capacitySettledRps: spread(.capacity.settledRps), capacityRps: spread(.capacity.rps),
+                   signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' $files \
+    > "$RUN_DIR/$runtime/result.json"
 }
 
 host_json() {
@@ -560,15 +598,28 @@ else
   log "load generator: $K6_HOST -> http://$API_ADDRESS:8080"
 fi
 
+# Every runtime is measured once per round, and each round starts one runtime further down the list, so no
+# runtime is always measured first or last.
+LIST="$(echo "$RUNTIMES" | tr ',' ' ')"
+COUNT="$(echo "$LIST" | wc -w | tr -d ' ')"
+for round in $(seq 1 "$REPEATS"); do
+  order=()
+  i=0
+  for runtime in $LIST; do
+    order[$(( (i + (round - 1) * (COUNT - 1)) % COUNT ))]="$runtime"; i=$(( i + 1 ))
+  done
+  log "round $round of $REPEATS: ${order[*]}"
+  for runtime in "${order[@]}"; do
+    if ! bench_runtime "$runtime" "$round"; then
+      log "$runtime: round $round FAILED, continuing with the next runtime"
+      $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+    fi
+    sleep "$COOLDOWN"
+  done
+done
 COMPLETED=""
-for runtime in $(echo "$RUNTIMES" | tr ',' ' '); do
-  if bench_runtime "$runtime"; then
-    COMPLETED="$COMPLETED $runtime"
-  else
-    log "$runtime: FAILED, continuing with the next runtime"
-    $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
-  fi
-  sleep "$COOLDOWN"
+for runtime in $LIST; do
+  if combine_rounds "$runtime"; then COMPLETED="$COMPLETED $runtime"; else log "$runtime: no round completed"; fi
 done
 rm -f "$SCRATCH/seed.json"
 
@@ -583,18 +634,21 @@ jq -s \
   --arg rate "$RATE" --arg vus "$VUS" --arg duration "$DURATION" --arg warmup "$WARMUP" \
   --arg apiCpus "$BENCH_API_CPUS" --arg dbCpus "$BENCH_DB_CPUS" --arg apiMem "$BENCH_API_MEMORY" --arg dbMem "$BENCH_DB_MEMORY" \
   --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" \
+  --arg repeats "$REPEATS" --arg signinVus "$SIGNIN_VUS" --arg signinDuration "$SIGNIN_DURATION" \
   --argjson sustained "$SUSTAINED" --arg sustainedDuration "$SUSTAINED_DURATION" --arg sustainedProbe "$SUSTAINED_PROBE" \
   --argjson sustainedP99 "$SUSTAINED_P99_MS" --argjson sustainedDrain "$SUSTAINED_DRAIN" --argjson sustainedDropped "$SUSTAINED_DROPPED_PCT" '
-  { schemaVersion: 1,
+  { schemaVersion: 2,
     runAt: ($stamp | strptime("%Y%m%dT%H%M%SZ") | todate),
     commit: $commit,
     host: $host,
     profile: { steadyRate: ($rate | tonumber), capacityVus: ($vus | tonumber), phaseDuration: $duration, warmup: $warmup,
+               repeats: ($repeats | tonumber), signinVus: ($signinVus | tonumber), signinDuration: $signinDuration,
+               capacityExcludes: ["login", "register"], rankedBy: "capacity.settledRps",
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
                  p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
-    runtimes: (. | sort_by(-.capacity.rps)) }' $result_files > "$RUN_DIR/results.json"
+    runtimes: (. | sort_by(-(.capacity.settledRps // 0))) }' $result_files > "$RUN_DIR/results.json"
 
 log "results: $RUN_DIR/results.json"
 if [ "$SUSTAINED" -eq 1 ]; then
@@ -602,9 +656,12 @@ if [ "$SUSTAINED" -eq 1 ]; then
       (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
     | awk 'BEGIN{printf "%-12s %12s %16s %16s %12s\n","runtime","max req/s","sustained req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %16s %12s\n",$1,$2,$3,$4,$5}'
 else
-  jq -r '.runtimes[] | [.id, (.capacity.rps|floor), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor),
-      (.compile.cleanSeconds // "-"), (.compile.incrementalSeconds // "-")] | @tsv' "$RUN_DIR/results.json" \
-    | awk 'BEGIN{printf "%-12s %12s %16s %12s %15s %15s\n","runtime","max req/s","p99 @steady ms","memory MiB","clean build s","rebuild s"} {printf "%-12s %12s %16s %12s %15s %15s\n",$1,$2,$3,$4,$5,$6}'
+  jq -r '.runtimes[] | [.id, (.capacity.settledRps|floor),
+      "\(.repeats.capacitySettledRps.min|floor)-\(.repeats.capacitySettledRps.max|floor)",
+      (.capacity.rps|floor), (.signin.rps*10|floor/10), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor),
+      (.compile.cleanSeconds // "-")] | @tsv' "$RUN_DIR/results.json" \
+    | awk 'BEGIN{printf "%-12s %12s %15s %12s %12s %16s %12s %15s\n","runtime","settled r/s","range","max req/s","sign-ins/s","p99 @steady ms","memory MiB","clean build s"}
+           {printf "%-12s %12s %15s %12s %12s %16s %12s %15s\n",$1,$2,$3,$4,$5,$6,$7,$8}'
 fi
 
 if [ "$PUBLISH" -eq 1 ]; then

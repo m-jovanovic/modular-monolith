@@ -11,4 +11,10 @@ export const ShipmentErrors = {
       `Cannot perform '${action}' when shipment is in status '${current}'.`,
     );
   },
+  changedConcurrently(shipmentId: string): DomainError {
+    return Errors.conflict(
+      "Shipments.ChangedConcurrently",
+      `Shipment '${shipmentId}' was changed by another request. Reload it and try again.`,
+    );
+  },
 } as const;
