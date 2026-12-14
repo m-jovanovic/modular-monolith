@@ -21,7 +21,7 @@ use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -140,7 +140,7 @@ impl GetShipmentsHandler {
             FROM shipments.shipments s
             {filter}"#
         );
-        let total_count: i64 = sqlx::query_scalar(&count_sql)
+        let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(count_sql))
             .bind(clean_status)
             .bind(owner)
             .fetch_one(&mut *conn)
@@ -169,7 +169,7 @@ impl GetShipmentsHandler {
             ORDER BY s.created_at_utc DESC, s.id DESC
             LIMIT $3 OFFSET $4"#
         );
-        let heads = sqlx::query(&page_sql)
+        let heads = sqlx::query(AssertSqlSafe(page_sql))
             .bind(clean_status)
             .bind(owner)
             .bind(i64::from(page_size))

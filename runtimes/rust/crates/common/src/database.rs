@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Mutex, Notify};
 
 use crate::domain::{AppError, AppResult, DomainEventEnvelope};
@@ -49,7 +49,7 @@ pub async fn insert_outbox_events(
     );
     let trace_parent = current_trace_parent();
     for ev in events {
-        sqlx::query(&sql)
+        sqlx::query(AssertSqlSafe(sql.as_str()))
             .bind(ev.id)
             .bind(outbox_wire_name(&ev.event_type))
             .bind(&ev.content)
@@ -143,7 +143,7 @@ const MIGRATION_LOCK_KEY: &str = "modular-monolith:migrations";
 
 /// Applies a module's single cumulative, idempotent migration in one transaction under a database-wide
 /// advisory lock.
-pub async fn apply_module_schema(pool: &PgPool, ddl: &str) -> Result<(), sqlx::Error> {
+pub async fn apply_module_schema(pool: &PgPool, ddl: &'static str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(MIGRATION_LOCK_KEY)

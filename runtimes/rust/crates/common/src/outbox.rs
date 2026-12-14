@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -130,7 +130,8 @@ pub struct OutboxProcessor {
     context_name: &'static str,
     messages_table: String,
     consumers_table: String,
-    purge_queries: [String; 2],
+    // Built once from the module's compile-time schema name, so they carry no runtime input.
+    purge_queries: [Arc<str>; 2],
     routes: OutboxRoutes,
     wakeup: OutboxWakeupSignal,
     options: OutboxOptions,
@@ -158,12 +159,14 @@ impl OutboxProcessor {
                     &qualified_table(schema, "outbox_messages"),
                     &qualified_table(schema, "outbox_message_consumers"),
                     "outbox_message_id",
-                ),
+                )
+                .into(),
                 purge_sql(
                     &qualified_table(schema, "inbox_messages"),
                     &qualified_table(schema, "inbox_message_consumers"),
                     "inbox_message_id",
-                ),
+                )
+                .into(),
             ],
             routes,
             wakeup,
@@ -233,7 +236,7 @@ impl OutboxProcessor {
         let mut purged = 0;
         for sql in &self.purge_queries {
             loop {
-                let deleted: i64 = sqlx::query_scalar(sql)
+                let deleted: i64 = sqlx::query_scalar(AssertSqlSafe(Arc::clone(sql)))
                     .bind(self.options.retention_days)
                     .fetch_one(&self.pool)
                     .await
@@ -263,13 +266,13 @@ impl OutboxProcessor {
 
     async fn claim_and_dispatch(&self) -> Result<usize, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count FROM {} \
              WHERE processed_on_utc IS NULL AND attempt_count < $1 \
              AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now()) \
              ORDER BY occurred_on_utc LIMIT $2 FOR UPDATE SKIP LOCKED",
             self.messages_table
-        ))
+        )))
         .bind(self.options.max_attempts)
         .bind(BATCH_SIZE)
         .fetch_all(&mut *tx)
@@ -309,11 +312,11 @@ impl OutboxProcessor {
                     );
                     let error: String = error.chars().take(1900).collect();
                     self.log_failure(id, &event_type, attempt_count + 1, &error);
-                    sqlx::query(&format!(
+                    sqlx::query(AssertSqlSafe(format!(
                         "UPDATE {} SET attempt_count = attempt_count + 1, error = $2, \
                          next_attempt_on_utc = now() + make_interval(secs => $3) WHERE id = $1",
                         self.messages_table
-                    ))
+                    )))
                     .bind(id)
                     .bind(&error)
                     .bind(self.options.retry_delay_seconds as f64)
@@ -324,11 +327,11 @@ impl OutboxProcessor {
             }
         }
         if !handled.message_ids.is_empty() {
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO {} (outbox_message_id, name) SELECT * FROM unnest($1::uuid[], $2::text[]) \
                  ON CONFLICT (outbox_message_id, name) DO NOTHING",
                 self.consumers_table
-            ))
+            )))
             .bind(&handled.message_ids)
             .bind(&handled.handler_names)
             .execute(&mut *tx)
@@ -336,10 +339,10 @@ impl OutboxProcessor {
             .map_err(|e| e.to_string())?;
         }
         if !processed.is_empty() {
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ANY($1)",
                 self.messages_table
-            ))
+            )))
             .bind(&processed)
             .execute(&mut *tx)
             .await
@@ -380,10 +383,10 @@ impl OutboxProcessor {
             let done: Vec<String> = if attempt_count == 0 {
                 Vec::new()
             } else {
-                sqlx::query_scalar(&format!(
+                sqlx::query_scalar(AssertSqlSafe(format!(
                     "SELECT name FROM {} WHERE outbox_message_id = $1",
                     self.consumers_table
-                ))
+                )))
                 .bind(id)
                 .fetch_all(&mut **tx)
                 .await

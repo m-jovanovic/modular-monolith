@@ -14,7 +14,7 @@ use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -164,7 +164,7 @@ pub(crate) async fn query_search_products(
     );
     // The best plan for a text search depends on the term (the trigram indexes for a selective one, a
     // scan for a broad one), so a search is planned for its term instead of reusing a cached plan.
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .persistent(pattern.is_none())
         .bind(category_id)
         .bind(status)

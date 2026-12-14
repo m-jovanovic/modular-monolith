@@ -20,8 +20,8 @@ use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
-use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -149,7 +149,7 @@ pub(crate) async fn query_get_orders(
         ),
         filter = where_clause(&filters)
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(customer_id)
         .bind(status)
         .bind(page_size as i64)

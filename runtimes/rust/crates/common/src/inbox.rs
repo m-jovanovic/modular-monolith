@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::Mutex;
 
 use crate::database::{qualified_table, scope_module_tx, OutboxWakeupSignal, SharedModuleTx};
@@ -128,10 +128,10 @@ impl Inbox {
         Fut: Future<Output = AppResult<()>>,
     {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
-        let claimed = sqlx::query(&format!(
+        let claimed = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {} (inbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
             qualified_table(self.schema, "inbox_message_consumers")
-        ))
+        )))
         .bind(event.event_id())
         .bind(consumer)
         .execute(&mut *tx)
@@ -143,10 +143,10 @@ impl Inbox {
         }
 
         let content = serde_json::to_value(&event).map_err(|e| e.to_string())?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {} (id, type, content, occurred_on_utc, processed_on_utc) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING",
             qualified_table(self.schema, "inbox_messages")
-        ))
+        )))
         .bind(event.event_id())
         .bind(crate::event_bus::build_topic_name(E::EVENT_TYPE_NAME))
         .bind(&content)
