@@ -114,7 +114,7 @@ services:
       retries: 10
 
   rabbitmq:
-    image: rabbitmq:4.2-management-alpine
+    image: rabbitmq:4.4-management-alpine
     container_name: modular-monolith-rabbitmq
     profiles: ["rabbitmq"]
     restart: unless-stopped
