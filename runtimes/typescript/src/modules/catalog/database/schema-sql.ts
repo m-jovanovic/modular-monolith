@@ -110,6 +110,6 @@ CREATE INDEX IF NOT EXISTS ix_products_sku_trgm ON catalog.products USING gin (s
 CREATE INDEX IF NOT EXISTS ix_products_status_category_id ON catalog.products (status, category_id);
 
 INSERT INTO catalog."__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261208151407_InitialCreate', '11.0.0')
+VALUES ('20261208151407_InitialCreate', '11.0.1')
 ON CONFLICT DO NOTHING;
 `;

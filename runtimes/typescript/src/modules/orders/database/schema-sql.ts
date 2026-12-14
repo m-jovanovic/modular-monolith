@@ -132,6 +132,6 @@ CREATE INDEX IF NOT EXISTS ix_outbox_messages_pending ON orders.outbox_messages 
 CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc ON orders.outbox_messages (processed_on_utc) WHERE processed_on_utc IS NOT NULL;
 
 INSERT INTO orders."__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261210151531_InitialCreate', '11.0.0')
+VALUES ('20261210151531_InitialCreate', '11.0.1')
 ON CONFLICT DO NOTHING;
 `;
