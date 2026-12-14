@@ -21,7 +21,7 @@
         <java.version>25</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <archunit.version>1.5.1</archunit.version>
-        <nimbus.jose.version>10.11</nimbus.jose.version>
+        <nimbus.jose.version>10.11.1</nimbus.jose.version>
         <bouncycastle.version>1.87</bouncycastle.version>
         <jacoco.version>0.8.16</jacoco.version>
         <!-- Integration tests run on InMemory; APP_TEST_EVENT_BUS=rabbitmq (with APP_TEST_RABBITMQ_URL) switches to RabbitMq. -->
