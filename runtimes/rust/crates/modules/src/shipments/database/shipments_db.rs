@@ -109,7 +109,11 @@ impl ShipmentsDb {
         run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
     }
 
-    async fn load_by_order(&self, head_sql: &str, order_id: Uuid) -> AppResult<Option<Shipment>> {
+    async fn load_by_order(
+        &self,
+        head_sql: &'static str,
+        order_id: Uuid,
+    ) -> AppResult<Option<Shipment>> {
         let items_sql = r#"SELECT id, shipment_id, product_id, sku, product_name, quantity
                            FROM shipments.shipment_items
                            WHERE shipment_id = $1

@@ -16,8 +16,8 @@ use modular_monolith_common::web::AuthOutcome;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -81,7 +81,7 @@ pub(crate) async fn query_get_overview(
             COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0::numeric) AS confirmed_revenue
         FROM orders.orders {filter}"#
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(AssertSqlSafe(sql))
         .bind(customer_id)
         .fetch_one(pool)
         .await

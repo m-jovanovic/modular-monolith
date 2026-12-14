@@ -16,7 +16,7 @@ use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -117,7 +117,7 @@ pub(crate) async fn query_get_stock_items(
         ) p ON true
         ORDER BY p.sku ASC"#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(i64::from(page_size))
         .bind(offset)
         .fetch_all(pool)

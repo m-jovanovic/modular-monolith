@@ -150,7 +150,10 @@ fn default_test_config(database_url: String) -> AppConfig {
 async fn reset_all_schemas(pool: &sqlx::PgPool) {
     for schema in ["shipments", "orders", "inventory", "catalog", "users"] {
         let stmt = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-        sqlx::query(&stmt).execute(pool).await.expect("drop schema");
+        sqlx::query(sqlx::AssertSqlSafe(stmt))
+            .execute(pool)
+            .await
+            .expect("drop schema");
     }
 }
 
@@ -181,7 +184,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
                 let sql = format!(
                     "SELECT COUNT(*) FROM {schema}.outbox_messages WHERE processed_on_utc IS NULL"
                 );
-                let cnt: i64 = sqlx::query_scalar(&sql)
+                let cnt: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                     .fetch_one(&app.pool)
                     .await
                     .unwrap_or(0);

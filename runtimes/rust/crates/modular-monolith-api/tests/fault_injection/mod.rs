@@ -195,7 +195,7 @@ async fn database_faults_become_opaque_server_errors() {
 }
 
 async fn exec(pool: &sqlx::PgPool, sql: &str) {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));

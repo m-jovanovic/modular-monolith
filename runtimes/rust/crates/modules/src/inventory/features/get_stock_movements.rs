@@ -18,8 +18,8 @@ use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -115,7 +115,7 @@ pub(crate) async fn query_get_stock_movements(
         ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
         LIMIT $2"#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(product_id)
         .bind(limit as i64)
         .fetch_all(pool)
