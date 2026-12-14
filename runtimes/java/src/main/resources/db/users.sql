@@ -170,5 +170,5 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users.users (email);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_users_identity_id ON users.users (identity_id);
 
 INSERT INTO users."__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261208152053_InitialCreate', '11.0.0')
+VALUES ('20261208152053_InitialCreate', '11.0.1')
 ON CONFLICT DO NOTHING;

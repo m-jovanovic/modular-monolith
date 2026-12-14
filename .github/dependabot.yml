@@ -1,5 +1,10 @@
 version: 2
 
+# One pull request per ecosystem per week: every minor/patch bump for an ecosystem lands in a single
+# "<ecosystem>-minor-and-patch" PR, and any major bumps land separately in "<ecosystem>-major" so a
+# breaking upgrade never blocks the safe ones. Entries that cover several folders use `directories`,
+# which groups the updates across all of them into the same PR.
+
 updates:
   - package-ecosystem: nuget
     directory: /
@@ -8,24 +13,15 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
-      database-libraries:
-        patterns: [Dapper, Npgsql, "Npgsql.*", "EFCore.*"]
+      nuget-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
-      telemetry:
-        patterns: ["OpenTelemetry*"]
-        update-types: [minor, patch]
-      validation:
-        patterns: ["FluentValidation*"]
-        update-types: [minor, patch]
-      code-analysis:
-        patterns: [SonarAnalyzer.CSharp]
-        update-types: [minor, patch]
-      test-libraries:
-        patterns: [Microsoft.NET.Test.Sdk, Microsoft.AspNetCore.Mvc.Testing, Microsoft.AspNetCore.TestHost, "xunit*", "coverlet.*", "Testcontainers*", NetArchTest.Rules]
-        update-types: [minor, patch]
+      nuget-major:
+        patterns: ["*"]
+        update-types: [major]
     ignore:
       - dependency-name: "Microsoft.AspNetCore.*"
         update-types: ["version-update:semver-major"]
@@ -35,40 +31,23 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
-    directory: /src/Web
+    directories:
+      - /src/Web
+      - /runtimes/typescript
     schedule:
       interval: weekly
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
-      react:
-        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+      npm-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
-      build-tools:
-        patterns: [vite, "@vitejs/*", typescript]
-        update-types: [minor, patch]
-      styles-and-icons:
-        patterns: [tailwindcss, "@tailwindcss/*", lucide-react]
-        update-types: [minor, patch]
-      test-tools:
-        patterns: [vitest, "@vitest/*", "@testing-library/*", jsdom]
-        update-types: [minor, patch]
-
-  - package-ecosystem: npm
-    directory: /runtimes/typescript
-    schedule:
-      interval: weekly
-      day: monday
-      time: "09:00"
-      timezone: Europe/Budapest
-    open-pull-requests-limit: 3
-    assignees: [m-jovanovic]
-    groups:
-      ts-runtime-minor-and-patch:
-        update-types: [minor, patch]
+      npm-major:
+        patterns: ["*"]
+        update-types: [major]
 
   - package-ecosystem: cargo
     directory: /runtimes/rust
@@ -77,11 +56,15 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
       rust-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
+      rust-major:
+        patterns: ["*"]
+        update-types: [major]
 
   - package-ecosystem: gomod
     directory: /runtimes/go
@@ -90,11 +73,15 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
       go-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
+      go-major:
+        patterns: ["*"]
+        update-types: [major]
 
   - package-ecosystem: pip
     directory: /runtimes/python
@@ -103,11 +90,15 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
       python-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
+      python-major:
+        patterns: ["*"]
+        update-types: [major]
 
   - package-ecosystem: maven
     directory: /runtimes/java
@@ -116,15 +107,18 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
       java-minor-and-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
+      java-major:
+        patterns: ["*"]
+        update-types: [major]
 
   - package-ecosystem: docker
     directories:
-      - /src/Api
       - /src/Web
       - /runtimes/dotnet
       - /runtimes/rust
@@ -137,18 +131,23 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
-      docker-images:
+      docker-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+      docker-major:
+        patterns: ["*"]
+        update-types: [major]
     ignore:
       - dependency-name: "*dotnet/*"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker-compose
-    directory: /
+    directories:
+      - /
+      - /benchmarks
     schedule:
       interval: weekly
       day: monday
@@ -157,9 +156,12 @@ updates:
     open-pull-requests-limit: 2
     assignees: [m-jovanovic]
     groups:
-      compose-images:
+      compose-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+      compose-major:
+        patterns: ["*"]
+        update-types: [major]
     ignore:
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
@@ -171,7 +173,7 @@ updates:
       day: monday
       time: "09:00"
       timezone: Europe/Budapest
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 1
     assignees: [m-jovanovic]
     groups:
       github-actions:

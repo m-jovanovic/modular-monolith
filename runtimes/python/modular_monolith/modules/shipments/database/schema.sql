@@ -115,5 +115,5 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.ship
 CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);
 
 INSERT INTO shipments."__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261208151235_InitialCreate', '11.0.0')
+VALUES ('20261208151235_InitialCreate', '11.0.1')
 ON CONFLICT DO NOTHING;

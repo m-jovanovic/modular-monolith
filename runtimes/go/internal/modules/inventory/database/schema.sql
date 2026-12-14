@@ -172,5 +172,5 @@ CREATE INDEX IF NOT EXISTS ix_stock_reservation_lines_stock_reservation_id ON in
 CREATE UNIQUE INDEX IF NOT EXISTS ix_stock_reservations_order_id ON inventory.stock_reservations (order_id);
 
 INSERT INTO inventory."__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261210151528_InitialCreate', '11.0.0')
+VALUES ('20261210151528_InitialCreate', '11.0.1')
 ON CONFLICT DO NOTHING;
