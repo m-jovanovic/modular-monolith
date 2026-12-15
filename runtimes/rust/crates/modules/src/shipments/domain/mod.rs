@@ -1,6 +1,7 @@
 pub mod shipments;
 
 pub use shipments::{
-    Shipment, ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentErrors,
+    decide_order_cancellation, OrderCancellationAcceptedDomainEvent, Shipment,
+    ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentErrors,
     ShipmentFulfilmentStartedDomainEvent, ShipmentItem, ShipmentItemInput, ShipmentStatus,
 };

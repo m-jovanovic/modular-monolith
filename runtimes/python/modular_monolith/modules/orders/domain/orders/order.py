@@ -18,6 +18,10 @@ def _round_money(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
 
 
+MAX_AMOUNT = Decimal("9999999999999999.99")
+"""The largest line total or order total the numeric(18,2) columns hold."""
+
+
 class Order(Entity):
     def __init__(
         self,
@@ -103,8 +107,13 @@ class Order(Entity):
                 quantity=snap.quantity,
                 unit_price=snap.unit_price,
             )
+            # Every line total and the order total must fit the numeric(18,2) column.
+            if oi.line_total > MAX_AMOUNT:
+                return Result.failure(OrderErrors.AMOUNT_TOO_LARGE)
             items.append(oi)
             total += oi.line_total
+        if _round_money(total) > MAX_AMOUNT:
+            return Result.failure(OrderErrors.AMOUNT_TOO_LARGE)
 
         clean_customer_name = customer_name.strip()
         resolved_recipient = (
@@ -163,16 +172,28 @@ class Order(Entity):
         self.updated_at_utc = utc_now
 
     def cancel(self, reason: str, utc_now: datetime) -> Result[None]:
+        """Asks for the order to be cancelled. The order only becomes Cancelled once Shipments accepts the
+        cancellation (``confirm_cancellation``): Orders hears about picking asynchronously, so only Shipments can tell
+        that the warehouse has not started on the order."""
+        if self.status == OrderStatus.CANCELLATION_PENDING:
+            return Result.success()
         if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED):
             return Result.failure(OrderErrors.cannot_cancel_in_status(self.status))
         if self.fulfilment_started_at_utc is not None:
             return Result.failure(OrderErrors.FULFILMENT_STARTED)
         clean_reason = reason.strip() if reason and reason.strip() else "Customer requested cancellation"
-        self.status = OrderStatus.CANCELLED
+        self.status = OrderStatus.CANCELLATION_PENDING
         self.cancellation_reason = clean_reason
         self.updated_at_utc = utc_now
         self._raise(OrderCancelledDomainEvent(order_id=self.id, order_number=self.order_number, reason=clean_reason))
         return Result.success()
+
+    def confirm_cancellation(self, utc_now: datetime) -> None:
+        """Completes a cancellation Shipments accepted: no shipment for the order will be picked."""
+        if self.status != OrderStatus.CANCELLATION_PENDING:
+            return
+        self.status = OrderStatus.CANCELLED
+        self.updated_at_utc = utc_now
 
     def mark_fulfilment_started(self, utc_now: datetime) -> None:
         """The warehouse started picking: from here on the stock is leaving, so cancelling is refused."""
@@ -180,7 +201,11 @@ class Order(Entity):
             return
         # PendingStock is accepted: a shipment only exists after stock was reserved, so this event
         # can overtake order-stock-reserved and the order must stop being cancellable all the same.
-        if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED):
+        # A pending cancellation lost the race with the warehouse: Shipments refused it and the order goes on.
+        if self.status == OrderStatus.CANCELLATION_PENDING:
+            self.status = OrderStatus.CONFIRMED
+            self.cancellation_reason = None
+        elif self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED):
             return
         self.fulfilment_started_at_utc = utc_now
         self.updated_at_utc = utc_now
@@ -196,7 +221,9 @@ class Order(Entity):
                 self.tracking_code = tracking_code
                 self.updated_at_utc = utc_now
             return
+        # A dispatch while a cancellation is pending means Shipments refused it.
         self.status = OrderStatus.SHIPPED
+        self.cancellation_reason = None
         self.carrier = carrier
         self.tracking_code = tracking_code
         self.updated_at_utc = utc_now
@@ -204,7 +231,13 @@ class Order(Entity):
     def mark_delivered(self, utc_now: datetime) -> None:
         # PendingStock is accepted: delivered can overtake both order-stock-reserved and dispatched,
         # and ignoring it would leave the order Shipped for good.
-        if self.status not in (OrderStatus.PENDING_STOCK, OrderStatus.CONFIRMED, OrderStatus.SHIPPED):
+        if self.status not in (
+            OrderStatus.PENDING_STOCK,
+            OrderStatus.CONFIRMED,
+            OrderStatus.SHIPPED,
+            OrderStatus.CANCELLATION_PENDING,
+        ):
             return
         self.status = OrderStatus.DELIVERED
+        self.cancellation_reason = None
         self.updated_at_utc = utc_now

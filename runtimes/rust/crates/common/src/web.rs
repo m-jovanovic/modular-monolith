@@ -867,3 +867,92 @@ mod tests {
         assert_eq!(json["title"], "Too many requests");
     }
 }
+
+/// Reads a JSON number into a `Decimal` exactly from its text, never through a binary `f64`:
+/// `12.3450000000000001` stays just above the midpoint, so banker's rounding to cents gives
+/// `12.35`, and `90071992547409.93` keeps its last cent. Use with
+/// `#[serde(default, deserialize_with = "json_decimal::deserialize")]`. A string, `null` or any
+/// other non-number is unreadable JSON, as for any other number field.
+pub mod json_decimal {
+    use rust_decimal::Decimal;
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer};
+    use serde_json::value::RawValue;
+    use std::str::FromStr;
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Decimal, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        parse(raw.get()).ok_or_else(|| D::Error::custom("expected a JSON number"))
+    }
+
+    /// Writes the amount as a JSON number with its exact decimal digits: a binary float would turn
+    /// 90071992547409.93 into 90071992547409.94. Only the serde_json serializer writes a raw value as it is.
+    pub fn serialize<S>(value: &Decimal, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::Serialize;
+        let raw = RawValue::from_string(value.to_string()).map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
+    }
+
+    /// Parses the text of a JSON number token; `None` for anything else.
+    pub fn parse(token: &str) -> Option<Decimal> {
+        let token = token.trim();
+        let is_number = token
+            .bytes()
+            .next()
+            .is_some_and(|b| b == b'-' || b.is_ascii_digit());
+        if !is_number {
+            return None;
+        }
+        if token.contains(['e', 'E']) {
+            Decimal::from_scientific(token).ok()
+        } else {
+            Decimal::from_str(token).ok()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::parse;
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+
+        #[test]
+        fn amounts_are_written_exactly() {
+            #[derive(serde::Serialize)]
+            struct Price {
+                #[serde(serialize_with = "super::serialize")]
+                amount: Decimal,
+            }
+            let json = serde_json::to_string(&Price {
+                amount: Decimal::from_str("90071992547409.93").unwrap(),
+            });
+            assert_eq!(json.unwrap(), r#"{"amount":90071992547409.93}"#);
+        }
+
+        #[test]
+        fn json_numbers_are_read_exactly() {
+            let exact = |s: &str| Decimal::from_str(s).unwrap();
+            assert_eq!(
+                parse("12.3450000000000001"),
+                Some(exact("12.3450000000000001"))
+            );
+            assert_eq!(
+                parse("12.3450000000000001").map(|d| d.round_dp(2)),
+                Some(exact("12.35"))
+            );
+            assert_eq!(parse("90071992547409.93"), Some(exact("90071992547409.93")));
+            assert_eq!(parse("-1"), Some(exact("-1")));
+            assert_eq!(parse("1e16"), Some(exact("10000000000000000")));
+            assert_eq!(parse("\"ten\""), None);
+            assert_eq!(parse("null"), None);
+            assert_eq!(parse("true"), None);
+            assert_eq!(parse("1e400"), None);
+        }
+    }
+}

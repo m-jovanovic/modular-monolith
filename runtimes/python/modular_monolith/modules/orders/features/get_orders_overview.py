@@ -6,12 +6,11 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, where_clause
 from modular_monolith.common.domain import Result
-from modular_monolith.common.web import problem_response, require_permission, to_money
+from modular_monolith.common.web import ExactJSONResponse, problem_response, require_permission, to_money
 from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, ORDERS_READ
 
 
@@ -28,7 +27,8 @@ class OrdersOverviewResponse:
     shipped_count: int
     delivered_count: int
     rejected_or_cancelled_count: int
-    confirmed_revenue: Decimal
+    # Revenue per currency, ordered by currency: amounts in different currencies are never added together.
+    confirmed_revenue_by_currency: tuple[tuple[str, Decimal], ...]
 
 
 class GetOrdersOverviewQueryHandler:
@@ -39,11 +39,12 @@ class GetOrdersOverviewQueryHandler:
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
-            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
-            COALESCE(
-                SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')),
-                0
-            ) AS confirmed_revenue
+            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int
+                AS rejected_or_cancelled_count
+        FROM orders.orders
+    """
+    _REVENUE_SQL = """
+        SELECT currency, SUM(total_amount) AS amount
         FROM orders.orders
     """
 
@@ -53,8 +54,18 @@ class GetOrdersOverviewQueryHandler:
     async def handle(self, customer_id: UUID | None = None) -> Result[OrdersOverviewResponse]:
         where, params = where_clause([("customer_id = %s", (customer_id,))] if customer_id is not None else [])
         row = await self._db.fetch_one(self._SQL + where, params)
+        revenue_where, revenue_params = where_clause(
+            [
+                *([("customer_id = %s", (customer_id,))] if customer_id is not None else []),
+                ("status IN ('Confirmed', 'Shipped', 'Delivered')", ()),
+            ]
+        )
+        revenue = await self._db.fetch_all(
+            self._REVENUE_SQL + revenue_where + " GROUP BY currency ORDER BY currency", revenue_params
+        )
+        by_currency = tuple((str(r["currency"]), Decimal(str(r["amount"]))) for r in revenue)
         if row is None:
-            return Result.success(OrdersOverviewResponse(0, 0, 0, 0, 0, 0, Decimal("0")))
+            return Result.success(OrdersOverviewResponse(0, 0, 0, 0, 0, 0, by_currency))
         return Result.success(
             OrdersOverviewResponse(
                 total_orders=int(row["total_orders"]),
@@ -63,7 +74,7 @@ class GetOrdersOverviewQueryHandler:
                 shipped_count=int(row["shipped_count"]),
                 delivered_count=int(row["delivered_count"]),
                 rejected_or_cancelled_count=int(row["rejected_or_cancelled_count"]),
-                confirmed_revenue=Decimal(str(row["confirmed_revenue"])),
+                confirmed_revenue_by_currency=by_currency,
             )
         )
 
@@ -80,7 +91,7 @@ def register_get_orders_overview_endpoint(
         if res.is_failure:
             return problem_response(res.error)
         ov = res.value
-        return JSONResponse(
+        return ExactJSONResponse(
             status_code=200,
             content={
                 "totalOrders": ov.total_orders,
@@ -89,6 +100,9 @@ def register_get_orders_overview_endpoint(
                 "shippedCount": ov.shipped_count,
                 "deliveredCount": ov.delivered_count,
                 "rejectedOrCancelledCount": ov.rejected_or_cancelled_count,
-                "confirmedRevenue": to_money(ov.confirmed_revenue),
+                "confirmedRevenueByCurrency": [
+                    {"currency": currency, "amount": to_money(amount)}
+                    for currency, amount in ov.confirmed_revenue_by_currency
+                ],
             },
         )

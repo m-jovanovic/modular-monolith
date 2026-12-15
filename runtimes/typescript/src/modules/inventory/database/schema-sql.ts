@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS inventory.stock_reservations (
     id uuid NOT NULL,
     order_id uuid NOT NULL,
     order_number character varying(40) NOT NULL,
-    recipient_name character varying(200) NOT NULL,
+    recipient_name character varying(201) NOT NULL,
     shipping_street character varying(250) NOT NULL,
     shipping_city character varying(100) NOT NULL,
     shipping_country character varying(100) NOT NULL,

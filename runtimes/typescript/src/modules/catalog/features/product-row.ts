@@ -1,3 +1,4 @@
+import { Money } from "../../../common/domain/index.js";
 import { toIsoUtc } from "../../../common/timestamps.js";
 export interface ProductResponse {
   readonly id: string;
@@ -6,7 +7,7 @@ export interface ProductResponse {
   readonly sku: string;
   readonly name: string;
   readonly description: string;
-  readonly unitPrice: number;
+  readonly unitPrice: Money;
   readonly currency: string;
   readonly weightGrams: number;
   readonly status: string;
@@ -22,7 +23,7 @@ export interface ProductSqlRow extends Record<string, unknown> {
   sku: string;
   name: string;
   description: string;
-  unit_price: string | number;
+  unit_price: string;
   currency: string;
   weight_grams: number | string;
   status: string;
@@ -38,7 +39,7 @@ export function mapProductRow(row: ProductSqlRow): ProductResponse {
     sku: row.sku,
     name: row.name,
     description: row.description,
-    unitPrice: Number(row.unit_price),
+    unitPrice: Money.of(row.unit_price),
     currency: row.currency,
     weightGrams: Number(row.weight_grams),
     status: row.status,

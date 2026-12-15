@@ -31,6 +31,14 @@ var (
 	errMoneyOutOfBounds = errors.New("money has too many digits or too large an exponent")
 )
 
+// MaxMoney is the largest amount a numeric(18,2) money column holds.
+var MaxMoney = MustMoney("9999999999999999.99")
+
+// FitsMoneyColumn reports whether the amount is at most MaxMoney, so it can be stored in numeric(18,2).
+func (m Money) FitsMoneyColumn() bool {
+	return m.amount.LessThanOrEqual(MaxMoney.amount)
+}
+
 // RoundMoney rounds an amount to 2 places, half to even: 12.345 -> 12.34, 12.355 -> 12.36.
 func RoundMoney(amount Money) Money {
 	return Money{amount: amount.amount.RoundBank(MoneyScale)}

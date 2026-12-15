@@ -69,7 +69,7 @@ from modular_monolith.modules.inventory.features.receive_purchase_order import (
     register_receive_purchase_order,
 )
 from modular_monolith.modules.inventory.features.release_order_stock import (
-    OrderCancelledIntegrationEventHandler,
+    OrderCancellationAcceptedIntegrationEventHandler,
     ReleaseOrderStockCommandHandler,
 )
 from modular_monolith.modules.inventory.features.reserve_order_stock import (
@@ -82,8 +82,11 @@ from modular_monolith.modules.inventory.features.restock_item import (
     RestockItemCommandHandler,
     register_restock_item_endpoint,
 )
-from modular_monolith.modules.orders.contracts import OrderCancelledIntegrationEvent, OrderPlacedIntegrationEvent
-from modular_monolith.modules.shipments.contracts import ShipmentDispatchedIntegrationEvent
+from modular_monolith.modules.orders.contracts import OrderPlacedIntegrationEvent
+from modular_monolith.modules.shipments.contracts import (
+    OrderCancellationAcceptedIntegrationEvent,
+    ShipmentDispatchedIntegrationEvent,
+)
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,7 @@ def build_inventory_module(
     pub_ie_h = ProductPublishedIntegrationEventHandler(provision_h, opening_stock)
     disc_ie_h = ProductDiscontinuedIntegrationEventHandler(discontinue_h)
     placed_ie_h = OrderPlacedIntegrationEventHandler(reserve_h)
-    cancelled_ie_h = OrderCancelledIntegrationEventHandler(release_h)
+    cancelled_ie_h = OrderCancellationAcceptedIntegrationEventHandler(release_h)
     dispatched_ie_h = ShipmentDispatchedIntegrationEventHandler(commit_h)
     subscribe_idempotent(
         subscriptions,
@@ -156,9 +159,9 @@ def build_inventory_module(
     subscribe_idempotent(
         subscriptions,
         db,
-        OrderCancelledIntegrationEvent,
-        "inventory.order-cancelled",
-        "OrderCancelledIntegrationEventHandler",
+        OrderCancellationAcceptedIntegrationEvent,
+        "inventory.order-cancellation-accepted",
+        "OrderCancellationAcceptedIntegrationEventHandler",
         cancelled_ie_h.handle,
     )
     subscribe_idempotent(

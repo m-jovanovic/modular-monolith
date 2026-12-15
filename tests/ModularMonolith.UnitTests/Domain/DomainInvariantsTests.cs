@@ -129,7 +129,7 @@ public sealed class DomainInvariantsTests
         Assert.True(shipment.MarkPacked(Now).IsSuccess);
         Assert.True(shipment.Dispatch("DHL", "TRK-999", Now).IsSuccess);
 
-        Result cancelDispatchedShipment = shipment.CancelBeforeDispatch(Now);
+        Result cancelDispatchedShipment = shipment.CancelBeforeFulfilment(Now);
         Assert.True(cancelDispatchedShipment.IsFailure);
 
         Assert.True(shipment.ConfirmDelivery(Now).IsSuccess);

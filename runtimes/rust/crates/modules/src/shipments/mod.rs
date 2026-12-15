@@ -11,10 +11,12 @@ use crate::orders::contracts::OrderCancelledIntegrationEvent;
 use database::SCHEMA;
 use database::{lock_order_and_track_cancellation, ShipmentsDb};
 use domain::{
-    ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent,
-    ShipmentFulfilmentStartedDomainEvent,
+    OrderCancellationAcceptedDomainEvent, ShipmentDeliveredDomainEvent,
+    ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent,
 };
-use features::cancel_shipment_by_order::OrderCancelledIntegrationEventHandler;
+use features::cancel_shipment_by_order::{
+    OrderCancellationAcceptedDomainEventHandler, OrderCancelledIntegrationEventHandler,
+};
 use features::confirm_shipment_delivery::{confirm_delivery, ShipmentDeliveredDomainEventHandler};
 use features::create_shipment_for_order::OrderStockReservedIntegrationEventHandler;
 use features::dispatch_shipment::{dispatch_shipment, ShipmentDispatchedDomainEventHandler};
@@ -77,6 +79,18 @@ impl ShipmentsModule {
                 let bus = Arc::clone(&bus);
                 async move {
                     ShipmentDispatchedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
+                }
+            },
+        );
+        let bus = Arc::clone(&module.event_bus);
+        routes.on(
+            OrderCancellationAcceptedDomainEvent::EVENT_TYPE,
+            "OrderCancellationAcceptedDomainEventHandler",
+            move |id, at, ev| {
+                let bus = Arc::clone(&bus);
+                async move {
+                    OrderCancellationAcceptedDomainEventHandler::handle(bus.as_ref(), id, at, ev)
+                        .await
                 }
             },
         );
@@ -151,9 +165,13 @@ impl ShipmentsModule {
             move |event: OrderCancelledIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    lock_order_and_track_cancellation(event.order_id, true)
+                    // Already decided: the acceptance was recorded with its tombstone.
+                    if lock_order_and_track_cancellation(event.order_id, false)
                         .await
-                        .map_err(lock_failed)?;
+                        .map_err(lock_failed)?
+                    {
+                        return Ok(());
+                    }
                     OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
                 }
             },

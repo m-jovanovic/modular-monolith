@@ -4,7 +4,7 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Inventory.Database;
 using ModularMonolith.Modules.Inventory.Domain.Reservations;
 using ModularMonolith.Modules.Inventory.Domain.Stock;
-using ModularMonolith.Modules.Orders.Contracts;
+using ModularMonolith.Modules.Shipments.Contracts;
 
 namespace ModularMonolith.Modules.Inventory.Features.Reservations;
 
@@ -55,12 +55,16 @@ internal sealed class ReleaseOrderStockCommandHandler(
             cancellationToken);
 }
 
-internal sealed class OrderCancelledIntegrationEventHandler(
+/// <summary>
+/// Stock goes back on sale only once Shipments has accepted the cancellation, so goods the warehouse is already
+/// picking are never released and sold a second time.
+/// </summary>
+internal sealed class OrderCancellationAcceptedIntegrationEventHandler(
     ReleaseOrderStockCommandHandler handler)
-    : IntegrationEventHandler<OrderCancelledIntegrationEvent>
+    : IntegrationEventHandler<OrderCancellationAcceptedIntegrationEvent>
 {
     public override async Task Handle(
-        OrderCancelledIntegrationEvent integrationEvent,
+        OrderCancellationAcceptedIntegrationEvent integrationEvent,
         CancellationToken cancellationToken = default)
     {
         Result result = await handler.Handle(

@@ -1,3 +1,4 @@
+import { Money } from "../../../common/domain/index.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Category, Product, type ProductStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
@@ -110,7 +111,7 @@ export class CatalogTransaction {
       sku: row.sku,
       name: row.name,
       description: row.description,
-      unitPrice: Number(row.unit_price),
+      unitPrice: Money.of(row.unit_price),
       currency: row.currency,
       weightGrams: Number(row.weight_grams),
       status: row.status,

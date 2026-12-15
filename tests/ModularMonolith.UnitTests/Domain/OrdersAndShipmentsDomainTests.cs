@@ -63,10 +63,15 @@ public sealed class OrdersAndShipmentsDomainTests
         order.RejectNoStock("Too late", Now.AddMinutes(4));
         Assert.Equal(OrderStatus.Confirmed, order.Status);
 
-        // Cancel with blank reason sets default reason
+        // Cancel with blank reason sets default reason; the order waits for Shipments to accept it
         Assert.True(order.Cancel("   ", Now.AddMinutes(5)).IsSuccess);
-        Assert.Equal(OrderStatus.Cancelled, order.Status);
+        Assert.Equal(OrderStatus.CancellationPending, order.Status);
         Assert.Equal("Customer requested cancellation", order.CancellationReason);
+        Assert.True(order.Cancel("Again", Now.AddMinutes(5)).IsSuccess);
+        Assert.Single(order.DomainEvents.OfType<OrderCancelledDomainEvent>());
+        order.ConfirmCancellation(Now.AddMinutes(5));
+        Assert.Equal(OrderStatus.Cancelled, order.Status);
+        Assert.Equal(OrderErrors.CannotCancelInStatus(OrderStatus.Cancelled), order.Cancel("Again", Now.AddMinutes(5)).Error);
 
         // MarkShipped and MarkDelivered are no-ops on Cancelled
         order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(6));
@@ -171,6 +176,90 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Empty(order.DomainEvents);
     }
 
+    [Fact]
+    public void Order_CancellationRefusedByTheWarehouse_GoesAheadAsConfirmedThenShipped()
+    {
+        Order order = NewOrder();
+        order.ConfirmStock(Now.AddMinutes(1));
+        Assert.True(order.Cancel("Changed my mind", Now.AddMinutes(2)).IsSuccess);
+        Assert.Equal(OrderStatus.CancellationPending, order.Status);
+
+        // Shipments refused the cancellation because picking had started; the order goes ahead.
+        order.ConfirmStock(Now.AddMinutes(3));
+        order.RejectNoStock("Ignored", Now.AddMinutes(3));
+        Assert.Equal(OrderStatus.CancellationPending, order.Status);
+        order.MarkFulfilmentStarted(Now.AddMinutes(4));
+        Assert.Equal(OrderStatus.Confirmed, order.Status);
+        Assert.Null(order.CancellationReason);
+        Assert.Equal(OrderErrors.FulfilmentStarted, order.Cancel("Again", Now.AddMinutes(5)).Error);
+
+        order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(6));
+        Assert.Equal(OrderStatus.Shipped, order.Status);
+        order.ConfirmCancellation(Now.AddMinutes(7));
+        Assert.Equal(OrderStatus.Shipped, order.Status);
+    }
+
+    [Fact]
+    public void Order_DispatchOrDeliveryWhileCancellationPending_EndsTheCancellation()
+    {
+        Order shipped = NewOrder();
+        Assert.True(shipped.Cancel("Changed my mind", Now.AddMinutes(1)).IsSuccess);
+        shipped.MarkShipped("DHL", "TRK-1", Now.AddMinutes(2));
+        Assert.Equal(OrderStatus.Shipped, shipped.Status);
+        Assert.Null(shipped.CancellationReason);
+
+        Order delivered = NewOrder();
+        Assert.True(delivered.Cancel("Changed my mind", Now.AddMinutes(1)).IsSuccess);
+        delivered.MarkDelivered(Now.AddMinutes(2));
+        Assert.Equal(OrderStatus.Delivered, delivered.Status);
+        Assert.Null(delivered.CancellationReason);
+    }
+
+    [Fact]
+    public void OrderCancellation_IsAcceptedOnlyBeforeTheWarehouseStartsPicking()
+    {
+        Guid orderId = Guid.NewGuid();
+        OrderCancellation early = OrderCancellation.Decide(orderId, "ORD-1", null, Now)!;
+        Assert.Equal(orderId, early.OrderId);
+        OrderCancellationAcceptedDomainEvent accepted =
+            Assert.IsType<OrderCancellationAcceptedDomainEvent>(Assert.Single(early.DomainEvents));
+        Assert.Equal(("ORD-1", orderId), (accepted.OrderNumber, accepted.OrderId));
+
+        Shipment pending = Shipment.Create(orderId, "ORD-1", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
+        Assert.NotNull(OrderCancellation.Decide(orderId, "ORD-1", pending, Now));
+        Assert.Equal(ShipmentStatus.Cancelled, pending.Status);
+
+        Shipment picking = Shipment.Create(orderId, "ORD-1", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
+        Assert.True(picking.StartPicking(Now).IsSuccess);
+        Assert.Null(OrderCancellation.Decide(orderId, "ORD-1", picking, Now));
+        Assert.Equal(ShipmentStatus.Picking, picking.Status);
+    }
+
+    [Fact]
+    public void Order_AmountsBeyondTheMoneyColumns_AreRefused()
+    {
+        Result<Order> tooLargeLine = Order.Create(
+            Guid.NewGuid(), "Liam Buyer", "buyer@example.com", "1 St", "Austin", "USA", "78701", "USD",
+            [new OrderLineSnapshot(Guid.NewGuid(), "SKU-1", "Switch", 2, 5_000_000_000_000_000m)],
+            Now);
+        Assert.Equal(OrderErrors.AmountTooLarge, tooLargeLine.Error);
+
+        Result<Order> tooLargeTotal = Order.Create(
+            Guid.NewGuid(), "Liam Buyer", "buyer@example.com", "1 St", "Austin", "USA", "78701", "USD",
+            [
+                new OrderLineSnapshot(Guid.NewGuid(), "SKU-1", "Switch", 1, Order.MaxAmount),
+                new OrderLineSnapshot(Guid.NewGuid(), "SKU-2", "Router", 1, 0.01m)
+            ],
+            Now);
+        Assert.Equal(OrderErrors.AmountTooLarge, tooLargeTotal.Error);
+
+        Result<Order> atTheLimit = Order.Create(
+            Guid.NewGuid(), "Liam Buyer", "buyer@example.com", "1 St", "Austin", "USA", "78701", "USD",
+            [new OrderLineSnapshot(Guid.NewGuid(), "SKU-1", "Switch", 1, Order.MaxAmount)],
+            Now);
+        Assert.Equal(Order.MaxAmount, atTheLimit.ValueOrThrow.TotalAmount);
+    }
+
     [Theory]
     [InlineData(OrderStatus.Cancelled)]
     [InlineData(OrderStatus.StockRejected)]
@@ -180,6 +269,7 @@ public sealed class OrdersAndShipmentsDomainTests
         if (closedStatus == OrderStatus.Cancelled)
         {
             Assert.True(order.Cancel("Changed my mind", Now.AddMinutes(1)).IsSuccess);
+            order.ConfirmCancellation(Now.AddMinutes(1));
             order.ClearDomainEvents();
         }
         else
@@ -244,9 +334,16 @@ public sealed class OrdersAndShipmentsDomainTests
         // Cancel idempotency on Pending -> Cancelled -> Cancelled
         Shipment cancellable = Shipment.Create(
             Guid.NewGuid(), "ORD-2", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
-        Assert.True(cancellable.CancelBeforeDispatch(Now).IsSuccess);
-        Assert.True(cancellable.CancelBeforeDispatch(Now).IsSuccess);
+        Assert.True(cancellable.CancelBeforeFulfilment(Now).IsSuccess);
+        Assert.True(cancellable.CancelBeforeFulfilment(Now).IsSuccess);
         Assert.Equal(ShipmentStatus.Cancelled, cancellable.Status);
+
+        // Once picking starts the shipment can no longer be cancelled
+        Shipment picking = Shipment.Create(
+            Guid.NewGuid(), "ORD-3", "Bob", "2 St", "NYC", "USA", "10001", [], Now);
+        Assert.True(picking.StartPicking(Now).IsSuccess);
+        Assert.True(picking.CancelBeforeFulfilment(Now).IsFailure);
+        Assert.Equal(ShipmentStatus.Picking, picking.Status);
 
         Assert.Equal(ErrorType.NotFound, ShipmentErrors.NotFound(Guid.NewGuid()).Type);
         Assert.Equal(ErrorType.Conflict, ShipmentErrors.InvalidTransition(ShipmentStatus.Delivered, "cancel").Type);

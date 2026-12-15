@@ -68,7 +68,7 @@ public partial class _20261210151531_InitialCreate : Migration
                 id = table.Column<Guid>(type: "uuid", nullable: false),
                 order_number = table.Column<string>(type: "character varying(40)", maxLength: 40, nullable: false),
                 customer_id = table.Column<Guid>(type: "uuid", nullable: false),
-                customer_name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                customer_name = table.Column<string>(type: "character varying(201)", maxLength: 201, nullable: false),
                 customer_email = table.Column<string>(type: "character varying(256)", maxLength: 256, nullable: false),
                 shipping_street = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
                 shipping_city = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
@@ -90,7 +90,7 @@ public partial class _20261210151531_InitialCreate : Migration
             constraints: table =>
             {
                 table.PrimaryKey("pk_orders", x => x.id);
-                table.CheckConstraint("ck_orders_status", "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')");
+                table.CheckConstraint("ck_orders_status", "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'CancellationPending', 'Cancelled')");
                 table.CheckConstraint("ck_orders_total_amount", "total_amount >= 0");
             });
 

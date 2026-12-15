@@ -69,9 +69,9 @@ public static class InventoryModule
             InventoryDbContext>("inventory.order-placed");
 
         services.AddIdempotentIntegrationEventHandler<
-            OrderCancelledIntegrationEvent,
-            OrderCancelledIntegrationEventHandler,
-            InventoryDbContext>("inventory.order-cancelled");
+            OrderCancellationAcceptedIntegrationEvent,
+            OrderCancellationAcceptedIntegrationEventHandler,
+            InventoryDbContext>("inventory.order-cancellation-accepted");
 
         services.AddIdempotentIntegrationEventHandler<
             ShipmentDispatchedIntegrationEvent,

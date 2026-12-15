@@ -9,4 +9,5 @@ class OrderStatus(StrEnum):
     SHIPPED = "Shipped"
     DELIVERED = "Delivered"
     STOCK_REJECTED = "StockRejected"
+    CANCELLATION_PENDING = "CancellationPending"
     CANCELLED = "Cancelled"

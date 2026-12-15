@@ -2,7 +2,7 @@ use crate::catalog::database::CatalogDb;
 use crate::catalog::domain::CatalogErrors;
 use crate::catalog::domain::Product;
 use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
-use crate::catalog::features::validation::is_slug_or_sku_chars;
+use crate::catalog::features::validation::{check_unit_price, is_slug_or_sku_chars};
 use crate::catalog::CatalogModule;
 use axum::extract::Extension;
 use axum::extract::State;
@@ -56,11 +56,7 @@ impl CreateProductHandler {
         v.not_empty(&cmd.name, "Name");
         v.max_len(&cmd.name, 200, "Name");
         v.max_len(&cmd.description, 2000, "Description");
-        v.check(
-            cmd.unit_price > Decimal::ZERO,
-            "UnitPrice.GreaterThan",
-            "'UnitPrice' must be greater than zero.",
-        );
+        check_unit_price(&mut v, cmd.unit_price);
         v.not_empty(&cmd.currency, "Currency");
         v.check(
             cmd.currency.chars().count() == 3,
@@ -119,7 +115,10 @@ pub(crate) struct CreateProductRequest {
     #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
     description: Option<String>,
-    #[serde(default, with = "rust_decimal::serde::float")]
+    #[serde(
+        default,
+        deserialize_with = "modular_monolith_common::web::json_decimal::deserialize"
+    )]
     unit_price: Decimal,
     currency: Option<String>,
     #[serde(default)]

@@ -53,7 +53,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		       o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc
 		FROM orders.orders o
 		` + filter.Where() + `
-		ORDER BY o.created_at_utc DESC
+		ORDER BY o.created_at_utc DESC, o.id DESC
 		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
 	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),

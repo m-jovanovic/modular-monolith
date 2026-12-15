@@ -8,7 +8,7 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
-	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
+	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 )
 
 type ReleaseOrderStockCommand struct {
@@ -63,15 +63,17 @@ func (h *ReleaseOrderStockHandler) Handle(ctx context.Context, cmd ReleaseOrderS
 	})
 }
 
-type OrderCancelledIntegrationEventHandler struct {
+// OrderCancellationAcceptedIntegrationEventHandler releases stock only once Shipments has accepted the cancellation,
+// so goods the warehouse is already picking are never released and sold a second time.
+type OrderCancellationAcceptedIntegrationEventHandler struct {
 	handler *ReleaseOrderStockHandler
 }
 
-func NewOrderCancelledIntegrationEventHandler(handler *ReleaseOrderStockHandler) *OrderCancelledIntegrationEventHandler {
-	return &OrderCancelledIntegrationEventHandler{handler: handler}
+func NewOrderCancellationAcceptedIntegrationEventHandler(handler *ReleaseOrderStockHandler) *OrderCancellationAcceptedIntegrationEventHandler {
+	return &OrderCancellationAcceptedIntegrationEventHandler{handler: handler}
 }
 
-func (h *OrderCancelledIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt ordcontracts.OrderCancelledIntegrationEvent) error {
+func (h *OrderCancellationAcceptedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt shpcontracts.OrderCancellationAcceptedIntegrationEvent) error {
 	if err := database.LockOrder(ctx, tx, evt.OrderID); err != nil {
 		return err
 	}

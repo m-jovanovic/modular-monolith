@@ -6,13 +6,12 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import ExactJSONResponse, problem_response, require_permission
 from modular_monolith.modules.orders.features.get_order_by_id import (
     OrderItemResponse,
     OrderResponse,
@@ -58,7 +57,7 @@ class GetOrdersQueryHandler:
         FROM orders.orders o
     """
     _PAGE_SQL = """
-        ORDER BY o.created_at_utc DESC
+        ORDER BY o.created_at_utc DESC, o.id DESC
         LIMIT %s OFFSET %s
     """
     _ITEMS_SQL = """
@@ -142,7 +141,7 @@ def register_get_orders_endpoint(
         if res.is_failure:
             return problem_response(res.error)
         paged = res.value
-        return JSONResponse(
+        return ExactJSONResponse(
             status_code=200,
             content={
                 "items": [serialize_order(o) for o in paged.items],

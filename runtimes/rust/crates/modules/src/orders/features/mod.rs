@@ -1,4 +1,5 @@
 pub mod cancel_order;
+pub mod confirm_order_cancellation;
 pub mod confirm_order_stock;
 pub mod get_order_by_id;
 pub mod get_orders;

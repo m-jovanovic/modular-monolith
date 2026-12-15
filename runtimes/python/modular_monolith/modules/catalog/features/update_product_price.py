@@ -15,6 +15,7 @@ from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.common.web import (
     JsonDecimal,
     RequestModel,
+    exact_json_body,
     no_content_response,
     problem_response,
     require_permission,
@@ -86,7 +87,7 @@ def register_update_product_price_endpoint(
     @router.put("/api/catalog/products/{product_id}/price", status_code=204)
     async def update_product_price(
         product_id: UUID,
-        body: UpdateProductPriceRequest,
+        body: UpdateProductPriceRequest = Depends(exact_json_body(UpdateProductPriceRequest)),
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),
     ) -> Response:
         res = await handler(UpdateProductPriceCommand(product_id=product_id, unit_price=body.unitPrice))

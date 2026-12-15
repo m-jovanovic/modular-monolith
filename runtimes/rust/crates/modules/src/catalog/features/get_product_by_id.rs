@@ -30,7 +30,10 @@ pub struct ProductResponse {
     pub sku: String,
     pub name: String,
     pub description: String,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(
+        serialize_with = "modular_monolith_common::web::json_decimal::serialize",
+        deserialize_with = "rust_decimal::serde::float::deserialize"
+    )]
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,

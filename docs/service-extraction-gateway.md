@@ -34,7 +34,7 @@ Because the app already enforces:
 extracting a hot module like `Inventory`—even from a `.NET 11` monolith into a standalone `Rust` service—requires **zero client URL changes**:
 
 ### Step 1 — Switch Async Topics to RabbitMQ
-Start every process with `EVENTBUS_TRANSPORT=RabbitMq` (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancelled`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow through durable queues between processes, while `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` stay unchanged. The RabbitMQ topology is the same in all six runtimes. Kafka or NATS would need their own `IEventBus` implementation.
+Start every process with `EVENTBUS_TRANSPORT=RabbitMq` (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancellation-accepted`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow through durable queues between processes, while `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` stay unchanged. The RabbitMQ topology is the same in all six runtimes. Kafka or NATS would need their own `IEventBus` implementation.
 
 ### Step 2 — Move the Module's PostgreSQL Schema
 Because `inventory.*` has zero foreign keys or SQL joins to `users`, `catalog`, `orders`, or `shipments`, replicate or dump `inventory` cleanly into its own PostgreSQL instance:

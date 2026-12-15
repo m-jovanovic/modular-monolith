@@ -911,7 +911,7 @@ class FullStackIntegrationTests {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
         assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
-        assertTrue(shipmentsFacade.cancelByOrder(orderId).isSuccess());
+        assertTrue(shipmentsFacade.cancelByOrder(orderId, "ORD-TEST").isSuccess());
         assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
         assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",
@@ -1772,7 +1772,7 @@ class FullStackIntegrationTests {
         }
         assertEquals(0, ordersQueries.findOrders(stranger, null, 1, 100).totalCount());
         assertEquals(0, ordersQueries.computeOverview(stranger).totalOrders());
-        assertEquals(0, BigDecimal.ZERO.compareTo(ordersQueries.computeOverview(stranger).confirmedRevenue()));
+        assertEquals(List.of(), ordersQueries.computeOverview(stranger).confirmedRevenueByCurrency());
 
         ShipmentsReadQueries shipmentsQueries = new ShipmentsReadQueries(jdbcTemplate);
         for (UUID customer : unsetAnd(customerId)) {

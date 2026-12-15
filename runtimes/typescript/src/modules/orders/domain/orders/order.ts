@@ -1,4 +1,4 @@
-import { compactUuidSuffixUpper, Entity, formatDateStampUtc, multiplyMoney, newUuid, Result, roundMoney, sumMoney } from "../../../../common/domain/index.js";
+import { compactUuidSuffixUpper, Entity, formatDateStampUtc, Money, newUuid, Result, sumMoneyExact } from "../../../../common/domain/index.js";
 import type { OrderCancelledDomainEvent } from "./order-cancelled-domain-event.js";
 import { OrderErrors } from "./order-errors.js";
 import type { OrderLineSnapshot } from "./order-line-snapshot.js";
@@ -12,8 +12,8 @@ export interface OrderItem {
   readonly sku: string;
   readonly productName: string;
   readonly quantity: number;
-  readonly unitPrice: number;
-  readonly lineTotal: number;
+  readonly unitPrice: Money;
+  readonly lineTotal: Money;
 }
 
 export interface OrderProps {
@@ -27,7 +27,7 @@ export interface OrderProps {
   readonly shippingCountry: string;
   readonly shippingPostalCode: string;
   readonly currency: string;
-  readonly totalAmount: number;
+  readonly totalAmount: Money;
   status: OrderStatus;
   carrier: string | null;
   trackingCode: string | null;
@@ -78,7 +78,7 @@ export class Order extends Entity {
   public get currency(): string {
     return this.props.currency;
   }
-  public get totalAmount(): number {
+  public get totalAmount(): Money {
     return this.props.totalAmount;
   }
   public get status(): OrderStatus {
@@ -138,7 +138,11 @@ export class Order extends Entity {
 
     const items: OrderItem[] = [];
     for (const line of params.lineSnapshots) {
-      const lineTotal = multiplyMoney(roundMoney(line.unitPrice), line.quantity);
+      const lineTotal = line.unitPrice.times(line.quantity);
+      // Every line total and the order total must fit the numeric(18,2) column.
+      if (lineTotal.exceedsMoneyColumn) {
+        return Result.fail<Order>(OrderErrors.amountTooLarge);
+      }
       items.push({
         id: newUuid(),
         orderId,
@@ -146,9 +150,14 @@ export class Order extends Entity {
         sku: line.sku,
         productName: line.productName,
         quantity: line.quantity,
-        unitPrice: roundMoney(line.unitPrice),
+        unitPrice: line.unitPrice,
         lineTotal,
       });
+    }
+
+    const totalAmount = sumMoneyExact(items.map((item) => item.lineTotal));
+    if (totalAmount.exceedsMoneyColumn) {
+      return Result.fail<Order>(OrderErrors.amountTooLarge);
     }
 
     const cleanCustomerName = params.customerName.trim();
@@ -168,7 +177,7 @@ export class Order extends Entity {
       shippingCountry: params.shippingCountry.trim(),
       shippingPostalCode: params.shippingPostalCode.trim(),
       currency: params.currency.trim().toUpperCase(),
-      totalAmount: sumMoney(items.map((item) => item.lineTotal)),
+      totalAmount,
       status: "PendingStock",
       carrier: null,
       trackingCode: null,
@@ -224,7 +233,15 @@ export class Order extends Entity {
     this.props.updatedAtUtc = utcNow;
   }
 
+  /**
+   * Asks for the order to be cancelled. The order only becomes Cancelled once Shipments accepts the cancellation
+   * (confirmCancellation): Orders hears about picking asynchronously, so only Shipments can tell that the warehouse
+   * has not started on the order.
+   */
   public cancel(reason: string, utcNow: Date): Result<void> {
+    if (this.props.status === "CancellationPending") {
+      return Result.ok();
+    }
     if (this.props.status !== "PendingStock" && this.props.status !== "Confirmed") {
       return Result.fail(OrderErrors.cannotCancelInStatus(this.props.status));
     }
@@ -234,7 +251,7 @@ export class Order extends Entity {
 
     const cleanReason =
       reason && reason.trim().length > 0 ? reason.trim() : "Customer requested cancellation";
-    this.props.status = "Cancelled";
+    this.props.status = "CancellationPending";
     this.props.cancellationReason = cleanReason;
     this.props.updatedAtUtc = utcNow;
 
@@ -250,13 +267,26 @@ export class Order extends Entity {
     return Result.ok();
   }
 
+  /** Completes a cancellation Shipments accepted: no shipment for the order will be picked. */
+  public confirmCancellation(utcNow: Date): void {
+    if (this.props.status !== "CancellationPending") {
+      return;
+    }
+    this.props.status = "Cancelled";
+    this.props.updatedAtUtc = utcNow;
+  }
+
   /** Records that the warehouse started picking, after which the order can no longer be cancelled. */
   public markFulfilmentStarted(utcNow: Date): void {
     if (this.props.fulfilmentStartedAtUtc !== null) {
       return;
     }
     // PendingStock is accepted: a shipment exists only after stock was reserved, so the stock event is just late.
-    if (this.props.status !== "PendingStock" && this.props.status !== "Confirmed") {
+    // A pending cancellation lost the race with the warehouse: Shipments refused it and the order goes on.
+    if (this.props.status === "CancellationPending") {
+      this.props.status = "Confirmed";
+      this.props.cancellationReason = null;
+    } else if (this.props.status !== "PendingStock" && this.props.status !== "Confirmed") {
       return;
     }
     this.props.fulfilmentStartedAtUtc = utcNow;
@@ -273,7 +303,9 @@ export class Order extends Entity {
         return;
       }
     } else {
+      // A dispatch while a cancellation is pending means Shipments refused it.
       this.props.status = "Shipped";
+      this.props.cancellationReason = null;
     }
     this.props.carrier = carrier;
     this.props.trackingCode = trackingCode;
@@ -285,11 +317,13 @@ export class Order extends Entity {
     if (
       this.props.status !== "PendingStock" &&
       this.props.status !== "Confirmed" &&
-      this.props.status !== "Shipped"
+      this.props.status !== "Shipped" &&
+      this.props.status !== "CancellationPending"
     ) {
       return;
     }
     this.props.status = "Delivered";
+    this.props.cancellationReason = null;
     this.props.updatedAtUtc = utcNow;
   }
 }

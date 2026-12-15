@@ -22,6 +22,7 @@ public static class OrdersModule
     {
         services.AddScoped<OrdersDb>();
         services.AddScoped<CancelOrderCommandHandler>();
+        services.AddScoped<ConfirmOrderCancellationCommandHandler>();
         services.AddScoped<ConfirmOrderStockCommandHandler>();
         services.AddScoped<GetOrderByIdQueryHandler>();
         services.AddScoped<GetOrdersOverviewQueryHandler>();
@@ -70,6 +71,11 @@ public static class OrdersModule
             ShipmentFulfilmentStartedIntegrationEvent,
             ShipmentFulfilmentStartedIntegrationEventHandler,
             OrdersDbContext>("orders.shipment-fulfilment-started");
+
+        services.AddIdempotentIntegrationEventHandler<
+            OrderCancellationAcceptedIntegrationEvent,
+            OrderCancellationAcceptedIntegrationEventHandler,
+            OrdersDbContext>("orders.order-cancellation-accepted");
 
         services.AddIdempotentIntegrationEventHandler<
             ShipmentDeliveredIntegrationEvent,

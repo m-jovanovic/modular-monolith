@@ -153,7 +153,7 @@ public partial class _20261210151528_InitialCreate : Migration
                 id = table.Column<Guid>(type: "uuid", nullable: false),
                 order_id = table.Column<Guid>(type: "uuid", nullable: false),
                 order_number = table.Column<string>(type: "character varying(40)", maxLength: 40, nullable: false),
-                recipient_name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                recipient_name = table.Column<string>(type: "character varying(201)", maxLength: 201, nullable: false),
                 shipping_street = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
                 shipping_city = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
                 shipping_country = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),

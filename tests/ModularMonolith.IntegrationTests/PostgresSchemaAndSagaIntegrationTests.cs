@@ -623,11 +623,13 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
 
         await factory.WaitForAsyncProcessingAsync();
         int committed = await connection.ExecuteScalarAsync<int>(
-            """
-            SELECT (SELECT count(*) FROM inventory.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'inventory.order-cancelled') +
-                   (SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled')
-            """, new { id });
-        Assert.Equal(2, committed);
+            "SELECT count(*)::int FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled'",
+            new { id });
+        Assert.Equal(1, committed);
+
+        // Shipments accepted the cancellation (there is no shipment), so Inventory recorded it too.
+        Assert.True(await connection.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)", new { orderId }));
 
         // A row that used up its attempts is never claimed again; it stays visible as a dead letter in the table.
         Assert.True(await connection.ExecuteScalarAsync<bool>(
@@ -688,17 +690,16 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         await connection.ExecuteAsync(
             """
             INSERT INTO inventory.inbox_message_consumers (inbox_message_id, name)
-            VALUES (@id, 'inventory.order-cancelled');
+            VALUES (@id, 'inventory.order-cancellation-accepted');
             """, new { id });
         IEventBus bus = factory.Services.GetRequiredService<IEventBus>();
-        var cancellation = new ModularMonolith.Modules.Orders.Contracts.OrderCancelledIntegrationEvent(id, DateTime.UtcNow, orderId, "DUPLICATE", "Cancelled");
-        await Task.WhenAll(bus.PublishAsync(cancellation), bus.PublishAsync(cancellation));
+        var accepted = new ModularMonolith.Modules.Shipments.Contracts.OrderCancellationAcceptedIntegrationEvent(id, DateTime.UtcNow, orderId, "DUPLICATE");
+        await Task.WhenAll(bus.PublishAsync(accepted), bus.PublishAsync(accepted));
         await factory.WaitForAsyncProcessingAsync();
 
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM inventory.cancelled_orders WHERE order_id = @orderId", new { orderId }));
-        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'shipments.order-cancelled'", new { id }));
-        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.inbox_messages WHERE id = @id", new { id }));
-        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM shipments.cancelled_orders WHERE order_id = @orderId", new { orderId }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM orders.inbox_message_consumers WHERE inbox_message_id = @id AND name = 'orders.order-cancellation-accepted'", new { id }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT count(*) FROM orders.inbox_messages WHERE id = @id", new { id }));
     }
 
     [Fact]

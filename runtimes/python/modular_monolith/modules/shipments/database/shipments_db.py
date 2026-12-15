@@ -7,7 +7,7 @@ from uuid import UUID
 from modular_monolith.common.database import ModuleDatabase
 from modular_monolith.common.domain import Result
 from modular_monolith.modules.shipments.database.schema import SHIPMENTS_SCHEMA
-from modular_monolith.modules.shipments.domain import Shipment, ShipmentErrors, ShipmentStatus
+from modular_monolith.modules.shipments.domain import OrderCancellation, Shipment, ShipmentErrors, ShipmentStatus
 
 
 class ShipmentsDb(ModuleDatabase):
@@ -106,10 +106,15 @@ class ShipmentsDb(ModuleDatabase):
             await cur.execute("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = %s", (order_id,))
             return await cur.fetchone() is not None
 
-    async def record_cancellation(self, order_id: UUID) -> None:
-        async with self.require_scope().conn.cursor() as cur:
+    async def record_accepted_cancellation(self, cancellation: OrderCancellation) -> None:
+        """Stores the accepted cancellation's tombstone (so a late stock reservation never creates a shipment) and
+        tracks it, so its OrderCancellationAccepted event is written to the outbox with the transaction."""
+        scope = self.require_scope()
+        scope.track(cancellation)
+        async with scope.conn.cursor() as cur:
             await cur.execute(
-                "INSERT INTO shipments.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING", (order_id,)
+                "INSERT INTO shipments.cancelled_orders (order_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                (cancellation.order_id,),
             )
 
     async def change(self, shipment_id: UUID, transition: Callable[[Shipment], Result[None]]) -> Result[None]:

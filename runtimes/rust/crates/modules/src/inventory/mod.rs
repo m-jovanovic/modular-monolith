@@ -11,8 +11,8 @@ use crate::catalog::contracts::ProductPublishedIntegrationEvent;
 use crate::inventory::domain::LowStockDetectedDomainEvent;
 use crate::inventory::domain::OrderStockRejectedDomainEvent;
 use crate::inventory::domain::OrderStockReservedDomainEvent;
-use crate::orders::contracts::OrderCancelledIntegrationEvent;
 use crate::orders::contracts::OrderPlacedIntegrationEvent;
+use crate::shipments::contracts::OrderCancellationAcceptedIntegrationEvent;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use database::SCHEMA;
 use database::{lock_order_and_track_cancellation, InventoryDb};
@@ -29,7 +29,7 @@ use features::mark_stock_discontinued::ProductDiscontinuedIntegrationEventHandle
 use features::open_purchase_order::open_purchase_order;
 use features::provision_stock_item::ProductPublishedIntegrationEventHandler;
 use features::receive_purchase_order::receive_purchase_order;
-use features::release_order_stock::OrderCancelledIntegrationEventHandler;
+use features::release_order_stock::OrderCancellationAcceptedIntegrationEventHandler;
 use features::reserve_order_stock::OrderPlacedIntegrationEventHandler;
 use features::reserve_order_stock::OrderStockRejectedDomainEventHandler;
 use features::reserve_order_stock::OrderStockReservedDomainEventHandler;
@@ -188,15 +188,16 @@ impl InventoryModule {
         let m = Arc::clone(self);
         inbox.subscribe(
             subs,
-            "inventory.order-cancelled",
-            "OrderCancelledIntegrationEventHandler",
-            move |event: OrderCancelledIntegrationEvent| {
+            "inventory.order-cancellation-accepted",
+            "OrderCancellationAcceptedIntegrationEventHandler",
+            move |event: OrderCancellationAcceptedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
                     lock_order_and_track_cancellation(event.order_id, true)
                         .await
                         .map_err(lock_failed)?;
-                    OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                    OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                        .await
                 }
             },
         );

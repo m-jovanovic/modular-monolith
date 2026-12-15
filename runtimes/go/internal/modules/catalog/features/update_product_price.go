@@ -32,6 +32,7 @@ func (h *UpdateProductPriceHandler) Handle(ctx context.Context, cmd UpdateProduc
 	v := domain.NewValidator()
 	v.NotEmptyUUID("ProductId", cmd.ProductID)
 	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
+	v.AtMostMaxMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	if verr, failed := v.Err(); failed {
 		return domain.FailureUnit(verr), nil
 	}

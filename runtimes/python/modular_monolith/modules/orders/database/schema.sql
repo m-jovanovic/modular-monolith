@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS orders.orders (
     id uuid NOT NULL,
     order_number character varying(40) NOT NULL,
     customer_id uuid NOT NULL,
-    customer_name character varying(200) NOT NULL,
+    customer_name character varying(201) NOT NULL,
     customer_email character varying(256) NOT NULL,
     shipping_street character varying(250) NOT NULL,
     shipping_city character varying(100) NOT NULL,
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS orders.orders (
     created_at_utc timestamp with time zone NOT NULL,
     updated_at_utc timestamp with time zone NOT NULL,
     CONSTRAINT pk_orders PRIMARY KEY (id),
-    CONSTRAINT ck_orders_status CHECK (status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')),
+    CONSTRAINT ck_orders_status CHECK (status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'CancellationPending', 'Cancelled')),
     CONSTRAINT ck_orders_total_amount CHECK (total_amount >= 0)
 );
 

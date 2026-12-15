@@ -230,8 +230,21 @@ func WasOrderCancelled(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) (bool,
 	return cancelled, err
 }
 
-// RecordCancellation remembers a cancelled order so a late stock reservation never creates a shipment.
-func RecordCancellation(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) error {
-	_, err := tx.Exec(ctx, "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", orderID)
-	return err
+// RecordAcceptedCancellation stores the cancelled_orders tombstone (so a late stock reservation never creates a
+// shipment) and the acceptance event, in the ambient transaction.
+func (s *DB) RecordAcceptedCancellation(ctx context.Context, cancellation *shpdomain.OrderCancellation) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		if _, err := tx.Exec(ctx, "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", cancellation.OrderID); err != nil {
+			return err
+		}
+		events := cancellation.DomainEvents()
+		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
+			return err
+		}
+		cancellation.ClearDomainEvents()
+		if len(events) > 0 {
+			afterCommit(func() { s.signal.Notify() })
+		}
+		return nil
+	})
 }

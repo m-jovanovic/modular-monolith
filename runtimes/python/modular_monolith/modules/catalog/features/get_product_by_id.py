@@ -8,11 +8,10 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Response
-from fastapi.responses import JSONResponse
 
 from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
-from modular_monolith.common.web import format_utc, problem_response, to_money
+from modular_monolith.common.web import ExactJSONResponse, format_utc, problem_response, to_money
 from modular_monolith.modules.catalog.domain import CatalogErrors
 
 
@@ -92,7 +91,7 @@ def register_get_product_by_id_endpoint(
         res = await handler(product_id)
         if res.is_failure:
             return problem_response(res.error)
-        return JSONResponse(status_code=200, content=serialize_product(res.value))
+        return ExactJSONResponse(status_code=200, content=serialize_product(res.value))
 
 
 def serialize_product(p: ProductResponse) -> dict[str, Any]:

@@ -145,6 +145,7 @@ class CommerceHardeningUnitTests {
         Order cancelled = newOrder(null);
         Instant closed = NOW.plusSeconds(60);
         assertTrue(cancelled.cancel("No longer needed", closed).isSuccess());
+        cancelled.confirmCancellation(closed);
         Order rejected = newOrder(null);
         rejected.rejectNoStock("Out of stock", closed);
 

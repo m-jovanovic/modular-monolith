@@ -13,6 +13,7 @@ namespace ModularMonolith.Modules.Orders.Features.Orders;
 
 public sealed record GetOrdersOverviewQuery(Guid? CustomerId = null);
 
+/// <summary>Revenue is reported per currency: amounts in different currencies are never added together.</summary>
 public sealed record OrdersOverviewResponse(
     int TotalOrders,
     int PendingStockCount,
@@ -20,7 +21,9 @@ public sealed record OrdersOverviewResponse(
     int ShippedCount,
     int DeliveredCount,
     int RejectedOrCancelledCount,
-    decimal ConfirmedRevenue);
+    IReadOnlyList<CurrencyAmountResponse> ConfirmedRevenueByCurrency);
+
+public sealed record CurrencyAmountResponse(string Currency, decimal Amount);
 
 internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -28,15 +31,25 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
         GetOrdersOverviewQuery query,
         CancellationToken cancellationToken = default)
     {
-        string where = SqlFilters.Where(query.CustomerId is null ? null : "customer_id = @CustomerId");
+        string? customerFilter = query.CustomerId is null ? null : "customer_id = @CustomerId";
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        OrdersOverviewResponse summary = await connection.QuerySingleAsync<OrdersOverviewResponse>(Sql(where), query);
-        return summary;
+        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(Sql(customerFilter), query);
+        StatusCounts counts = await grid.ReadSingleAsync<StatusCounts>();
+        CurrencyAmountResponse[] revenue = [.. await grid.ReadAsync<CurrencyAmountResponse>()];
+
+        return new OrdersOverviewResponse(
+            counts.TotalOrders,
+            counts.PendingStockCount,
+            counts.ConfirmedCount,
+            counts.ShippedCount,
+            counts.DeliveredCount,
+            counts.RejectedOrCancelledCount,
+            revenue);
     }
 
-    private static string Sql(string where) =>
+    private static string Sql(string? customerFilter) =>
         $"""
         SELECT
             COUNT(*)::int AS TotalOrders,
@@ -44,11 +57,24 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS ConfirmedCount,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS ShippedCount,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS DeliveredCount,
-            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS RejectedOrCancelledCount,
-            COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS ConfirmedRevenue
+            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS RejectedOrCancelledCount
         FROM orders.orders
-        {where}
+        {SqlFilters.Where(customerFilter)};
+
+        SELECT currency AS Currency, SUM(total_amount) AS Amount
+        FROM orders.orders
+        {SqlFilters.Where(customerFilter, "status IN ('Confirmed', 'Shipped', 'Delivered')")}
+        GROUP BY currency
+        ORDER BY currency;
         """;
+
+    private sealed record StatusCounts(
+        int TotalOrders,
+        int PendingStockCount,
+        int ConfirmedCount,
+        int ShippedCount,
+        int DeliveredCount,
+        int RejectedOrCancelledCount);
 }
 
 internal static class GetOrdersOverviewEndpoint

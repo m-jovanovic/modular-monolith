@@ -54,6 +54,7 @@ export function Badge({ status }: { status: string }) {
     Picking: 'amber',
     Pending: 'amber',
     PendingStock: 'amber',
+    CancellationPending: 'amber',
     PartiallyReceived: 'amber',
     'Low stock': 'amber',
     StockRejected: 'red',

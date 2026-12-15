@@ -32,6 +32,13 @@ impl CatalogErrors {
         )
     }
 
+    pub fn price_too_large() -> AppError {
+        AppError::problem(
+            "Catalog.PriceTooLarge",
+            "Unit price must be at most 9999999999999999.99.",
+        )
+    }
+
     pub fn non_positive_price() -> AppError {
         AppError::problem(
             "Catalog.NonPositivePrice",

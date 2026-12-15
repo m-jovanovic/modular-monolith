@@ -201,7 +201,7 @@ class DomainAndEventBusTests {
         assertTrue(shipment.markPacked(NOW).isSuccess());
         assertTrue(shipment.dispatch("DHL", null, NOW).isSuccess());
         assertTrue(shipment.trackingCode().startsWith("TRK-"));
-        assertTrue(shipment.cancelBeforeDispatch(NOW).isFailure());
+        assertTrue(shipment.cancelBeforeFulfilment(NOW).isFailure());
         assertTrue(shipment.confirmDelivery(NOW).isSuccess());
         assertEquals(ShipmentStatus.Delivered, shipment.status());
     }

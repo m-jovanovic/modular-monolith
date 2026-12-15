@@ -16,6 +16,7 @@ import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAdapter;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -64,7 +65,9 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
         }
         JsonNode tree;
         try {
-            tree = mapper.readTree(body);
+            // Floats are read as BigDecimal, so rewriting the body keeps every number exactly as it was sent: a
+            // double would turn 12.3450000000000001 into 12.345 and drop the cents of 90071992547409.93.
+            tree = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(body);
         } catch (JacksonException malformed) {
             return replay(input.getHeaders(), body);
         }

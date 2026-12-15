@@ -32,7 +32,7 @@ import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.Shipm
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.ProductDiscontinuedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.DemoOpeningStock;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProductPublishedIntegrationEventHandler;
-import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancelledIntegrationEventHandler;
+import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancellationAcceptedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.OrderPlacedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.OrdersModule;
 import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
@@ -234,8 +234,8 @@ class DomainAndFacadeUnitTests {
                 ord2.id(), ord2.orderNumber(), "Receiver", "St", "City", "US", "10001",
                 List.of(new ShipmentItemInput(prod.id(), "SKU-2", "Node", 1)), NOW);
         assertTrue(shp.confirmDelivery(NOW).isFailure()); // cannot deliver while Pending
-        assertTrue(shp.cancelBeforeDispatch(NOW).isSuccess());
-        assertTrue(shp.cancelBeforeDispatch(NOW).isSuccess()); // idempotent cancel
+        assertTrue(shp.cancelBeforeFulfilment(NOW).isSuccess());
+        assertTrue(shp.cancelBeforeFulfilment(NOW).isSuccess()); // idempotent cancel
         assertTrue(shp.startPicking(NOW).isFailure());
         assertTrue(shp.markPacked(NOW).isFailure());
         assertTrue(shp.dispatch("DHL", "TRK-1", NOW).isFailure());
@@ -336,8 +336,9 @@ class DomainAndFacadeUnitTests {
                 .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", UUID.randomUUID(),
                         "Buyer", "Recipient", "b@example.com", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
-        assertThrows(AppException.class, () -> new OrderCancelledIntegrationEventHandler(invFacade::releaseOrderStock)
-                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
+        assertThrows(AppException.class, () -> new OrderCancellationAcceptedIntegrationEventHandler(invFacade::releaseOrderStock)
+                .handle(new io.modularmonolith.modules.shipments.contracts.OrderCancellationAcceptedIntegrationEvent(
+                        UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1")));
         assertThrows(AppException.class, () -> new ShipmentDispatchedIntegrationEventHandler(invFacade::commitDispatchedStock)
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
@@ -374,14 +375,14 @@ class DomainAndFacadeUnitTests {
         // Shipments handlers failure paths
         ShipmentsModule shpFacade = mock(ShipmentsModule.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
-        when(shpFacade.cancelByOrder(any())).thenReturn(fail);
+        when(shpFacade.cancelByOrder(any(), any())).thenReturn(fail);
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
-                        cmd -> shpFacade.cancelByOrder(cmd.orderId()))
+                        cmd -> shpFacade.cancelByOrder(cmd.orderId(), cmd.orderNumber()))
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
         // Verify unused helper references compile cleanly

@@ -11,6 +11,7 @@ import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.Cance
 import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommandHandler;
 import io.modularmonolith.modules.shipments.features.ConfirmShipmentDelivery.ConfirmShipmentDeliveryCommand;
 import io.modularmonolith.modules.shipments.features.ConfirmShipmentDelivery.ConfirmShipmentDeliveryCommandHandler;
+import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancellationAcceptedDomainEventHandler;
 import io.modularmonolith.modules.shipments.features.ConfirmShipmentDelivery.ShipmentDeliveredDomainEventHandler;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommandHandler;
@@ -74,8 +75,8 @@ public final class ShipmentsModule {
         return confirmDeliveryHandler.handle(new ConfirmShipmentDeliveryCommand(shipmentId));
     }
 
-    public Result<Void> cancelByOrder(UUID orderId) {
-        return cancelByOrderHandler.handle(new CancelShipmentByOrderCommand(orderId));
+    public Result<Void> cancelByOrder(UUID orderId, String orderNumber) {
+        return cancelByOrderHandler.handle(new CancelShipmentByOrderCommand(orderId, orderNumber));
     }
 
     public Result<PagedList<ShipmentResponse>> getShipments(String status) {
@@ -98,7 +99,8 @@ public final class ShipmentsModule {
         return List.of(
                 new ShipmentFulfilmentStartedDomainEventHandler(eventBus),
                 new ShipmentDispatchedDomainEventHandler(eventBus),
-                new ShipmentDeliveredDomainEventHandler(eventBus));
+                new ShipmentDeliveredDomainEventHandler(eventBus),
+                new OrderCancellationAcceptedDomainEventHandler(eventBus));
     }
 
     public ConfirmShipmentDeliveryCommandHandler confirmDeliveryHandler() {

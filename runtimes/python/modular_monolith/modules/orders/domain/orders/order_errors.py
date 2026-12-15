@@ -7,6 +7,9 @@ from modular_monolith.modules.orders.domain.orders.order_status import OrderStat
 
 
 class OrderErrors:
+    AMOUNT_TOO_LARGE = Error.problem(
+        "Orders.AmountTooLarge", "A line total or the order total exceeds 9999999999999999.99."
+    )
     EMPTY_ITEMS = Error.problem("Orders.EmptyItems", "An order must contain at least one line item.")
     MIXED_CURRENCIES = Error.problem(
         "Orders.MixedCurrencies",

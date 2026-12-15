@@ -1566,6 +1566,7 @@ dependencies = [
  "lapin",
  "rand 0.10.5",
  "reqwest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sha2",

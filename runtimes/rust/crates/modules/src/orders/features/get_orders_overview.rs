@@ -21,6 +21,18 @@ use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// Revenue of one currency: amounts in different currencies are never added together.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyAmountResponse {
+    pub currency: String,
+    #[serde(
+        serialize_with = "modular_monolith_common::web::json_decimal::serialize",
+        deserialize_with = "rust_decimal::serde::float::deserialize"
+    )]
+    pub amount: Decimal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrdersOverviewResponse {
@@ -30,8 +42,7 @@ pub struct OrdersOverviewResponse {
     pub shipped_count: i32,
     pub delivered_count: i32,
     pub rejected_or_cancelled_count: i32,
-    #[serde(with = "rust_decimal::serde::float")]
-    pub confirmed_revenue: Decimal,
+    pub confirmed_revenue_by_currency: Vec<CurrencyAmountResponse>,
 }
 
 pub struct GetOrdersOverviewHandler;
@@ -77,15 +88,34 @@ pub(crate) async fn query_get_overview(
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
-            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
-            COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0::numeric) AS confirmed_revenue
+            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count
         FROM orders.orders {filter}"#
+    );
+    let mut revenue_filters = filters.to_vec();
+    revenue_filters.push("status IN ('Confirmed', 'Shipped', 'Delivered')");
+    let revenue_filter = where_clause(&revenue_filters);
+    let revenue_sql = format!(
+        r#"SELECT currency, SUM(total_amount) AS amount
+        FROM orders.orders {revenue_filter}
+        GROUP BY currency
+        ORDER BY currency"#
     );
     let row = sqlx::query(AssertSqlSafe(sql))
         .bind(customer_id)
         .fetch_one(pool)
         .await
         .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;
+    let revenue = sqlx::query(AssertSqlSafe(revenue_sql))
+        .bind(customer_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?
+        .iter()
+        .map(|r| CurrencyAmountResponse {
+            currency: r.get("currency"),
+            amount: r.get("amount"),
+        })
+        .collect();
 
     Ok(OrdersOverviewResponse {
         total_orders: row.get("total_orders"),
@@ -94,6 +124,6 @@ pub(crate) async fn query_get_overview(
         shipped_count: row.get("shipped_count"),
         delivered_count: row.get("delivered_count"),
         rejected_or_cancelled_count: row.get("rejected_or_cancelled_count"),
-        confirmed_revenue: row.get("confirmed_revenue"),
+        confirmed_revenue_by_currency: revenue,
     })
 }

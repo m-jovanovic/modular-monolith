@@ -18,6 +18,10 @@ export const CatalogErrors = {
     "Catalog.NonPositivePrice",
     "Unit price must be greater than zero.",
   ),
+  priceTooLarge: Errors.problem(
+    "Catalog.PriceTooLarge",
+    "Unit price must not be larger than 9999999999999999.99.",
+  ),
   cannotPublishDiscontinuedProduct: Errors.problem(
     "Catalog.CannotPublishDiscontinued",
     "A discontinued product cannot be republished.",

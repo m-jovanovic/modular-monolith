@@ -2538,7 +2538,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("idempotent create shipment");
     assert_eq!(direct_shp_id, dup_shp_id);
-    CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7())
+    CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7(), "ORD-MISSING")
         .await
         .expect("cancel missing shipment noop");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
@@ -2554,7 +2554,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         )
         .await?;
         // Cancelling already-dispatched shipment returns Ok(()) preserving warehouse integrity
-        CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, tx_order_id).await
+        CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, tx_order_id, "ORD-TX").await
     })
     .await
     .expect("shipments inside tx");

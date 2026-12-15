@@ -63,6 +63,21 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         Assert.Equal(HttpStatusCode.Conflict, cancel.StatusCode);
         Assert.Contains("Orders.FulfilmentStarted", await cancel.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
+        // A cancellation that reaches Shipments after picking started (Orders had not heard yet) is refused there:
+        // the shipment goes on, nothing is recorded as cancelled, and Inventory keeps the stock reserved.
+        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
+        {
+            CancelShipmentByOrderCommandHandler lateCancel = scope.ServiceProvider.GetRequiredService<CancelShipmentByOrderCommandHandler>();
+            Assert.True((await lateCancel.Handle(new CancelShipmentByOrderCommand(orderId, "ORD-LATE"))).IsSuccess);
+        }
+
+        await factory.WaitForAsyncProcessingAsync();
+        await using NpgsqlConnection conn = new(factory.ConnectionString);
+        Assert.Equal("Picking", (await warehouse.GetFromJsonAsync<ShipmentResponse>($"/api/shipments/{shipment.Id}"))!.Status);
+        Assert.False(await conn.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId)", new { orderId }));
+        Assert.Equal(2, (await warehouse.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{productId}"))!.QuantityReserved);
+
         // Stock stays reserved for the shipment and leaves on dispatch.
         Assert.Equal(HttpStatusCode.NoContent, (await warehouse.PostAsJsonAsync(
             $"/api/shipments/{shipment.Id}/dispatch", new { carrier = "DHL", trackingCode = (string?)null })).StatusCode);

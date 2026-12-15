@@ -157,10 +157,10 @@ pub(crate) async fn query_search_products(
             FROM catalog.products p
             JOIN catalog.categories c ON c.id = p.category_id
             {filter}
-            ORDER BY p.created_at_utc DESC
+            ORDER BY p.created_at_utc DESC, p.id DESC
             LIMIT $4 OFFSET $5
         ) p ON true
-        ORDER BY p.created_at_utc DESC"#
+        ORDER BY p.created_at_utc DESC, p.id DESC"#
     );
     // The best plan for a text search depends on the term (the trigram indexes for a selective one, a
     // scan for a broad one), so a search is planned for its term instead of reusing a cached plan.

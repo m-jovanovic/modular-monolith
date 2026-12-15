@@ -120,7 +120,14 @@ export interface Order {
   shippingPostalCode: string;
   currency: string;
   totalAmount: number;
-  status: 'PendingStock' | 'Confirmed' | 'Shipped' | 'Delivered' | 'StockRejected' | 'Cancelled';
+  status:
+    | 'PendingStock'
+    | 'Confirmed'
+    | 'Shipped'
+    | 'Delivered'
+    | 'StockRejected'
+    | 'CancellationPending'
+    | 'Cancelled';
   carrier?: string | null;
   trackingCode?: string | null;
   rejectionReason?: string | null;
@@ -137,7 +144,8 @@ export interface OrdersOverview {
   shippedCount: number;
   deliveredCount: number;
   rejectedOrCancelledCount: number;
-  confirmedRevenue: number;
+  /** Revenue of confirmed, shipped and delivered orders, one entry per currency (never summed across currencies). */
+  confirmedRevenueByCurrency: { currency: string; amount: number }[];
 }
 
 export interface ShipmentItem {

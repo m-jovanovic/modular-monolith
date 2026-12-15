@@ -1865,7 +1865,7 @@ describe(
       assert.equal(adminOrders.status, 200);
       assert.equal(adminOrders.data.items.length, 0);
 
-      const overview = await reqJson<{ totalOrders: number; confirmedRevenue: number }>(
+      const overview = await reqJson<{ totalOrders: number; confirmedRevenueByCurrency: Array<{ currency: string; amount: number }> }>(
         runtime,
         "GET",
         "/api/orders/overview",
@@ -1873,7 +1873,9 @@ describe(
       );
       assert.equal(overview.status, 200);
       assert.ok(overview.data.totalOrders >= 1);
-      assert.ok(overview.data.confirmedRevenue >= 1500);
+      assert.ok((overview.data.confirmedRevenueByCurrency.find((r) => r.currency === "USD")?.amount ?? 0) >= 1500);
+      const currencies = overview.data.confirmedRevenueByCurrency.map((r) => r.currency);
+      assert.deepEqual(currencies, [...currencies].sort(), "Revenue is grouped per currency, in currency order");
 
       // Find shipment created by OrderStockReservedIntegrationEvent
       const shipmentsList = await reqJson<{ items: Array<{ id: string; orderId: string; status: string }> }>(
@@ -1895,11 +1897,11 @@ describe(
       const other = { token: (await login(runtime, otherEmail, password)).accessToken };
       assert.equal((await reqJson(runtime, "GET", "/api/orders/" + happyOrderId, other)).status, 404);
       assert.equal((await reqJson(runtime, "POST", "/api/orders/" + happyOrderId + "/cancel", other)).status, 404);
-      const privateOverview = await reqJson<{ totalOrders: number; confirmedRevenue: number }>(
+      const privateOverview = await reqJson<{ totalOrders: number; confirmedRevenueByCurrency: unknown[] }>(
         runtime, "GET", "/api/orders/overview", other,
       );
       assert.equal(privateOverview.data.totalOrders, 0);
-      assert.equal(privateOverview.data.confirmedRevenue, 0);
+      assert.deepEqual(privateOverview.data.confirmedRevenueByCurrency, []);
       assert.deepEqual((await reqJson<{ items: unknown[] }>(runtime, "GET", "/api/shipments", other)).data.items, []);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, other)).status, 404);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, { token: buyerToken })).status, 200);
@@ -2324,11 +2326,17 @@ describe(
         const delivered = await runtime.pool.query(
           `SELECT 1 FROM orders.outbox_messages
             WHERE id=$1 AND processed_on_utc IS NOT NULL AND error IS NULL AND next_attempt_on_utc IS NULL
-              AND EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1)
               AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)`,
           [eventId],
         );
-        assert.equal(delivered.rowCount, 1, "The retried row must be delivered once to both consumers");
+        assert.equal(delivered.rowCount, 1, "The retried row must be delivered once to Shipments");
+        // Shipments accepts the cancellation and Inventory, told by order-cancellation-accepted, records its tombstone.
+        const accepted = await runtime.pool.query(
+          `SELECT 1 WHERE EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id=$1)
+                      AND EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id=$1)`,
+          [orderId],
+        );
+        assert.equal(accepted.rowCount, 1, "The cancellation must be accepted by Shipments and recorded by Inventory");
 
         const snapshot = {
           id: newUuid(), occurredOnUtc: new Date(), orderId, orderNumber: "RECOVERY", customerId: buyerUserId,

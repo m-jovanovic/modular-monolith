@@ -13,7 +13,14 @@ from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import is_unique_violation
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import INT32_MAX, Clock, Validator
-from modular_monolith.common.web import EMPTY_UUID, JsonDecimal, RequestModel, problem_response, require_permission
+from modular_monolith.common.web import (
+    EMPTY_UUID,
+    JsonDecimal,
+    RequestModel,
+    exact_json_body,
+    problem_response,
+    require_permission,
+)
 from modular_monolith.modules.catalog.database.catalog_db import PRODUCT_SKU_INDEX, CatalogDb
 from modular_monolith.modules.catalog.domain import CatalogErrors, Product
 from modular_monolith.modules.catalog.features.permissions import CATALOG_MODIFY
@@ -119,7 +126,7 @@ def register_create_product_endpoint(
 ) -> None:
     @router.post("/api/catalog/products", status_code=201)
     async def create_product(
-        body: CreateProductRequest,
+        body: CreateProductRequest = Depends(exact_json_body(CreateProductRequest)),
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),
     ) -> Response:
         res = await handler(

@@ -7,6 +7,8 @@ pub enum OrderStatus {
     Shipped,
     Delivered,
     StockRejected,
+    /// The customer asked to cancel; Shipments has not yet confirmed that fulfilment had not started.
+    CancellationPending,
     Cancelled,
 }
 
@@ -18,6 +20,7 @@ impl OrderStatus {
             Self::Shipped => "Shipped",
             Self::Delivered => "Delivered",
             Self::StockRejected => "StockRejected",
+            Self::CancellationPending => "CancellationPending",
             Self::Cancelled => "Cancelled",
         }
     }
@@ -28,6 +31,7 @@ impl OrderStatus {
             "Shipped" => Self::Shipped,
             "Delivered" => Self::Delivered,
             "StockRejected" => Self::StockRejected,
+            "CancellationPending" => Self::CancellationPending,
             "Cancelled" => Self::Cancelled,
             _ => Self::PendingStock,
         }

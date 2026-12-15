@@ -1,3 +1,4 @@
+import { Money } from "../../../common/domain/index.js";
 import type { PgPool } from "../../../common/database.js";
 import type { ICatalogPublicApi } from "../contracts/catalog-public-api.js";
 import type { ProductSnapshot } from "../contracts/product-snapshot.js";
@@ -20,7 +21,7 @@ export class PgCatalogPublicApi implements ICatalogPublicApi {
       id: string;
       sku: string;
       name: string;
-      unit_price: string | number;
+      unit_price: string;
       currency: string;
       weight_grams: number | string;
     }>(
@@ -36,7 +37,7 @@ export class PgCatalogPublicApi implements ICatalogPublicApi {
         productId: row.id,
         sku: row.sku,
         name: row.name,
-        unitPrice: Number(row.unit_price),
+        unitPrice: Money.of(row.unit_price),
         currency: row.currency,
         weightGrams: Number(row.weight_grams),
       });

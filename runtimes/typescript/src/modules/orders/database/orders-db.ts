@@ -1,3 +1,4 @@
+import { Money } from "../../../common/domain/index.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Customer, Order, type OrderItem, type OrderStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
@@ -155,8 +156,8 @@ export class OrdersTransaction {
       sku: r.sku,
       productName: r.product_name,
       quantity: Number(r.quantity),
-      unitPrice: Number(r.unit_price),
-      lineTotal: Number(r.line_total),
+      unitPrice: Money.of(r.unit_price),
+      lineTotal: Money.of(r.line_total),
     }));
 
     return Order.rehydrate({
@@ -170,7 +171,7 @@ export class OrdersTransaction {
       shippingCountry: head.shipping_country,
       shippingPostalCode: head.shipping_postal_code,
       currency: head.currency,
-      totalAmount: Number(head.total_amount),
+      totalAmount: Money.of(head.total_amount),
       status: head.status,
       carrier: head.carrier,
       trackingCode: head.tracking_code,
@@ -204,7 +205,7 @@ export class OrdersTransaction {
         order.shippingCountry,
         order.shippingPostalCode,
         order.currency,
-        order.totalAmount,
+        order.totalAmount.toString(),
         order.status,
         order.carrier,
         order.trackingCode,
@@ -230,8 +231,8 @@ export class OrdersTransaction {
         items.map((i) => i.sku),
         items.map((i) => i.productName),
         items.map((i) => i.quantity),
-        items.map((i) => i.unitPrice),
-        items.map((i) => i.lineTotal),
+        items.map((i) => i.unitPrice.toString()),
+        items.map((i) => i.lineTotal.toString()),
       ],
     );
 

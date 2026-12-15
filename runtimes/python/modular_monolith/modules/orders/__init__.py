@@ -24,6 +24,10 @@ from modular_monolith.modules.orders.features.cancel_order import (
     OrderCancelledDomainEventHandler,
     register_cancel_order_endpoint,
 )
+from modular_monolith.modules.orders.features.confirm_order_cancellation import (
+    ConfirmOrderCancellationCommandHandler,
+    OrderCancellationAcceptedIntegrationEventHandler,
+)
 from modular_monolith.modules.orders.features.confirm_order_stock import (
     ConfirmOrderStockCommandHandler,
     OrderStockReservedIntegrationEventHandler,
@@ -64,6 +68,7 @@ from modular_monolith.modules.orders.features.upsert_customer import (
     UserRegisteredIntegrationEventHandler,
 )
 from modular_monolith.modules.shipments.contracts import (
+    OrderCancellationAcceptedIntegrationEvent,
     ShipmentDeliveredIntegrationEvent,
     ShipmentDispatchedIntegrationEvent,
     ShipmentFulfilmentStartedIntegrationEvent,
@@ -96,6 +101,7 @@ def build_orders_module(
     mark_shipped_h = MarkOrderShippedCommandHandler(clock, db)
     mark_delivered_h = MarkOrderDeliveredCommandHandler(clock, db)
     mark_fulfilment_h = MarkOrderFulfilmentStartedCommandHandler(clock, db)
+    confirm_cancellation_h = ConfirmOrderCancellationCommandHandler(clock, db)
     get_by_id_q = GetOrderByIdQueryHandler(query_executor)
     get_orders_q = GetOrdersQueryHandler(query_executor)
     get_overview_q = GetOrdersOverviewQueryHandler(query_executor)
@@ -110,6 +116,7 @@ def build_orders_module(
     ship_disp_ie_h = ShipmentDispatchedIntegrationEventHandler(mark_shipped_h)
     ship_deliv_ie_h = ShipmentDeliveredIntegrationEventHandler(mark_delivered_h)
     ship_fulfil_ie_h = ShipmentFulfilmentStartedIntegrationEventHandler(mark_fulfilment_h)
+    cancellation_accepted_ie_h = OrderCancellationAcceptedIntegrationEventHandler(confirm_cancellation_h)
     subscribe_idempotent(
         subscriptions,
         db,
@@ -165,6 +172,14 @@ def build_orders_module(
         "orders.shipment-fulfilment-started",
         "ShipmentFulfilmentStartedIntegrationEventHandler",
         ship_fulfil_ie_h.handle,
+    )
+    subscribe_idempotent(
+        subscriptions,
+        db,
+        OrderCancellationAcceptedIntegrationEvent,
+        "orders.order-cancellation-accepted",
+        "OrderCancellationAcceptedIntegrationEventHandler",
+        cancellation_accepted_ie_h.handle,
     )
 
     router = APIRouter(tags=["Orders"])

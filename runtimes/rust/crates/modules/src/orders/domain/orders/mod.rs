@@ -6,7 +6,7 @@ mod order_line_snapshot;
 mod order_placed_domain_event;
 mod order_status;
 
-pub use order::Order;
+pub use order::{max_amount, Order};
 pub use order_cancelled_domain_event::OrderCancelledDomainEvent;
 pub use order_errors::OrderErrors;
 pub use order_item::OrderItem;

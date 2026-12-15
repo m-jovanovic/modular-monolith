@@ -180,9 +180,13 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
             new { orderId },
             cancellationToken);
 
-    public Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
-        session.ExecuteAsync(
-            "INSERT INTO shipments.cancelled_orders (order_id) VALUES (@orderId) ON CONFLICT (order_id) DO NOTHING",
-            new { orderId },
+    public async Task RecordCancellationAsync(OrderCancellation cancellation, CancellationToken cancellationToken)
+    {
+        await session.ExecuteAsync(
+            "INSERT INTO shipments.cancelled_orders (order_id) VALUES (@OrderId) ON CONFLICT (order_id) DO NOTHING",
+            new { cancellation.OrderId },
             cancellationToken);
+
+        await outbox.AddAsync(session, cancellationToken, cancellation);
+    }
 }

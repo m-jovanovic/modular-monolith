@@ -176,11 +176,12 @@ public final class Shipment extends Entity {
         }
     }
 
-    public Result<Void> cancelBeforeDispatch(Instant utcNow) {
+    /** Cancels a shipment the warehouse has not started on: only a Pending shipment can be cancelled. */
+    public Result<Void> cancelBeforeFulfilment(Instant utcNow) {
         if (status == ShipmentStatus.Cancelled) {
             return Result.success();
         }
-        if (status == ShipmentStatus.Dispatched || status == ShipmentStatus.Delivered) {
+        if (status != ShipmentStatus.Pending) {
             return Result.failure(ShipmentErrors.invalidTransition(status, "cancel"));
         }
         status = ShipmentStatus.Cancelled;

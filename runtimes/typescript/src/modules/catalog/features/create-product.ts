@@ -1,6 +1,6 @@
 import { CatalogDb, isSkuConflict } from "../database/catalog-db.js";
 import { type Clock, Validator } from "../../../common/kernel.js";
-import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
+import { type DomainError, Errors, Money, Result } from "../../../common/domain/index.js";
 import { SLUG_OR_SKU_REGEX } from "./validation.js";
 import { CatalogErrors, Product } from "../domain/index.js";
 import type { Hono } from "hono";
@@ -12,7 +12,7 @@ export interface CreateProductCommand {
   readonly sku: string;
   readonly name: string;
   readonly description: string;
-  readonly unitPrice: number;
+  readonly unitPrice: Money;
   readonly currency: string;
   readonly weightGrams: number;
   readonly publishImmediately: boolean;
@@ -24,7 +24,9 @@ export function validateCreateProduct(cmd: CreateProductCommand): readonly Domai
   v.notEmpty("Sku", cmd.sku).maxLength("Sku", cmd.sku, 40).format("Sku", SLUG_OR_SKU_REGEX.test(cmd.sku ?? ""));
   v.notEmpty("Name", cmd.name).maxLength("Name", cmd.name, 200);
   v.maxLength("Description", cmd.description, 2000);
-  v.greaterThan("UnitPrice", cmd.unitPrice, 0);
+  // The price is checked after rounding to cents: 0.005 rounds to zero.
+  v.rule("UnitPrice", "GreaterThan", cmd.unitPrice.isPositive, "'UnitPrice' must be greater than 0.");
+  v.rule("UnitPrice", "LessThanOrEqual", !cmd.unitPrice.exceedsMoneyColumn, "'UnitPrice' must be less than or equal to 9999999999999999.99.");
   v.notEmpty("Currency", cmd.currency).length("Currency", cmd.currency, 3);
   v.greaterThan("WeightGrams", cmd.weightGrams, 0);
   return v.errors;
@@ -109,11 +111,11 @@ export function registerCreateProductEndpoint(
       sku?: string;
       name?: string;
       description?: string | null;
-      unitPrice?: number;
+      unitPrice?: Money;
       currency?: string | null;
       weightGrams?: number;
       publishImmediately?: boolean;
-    }>(c, { categoryId: "uuid", sku: "string", name: "string", description: "string", unitPrice: "number", currency: "string", weightGrams: "integer", publishImmediately: "boolean" });
+    }>(c, { categoryId: "uuid", sku: "string", name: "string", description: "string", unitPrice: "money", currency: "string", weightGrams: "integer", publishImmediately: "boolean" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
@@ -124,7 +126,7 @@ export function registerCreateProductEndpoint(
       sku: b.sku ?? "",
       name: b.name ?? "",
       description: b.description ?? "",
-      unitPrice: b.unitPrice ?? 0,
+      unitPrice: b.unitPrice ?? Money.zero,
       currency: b.currency ?? "",
       weightGrams: b.weightGrams ?? 0,
       publishImmediately: b.publishImmediately ?? true,

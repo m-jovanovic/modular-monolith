@@ -140,8 +140,8 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
         naive = datetime(2026, 1, 2, 3, 4, 5)
         self.assertEqual("2026-01-02T03:04:05Z", format_utc(naive))
         self.assertTrue((format_utc(utc_now()) or "").endswith("Z"))
-        self.assertEqual(12.35, to_money(Decimal("12.346")))
-        self.assertEqual(12.3, to_money(12.3))
+        self.assertEqual(Decimal("12.35"), to_money(Decimal("12.346")))
+        self.assertEqual(Decimal("12.30"), to_money(12.3))
 
         self.assertEqual(400, problem_response(ValidationError.create([Error.validation("F.Bad", "Bad")])).status_code)
         self.assertEqual(400, problem_response(Error.problem("P.Code", "Prob")).status_code)
@@ -961,7 +961,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(404, self.client.post(f"/api/orders/{order_id}/cancel", headers=other_headers).status_code)
         overview = self.client.get("/api/orders/overview", headers=other_headers).json()
         self.assertEqual(0, overview["totalOrders"])
-        self.assertEqual(0, overview["confirmedRevenue"])
+        self.assertEqual([], overview["confirmedRevenueByCurrency"])
         self.assertEqual([], self.client.get("/api/shipments", headers=other_headers).json()["items"])
         self.assertEqual(404, self.client.get(f"/api/shipments/{shipment_id}", headers=other_headers).status_code)
         self.assertEqual(200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.buyer_headers).status_code)
@@ -1211,10 +1211,19 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         # Cancel unknown order -> 404
         self.assertEqual(404, self.client.post(f"/api/orders/{uuid4()}/cancel", headers=self.buyer_headers).status_code)
 
-        # Cancel with no body -> 204, second cancel -> 409
+        # Cancel with no body -> 204; Shipments accepts it, so the order ends Cancelled and a second cancel -> 409
         self.assertEqual(
             204, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
         )
+        cancelled_order = _poll_until(
+            lambda: (
+                o
+                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
+                == "Cancelled"
+                else None
+            )
+        )
+        self.assertIsNotNone(cancelled_order)
         self.assertEqual(
             409, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
         )
@@ -2746,6 +2755,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
         from modular_monolith.modules.shipments.domain import ShipmentItemInput
         from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
+            CancelShipmentByOrderCommand,
             CancelShipmentByOrderCommandHandler,
         )
         from modular_monolith.modules.shipments.features.create_shipment_for_order import (
@@ -2930,6 +2940,9 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             cancelled = OrderCancelledDomainEvent(order_id=order_id, order_number="TEST-ORDER", reason="Early cancel")
             await pool_stage_event(pool, "orders", "OrderCancelledDomainEvent.v1", cancelled.id, encode(cancelled))
             await orders_app.outbox.process_pending()
+            self.assertTrue(await diagnostics.wait_for_idle(15))
+            # Shipments accepts the cancellation; its order-cancellation-accepted event then reaches Inventory.
+            await ship_app.outbox.process_pending()
             self.assertTrue(await diagnostics.wait_for_idle(15))
             self.assertIsNotNone(
                 await qe.fetch_one("SELECT order_id FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
@@ -3220,14 +3233,15 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 s1 = await create_ship_h.handle(cmd)
                 s2 = await create_ship_h.handle(cmd)
                 self.assertEqual(s1.value, s2.value)
-                await cancel_ship_h.handle(uuid4())
+                await cancel_ship_h.handle(CancelShipmentByOrderCommand(order_id=uuid4(), order_number="ORD-NONE"))
                 ship_obj = await ship_db.get_shipment_by_order_id(so_id)
                 assert ship_obj is not None
                 ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())
                 ship_db.update_shipment(ship_obj)
                 await ship_db.save_changes()
                 # Cancel after dispatch is a graceful no-op
-                self.assertTrue((await cancel_ship_h.handle(so_id)).is_success)
+                late = CancelShipmentByOrderCommand(order_id=so_id, order_number="ORD-X")
+                self.assertTrue((await cancel_ship_h.handle(late)).is_success)
 
             # A status change that loses a race is refused: the write only lands on the status it read.
             def _deliver_after_a_competing_change(shipment: Any) -> Any:

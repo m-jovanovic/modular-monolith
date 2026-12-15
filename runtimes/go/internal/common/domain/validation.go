@@ -93,6 +93,11 @@ func (v *Validator) Err() (Error, bool) {
 	return NewValidation(v.errs...), true
 }
 
+// AtMostMaxMoney checks an exact money amount fits a numeric(18,2) column.
+func (v *Validator) AtMostMaxMoney(field string, value Money) *Validator {
+	return v.Rule(field, RuleLessThanOrEqual, value.FitsMoneyColumn(), fmt.Sprintf("'%s' must be at most %s.", field, MaxMoney))
+}
+
 // GreaterThanZeroMoney checks an exact money amount is above zero.
 func (v *Validator) GreaterThanZeroMoney(field string, value Money) *Validator {
 	return v.Rule(field, RuleGreaterThan, value.IsPositive(), fmt.Sprintf("'%s' must be greater than 0.", field))

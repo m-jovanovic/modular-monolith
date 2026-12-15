@@ -12,24 +12,24 @@ Naive in-memory buses either:
 
 ```mermaid
 sequenceDiagram
-    participant Cmd as Orders command handler
-    participant DB as PostgreSQL (orders.outbox_messages)
-    participant Outbox as ModuleOutboxProcessor<OrdersDbContext>
+    participant Cmd as Inventory reservation handler
+    participant DB as PostgreSQL (inventory.outbox_messages)
+    participant Outbox as ModuleOutboxProcessor<InventoryDbContext>
     participant Bus as InMemoryEventBus
-    participant SubInv as Channel: inventory.order-cancelled
-    participant SubShp as Channel: shipments.order-cancelled
+    participant SubOrd as Channel: orders.order-stock-reserved
+    participant SubShp as Channel: shipments.order-stock-reserved
 
-    Cmd->>DB: Commit Order.Cancel + outbox row (1 tx)
+    Cmd->>DB: Commit the reservation + outbox row (1 tx)
     Cmd--)Outbox: Pulse OutboxWakeupSignal on commit
     Outbox->>DB: Claim due rows (FOR UPDATE SKIP LOCKED)
-    Outbox->>Bus: PublishAsync(OrderCancelledIntegrationEvent)
-    Note over Bus: Frozen lookup of the event type's subscriptions<br/>Users and Catalog subscribe to nothing here: 0 writes
-    Bus->>SubInv: WriteAsync(delivery)
+    Outbox->>Bus: PublishAsync(OrderStockReservedIntegrationEvent)
+    Note over Bus: Frozen lookup of the event type's subscriptions<br/>Users, Catalog and Inventory subscribe to nothing here: 0 writes
+    Bus->>SubOrd: WriteAsync(delivery)
     Bus->>SubShp: WriteAsync(delivery)
     par Independent consumers
-        SubInv->>SubInv: Claim inbox -> release stock
+        SubOrd->>SubOrd: Claim inbox -> confirm the order
     and
-        SubShp->>SubShp: Claim inbox -> cancel pending shipment
+        SubShp->>SubShp: Claim inbox -> create the pending shipment
     end
     Bus-->>Outbox: All subscriptions handled (or one dead-lettered)
     Outbox->>DB: Mark processed, or schedule a retry

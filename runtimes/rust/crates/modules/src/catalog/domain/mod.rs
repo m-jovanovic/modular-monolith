@@ -5,6 +5,6 @@ pub mod products;
 pub use catalog_errors::CatalogErrors;
 pub use categories::Category;
 pub use products::{
-    Product, ProductDiscontinuedDomainEvent, ProductPriceUpdatedDomainEvent,
-    ProductPublishedDomainEvent, ProductStatus,
+    max_unit_price, round_unit_price, Product, ProductDiscontinuedDomainEvent,
+    ProductPriceUpdatedDomainEvent, ProductPublishedDomainEvent, ProductStatus,
 };

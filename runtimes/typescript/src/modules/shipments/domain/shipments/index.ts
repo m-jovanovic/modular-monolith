@@ -5,3 +5,5 @@ export { ShipmentErrors } from "./shipment-errors.js";
 export type { ShipmentFulfilmentStartedDomainEvent } from "./shipment-fulfilment-started-domain-event.js";
 export type { ShipmentItemInput } from "./shipment-item-input.js";
 export type { ShipmentStatus } from "./shipment-status.js";
+export { OrderCancellation } from "./order-cancellation.js";
+export type { OrderCancellationAcceptedDomainEvent } from "./order-cancellation-accepted-domain-event.js";

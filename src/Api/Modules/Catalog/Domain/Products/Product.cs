@@ -4,6 +4,9 @@ namespace ModularMonolith.Modules.Catalog.Domain.Products;
 
 public sealed class Product : Entity
 {
+    /// <summary>The largest amount <c>catalog.products.unit_price</c> (<c>numeric(18,2)</c>) holds.</summary>
+    public const decimal MaxUnitPrice = 9_999_999_999_999_999.99m;
+
     private Product()
     {
         Sku = string.Empty;
@@ -48,6 +51,11 @@ public sealed class Product : Entity
         if (roundedPrice <= 0)
         {
             return Result.Failure<Product>(CatalogErrors.NonPositivePrice);
+        }
+
+        if (roundedPrice > MaxUnitPrice)
+        {
+            return Result.Failure<Product>(CatalogErrors.PriceTooLarge);
         }
 
         return new Product
@@ -122,6 +130,11 @@ public sealed class Product : Entity
         if (rounded <= 0)
         {
             return Result.Failure(CatalogErrors.NonPositivePrice);
+        }
+
+        if (rounded > MaxUnitPrice)
+        {
+            return Result.Failure(CatalogErrors.PriceTooLarge);
         }
 
         if (UnitPrice == rounded)
