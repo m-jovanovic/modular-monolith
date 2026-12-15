@@ -86,10 +86,10 @@ export class SearchProductsQueryHandler {
         FROM catalog.products p
         JOIN catalog.categories c ON c.id = p.category_id
         ${where}
-        ORDER BY p.created_at_utc DESC
+        ORDER BY p.created_at_utc DESC, p.id DESC
         ${limit}
       ) p ON true
-      ORDER BY p.created_at_utc DESC
+      ORDER BY p.created_at_utc DESC, p.id DESC
     `;
     // The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan for a
     // broad one), so a search is planned for its term instead of reusing a prepared statement's generic plan.

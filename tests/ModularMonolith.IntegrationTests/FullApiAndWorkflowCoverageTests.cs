@@ -805,8 +805,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         CancelShipmentByOrderCommandHandler cancelShipment =
             scope.ServiceProvider.GetRequiredService<CancelShipmentByOrderCommandHandler>();
-        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(Guid.NewGuid()))).IsSuccess);
-        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(placed.OrderId))).IsSuccess);
+        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(Guid.NewGuid(), "ORD-MISSING"))).IsSuccess);
+        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(placed.OrderId, "ORD-DISPATCHED"))).IsSuccess);
 
         await factory.WaitForAsyncProcessingAsync();
     }

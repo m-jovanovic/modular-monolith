@@ -1,7 +1,7 @@
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
 use crate::inventory::domain::StockItem;
-use crate::orders::contracts::OrderCancelledIntegrationEvent;
+use crate::shipments::contracts::OrderCancellationAcceptedIntegrationEvent;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
@@ -53,13 +53,15 @@ impl ReleaseOrderStockHandler {
     }
 }
 
-pub struct OrderCancelledIntegrationEventHandler;
+/// Stock goes back on sale only once Shipments has accepted the cancellation, so goods the
+/// warehouse is already picking are never released and sold a second time.
+pub struct OrderCancellationAcceptedIntegrationEventHandler;
 
-impl OrderCancelledIntegrationEventHandler {
+impl OrderCancellationAcceptedIntegrationEventHandler {
     pub async fn handle(
         db: &InventoryDb,
         clock: &Clock,
-        ev: OrderCancelledIntegrationEvent,
+        ev: OrderCancellationAcceptedIntegrationEvent,
     ) -> AppResult<()> {
         ReleaseOrderStockHandler::handle(db, clock, ev.order_id, &ev.order_number).await
     }

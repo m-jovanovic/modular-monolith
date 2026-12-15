@@ -16,7 +16,7 @@ internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
 
         builder.Property(s => s.ShipmentNumber).HasMaxLength(40).IsRequired();
         builder.Property(s => s.OrderNumber).HasMaxLength(40).IsRequired();
-        builder.Property(s => s.RecipientName).HasMaxLength(200).IsRequired();
+        builder.Property(s => s.RecipientName).HasMaxLength(201).IsRequired();
         builder.Property(s => s.ShippingStreet).HasMaxLength(250).IsRequired();
         builder.Property(s => s.ShippingCity).HasMaxLength(100).IsRequired();
         builder.Property(s => s.ShippingCountry).HasMaxLength(100).IsRequired();

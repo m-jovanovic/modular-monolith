@@ -8,6 +8,8 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
+import io.modularmonolith.modules.orders.features.ConfirmOrderCancellation.ConfirmOrderCancellationCommand;
+import io.modularmonolith.modules.orders.features.ConfirmOrderCancellation.ConfirmOrderCancellationCommandHandler;
 import io.modularmonolith.modules.orders.features.CancelOrder.CancelOrderCommand;
 import io.modularmonolith.modules.orders.features.CancelOrder.CancelOrderCommandHandler;
 import io.modularmonolith.modules.orders.features.CancelOrder.OrderCancelledDomainEventHandler;
@@ -49,6 +51,7 @@ public final class OrdersModule {
     private final MarkOrderShippedCommandHandler markShippedHandler;
     private final MarkOrderDeliveredCommandHandler markDeliveredHandler;
     private final MarkOrderFulfilmentStartedCommandHandler markFulfilmentStartedHandler;
+    private final ConfirmOrderCancellationCommandHandler confirmCancellationHandler;
     private final GetOrderByIdQueryHandler getOrderByIdHandler;
     private final GetOrdersQueryHandler getOrdersHandler;
     private final GetOrdersOverviewQueryHandler getOverviewHandler;
@@ -67,6 +70,7 @@ public final class OrdersModule {
         this.markShippedHandler = new MarkOrderShippedCommandHandler(clock, uow);
         this.markDeliveredHandler = new MarkOrderDeliveredCommandHandler(clock, uow);
         this.markFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler(clock, uow);
+        this.confirmCancellationHandler = new ConfirmOrderCancellationCommandHandler(clock, uow);
         this.getOrderByIdHandler = new GetOrderByIdQueryHandler(readQueries);
         this.getOrdersHandler = new GetOrdersQueryHandler(readQueries);
         this.getOverviewHandler = new GetOrdersOverviewQueryHandler(readQueries);
@@ -102,6 +106,10 @@ public final class OrdersModule {
 
     public Result<Void> markFulfilmentStarted(UUID orderId) {
         return markFulfilmentStartedHandler.handle(new MarkOrderFulfilmentStartedCommand(orderId));
+    }
+
+    public Result<Void> confirmCancellation(UUID orderId) {
+        return confirmCancellationHandler.handle(new ConfirmOrderCancellationCommand(orderId));
     }
 
     public Result<Void> markDelivered(UUID orderId) {

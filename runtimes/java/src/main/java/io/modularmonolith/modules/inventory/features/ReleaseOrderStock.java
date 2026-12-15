@@ -9,7 +9,7 @@ import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatu
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
-import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
+import io.modularmonolith.modules.shipments.contracts.OrderCancellationAcceptedIntegrationEvent;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,21 +23,21 @@ public final class ReleaseOrderStock {
     private ReleaseOrderStock() {
     }
 
-    public static final class OrderCancelledIntegrationEventHandler
-            implements IIntegrationEventHandler<OrderCancelledIntegrationEvent> {
+    public static final class OrderCancellationAcceptedIntegrationEventHandler
+            implements IIntegrationEventHandler<OrderCancellationAcceptedIntegrationEvent> {
         private final Function<ReleaseOrderStockCommand, Result<Void>> handler;
 
-        public OrderCancelledIntegrationEventHandler(Function<ReleaseOrderStockCommand, Result<Void>> handler) {
+        public OrderCancellationAcceptedIntegrationEventHandler(Function<ReleaseOrderStockCommand, Result<Void>> handler) {
             this.handler = handler;
         }
 
         @Override
-        public Class<OrderCancelledIntegrationEvent> eventType() {
-            return OrderCancelledIntegrationEvent.class;
+        public Class<OrderCancellationAcceptedIntegrationEvent> eventType() {
+            return OrderCancellationAcceptedIntegrationEvent.class;
         }
 
         @Override
-        public void handle(OrderCancelledIntegrationEvent ev) {
+        public void handle(OrderCancellationAcceptedIntegrationEvent ev) {
             Result<Void> r = handler.apply(new ReleaseOrderStockCommand(ev.orderId(), ev.orderNumber()));
             if (r.isFailure()) {
                 throw new AppException("ReleaseOrderStockCommand", r.error());

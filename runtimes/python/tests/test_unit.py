@@ -49,7 +49,13 @@ from modular_monolith.common.telemetry import (
     set_span_sink,
     trace_span,
 )
-from modular_monolith.common.web import FixedWindowRateLimiter, RequestModel
+from modular_monolith.common.web import (
+    ExactJSONResponse,
+    FixedWindowRateLimiter,
+    JsonDecimal,
+    RequestModel,
+    exact_json_body,
+)
 from modular_monolith.modules.catalog.contracts import (
     ProductDiscontinuedIntegrationEvent,
     ProductPublishedIntegrationEvent,
@@ -89,7 +95,7 @@ from modular_monolith.modules.inventory.features.provision_stock_item import (
     ProductPublishedIntegrationEventHandler as InvProductPublishedHandler,
 )
 from modular_monolith.modules.inventory.features.release_order_stock import (
-    OrderCancelledIntegrationEventHandler as InvOrderCancelledHandler,
+    OrderCancellationAcceptedIntegrationEventHandler as InvOrderCancellationAcceptedHandler,
 )
 from modular_monolith.modules.inventory.features.reserve_order_stock import (
     OrderPlacedIntegrationEventHandler as InvOrderPlacedHandler,
@@ -100,6 +106,9 @@ from modular_monolith.modules.orders.contracts import (
     OrderPlacedIntegrationEvent,
 )
 from modular_monolith.modules.orders.domain import Customer, Order, OrderErrors, OrderLineSnapshot, OrderStatus
+from modular_monolith.modules.orders.features.confirm_order_cancellation import (
+    OrderCancellationAcceptedIntegrationEventHandler,
+)
 from modular_monolith.modules.orders.features.confirm_order_stock import OrderStockReservedIntegrationEventHandler
 from modular_monolith.modules.orders.features.get_orders_overview import GetOrdersOverviewQueryHandler
 from modular_monolith.modules.orders.features.mark_order_delivered import ShipmentDeliveredIntegrationEventHandler
@@ -111,16 +120,22 @@ from modular_monolith.modules.orders.features.reject_order_stock import OrderSto
 from modular_monolith.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
 from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
 from modular_monolith.modules.shipments.contracts import (
+    OrderCancellationAcceptedIntegrationEvent,
     ShipmentDeliveredIntegrationEvent,
     ShipmentDispatchedIntegrationEvent,
     ShipmentFulfilmentStartedIntegrationEvent,
 )
 from modular_monolith.modules.shipments.domain import (
+    OrderCancellation,
+    OrderCancellationAcceptedDomainEvent,
     Shipment,
     ShipmentErrors,
     ShipmentFulfilmentStartedDomainEvent,
     ShipmentItemInput,
     ShipmentStatus,
+)
+from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
+    OrderCancellationAcceptedDomainEventHandler,
 )
 from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
     OrderCancelledIntegrationEventHandler as ShipOrderCancelledHandler,
@@ -1473,14 +1488,14 @@ class DomainInvariantsTests(unittest.TestCase):
         self.assertEqual("Shipments.InvalidTransition", shipment.dispatch("UPS", "T1", now).error.code)
 
         # Dispatched shipment cannot be cancelled
-        self.assertTrue(shipment.cancel_before_dispatch(now).is_failure)
+        self.assertTrue(shipment.cancel_before_fulfilment(now).is_failure)
         self.assertTrue(shipment.confirm_delivery(now).is_success)
         self.assertEqual(ShipmentStatus.DELIVERED, shipment.status)
 
         # Cancel pending shipment is idempotent
         ship_cancel = Shipment.create(order.id, order.order_number, "A", "S", "C", "US", "1", [], now)
-        self.assertTrue(ship_cancel.cancel_before_dispatch(now).is_success)
-        self.assertTrue(ship_cancel.cancel_before_dispatch(now).is_success)
+        self.assertTrue(ship_cancel.cancel_before_fulfilment(now).is_success)
+        self.assertTrue(ship_cancel.cancel_before_fulfilment(now).is_success)
         self.assertEqual("Shipments.NotFound", ShipmentErrors.not_found(uuid4()).code)
 
         order.mark_shipped("DHL Express", shipment.tracking_code, now)
@@ -1594,6 +1609,7 @@ class DomainInvariantsTests(unittest.TestCase):
         cancelled = self._pending_order()
         closed_at = cancelled.updated_at_utc + timedelta(minutes=1)
         self.assertTrue(cancelled.cancel("changed my mind", closed_at).is_success)
+        cancelled.confirm_cancellation(closed_at)
         rejected = self._pending_order()
         rejected.reject_no_stock("No stock", closed_at)
 
@@ -1686,8 +1702,8 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
         with self.assertRaises(AppException):
-            await InvOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
-                OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
+            await InvOrderCancellationAcceptedHandler(stub).handle(  # type: ignore[arg-type]
+                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1")
             )
         with self.assertRaises(AppException):
             await InvShipmentDispatchedHandler(stub).handle(  # type: ignore[arg-type]
@@ -1723,6 +1739,15 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
             await ShipmentFulfilmentStartedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
                 ShipmentFulfilmentStartedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4())
             )
+        with self.assertRaises(AppException):
+            await OrderCancellationAcceptedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
+                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1")
+            )
+        accepted_bus = _RecordingEventBus()
+        await OrderCancellationAcceptedDomainEventHandler(accepted_bus).handle(  # type: ignore[arg-type]
+            OrderCancellationAcceptedDomainEvent(order_id=uuid4(), order_number="O1")
+        )
+        self.assertIsInstance(accepted_bus.events[0], OrderCancellationAcceptedIntegrationEvent)
         fulfilment_bus = _RecordingEventBus()
         await ShipmentFulfilmentStartedDomainEventHandler(fulfilment_bus).handle(  # type: ignore[arg-type]
             ShipmentFulfilmentStartedDomainEvent(shipment_id=uuid4(), shipment_number="SHP-1", order_id=uuid4())
@@ -2133,6 +2158,105 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         finally:
             gate.set()
             await runtime.bus.stop()
+
+
+class ReviewFixesTests(unittest.TestCase):
+    """Exact money, column limits and the cancellation Shipments decides."""
+
+    @staticmethod
+    def _order(unit_price: Decimal, quantity: int = 1) -> Result[Order]:
+        return Order.create(
+            customer_id=uuid4(),
+            customer_name="Ada Lovelace",
+            customer_email="ada@example.com",
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            currency="GBP",
+            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", quantity, unit_price)],
+            utc_now=utc_now(),
+        )
+
+    def test_exact_json_body_reads_numbers_from_their_text(self) -> None:
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.common.web import register_exception_handlers
+
+        class PriceRequest(RequestModel):
+            unitPrice: JsonDecimal = Decimal("0")
+
+        app = FastAPI()
+        register_exception_handlers(app)
+
+        @app.post("/")
+        async def read(body: PriceRequest = Depends(exact_json_body(PriceRequest))) -> ExactJSONResponse:
+            return ExactJSONResponse({"price": body.unitPrice.quantize(Decimal("0.01")), "name": "x"})
+
+        client = TestClient(app)
+        for raw, expected in (("12.3450000000000001", b"12.35"), ("90071992547409.93", b"90071992547409.93")):
+            response = client.post("/", content=f'{{"unitPrice":{raw}}}', headers={"Content-Type": "application/json"})
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(b'{"price":' + expected + b',"name":"x"}', response.content)
+        for bad in ('{"unitPrice":"12.34"}', "{bad", ""):
+            response = client.post("/", content=bad, headers={"Content-Type": "application/json"})
+            self.assertEqual(400, response.status_code)
+            self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])
+
+    def test_exact_json_response_never_turns_a_string_into_a_number(self) -> None:
+        body = ExactJSONResponse({"name": "\u0000abc:12", "amount": Decimal("1.50")}).body
+        self.assertEqual(b'{"name":"\\u0000abc:12","amount":1.50}', body)
+
+    def test_amount_beyond_the_column_is_refused(self) -> None:
+        too_large = self._order(Decimal("5000000000000000"), 2)
+        self.assertTrue(too_large.is_failure)
+        self.assertEqual("Orders.AmountTooLarge", too_large.error.code)
+        self.assertTrue(self._order(Decimal("9999999999999999.99")).is_success)
+
+    def test_cancel_waits_for_shipments(self) -> None:
+        order = self._order(Decimal("10")).value
+        order.clear_domain_events()
+        now = utc_now()
+        self.assertTrue(order.cancel("changed my mind", now).is_success)
+        self.assertEqual(OrderStatus.CANCELLATION_PENDING, order.status)
+        self.assertEqual(1, len(order.domain_events))
+        order.clear_domain_events()
+        self.assertTrue(order.cancel("again", now).is_success)
+        self.assertEqual((), order.domain_events)
+        order.confirm_stock(now)
+        order.reject_no_stock("late", now)
+        self.assertEqual(OrderStatus.CANCELLATION_PENDING, order.status)
+        order.confirm_cancellation(now)
+        self.assertEqual(OrderStatus.CANCELLED, order.status)
+
+        for refuse in (
+            lambda o: o.mark_fulfilment_started(now),
+            lambda o: o.mark_shipped("DHL", "TRK-1", now),
+            lambda o: o.mark_delivered(now),
+        ):
+            refused = self._order(Decimal("10")).value
+            refused.cancel("changed my mind", now)
+            refuse(refused)
+            self.assertNotIn(refused.status, (OrderStatus.CANCELLATION_PENDING, OrderStatus.CANCELLED))
+            self.assertIsNone(refused.cancellation_reason)
+            refused.confirm_cancellation(now)
+            self.assertNotEqual(OrderStatus.CANCELLED, refused.status)
+
+    def test_shipments_accepts_a_cancellation_only_before_picking(self) -> None:
+        now = utc_now()
+        accepted = OrderCancellation.decide(uuid4(), "ORD-1", None, now)
+        assert accepted is not None
+        self.assertEqual(["OrderCancellationAcceptedDomainEvent"], [type(e).__name__ for e in accepted.domain_events])
+
+        pending = Shipment.create(uuid4(), "ORD-1", "A", "S", "C", "US", "1", [], now)
+        self.assertIsNotNone(OrderCancellation.decide(pending.order_id, "ORD-1", pending, now))
+        self.assertEqual(ShipmentStatus.CANCELLED, pending.status)
+
+        picking = Shipment.create(uuid4(), "ORD-2", "A", "S", "C", "US", "1", [], now)
+        self.assertTrue(picking.start_picking(now).is_success)
+        self.assertIsNone(OrderCancellation.decide(picking.order_id, "ORD-2", picking, now))
+        self.assertEqual(ShipmentStatus.PICKING, picking.status)
 
 
 if __name__ == "__main__":

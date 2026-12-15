@@ -281,6 +281,51 @@ impl ShipmentsDb {
         }
         Ok(())
     }
+
+    /// Records an accepted cancellation: the `cancelled_orders` tombstone (so a late
+    /// `order-stock-reserved` creates no shipment) and the acceptance event, in one transaction.
+    pub async fn record_accepted_cancellation(
+        &self,
+        order_id: Uuid,
+        events: &[DomainEventEnvelope],
+    ) -> AppResult<()> {
+        const SQL: &str =
+            "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING";
+        if let Some(shared) = try_active_module_tx("shipments") {
+            let mut guard = shared.tx.lock().await;
+            let tx = guard
+                .as_mut()
+                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+            sqlx::query(SQL)
+                .bind(order_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
+            if insert_outbox_events(tx, SCHEMA, events).await? {
+                shared.wrote_outbox.store(true, Ordering::SeqCst);
+            }
+            return Ok(());
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
+        sqlx::query(SQL)
+            .bind(order_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
+        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
+        if wrote {
+            self.wakeup.pulse();
+        }
+        Ok(())
+    }
 }
 
 fn map_shipment(head: &sqlx::postgres::PgRow, item_rows: Vec<sqlx::postgres::PgRow>) -> Shipment {

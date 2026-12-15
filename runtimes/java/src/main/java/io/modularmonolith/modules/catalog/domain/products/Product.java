@@ -4,7 +4,7 @@ import io.modularmonolith.common.domain.Entity;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.Uuids;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
+import io.modularmonolith.common.domain.Money;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
@@ -34,8 +34,12 @@ public final class Product extends Entity {
             String currency,
             int weightGrams,
             Instant createdAtUtc) {
-        if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
+        BigDecimal rounded = unitPrice == null ? BigDecimal.ZERO : Money.round(unitPrice);
+        if (rounded.signum() <= 0) {
             return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
+        }
+        if (!Money.fitsColumn(rounded)) {
+            return Result.failure(ProductErrors.PRICE_TOO_LARGE);
         }
         Product p = new Product();
         p.id = Uuids.newUuid();
@@ -43,7 +47,7 @@ public final class Product extends Entity {
         p.sku = sku.trim().toUpperCase(Locale.ROOT);
         p.name = name.trim();
         p.description = description != null ? description.trim() : "";
-        p.unitPrice = unitPrice.setScale(2, RoundingMode.HALF_EVEN);
+        p.unitPrice = rounded;
         p.currency = (currency == null || currency.isBlank()) ? "USD" : currency.trim().toUpperCase(Locale.ROOT);
         p.weightGrams = Math.max(1, weightGrams);
         p.status = ProductStatus.Draft;
@@ -111,10 +115,13 @@ public final class Product extends Entity {
         if (status == ProductStatus.Discontinued) {
             return Result.failure(ProductErrors.CANNOT_MODIFY_DISCONTINUED);
         }
-        if (newUnitPrice == null || newUnitPrice.compareTo(BigDecimal.ZERO) <= 0) {
+        BigDecimal rounded = newUnitPrice == null ? BigDecimal.ZERO : Money.round(newUnitPrice);
+        if (rounded.signum() <= 0) {
             return Result.failure(ProductErrors.NON_POSITIVE_PRICE);
         }
-        BigDecimal rounded = newUnitPrice.setScale(2, RoundingMode.HALF_EVEN);
+        if (!Money.fitsColumn(rounded)) {
+            return Result.failure(ProductErrors.PRICE_TOO_LARGE);
+        }
         if (unitPrice.compareTo(rounded) == 0) {
             return Result.success();
         }

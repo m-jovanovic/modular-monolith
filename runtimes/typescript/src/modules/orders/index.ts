@@ -1,3 +1,4 @@
+import { Money } from "../../common/domain/index.js";
 import { OrdersDb } from "./database/orders-db.js";
 import { Hono } from "hono";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
@@ -17,6 +18,7 @@ import { GetOrdersOverviewQueryHandler, registerGetOrdersOverviewEndpoint } from
 import { GetOrdersQueryHandler, registerGetOrdersEndpoint } from "./features/get-orders.js";
 import { MarkOrderDeliveredCommandHandler, createOrdersShipmentDeliveredIntegrationEventHandler } from "./features/mark-order-delivered.js";
 import { MarkOrderShippedCommandHandler, createOrdersShipmentDispatchedIntegrationEventHandler } from "./features/mark-order-shipped.js";
+import { ConfirmOrderCancellationCommandHandler, createOrderCancellationAcceptedIntegrationEventHandler } from "./features/confirm-order-cancellation.js";
 import { MarkOrderFulfilmentStartedCommandHandler, createShipmentFulfilmentStartedIntegrationEventHandler } from "./features/mark-order-fulfilment-started.js";
 import { createOrderPlacedDomainEventHandler, PlaceOrderCommandHandler, registerPlaceOrderEndpoint } from "./features/place-order.js";
 import { createOrdersOrderStockRejectedIntegrationEventHandler, RejectOrderStockCommandHandler } from "./features/reject-order-stock.js";
@@ -27,7 +29,7 @@ import { migrateOrdersModule } from "./database/migrations.js";
 import { ORDERS_SCHEMA } from "./database/schema.js";
 
 import type { OrderStockRejectedIntegrationEvent, OrderStockReservedIntegrationEvent } from "../inventory/contracts/index.js";
-import type { ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent, ShipmentFulfilmentStartedIntegrationEvent } from "../shipments/contracts/index.js";
+import type { OrderCancellationAcceptedIntegrationEvent, ShipmentDeliveredIntegrationEvent, ShipmentDispatchedIntegrationEvent, ShipmentFulfilmentStartedIntegrationEvent } from "../shipments/contracts/index.js";
 import type { UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent } from "../users/contracts/index.js";
 import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "./features/update-customer-profile.js";
 
@@ -87,6 +89,10 @@ export function registerOrdersModule(deps: {
     db,
     clock: deps.clock,
   });
+  const confirmOrderCancellationHandler = new ConfirmOrderCancellationCommandHandler({
+    db,
+    clock: deps.clock,
+  });
   const markOrderFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler({
     db,
     clock: deps.clock,
@@ -128,6 +134,7 @@ export function registerOrdersModule(deps: {
     markOrderShippedHandler,
     markOrderDeliveredHandler,
     markOrderFulfilmentStartedHandler,
+    confirmOrderCancellationHandler,
   });
 
   const router = createOrdersRouter({
@@ -164,7 +171,7 @@ export function createOrdersOutboxSerializer(): OutboxSerializerRegistry {
       sku: String(i.sku),
       productName: String(i.productName),
       quantity: Number(i.quantity),
-      unitPrice: Number(i.unitPrice),
+      unitPrice: Money.of(Number(i.unitPrice)),
     })),
   }));
   serializer.register("Orders.OrderCancelledDomainEvent", (raw) => ({
@@ -188,6 +195,7 @@ export function registerOrdersInboxSubscriptions(deps: {
   markOrderShippedHandler: MarkOrderShippedCommandHandler;
   markOrderDeliveredHandler: MarkOrderDeliveredCommandHandler;
   markOrderFulfilmentStartedHandler: MarkOrderFulfilmentStartedCommandHandler;
+  confirmOrderCancellationHandler: ConfirmOrderCancellationCommandHandler;
 }): void {
   subscribeIdempotent<UserRegisteredIntegrationEvent>(deps.subscriptions, {
     pool: deps.pool,
@@ -233,6 +241,14 @@ export function registerOrdersInboxSubscriptions(deps: {
     handler: createOrdersShipmentDispatchedIntegrationEventHandler(
         deps.markOrderShippedHandler,
       ),
+  });
+
+  subscribeIdempotent<OrderCancellationAcceptedIntegrationEvent>(deps.subscriptions, {
+    pool: deps.pool,
+    schemaName: deps.schemaName,
+    eventTypeName: "OrderCancellationAcceptedIntegrationEvent",
+    name: "orders.order-cancellation-accepted",
+    handler: createOrderCancellationAcceptedIntegrationEventHandler(deps.confirmOrderCancellationHandler),
   });
 
   subscribeIdempotent<ShipmentFulfilmentStartedIntegrationEvent>(deps.subscriptions, {

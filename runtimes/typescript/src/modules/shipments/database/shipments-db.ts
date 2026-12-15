@@ -1,7 +1,7 @@
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
-import { Shipment, type ShipmentItem, ShipmentErrors, type ShipmentStatus } from "../domain/index.js";
+import { type OrderCancellation, Shipment, type ShipmentItem, ShipmentErrors, type ShipmentStatus } from "../domain/index.js";
 import { SHIPMENTS_SCHEMA } from "./schema.js";
 
 
@@ -145,8 +145,13 @@ export class ShipmentsTransaction {
     return result.rows.length > 0;
   }
 
-  public async recordCancellation(orderId: string): Promise<void> {
-    await this.tx.client.query("INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [orderId]);
+  /**
+   * Stores the accepted cancellation's tombstone (so a late stock reservation never creates a shipment) and its
+   * OrderCancellationAccepted event in the outbox.
+   */
+  public async recordAcceptedCancellation(cancellation: OrderCancellation): Promise<void> {
+    await this.tx.client.query("INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [cancellation.orderId]);
+    await insertOutboxMessages(this.tx, this.schemaName, [cancellation], this.wakeupSignal);
   }
 
   public async getShipmentByOrderId(orderId: string): Promise<Shipment | null> {

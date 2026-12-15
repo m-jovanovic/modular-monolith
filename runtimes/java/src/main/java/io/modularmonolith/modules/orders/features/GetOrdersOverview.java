@@ -9,6 +9,7 @@ import io.modularmonolith.modules.orders.database.OrdersOverviewRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,7 +41,7 @@ public final class GetOrdersOverview {
             int shippedCount,
             int deliveredCount,
             int rejectedOrCancelledCount,
-            BigDecimal confirmedRevenue) {
+            List<CurrencyAmountResponse> confirmedRevenueByCurrency) {
 
         public static OrdersOverviewResponse fromRow(OrdersOverviewRow row) {
             return new OrdersOverviewResponse(
@@ -50,8 +51,14 @@ public final class GetOrdersOverview {
                     row.shippedCount(),
                     row.deliveredCount(),
                     row.rejectedOrCancelledCount(),
-                    row.confirmedRevenue());
+                    row.confirmedRevenueByCurrency().stream()
+                            .map(r -> new CurrencyAmountResponse(r.currency(), r.amount()))
+                            .toList());
         }
+    }
+
+    /** Revenue in one currency: amounts in different currencies are never added together. */
+    public static record CurrencyAmountResponse(String currency, BigDecimal amount) {
     }
 
     @RestController

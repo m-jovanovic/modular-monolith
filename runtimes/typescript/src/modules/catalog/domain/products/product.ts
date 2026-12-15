@@ -1,4 +1,4 @@
-import { Entity, newUuid, Result, roundMoney } from "../../../../common/domain/index.js";
+import { Entity, Money, newUuid, Result } from "../../../../common/domain/index.js";
 import { CatalogErrors } from "./catalog-errors.js";
 import type { ProductDiscontinuedDomainEvent } from "./product-discontinued-domain-event.js";
 import type { ProductPriceUpdatedDomainEvent } from "./product-price-updated-domain-event.js";
@@ -11,7 +11,7 @@ export interface ProductProps {
   readonly sku: string;
   name: string;
   description: string;
-  unitPrice: number;
+  unitPrice: Money;
   readonly currency: string;
   weightGrams: number;
   status: ProductStatus;
@@ -42,7 +42,7 @@ export class Product extends Entity {
   public get description(): string {
     return this.props.description;
   }
-  public get unitPrice(): number {
+  public get unitPrice(): Money {
     return this.props.unitPrice;
   }
   public get currency(): string {
@@ -66,13 +66,16 @@ export class Product extends Entity {
     sku: string;
     name: string;
     description: string;
-    unitPrice: number;
+    unitPrice: Money;
     currency: string;
     weightGrams: number;
     createdAtUtc: Date;
   }): Result<Product> {
-    if (!Number.isFinite(params.unitPrice) || params.unitPrice <= 0) {
+    if (!params.unitPrice.isPositive) {
       return Result.fail<Product>(CatalogErrors.nonPositivePrice);
+    }
+    if (params.unitPrice.exceedsMoneyColumn) {
+      return Result.fail<Product>(CatalogErrors.priceTooLarge);
     }
 
     return Result.ok(
@@ -82,7 +85,7 @@ export class Product extends Entity {
         sku: params.sku.trim().toUpperCase(),
         name: params.name.trim(),
         description: params.description.trim(),
-        unitPrice: roundMoney(params.unitPrice),
+        unitPrice: params.unitPrice,
         currency:
           params.currency && params.currency.trim().length > 0
             ? params.currency.trim().toUpperCase()
@@ -106,7 +109,7 @@ export class Product extends Entity {
     if (this.props.status === "Active") {
       return Result.fail(CatalogErrors.productAlreadyPublished);
     }
-    if (this.props.unitPrice <= 0) {
+    if (!this.props.unitPrice.isPositive) {
       return Result.fail(CatalogErrors.nonPositivePrice);
     }
 
@@ -120,7 +123,7 @@ export class Product extends Entity {
       productId: this.props.id,
       sku: this.props.sku,
       name: this.props.name,
-      unitPrice: this.props.unitPrice,
+      unitPrice: this.props.unitPrice.toNumber(),
       currency: this.props.currency,
     } satisfies ProductPublishedDomainEvent);
 
@@ -139,16 +142,19 @@ export class Product extends Entity {
     return Result.ok();
   }
 
-  public updatePrice(newUnitPrice: number, utcNow: Date): Result<void> {
+  public updatePrice(newUnitPrice: Money, utcNow: Date): Result<void> {
     if (this.props.status === "Discontinued") {
       return Result.fail(CatalogErrors.cannotModifyDiscontinuedProduct);
     }
-    if (!Number.isFinite(newUnitPrice) || newUnitPrice <= 0) {
+    if (!newUnitPrice.isPositive) {
       return Result.fail(CatalogErrors.nonPositivePrice);
     }
+    if (newUnitPrice.exceedsMoneyColumn) {
+      return Result.fail(CatalogErrors.priceTooLarge);
+    }
 
-    const rounded = roundMoney(newUnitPrice);
-    if (this.props.unitPrice === rounded) {
+    const rounded = newUnitPrice;
+    if (this.props.unitPrice.equals(rounded)) {
       return Result.ok();
     }
 
@@ -163,8 +169,8 @@ export class Product extends Entity {
         occurredOnUtc: utcNow,
         productId: this.props.id,
         sku: this.props.sku,
-        previousUnitPrice,
-        newUnitPrice: rounded,
+        previousUnitPrice: previousUnitPrice.toNumber(),
+        newUnitPrice: rounded.toNumber(),
         currency: this.props.currency,
       } satisfies ProductPriceUpdatedDomainEvent);
     }

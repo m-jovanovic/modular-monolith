@@ -4,7 +4,7 @@ mod product_price_updated_domain_event;
 mod product_published_domain_event;
 mod product_status;
 
-pub use product::Product;
+pub use product::{max_unit_price, round_unit_price, Product};
 pub use product_discontinued_domain_event::ProductDiscontinuedDomainEvent;
 pub use product_price_updated_domain_event::ProductPriceUpdatedDomainEvent;
 pub use product_published_domain_event::ProductPublishedDomainEvent;

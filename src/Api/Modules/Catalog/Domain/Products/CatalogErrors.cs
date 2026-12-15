@@ -19,6 +19,9 @@ public static class CatalogErrors
     public static readonly Error NonPositivePrice =
         Error.Problem("Catalog.NonPositivePrice", "Unit price must be greater than zero.");
 
+    public static readonly Error PriceTooLarge =
+        Error.Problem("Catalog.PriceTooLarge", "Unit price must be at most 9999999999999999.99.");
+
     public static readonly Error CannotPublishDiscontinuedProduct =
         Error.Problem("Catalog.CannotPublishDiscontinued", "A discontinued product cannot be republished.");
 

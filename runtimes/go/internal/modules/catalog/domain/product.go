@@ -35,6 +35,9 @@ func CreateDraftProduct(
 	if !rounded.IsPositive() {
 		return domain.Failure[*Product](ErrNonPositivePrice)
 	}
+	if !rounded.FitsMoneyColumn() {
+		return domain.Failure[*Product](ErrPriceTooLarge)
+	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
 	if cur == "" {
 		cur = "USD"
@@ -107,6 +110,9 @@ func (p *Product) UpdatePrice(newUnitPrice domain.Money, now time.Time) domain.R
 	rounded := domain.RoundMoney(newUnitPrice)
 	if !rounded.IsPositive() {
 		return domain.FailureUnit(ErrNonPositivePrice)
+	}
+	if !rounded.FitsMoneyColumn() {
+		return domain.FailureUnit(ErrPriceTooLarge)
 	}
 	if p.UnitPrice.Equal(rounded) {
 		return domain.SuccessUnit()

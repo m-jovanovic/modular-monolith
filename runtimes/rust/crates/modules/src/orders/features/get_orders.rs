@@ -139,13 +139,13 @@ pub(crate) async fn query_get_orders(
                 o.updated_at_utc
             FROM orders.orders o
             {filter}
-            ORDER BY o.created_at_utc DESC
+            ORDER BY o.created_at_utc DESC, o.id DESC
             LIMIT $3 OFFSET $4
         ) p ON true
         "#,
             order_items_lateral!("p.id"),
             r#"
-        ORDER BY p.created_at_utc DESC"#
+        ORDER BY p.created_at_utc DESC, p.id DESC"#
         ),
         filter = where_clause(&filters)
     );

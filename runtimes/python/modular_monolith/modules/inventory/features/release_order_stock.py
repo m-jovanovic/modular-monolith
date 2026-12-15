@@ -7,7 +7,7 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
 from modular_monolith.modules.inventory.domain import ReservationStatus
-from modular_monolith.modules.orders.contracts import OrderCancelledIntegrationEvent
+from modular_monolith.modules.shipments.contracts import OrderCancellationAcceptedIntegrationEvent
 
 
 @dataclass(frozen=True)
@@ -47,11 +47,11 @@ class ReleaseOrderStockCommandHandler:
         return Result.success()
 
 
-class OrderCancelledIntegrationEventHandler:
+class OrderCancellationAcceptedIntegrationEventHandler:
     def __init__(self, handler: ReleaseOrderStockCommandHandler) -> None:
         self._handler = handler
 
-    async def handle(self, ev: OrderCancelledIntegrationEvent) -> None:
+    async def handle(self, ev: OrderCancellationAcceptedIntegrationEvent) -> None:
         res = await self._handler.handle(ReleaseOrderStockCommand(order_id=ev.order_id, order_number=ev.order_number))
         if res.is_failure:
             raise AppException("ReleaseOrderStockCommand", res.error)

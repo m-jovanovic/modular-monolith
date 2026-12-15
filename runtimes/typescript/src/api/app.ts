@@ -1,3 +1,4 @@
+import { Money } from "../common/domain/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -438,7 +439,7 @@ async function seedDemoWorkspace(params: {
         sku: "SRV-BLADE-X2",
         name: "Rackmount Blade Server X2 (64-Core)",
         description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-        unitPrice: 4250.0,
+        unitPrice: Money.of("4250.0"),
         currency: "USD",
         weightGrams: 14800,
         publishImmediately: true,
@@ -450,7 +451,7 @@ async function seedDemoWorkspace(params: {
         name: "Tensor Accelerator Module 141GB",
         description:
           "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
-        unitPrice: 8900.0,
+        unitPrice: Money.of("8900.0"),
         currency: "USD",
         weightGrams: 3200,
         publishImmediately: true,
@@ -463,7 +464,7 @@ async function seedDemoWorkspace(params: {
         sku: "SW-TOR-400G",
         name: "32-Port 400GbE Top-of-Rack Switch",
         description: "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-        unitPrice: 6100.0,
+        unitPrice: Money.of("6100.0"),
         currency: "USD",
         weightGrams: 9400,
         publishImmediately: true,
@@ -474,7 +475,7 @@ async function seedDemoWorkspace(params: {
         sku: "OPT-QSFP-DD",
         name: "400G QSFP-DD Optical Transceiver",
         description: "Single-mode 2km optical transceiver module for data center fabrics.",
-        unitPrice: 390.0,
+        unitPrice: Money.of("390.0"),
         currency: "USD",
         weightGrams: 180,
         publishImmediately: true,
@@ -487,7 +488,7 @@ async function seedDemoWorkspace(params: {
         sku: "EDG-GW-PRO",
         name: "Rugged Industrial Telemetry Gateway",
         description: "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-        unitPrice: 1150.0,
+        unitPrice: Money.of("1150.0"),
         currency: "USD",
         weightGrams: 2100,
         publishImmediately: true,
@@ -499,7 +500,7 @@ async function seedDemoWorkspace(params: {
         name: "Compact Vision Edge Unit (Draft)",
         description:
           "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-        unitPrice: 780.0,
+        unitPrice: Money.of("780.0"),
         currency: "USD",
         weightGrams: 950,
         publishImmediately: false,

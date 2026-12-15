@@ -90,9 +90,9 @@ public final class OrdersReadQueries {
                 "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
                         + "FROM (SELECT COUNT(*)::int AS total_count FROM orders.orders" + where + ") t "
                         + "LEFT JOIN (SELECT * FROM orders.orders" + where
-                        + " ORDER BY created_at_utc DESC LIMIT ? OFFSET ?) o ON true"
+                        + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) o ON true"
                         + ITEMS_LATERAL
-                        + " ORDER BY o.created_at_utc DESC",
+                        + " ORDER BY o.created_at_utc DESC, o.id DESC",
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
@@ -113,8 +113,8 @@ public final class OrdersReadQueries {
                         + "COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count, "
                         + "COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count, "
                         + "COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count, "
-                        + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_cancelled, "
-                        + "COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS revenue "
+                        + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int "
+                        + "AS rejected_cancelled "
                         + "FROM orders.orders" + filters.where(),
                 (rs, n) -> new OrdersOverviewRow(
                         rs.getInt("total_orders"),
@@ -123,7 +123,21 @@ public final class OrdersReadQueries {
                         rs.getInt("shipped_count"),
                         rs.getInt("delivered_count"),
                         rs.getInt("rejected_cancelled"),
-                        rs.getBigDecimal("revenue")), filters.args());
+                        revenueByCurrency(customerId)), filters.args());
+    }
+
+    /** Confirmed revenue per currency, ordered by currency: amounts in different currencies are never added. */
+    private List<CurrencyAmountRow> revenueByCurrency(UUID customerId) {
+        SqlFilters filters = new SqlFilters();
+        if (customerId != null) {
+            filters.and("customer_id = ?", customerId);
+        }
+        filters.and("status IN ('Confirmed', 'Shipped', 'Delivered')");
+        return jdbc.query(
+                "SELECT currency, SUM(total_amount) AS amount FROM orders.orders" + filters.where()
+                        + " GROUP BY currency ORDER BY currency",
+                (rs, n) -> new CurrencyAmountRow(rs.getString("currency"), rs.getBigDecimal("amount")),
+                filters.args());
     }
 
     /** The lines {@link #ITEMS_LATERAL} aggregated onto the current row. */

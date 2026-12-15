@@ -244,11 +244,12 @@ export class Shipment extends Entity {
     return Result.ok();
   }
 
-  public cancelBeforeDispatch(utcNow: Date): Result<void> {
+  /** Cancels a shipment the warehouse has not started on: only a Pending shipment can be cancelled. */
+  public cancelBeforeFulfilment(utcNow: Date): Result<void> {
     if (this.props.status === "Cancelled") {
       return Result.ok();
     }
-    if (this.props.status === "Dispatched" || this.props.status === "Delivered") {
+    if (this.props.status !== "Pending") {
       return Result.fail(ShipmentErrors.invalidTransition(this.props.status, "cancel"));
     }
     this.props.status = "Cancelled";

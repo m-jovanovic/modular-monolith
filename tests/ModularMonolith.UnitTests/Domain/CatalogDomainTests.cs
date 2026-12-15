@@ -60,6 +60,13 @@ public sealed class CatalogDomainTests
             CatalogErrors.NonPositivePrice,
             Product.CreateDraft(catId, "SKU-ZERO", "Zero", string.Empty, 0.004m, "USD", 10, Now).Error);
 
+        // A price beyond numeric(18,2) once rounded is refused, on creation and on update
+        Assert.Equal(CatalogErrors.PriceTooLarge, draft.UpdatePrice(10_000_000_000_000_000m, Now).Error);
+        Assert.Equal(CatalogErrors.PriceTooLarge, draft.UpdatePrice(9_999_999_999_999_999.995m, Now).Error);
+        Assert.Equal(
+            CatalogErrors.PriceTooLarge,
+            Product.CreateDraft(catId, "SKU-HUGE", "Huge", string.Empty, 10_000_000_000_000_000m, "USD", 10, Now).Error);
+
         // UpdatePrice with same rounded value is a no-op
         Assert.True(draft.UpdatePrice(100.00m, Now.AddMinutes(2)).IsSuccess);
         Assert.Empty(draft.DomainEvents);

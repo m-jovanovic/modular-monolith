@@ -9,4 +9,6 @@ const (
 	OrderStatusDelivered     OrderStatus = "Delivered"
 	OrderStatusStockRejected OrderStatus = "StockRejected"
 	OrderStatusCancelled     OrderStatus = "Cancelled"
+	// OrderStatusCancellationPending: the customer asked to cancel; Shipments has not yet decided.
+	OrderStatusCancellationPending OrderStatus = "CancellationPending"
 )

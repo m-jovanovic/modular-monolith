@@ -17,6 +17,7 @@ import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.database.ShipmentsSchemaMigration;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDeliveredDomainEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDispatchedDomainEvent;
+import io.modularmonolith.modules.shipments.domain.shipments.OrderCancellationAcceptedDomainEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentFulfilmentStartedDomainEvent;
 import io.modularmonolith.modules.shipments.features.ConfirmShipmentDelivery.ConfirmShipmentDeliveryCommandHandler;
 import io.modularmonolith.modules.shipments.features.DispatchShipment.DispatchShipmentCommandHandler;
@@ -58,6 +59,7 @@ public class ShipmentsModuleConfiguration {
         outboxSerializer.registerDomainEvent(ShipmentDispatchedDomainEvent.class);
         outboxSerializer.registerDomainEvent(ShipmentDeliveredDomainEvent.class);
         outboxSerializer.registerDomainEvent(ShipmentFulfilmentStartedDomainEvent.class);
+        outboxSerializer.registerDomainEvent(OrderCancellationAcceptedDomainEvent.class);
 
         ModuleOutboxSupport outbox = new ModuleOutboxSupport(
                 jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.SCHEMA);

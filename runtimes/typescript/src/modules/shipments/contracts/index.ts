@@ -10,3 +10,7 @@ export {
   type ShipmentFulfilmentStartedIntegrationEvent,
   createShipmentFulfilmentStartedIntegrationEvent,
 } from "./shipment-fulfilment-started-integration-event.js";
+export {
+  type OrderCancellationAcceptedIntegrationEvent,
+  createOrderCancellationAcceptedIntegrationEvent,
+} from "./order-cancellation-accepted-integration-event.js";

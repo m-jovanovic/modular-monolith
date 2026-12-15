@@ -5,12 +5,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Response
-from fastapi.responses import JSONResponse
 
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import problem_response
+from modular_monolith.common.web import ExactJSONResponse, problem_response
 from modular_monolith.modules.catalog.features.get_product_by_id import (
     ProductResponse,
     map_product_row,
@@ -50,7 +49,7 @@ class SearchProductsQueryHandler:
         JOIN catalog.categories c ON c.id = p.category_id
     """
     _PAGE_SQL = """
-        ORDER BY p.created_at_utc DESC
+        ORDER BY p.created_at_utc DESC, p.id DESC
         LIMIT %s OFFSET %s
     """
 
@@ -102,7 +101,7 @@ def register_search_products_endpoint(
         if res.is_failure:
             return problem_response(res.error)
         paged = res.value
-        return JSONResponse(
+        return ExactJSONResponse(
             status_code=200,
             content={
                 "items": [serialize_product(p) for p in paged.items],

@@ -33,6 +33,7 @@ public static class ShipmentsModule
         services.AddSingleton<IValidator<MarkShipmentPackedCommand>, MarkShipmentPackedCommandValidator>();
         services.AddSingleton<IValidator<StartShipmentPickingCommand>, StartShipmentPickingCommandValidator>();
 
+        services.AddScoped<IDomainEventHandler<OrderCancellationAcceptedDomainEvent>, OrderCancellationAcceptedDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ShipmentDeliveredDomainEvent>, ShipmentDeliveredDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ShipmentDispatchedDomainEvent>, ShipmentDispatchedDomainEventHandler>();
         services.AddScoped<IDomainEventHandler<ShipmentFulfilmentStartedDomainEvent>, ShipmentFulfilmentStartedDomainEventHandler>();

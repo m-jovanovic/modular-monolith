@@ -4,4 +4,5 @@ export type OrderStatus =
   | "Shipped"
   | "Delivered"
   | "StockRejected"
+  | "CancellationPending"
   | "Cancelled";

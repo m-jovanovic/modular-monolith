@@ -717,11 +717,18 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			var delivered bool
 			err := pool.QueryRow(ctx, `
                SELECT processed_on_utc IS NOT NULL AND error IS NULL
-                 AND EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1)
                  AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)
                FROM orders.outbox_messages WHERE id=$1 `, eventID).Scan(&delivered)
 			return err == nil && delivered
 		}, "consumer commits before outbox completion")
+		// Shipments accepts the cancellation and Inventory, told by order-cancellation-accepted, records its tombstone.
+		waitUntil(t, 10*time.Second, func() bool {
+			var accepted bool
+			err := pool.QueryRow(ctx, `
+               SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id=$1)
+                  AND EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id=$1)`, orderID).Scan(&accepted)
+			return err == nil && accepted
+		}, "the cancellation to be accepted by Shipments and recorded by Inventory")
 		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}

@@ -1,7 +1,7 @@
 import { CatalogDb } from "../database/catalog-db.js";
 import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
 import { type IEventBus } from "../../../common/event-bus/events.js";
-import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
+import { type DomainError, Errors, Money, Result } from "../../../common/domain/index.js";
 import { CatalogErrors, type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
 import { createProductPriceUpdatedIntegrationEvent } from "../contracts/product-price-updated-integration-event.js";
 import type { Hono } from "hono";
@@ -10,13 +10,15 @@ import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductPriceCommand {
   readonly productId: string;
-  readonly unitPrice: number;
+  readonly unitPrice: Money;
 }
 
 export function validateUpdateProductPrice(cmd: UpdateProductPriceCommand): readonly DomainError[] {
   const v = new Validator();
   v.notEmptyUuid("ProductId", cmd.productId);
-  v.greaterThan("UnitPrice", cmd.unitPrice, 0);
+  // The price is checked after rounding to cents: 0.005 rounds to zero.
+  v.rule("UnitPrice", "GreaterThan", cmd.unitPrice.isPositive, "'UnitPrice' must be greater than 0.");
+  v.rule("UnitPrice", "LessThanOrEqual", !cmd.unitPrice.exceedsMoneyColumn, "'UnitPrice' must be less than or equal to 9999999999999999.99.");
   return v.errors;
 }
 
@@ -88,14 +90,14 @@ export function registerUpdateProductPriceEndpoint(
         return c.body(null, 404);
       }
 
-      const bodyResult = await parseJsonBody<{ unitPrice?: number }>(c, { unitPrice: "number" });
+      const bodyResult = await parseJsonBody<{ unitPrice?: Money }>(c, { unitPrice: "money" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
       }
 
       const result = await deps.updateProductPriceHandler.handle({
         productId: id,
-        unitPrice: bodyResult.value.unitPrice ?? 0,
+        unitPrice: bodyResult.value.unitPrice ?? Money.zero,
       });
 
       if (result.isFailure) {

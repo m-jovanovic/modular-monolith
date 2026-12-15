@@ -4,6 +4,9 @@ namespace ModularMonolith.Modules.Orders.Domain.Orders;
 
 public sealed class Order : Entity
 {
+    /// <summary>The largest amount the money columns of <c>orders.orders</c> and <c>orders.order_items</c> (<c>numeric(18,2)</c>) hold.</summary>
+    public const decimal MaxAmount = 9_999_999_999_999_999.99m;
+
     private readonly List<OrderItem> _items = [];
 
     private Order()
@@ -115,11 +118,20 @@ public sealed class Order : Entity
                 line.Quantity,
                 line.UnitPrice);
 
+            if (item.LineTotal > MaxAmount)
+            {
+                return Result.Failure<Order>(OrderErrors.AmountTooLarge);
+            }
+
             order._items.Add(item);
             total += item.LineTotal;
         }
 
         order.TotalAmount = decimal.Round(total, 2);
+        if (order.TotalAmount > MaxAmount)
+        {
+            return Result.Failure<Order>(OrderErrors.AmountTooLarge);
+        }
 
         order.Raise(new OrderPlacedDomainEvent(
             order.Id,
@@ -160,8 +172,18 @@ public sealed class Order : Entity
         UpdatedAtUtc = utcNow;
     }
 
+    /// <summary>
+    /// Asks for the order to be cancelled. The order only becomes <see cref="OrderStatus.Cancelled"/> once Shipments
+    /// accepts the cancellation (<see cref="ConfirmCancellation"/>): this module hears about picking asynchronously,
+    /// so only Shipments can tell for certain that the warehouse has not started on the order.
+    /// </summary>
     public Result Cancel(string reason, DateTime utcNow)
     {
+        if (Status == OrderStatus.CancellationPending)
+        {
+            return Result.Success();
+        }
+
         if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed))
         {
             return Result.Failure(OrderErrors.CannotCancelInStatus(Status));
@@ -173,7 +195,7 @@ public sealed class Order : Entity
         }
 
         string cleanReason = string.IsNullOrWhiteSpace(reason) ? "Customer requested cancellation" : reason.Trim();
-        Status = OrderStatus.Cancelled;
+        Status = OrderStatus.CancellationPending;
         CancellationReason = cleanReason;
         UpdatedAtUtc = utcNow;
 
@@ -181,13 +203,33 @@ public sealed class Order : Entity
         return Result.Success();
     }
 
+    /// <summary>Shipments accepted the cancellation: no shipment for this order will ever be picked.</summary>
+    public void ConfirmCancellation(DateTime utcNow)
+    {
+        if (Status != OrderStatus.CancellationPending)
+        {
+            return;
+        }
+
+        Status = OrderStatus.Cancelled;
+        UpdatedAtUtc = utcNow;
+    }
+
     public void MarkFulfilmentStarted(DateTime utcNow)
     {
         // A shipment exists only after stock was reserved, so picking can start before this module has handled
-        // order-stock-reserved: PendingStock is accepted too, and the order stops being cancellable.
-        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed) || FulfilmentStartedAtUtc is not null)
+        // order-stock-reserved: PendingStock is accepted too, and the order stops being cancellable. A pending
+        // cancellation lost the race with the warehouse, so Shipments refused it and the order goes on as Confirmed.
+        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.CancellationPending)
+            || FulfilmentStartedAtUtc is not null)
         {
             return;
+        }
+
+        if (Status == OrderStatus.CancellationPending)
+        {
+            Status = OrderStatus.Confirmed;
+            CancellationReason = null;
         }
 
         FulfilmentStartedAtUtc = utcNow;
@@ -215,7 +257,9 @@ public sealed class Order : Entity
             return;
         }
 
+        // A dispatch while a cancellation is pending means Shipments refused it: the goods left the warehouse.
         Status = OrderStatus.Shipped;
+        CancellationReason = null;
         Carrier = carrier;
         TrackingCode = trackingCode;
         UpdatedAtUtc = utcNow;
@@ -225,12 +269,14 @@ public sealed class Order : Entity
     {
         // A delivered shipment implies reserved stock, so PendingStock (order-stock-reserved not handled yet) is
         // accepted like Confirmed (shipment-dispatched not handled yet).
-        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.Shipped))
+        if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.Shipped
+            or OrderStatus.CancellationPending))
         {
             return;
         }
 
         Status = OrderStatus.Delivered;
+        CancellationReason = null;
         UpdatedAtUtc = utcNow;
     }
 }

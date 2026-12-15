@@ -9,7 +9,7 @@ use modular_monolith_common::database::try_active_module_tx;
 use uuid::Uuid;
 
 /// Serializes the inbox handlers of one order inside the active inbox transaction, and
-/// records (`record_cancellation = true`) or checks whether that order was cancelled.
+/// records (`record_cancellation = true`) or checks whether that order's cancellation was accepted.
 /// A late `order-stock-reserved` event must never create a shipment for a cancelled order.
 pub(crate) async fn lock_order_and_track_cancellation(
     order_id: Uuid,

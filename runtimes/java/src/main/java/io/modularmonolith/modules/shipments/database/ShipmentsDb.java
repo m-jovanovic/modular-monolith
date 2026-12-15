@@ -2,6 +2,7 @@ package io.modularmonolith.modules.shipments.database;
 
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
+import io.modularmonolith.modules.shipments.domain.shipments.OrderCancellation;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentErrors;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentStatus;
@@ -50,8 +51,14 @@ public final class ShipmentsDb {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM shipments.cancelled_orders WHERE order_id = ?)", Boolean.class, orderId));
     }
-    public void recordCancellation(UUID orderId) {
-        jdbc.update("INSERT INTO shipments.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING", orderId);
+    /**
+     * Stores the accepted cancellation's tombstone (so a late stock reservation never creates a shipment) and its
+     * OrderCancellationAccepted event in the outbox.
+     */
+    public void recordAcceptedCancellation(OrderCancellation cancellation) {
+        jdbc.update("INSERT INTO shipments.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING",
+                cancellation.orderId());
+        outbox.persistDomainEvents(List.of(cancellation));
     }
 
     /**

@@ -56,9 +56,9 @@ git worktree prune
 | :--- | :--- | :--- | :--- | :--- |
 | **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.Contracts` | — |
 | **Catalog** | `catalog` | Categories, SKUs, pricing, lifecycle (`Draft` -> `Active` -> `Discontinued`). | `Catalog.Contracts` (events + `ICatalogPublicApi`) | — |
-| **Inventory** | `inventory` | Supplier purchase orders and idempotent partial receipts, warehouse stock, `FOR UPDATE` sales order reservations, movements and low-stock alerts. | `Inventory.Contracts` | `product-published`, `product-discontinued`, `order-placed`, `order-cancelled`, `shipment-dispatched` |
-| **Orders** | `orders` | Local customer projection, purchase orders (idempotent placement via `Idempotency-Key`), stock confirmation / `StockRejected` saga compensation, no cancellation once picking starts. | `Orders.Contracts` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `shipment-fulfilment-started`, `shipment-dispatched`, `shipment-delivered` |
-| **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`). | `Shipments.Contracts` | `order-stock-reserved`, `order-cancelled` |
+| **Inventory** | `inventory` | Supplier purchase orders and idempotent partial receipts, warehouse stock, `FOR UPDATE` sales order reservations, movements and low-stock alerts. | `Inventory.Contracts` | `product-published`, `product-discontinued`, `order-placed`, `order-cancellation-accepted`, `shipment-dispatched` |
+| **Orders** | `orders` | Local customer projection, purchase orders (idempotent placement via `Idempotency-Key`), stock confirmation / `StockRejected` saga compensation, cancellation pending until Shipments accepts it (no cancellation once picking starts). | `Orders.Contracts` | `user-registered`, `user-profile-updated`, `order-stock-reserved`, `order-stock-rejected`, `order-cancellation-accepted`, `shipment-fulfilment-started`, `shipment-dispatched`, `shipment-delivered` |
+| **Shipments** | `shipments` | Warehouse fulfillment (`Pending` -> `Picking` -> `Packed` -> `Dispatched` -> `Delivered`); the single decision point that accepts or refuses an order's cancellation. | `Shipments.Contracts` | `order-stock-reserved`, `order-cancelled` |
 
 ## 3. Polyglot Runtime Implementations
 

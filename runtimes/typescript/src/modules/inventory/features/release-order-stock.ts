@@ -3,7 +3,7 @@ import { type Clock, AppError } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import type { StockItem, StockMovement } from "../domain/index.js";
-import type { OrderCancelledIntegrationEvent } from "../../orders/contracts/index.js";
+import type { OrderCancellationAcceptedIntegrationEvent } from "../../shipments/contracts/index.js";
 
 export interface ReleaseOrderStockCommand {
   readonly orderId: string;
@@ -54,12 +54,12 @@ export class ReleaseOrderStockCommandHandler {
   }
 }
 
-export function createInventoryOrderCancelledIntegrationEventHandler(
+export function createInventoryOrderCancellationAcceptedIntegrationEventHandler(
   handler: ReleaseOrderStockCommandHandler,
-): IIntegrationEventHandler<OrderCancelledIntegrationEvent> {
+): IIntegrationEventHandler<OrderCancellationAcceptedIntegrationEvent> {
   return {
-    handlerTypeName: "OrderCancelledIntegrationEventHandler",
-    async handle(integrationEvent: OrderCancelledIntegrationEvent): Promise<void> {
+    handlerTypeName: "OrderCancellationAcceptedIntegrationEventHandler",
+    async handle(integrationEvent: OrderCancellationAcceptedIntegrationEvent): Promise<void> {
       const res = await handler.handle({
         orderId: integrationEvent.orderId,
         orderNumber: integrationEvent.orderNumber,

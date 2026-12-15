@@ -41,7 +41,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private static readonly string[] OverviewFields =
     [
         "totalOrders", "pendingStockCount", "confirmedCount", "shippedCount", "deliveredCount",
-        "rejectedOrCancelledCount", "confirmedRevenue"
+        "rejectedOrCancelledCount", "confirmedRevenueByCurrency"
     ];
 
     private static readonly string[] ShipmentFields =
@@ -194,6 +194,37 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(pending, pendingPage.GetProperty("totalCount").GetInt32());
         Assert.All(pendingPage.GetProperty("items").EnumerateArray(), s => Assert.Equal("Pending", s.GetProperty("status").GetString()));
         AssertNewestFirst(runtime, "shipments", [.. pendingPage.GetProperty("items").EnumerateArray()]);
+
+        // Rows created at the same instant still page deterministically: id breaks the tie, so walking every page
+        // returns each row exactly once.
+        string tieTag = $"SameTime{Guid.NewGuid().ToString("N")[..6]}";
+        DateTime sameInstant = new(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        await db.ExecuteAsync(
+            """
+            INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+            SELECT gen_random_uuid(), @categoryId, upper(@tieTag) || '-' || g, @tieTag || ' ' || g, '', 1.00, 'USD', 1, 'Draft', @sameInstant, @sameInstant
+            FROM generate_series(1, 40) AS g
+            """,
+            new { categoryId = Guid.Parse(categoryId), tieTag, sameInstant });
+        await AssertEachRowOnceAcrossPagesAsync(runtime, "products", anonClient, $"/api/catalog/products?search={tieTag}", 40);
+
+        await db.ExecuteAsync("UPDATE orders.orders SET created_at_utc = @sameInstant WHERE customer_id = @buyerId",
+            new { sameInstant, buyerId = Guid.Parse(buyerId) });
+        await AssertEachRowOnceAcrossPagesAsync(runtime, "orders", buyer, "/api/orders?", buyerOrders.Length);
+    }
+
+    private static async Task AssertEachRowOnceAcrossPagesAsync(string runtime, string what, HttpClient client, string path, int expected)
+    {
+        string separator = path.EndsWith('?') ? string.Empty : "&";
+        List<string> ids = [];
+        for (int page = 1; page <= (expected + 1) / 2; page++)
+        {
+            JsonElement items = (await GetJsonAsync(runtime, client, $"{path}{separator}page={page}&pageSize=2")).GetProperty("items");
+            ids.AddRange(items.EnumerateArray().Select(i => i.GetProperty("id").GetString()!));
+        }
+
+        Assert.True(ids.Count == expected && ids.Distinct(StringComparer.Ordinal).Count() == expected,
+            $"[{runtime}] Paging {expected} {what} created at the same instant two at a time returned {ids.Count} rows with {ids.Distinct(StringComparer.Ordinal).Count()} distinct ids.");
     }
 
     private static async Task<JsonElement> GetJsonAsync(string runtime, HttpClient client, string path)

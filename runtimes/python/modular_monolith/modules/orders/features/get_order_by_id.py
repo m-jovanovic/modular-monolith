@@ -8,12 +8,11 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
-from modular_monolith.common.web import format_utc, problem_response, require_permission, to_money
+from modular_monolith.common.web import ExactJSONResponse, format_utc, problem_response, require_permission, to_money
 from modular_monolith.modules.orders.domain import OrderErrors
 from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, ORDERS_READ
 
@@ -159,7 +158,7 @@ def register_get_order_by_id_endpoint(
         res = await handler(order_id, customer_id)
         if res.is_failure:
             return problem_response(res.error)
-        return JSONResponse(status_code=200, content=serialize_order(res.value))
+        return ExactJSONResponse(status_code=200, content=serialize_order(res.value))
 
 
 def serialize_order(o: OrderResponse) -> dict[str, Any]:

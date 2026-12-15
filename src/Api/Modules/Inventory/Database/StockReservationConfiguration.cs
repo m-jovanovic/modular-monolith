@@ -13,7 +13,7 @@ internal sealed class StockReservationConfiguration : IEntityTypeConfiguration<S
         builder.HasKey(r => r.Id);
 
         builder.Property(r => r.OrderNumber).HasMaxLength(40).IsRequired();
-        builder.Property(r => r.RecipientName).HasMaxLength(200).IsRequired();
+        builder.Property(r => r.RecipientName).HasMaxLength(201).IsRequired();
         builder.Property(r => r.ShippingStreet).HasMaxLength(250).IsRequired();
         builder.Property(r => r.ShippingCity).HasMaxLength(100).IsRequired();
         builder.Property(r => r.ShippingCountry).HasMaxLength(100).IsRequired();

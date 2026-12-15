@@ -9,7 +9,7 @@ import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, 
 import { type ModuleSchemaRegistry } from "../../common/migration.js";
 import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
-import { CancelShipmentByOrderCommandHandler, createShipmentsOrderCancelledIntegrationEventHandler } from "./features/cancel-shipment-by-order.js";
+import { CancelShipmentByOrderCommandHandler, createOrderCancellationAcceptedDomainEventHandler, createShipmentsOrderCancelledIntegrationEventHandler } from "./features/cancel-shipment-by-order.js";
 import { ConfirmShipmentDeliveryCommandHandler, createShipmentDeliveredDomainEventHandler, registerConfirmShipmentDeliveryEndpoint } from "./features/confirm-shipment-delivery.js";
 import { CreateShipmentForOrderCommandHandler, createShipmentsOrderStockReservedIntegrationEventHandler } from "./features/create-shipment-for-order.js";
 import { DispatchShipmentCommandHandler, createShipmentDispatchedDomainEventHandler, registerDispatchShipmentEndpoint } from "./features/dispatch-shipment.js";
@@ -17,7 +17,7 @@ import { GetShipmentByIdQueryHandler, registerGetShipmentByIdEndpoint } from "./
 import { GetShipmentsQueryHandler, registerGetShipmentsEndpoint } from "./features/get-shipments.js";
 import { MarkShipmentPackedCommandHandler, registerMarkShipmentPackedEndpoint } from "./features/mark-shipment-packed.js";
 import { createShipmentFulfilmentStartedDomainEventHandler, StartShipmentPickingCommandHandler, registerStartShipmentPickingEndpoint } from "./features/start-shipment-picking.js";
-import type { ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent } from "./domain/index.js";
+import type { OrderCancellationAcceptedDomainEvent, ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent } from "./domain/index.js";
 import { migrateShipmentsModule } from "./database/migrations.js";
 import { SHIPMENTS_SCHEMA } from "./database/schema.js";
 
@@ -90,6 +90,9 @@ export function registerShipmentsModule(deps: {
     createShipmentFulfilmentStartedDomainEventHandler({
       eventBus: deps.eventBus,
     }) as DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> as DomainEventHandler,
+    createOrderCancellationAcceptedDomainEventHandler({
+      eventBus: deps.eventBus,
+    }) as DomainEventHandler<OrderCancellationAcceptedDomainEvent> as DomainEventHandler,
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
@@ -154,6 +157,13 @@ export function createShipmentsOutboxSerializer(): OutboxSerializerRegistry {
     shipmentId: String(raw["shipmentId"]),
     shipmentNumber: String(raw["shipmentNumber"]),
     orderId: String(raw["orderId"]),
+  }));
+  serializer.register("Shipments.OrderCancellationAcceptedDomainEvent", (raw) => ({
+    id: String(raw["id"]),
+    eventType: "Shipments.OrderCancellationAcceptedDomainEvent",
+    occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+    orderId: String(raw["orderId"]),
+    orderNumber: String(raw["orderNumber"]),
   }));
   return serializer;
 }

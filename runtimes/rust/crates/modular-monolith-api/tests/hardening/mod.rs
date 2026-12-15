@@ -531,7 +531,7 @@ async fn commands_wait_for_a_concurrent_writer_and_see_its_change(h: &Harness) {
             "UPDATE shipments.shipments SET status = 'Dispatched', carrier = 'DHL', tracking_code = 'RACE-1' WHERE order_id = $1",
         )
         .bind(order_id),
-        CancelShipmentByOrderHandler::handle(&h.app.shipments.db, &clock, order_id),
+        CancelShipmentByOrderHandler::handle(&h.app.shipments.db, &clock, order_id, "ORD-RACE"),
     )
     .await
     .expect("cancel handled");

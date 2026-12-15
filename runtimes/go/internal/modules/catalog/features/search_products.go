@@ -108,7 +108,7 @@ func searchProducts(
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id
 		` + filter.Where() + `
-		ORDER BY p.created_at_utc DESC
+		ORDER BY p.created_at_utc DESC, p.id DESC
 		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
 	var totalCount int

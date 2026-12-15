@@ -2,6 +2,7 @@ use crate::catalog::contracts::ProductPriceUpdatedIntegrationEvent;
 use crate::catalog::database::CatalogDb;
 use crate::catalog::domain::ProductPriceUpdatedDomainEvent;
 use crate::catalog::features::permissions::PERM_MODIFY_CATALOG;
+use crate::catalog::features::validation::check_unit_price;
 use crate::catalog::CatalogModule;
 use axum::extract::Extension;
 use axum::extract::State;
@@ -37,11 +38,7 @@ impl UpdateProductPriceHandler {
     ) -> AppResult<()> {
         let mut v = Validator::new();
         v.not_nil_uuid(product_id, "ProductId");
-        v.check(
-            unit_price > Decimal::ZERO,
-            "UnitPrice.GreaterThan",
-            "'UnitPrice' must be greater than zero.",
-        );
+        check_unit_price(&mut v, unit_price);
         v.finish()?;
 
         db.change_product(product_id, |product| {
@@ -79,7 +76,10 @@ impl ProductPriceUpdatedDomainEventHandler {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProductPriceRequest {
-    #[serde(default, with = "rust_decimal::serde::float")]
+    #[serde(
+        default,
+        deserialize_with = "modular_monolith_common::web::json_decimal::deserialize"
+    )]
     unit_price: Decimal,
 }
 

@@ -362,6 +362,7 @@ export default function Fulfillment({ shipping, ...props }: ScreenProps & { ship
                     'Shipped',
                     'Delivered',
                     'StockRejected',
+                    'CancellationPending',
                     'Cancelled'
                   ]
             }

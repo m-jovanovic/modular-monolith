@@ -12,13 +12,13 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         {
             table.HasCheckConstraint(
                 "ck_orders_status",
-                "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')");
+                "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'CancellationPending', 'Cancelled')");
             table.HasCheckConstraint("ck_orders_total_amount", "total_amount >= 0");
         });
         builder.HasKey(o => o.Id);
 
         builder.Property(o => o.OrderNumber).HasMaxLength(40).IsRequired();
-        builder.Property(o => o.CustomerName).HasMaxLength(200).IsRequired();
+        builder.Property(o => o.CustomerName).HasMaxLength(201).IsRequired();
         builder.Property(o => o.CustomerEmail).HasMaxLength(256).IsRequired();
         builder.Property(o => o.ShippingStreet).HasMaxLength(250).IsRequired();
         builder.Property(o => o.ShippingCity).HasMaxLength(100).IsRequired();

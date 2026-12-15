@@ -208,7 +208,7 @@ export function createOrderPlacedDomainEventHandler(deps: {
             sku: i.sku,
             productName: i.productName,
             quantity: i.quantity,
-            unitPrice: i.unitPrice,
+            unitPrice: i.unitPrice.toNumber(),
           })),
         }),
       );

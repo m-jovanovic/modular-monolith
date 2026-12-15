@@ -2,6 +2,7 @@ package io.modularmonolith.common;
 
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.ErrorType;
+import io.modularmonolith.common.domain.Money;
 import io.modularmonolith.common.domain.ValidationDomainError;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -107,6 +108,19 @@ public final class ValidationSupport {
     public ValidationSupport greaterThanZero(String field, BigDecimal value) {
         if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) {
             addError(field + ".GreaterThan", "'" + field + "' must be greater than '0'.");
+        }
+        return this;
+    }
+
+    /** A price checked as it is stored: positive once rounded to cents (0.005 is not) and within its column. */
+    public ValidationSupport money(String field, BigDecimal value) {
+        BigDecimal rounded = value == null ? BigDecimal.ZERO : Money.round(value);
+        if (rounded.signum() <= 0) {
+            return addError(field + ".GreaterThan", "'" + field + "' must be greater than '0'.");
+        }
+        if (!Money.fitsColumn(rounded)) {
+            addError(field + ".LessThanOrEqual",
+                    "'" + field + "' must be less than or equal to '" + Money.MAX.toPlainString() + "'.");
         }
         return this;
     }

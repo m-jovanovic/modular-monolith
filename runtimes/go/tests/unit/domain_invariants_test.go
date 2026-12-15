@@ -411,25 +411,25 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if sh.TrackingCode == nil || !strings.HasPrefix(*sh.TrackingCode, "TRK-") || len(*sh.TrackingCode) != 16 {
 		t.Fatalf("expected auto-generated TRK-<12HEX> tracking code, got %v", sh.TrackingCode)
 	}
-	if cancelAfterDispatch := sh.CancelBeforeDispatch(now); cancelAfterDispatch.IsSuccess() {
+	if cancelAfterDispatch := sh.CancelBeforeFulfilment(now); cancelAfterDispatch.IsSuccess() {
 		t.Fatal("expected cancelling already-dispatched shipment to fail")
 	}
 	if r := sh.ConfirmDelivery(now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDelivered {
 		t.Fatal("ConfirmDelivery failed")
 	}
 
-	// Shipment explicit tracking code + CancelBeforeDispatch idempotency
+	// Shipment explicit tracking code + CancelBeforeFulfilment idempotency
 	sh2 := shpdomain.CreateShipment(uuid.New(), "ORD-X", "Rec", "St", "City", "US", "1", nil, now)
 	trk := " fedex-123 "
 	if r := sh2.Dispatch("FedEx", &trk, now); r.IsFailure() || *sh2.TrackingCode != "FEDEX-123" {
 		t.Fatalf("expected uppercased tracking code, got %v", sh2.TrackingCode)
 	}
 	sh3 := shpdomain.CreateShipment(uuid.New(), "ORD-Y", "Rec", "St", "City", "US", "1", nil, now)
-	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() || sh3.Status != shpdomain.ShipmentStatusCancelled {
-		t.Fatal("expected CancelBeforeDispatch on Pending to succeed")
+	if r := sh3.CancelBeforeFulfilment(now); r.IsFailure() || sh3.Status != shpdomain.ShipmentStatusCancelled {
+		t.Fatal("expected CancelBeforeFulfilment on Pending to succeed")
 	}
-	if r := sh3.CancelBeforeDispatch(now); r.IsFailure() {
-		t.Fatal("expected CancelBeforeDispatch on Cancelled to be idempotent success")
+	if r := sh3.CancelBeforeFulfilment(now); r.IsFailure() {
+		t.Fatal("expected CancelBeforeFulfilment on Cancelled to be idempotent success")
 	}
 
 	ord.MarkShipped(*sh.Carrier, *sh.TrackingCode, now)
@@ -565,6 +565,7 @@ func TestOrderToleratesShipmentEventsInAnyOrder(t *testing.T) {
 		if res := cancelled.Cancel("Changed my mind", later); res.IsFailure() {
 			t.Fatalf("Cancel failed: %v", res.Error())
 		}
+		cancelled.ConfirmCancellation(later)
 		cancelled.ClearDomainEvents()
 		rejected := newOrder(t)
 		rejected.RejectNoStock("no stock", later)

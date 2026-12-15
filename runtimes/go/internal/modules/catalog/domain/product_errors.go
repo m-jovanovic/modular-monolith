@@ -17,6 +17,7 @@ func ErrDuplicateSKU(sku string) domain.Error {
 
 var (
 	ErrNonPositivePrice            = domain.NewProblem("Catalog.NonPositivePrice", "Unit price must be greater than zero.")
+	ErrPriceTooLarge               = domain.NewProblem("Catalog.PriceTooLarge", "Unit price must be at most 9999999999999999.99.")
 	ErrCannotPublishDiscontinued   = domain.NewProblem("Catalog.CannotPublishDiscontinued", "A discontinued product cannot be republished.")
 	ErrProductAlreadyPublished     = domain.NewConflict("Catalog.AlreadyPublished", "Product is already active in the catalog.")
 	ErrCannotModifyDiscontinued    = domain.NewProblem("Catalog.ProductDiscontinued", "Discontinued products cannot be modified.")

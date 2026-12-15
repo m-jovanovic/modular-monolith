@@ -362,7 +362,7 @@ const ORDERS_OVERVIEW: OrdersOverview = {
   shippedCount: 1,
   deliveredCount: 1,
   rejectedOrCancelledCount: 2,
-  confirmedRevenue: 15600
+  confirmedRevenueByCurrency: [{ currency: 'USD', amount: 15600 }]
 };
 
 const SHIPMENTS: Shipment[] = [

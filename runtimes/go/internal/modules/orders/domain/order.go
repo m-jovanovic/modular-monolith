@@ -57,6 +57,9 @@ func CreateOrder(
 	for _, sn := range lineSnapshots {
 		unitRounded := domain.RoundMoney(sn.UnitPrice)
 		lineTotal := domain.RoundMoney(unitRounded.Mul(sn.Quantity))
+		if !lineTotal.FitsMoneyColumn() {
+			return domain.Failure[*Order](ErrAmountTooLarge)
+		}
 		items = append(items, OrderItem{
 			ID:          uuid.Must(uuid.NewV7()),
 			OrderID:     orderID,
@@ -68,6 +71,10 @@ func CreateOrder(
 			LineTotal:   lineTotal,
 		})
 		total = total.Add(lineTotal)
+	}
+
+	if !domain.RoundMoney(total).FitsMoneyColumn() {
+		return domain.Failure[*Order](ErrAmountTooLarge)
 	}
 
 	cleanCustomerName := strings.TrimSpace(customerName)
@@ -134,7 +141,13 @@ func (o *Order) RejectNoStock(reason string, now time.Time) {
 	o.UpdatedAtUTC = now.UTC()
 }
 
+// Cancel asks for the order to be cancelled. The order only becomes Cancelled once Shipments accepts the
+// cancellation (ConfirmCancellation): Orders hears about picking asynchronously, so only Shipments can tell that
+// the warehouse has not started on the order.
 func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
+	if o.Status == OrderStatusCancellationPending {
+		return domain.SuccessUnit()
+	}
 	if o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed {
 		return domain.FailureUnit(ErrCannotCancelInStatus(o.Status))
 	}
@@ -146,7 +159,7 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 		cleanReason = "Customer requested cancellation"
 	}
 	ts := now.UTC()
-	o.Status = OrderStatusCancelled
+	o.Status = OrderStatusCancellationPending
 	o.CancellationReason = &cleanReason
 	o.UpdatedAtUTC = ts
 
@@ -163,10 +176,28 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 	return domain.SuccessUnit()
 }
 
+// ConfirmCancellation completes a cancellation Shipments accepted: no shipment for the order will be picked.
+func (o *Order) ConfirmCancellation(now time.Time) {
+	if o.Status != OrderStatusCancellationPending {
+		return
+	}
+	o.Status = OrderStatusCancelled
+	o.UpdatedAtUTC = now.UTC()
+}
+
 // MarkFulfilmentStarted records that the warehouse started picking the order.
 func (o *Order) MarkFulfilmentStarted(now time.Time) {
 	// A shipment exists only after stock was reserved, so picking can start before Orders handles the reservation.
-	if (o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed) || o.FulfilmentStartedAtUTC != nil {
+	// A pending cancellation lost the race with the warehouse: Shipments refused it and the order goes on.
+	if o.FulfilmentStartedAtUTC != nil {
+		return
+	}
+	switch o.Status {
+	case OrderStatusPendingStock, OrderStatusConfirmed:
+	case OrderStatusCancellationPending:
+		o.Status = OrderStatusConfirmed
+		o.CancellationReason = nil
+	default:
 		return
 	}
 	ts := now.UTC()
@@ -184,7 +215,9 @@ func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {
 			return
 		}
 	} else {
+		// A dispatch while a cancellation is pending means Shipments refused it.
 		o.Status = OrderStatusShipped
+		o.CancellationReason = nil
 	}
 	c := carrier
 	t := trackingCode
@@ -195,9 +228,11 @@ func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {
 
 func (o *Order) MarkDelivered(now time.Time) {
 	// The delivered event can arrive before the stock-reserved one, so PendingStock is accepted too.
-	if o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed && o.Status != OrderStatusShipped {
+	if o.Status != OrderStatusPendingStock && o.Status != OrderStatusConfirmed && o.Status != OrderStatusShipped &&
+		o.Status != OrderStatusCancellationPending {
 		return
 	}
 	o.Status = OrderStatusDelivered
+	o.CancellationReason = nil
 	o.UpdatedAtUTC = now.UTC()
 }

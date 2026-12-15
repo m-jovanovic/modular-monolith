@@ -11,6 +11,7 @@ use crate::inventory::contracts::OrderStockRejectedIntegrationEvent;
 use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::orders::domain::OrderCancelledDomainEvent;
 use crate::orders::domain::OrderPlacedDomainEvent;
+use crate::shipments::contracts::OrderCancellationAcceptedIntegrationEvent;
 use crate::shipments::contracts::ShipmentDeliveredIntegrationEvent;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use crate::shipments::contracts::ShipmentFulfilmentStartedIntegrationEvent;
@@ -20,6 +21,7 @@ use database::OrdersDb;
 use database::SCHEMA;
 use features::cancel_order::cancel_order;
 use features::cancel_order::OrderCancelledDomainEventHandler;
+use features::confirm_order_cancellation::OrderCancellationAcceptedIntegrationEventHandler;
 use features::confirm_order_stock::OrderStockReservedIntegrationEventHandler;
 use features::get_order_by_id::get_order_by_id;
 use features::get_orders::get_orders;
@@ -158,6 +160,19 @@ impl OrdersModule {
                 let m = Arc::clone(&m);
                 async move {
                     OrderStockRejectedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+                }
+            },
+        );
+        let m = Arc::clone(self);
+        inbox.subscribe(
+            subs,
+            "orders.order-cancellation-accepted",
+            "OrderCancellationAcceptedIntegrationEventHandler",
+            move |event: OrderCancellationAcceptedIntegrationEvent| {
+                let m = Arc::clone(&m);
+                async move {
+                    OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                        .await
                 }
             },
         );

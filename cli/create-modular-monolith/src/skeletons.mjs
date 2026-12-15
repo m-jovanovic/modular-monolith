@@ -289,6 +289,7 @@ function applyTypeScriptSkeleton(e) {
   e.edit("src/api/app.ts", (s) =>
     s
       .dropLines(new RegExp(`from "\\.\\./modules/(?:${MOD_ALT})/index\\.js";$`), "commerce imports", 4)
+      .dropLines(/^import \{ Money \} from "\.\.\/common\/domain\/index\.js";$/, "the demo catalog Money import")
       .replace("const { bus: eventBus, subscriptions, diagnostics } =", "const { bus: eventBus, diagnostics } =")
       .dropBlocks(new RegExp(`^\\s*const (?:${MOD_ALT})Module = register`), { what: "commerce module registration", min: 4 })
       .dropLines(new RegExp(`^\\s*(?:${MOD_ALT})Module\\.outboxProcessor,$`), "commerce outbox processors", 4)

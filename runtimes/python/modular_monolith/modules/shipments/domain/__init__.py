@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from modular_monolith.modules.shipments.domain.shipments import (
+    OrderCancellation,
+    OrderCancellationAcceptedDomainEvent,
     Shipment,
     ShipmentDeliveredDomainEvent,
     ShipmentDispatchedDomainEvent,
@@ -12,6 +14,8 @@ from modular_monolith.modules.shipments.domain.shipments import (
 )
 
 __all__ = [
+    "OrderCancellation",
+    "OrderCancellationAcceptedDomainEvent",
     "Shipment",
     "ShipmentDeliveredDomainEvent",
     "ShipmentDispatchedDomainEvent",

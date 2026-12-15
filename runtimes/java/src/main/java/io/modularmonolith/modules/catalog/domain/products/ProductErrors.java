@@ -6,6 +6,8 @@ import java.util.UUID;
 public final class ProductErrors {
     public static final DomainError NON_POSITIVE_PRICE =
             DomainError.problem("Catalog.NonPositivePrice", "Unit price must be greater than zero.");
+    public static final DomainError PRICE_TOO_LARGE =
+            DomainError.problem("Catalog.PriceTooLarge", "Unit price must not be larger than 9999999999999999.99.");
     public static final DomainError CANNOT_PUBLISH_DISCONTINUED =
             DomainError.problem("Catalog.CannotPublishDiscontinued", "A discontinued product cannot be republished.");
     public static final DomainError ALREADY_PUBLISHED =

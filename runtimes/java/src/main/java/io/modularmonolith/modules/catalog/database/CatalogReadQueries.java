@@ -91,8 +91,8 @@ public final class CatalogReadQueries {
                         + "LEFT JOIN (SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, "
                         + "p.unit_price, p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
-                        + where + " ORDER BY p.created_at_utc DESC LIMIT ? OFFSET ?) p ON true"
-                        + " ORDER BY p.created_at_utc DESC",
+                        + where + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?) p ON true"
+                        + " ORDER BY p.created_at_utc DESC, p.id DESC",
                 (ResultSet rs) -> {
                     total[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {

@@ -4,6 +4,8 @@ import io.modularmonolith.common.domain.DomainError;
 import java.util.UUID;
 
 public final class OrderErrors {
+    public static final DomainError AMOUNT_TOO_LARGE = DomainError.problem(
+            "Orders.AmountTooLarge", "A line total or the order total exceeds 9999999999999999.99.");
     public static final DomainError EMPTY_ORDER =
             DomainError.problem("Orders.EmptyItems", "An order must contain at least one line item.");
     public static final DomainError MIXED_CURRENCIES =

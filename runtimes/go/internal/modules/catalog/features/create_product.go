@@ -40,6 +40,7 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.NotEmpty("Name", cmd.Name).MaxLength("Name", cmd.Name, 200)
 	v.MaxLength("Description", cmd.Description, 2000)
 	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
+	v.AtMostMaxMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
 	if verr, failed := v.Err(); failed {

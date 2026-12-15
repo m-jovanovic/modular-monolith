@@ -236,8 +236,8 @@ partial class _20261210151531_InitialCreate
 
                 b.Property<string>("CustomerName")
                     .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)")
+                    .HasMaxLength(201)
+                    .HasColumnType("character varying(201)")
                     .HasColumnName("customer_name");
 
                 b.Property<DateTime?>("FulfilmentStartedAtUtc")
@@ -333,7 +333,7 @@ partial class _20261210151531_InitialCreate
 
                 b.ToTable("orders", "orders", t =>
                     {
-                        t.HasCheckConstraint("ck_orders_status", "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'Cancelled')");
+                        t.HasCheckConstraint("ck_orders_status", "status IN ('PendingStock', 'Confirmed', 'Shipped', 'Delivered', 'StockRejected', 'CancellationPending', 'Cancelled')");
 
                         t.HasCheckConstraint("ck_orders_total_amount", "total_amount >= 0");
                     });

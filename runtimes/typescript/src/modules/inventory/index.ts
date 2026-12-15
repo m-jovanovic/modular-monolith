@@ -22,7 +22,7 @@ import { MarkStockDiscontinuedCommandHandler, createProductDiscontinuedIntegrati
 import { createOrderPlacedIntegrationEventHandler, createOrderStockRejectedDomainEventHandler, createOrderStockReservedDomainEventHandler, ReserveOrderStockCommandHandler } from "./features/reserve-order-stock.js";
 import { createProductPublishedIntegrationEventHandler, ProvisionStockItemCommandHandler } from "./features/provision-stock-item.js";
 import { DemoOpeningStock } from "./features/demo-opening-stock.js";
-import { createInventoryOrderCancelledIntegrationEventHandler, ReleaseOrderStockCommandHandler } from "./features/release-order-stock.js";
+import { createInventoryOrderCancellationAcceptedIntegrationEventHandler, ReleaseOrderStockCommandHandler } from "./features/release-order-stock.js";
 import { RestockItemCommandHandler, registerRestockItemEndpoint } from "./features/restock-item.js";
 import type { LowStockDetectedDomainEvent, OrderStockRejectedDomainEvent, OrderStockReservedDomainEvent, ReservedLineSnapshot } from "./domain/index.js";
 import { migrateInventoryModule } from "./database/migrations.js";
@@ -30,8 +30,8 @@ import { INVENTORY_SCHEMA } from "./database/schema.js";
 
 
 import type { ProductDiscontinuedIntegrationEvent, ProductPublishedIntegrationEvent } from "../catalog/contracts/index.js";
-import type { OrderCancelledIntegrationEvent, OrderPlacedIntegrationEvent } from "../orders/contracts/index.js";
-import type { ShipmentDispatchedIntegrationEvent } from "../shipments/contracts/index.js";
+import type { OrderPlacedIntegrationEvent } from "../orders/contracts/index.js";
+import type { OrderCancellationAcceptedIntegrationEvent, ShipmentDispatchedIntegrationEvent } from "../shipments/contracts/index.js";
 
 export { INVENTORY_SCHEMA, migrateInventoryModule };
 
@@ -232,12 +232,12 @@ export function registerInventoryInboxSubscriptions(deps: {
     handler: createOrderPlacedIntegrationEventHandler(deps.reserveOrderStockHandler),
   });
 
-  subscribeIdempotent<OrderCancelledIntegrationEvent>(deps.subscriptions, {
+  subscribeIdempotent<OrderCancellationAcceptedIntegrationEvent>(deps.subscriptions, {
     pool: deps.pool,
     schemaName: deps.schemaName,
-    eventTypeName: "OrderCancelledIntegrationEvent",
-    name: "inventory.order-cancelled",
-    handler: createInventoryOrderCancelledIntegrationEventHandler(
+    eventTypeName: "OrderCancellationAcceptedIntegrationEvent",
+    name: "inventory.order-cancellation-accepted",
+    handler: createInventoryOrderCancellationAcceptedIntegrationEventHandler(
         deps.releaseOrderStockHandler,
       ),
   });

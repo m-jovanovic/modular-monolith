@@ -61,10 +61,10 @@ export class GetOrdersQueryHandler {
         FROM orders.orders o
         WHERE ($1::uuid IS NULL OR o.customer_id = $1::uuid)
           AND ($2::varchar IS NULL OR o.status = $2::varchar)
-        ORDER BY o.created_at_utc DESC
+        ORDER BY o.created_at_utc DESC, o.id DESC
         LIMIT $3 OFFSET $4
       ) p ON true
-      ORDER BY p.created_at_utc DESC
+      ORDER BY p.created_at_utc DESC, p.id DESC
     `;
     const rows = await this.db.query<OrderSqlRow & { total_count: number }>(sql, [customerId, status, pageSize, offset]);
     const totalCount = Number(rows[0]?.total_count ?? 0);

@@ -1,6 +1,6 @@
 package io.modularmonolith.modules.orders.database;
 
-import java.math.BigDecimal;
+import java.util.List;
 
 public record OrdersOverviewRow(
         int totalOrders,
@@ -9,5 +9,5 @@ public record OrdersOverviewRow(
         int shippedCount,
         int deliveredCount,
         int rejectedOrCancelledCount,
-        BigDecimal confirmedRevenue) {
+        List<CurrencyAmountRow> confirmedRevenueByCurrency) {
 }

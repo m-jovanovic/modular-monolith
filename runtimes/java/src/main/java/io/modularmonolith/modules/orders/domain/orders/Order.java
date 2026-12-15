@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.orders.domain.orders;
 
 import io.modularmonolith.common.domain.Entity;
+import io.modularmonolith.common.domain.Money;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.Uuids;
 import java.math.BigDecimal;
@@ -110,12 +111,19 @@ public final class Order extends Entity {
             BigDecimal lineTotal = line.unitPrice()
                     .multiply(BigDecimal.valueOf(line.quantity()))
                     .setScale(2, RoundingMode.HALF_EVEN);
+            // Every line total and the order total must fit the numeric(18,2) column.
+            if (!Money.fitsColumn(lineTotal)) {
+                return Result.failure(OrderErrors.AMOUNT_TOO_LARGE);
+            }
             o.items.add(new OrderItem(
                     Uuids.newUuid(), orderId, line.productId(), line.sku(), line.productName(),
                     line.quantity(), line.unitPrice(), lineTotal));
             sum = sum.add(lineTotal);
         }
         o.totalAmount = sum.setScale(2, RoundingMode.HALF_EVEN);
+        if (!Money.fitsColumn(o.totalAmount)) {
+            return Result.failure(OrderErrors.AMOUNT_TOO_LARGE);
+        }
 
         String effectiveRecipient = (recipientName != null && !recipientName.isBlank())
                 ? recipientName.strip()
@@ -190,7 +198,15 @@ public final class Order extends Entity {
         }
     }
 
+    /**
+     * Asks for the order to be cancelled. The order only becomes Cancelled once Shipments accepts the cancellation
+     * ({@link #confirmCancellation}): Orders hears about picking asynchronously, so only Shipments can tell that the
+     * warehouse has not started on the order.
+     */
     public Result<Void> cancel(String reason, Instant utcNow) {
+        if (status == OrderStatus.CancellationPending) {
+            return Result.success();
+        }
         if (status != OrderStatus.PendingStock && status != OrderStatus.Confirmed) {
             return Result.failure(OrderErrors.cannotCancelInStatus(status));
         }
@@ -198,19 +214,34 @@ public final class Order extends Entity {
             return Result.failure(OrderErrors.FULFILMENT_STARTED);
         }
         String cleanReason = (reason == null || reason.isBlank()) ? "Customer requested cancellation" : reason.trim();
-        status = OrderStatus.Cancelled;
+        status = OrderStatus.CancellationPending;
         cancellationReason = cleanReason;
         updatedAtUtc = utcNow;
         raise(new OrderCancelledDomainEvent(id, orderNumber, cleanReason, utcNow));
         return Result.success();
     }
 
+    /** Completes a cancellation Shipments accepted: no shipment for the order will be picked. */
+    public void confirmCancellation(Instant utcNow) {
+        if (status == OrderStatus.CancellationPending) {
+            status = OrderStatus.Cancelled;
+            updatedAtUtc = utcNow;
+        }
+    }
+
     /** The warehouse started picking: from here on the stock is leaving, so cancelling is refused. */
     public void markFulfilmentStarted(Instant utcNow) {
+        if (fulfilmentStartedAtUtc != null) {
+            return;
+        }
+        // A pending cancellation lost the race with the warehouse: Shipments refused it and the order goes on.
+        if (status == OrderStatus.CancellationPending) {
+            status = OrderStatus.Confirmed;
+            cancellationReason = null;
+        }
         // PendingStock is accepted too: a shipment exists only after stock was reserved, so this event can be
         // handled before the order's own order-stock-reserved event.
-        if (fulfilmentStartedAtUtc == null
-                && (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed)) {
+        if (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed) {
             fulfilmentStartedAtUtc = utcNow;
             updatedAtUtc = utcNow;
         }
@@ -229,7 +260,9 @@ public final class Order extends Entity {
             }
             return;
         }
+        // A dispatch while a cancellation is pending means Shipments refused it.
         status = OrderStatus.Shipped;
+        cancellationReason = null;
         carrier = newCarrier;
         trackingCode = newTrackingCode;
         updatedAtUtc = utcNow;
@@ -238,8 +271,10 @@ public final class Order extends Entity {
     public void markDelivered(Instant utcNow) {
         // PendingStock is accepted too: a delivery can be handled before the order's own order-stock-reserved
         // event, and skipping it would leave the order Shipped for good.
-        if (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed || status == OrderStatus.Shipped) {
+        if (status == OrderStatus.PendingStock || status == OrderStatus.Confirmed || status == OrderStatus.Shipped
+                || status == OrderStatus.CancellationPending) {
             status = OrderStatus.Delivered;
+            cancellationReason = null;
             updatedAtUtc = utcNow;
         }
     }

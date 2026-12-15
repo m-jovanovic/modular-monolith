@@ -17,13 +17,20 @@ type GetOrdersOverviewQuery struct {
 }
 
 type OrdersOverviewResponse struct {
-	TotalOrders              int          `json:"totalOrders"`
-	PendingStockCount        int          `json:"pendingStockCount"`
-	ConfirmedCount           int          `json:"confirmedCount"`
-	ShippedCount             int          `json:"shippedCount"`
-	DeliveredCount           int          `json:"deliveredCount"`
-	RejectedOrCancelledCount int          `json:"rejectedOrCancelledCount"`
-	ConfirmedRevenue         domain.Money `json:"confirmedRevenue"`
+	TotalOrders              int `json:"totalOrders"`
+	PendingStockCount        int `json:"pendingStockCount"`
+	ConfirmedCount           int `json:"confirmedCount"`
+	ShippedCount             int `json:"shippedCount"`
+	DeliveredCount           int `json:"deliveredCount"`
+	RejectedOrCancelledCount int `json:"rejectedOrCancelledCount"`
+	// ConfirmedRevenueByCurrency never adds amounts in different currencies together.
+	ConfirmedRevenueByCurrency []CurrencyAmountResponse `json:"confirmedRevenueByCurrency"`
+}
+
+// CurrencyAmountResponse is the revenue of one currency.
+type CurrencyAmountResponse struct {
+	Currency string       `json:"currency"`
+	Amount   domain.Money `json:"amount"`
 }
 
 type GetOrdersOverviewHandler struct {
@@ -46,8 +53,7 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 			COUNT(*) FILTER (WHERE status = 'Confirmed')::int,
 			COUNT(*) FILTER (WHERE status = 'Shipped')::int,
 			COUNT(*) FILTER (WHERE status = 'Delivered')::int,
-			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int,
-			COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0)
+			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int
 		FROM orders.orders ` + filter.Where()
 	var ov OrdersOverviewResponse
 	if err := h.pool.QueryRow(ctx, sql, filter.Args()...).Scan(
@@ -57,11 +63,33 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 		&ov.ShippedCount,
 		&ov.DeliveredCount,
 		&ov.RejectedOrCancelledCount,
-		&ov.ConfirmedRevenue,
 	); err != nil {
 		return domain.Result[OrdersOverviewResponse]{}, err
 	}
-	ov.ConfirmedRevenue = domain.RoundMoney(ov.ConfirmedRevenue)
+
+	filter.Add("status IN ('Confirmed', 'Shipped', 'Delivered')")
+	revenueSQL := `
+		SELECT currency, SUM(total_amount)
+		FROM orders.orders ` + filter.Where() + `
+		GROUP BY currency
+		ORDER BY currency`
+	rows, err := h.pool.Query(ctx, revenueSQL, filter.Args()...)
+	if err != nil {
+		return domain.Result[OrdersOverviewResponse]{}, err
+	}
+	defer rows.Close()
+	ov.ConfirmedRevenueByCurrency = make([]CurrencyAmountResponse, 0)
+	for rows.Next() {
+		var revenue CurrencyAmountResponse
+		if err := rows.Scan(&revenue.Currency, &revenue.Amount); err != nil {
+			return domain.Result[OrdersOverviewResponse]{}, err
+		}
+		revenue.Amount = domain.RoundMoney(revenue.Amount)
+		ov.ConfirmedRevenueByCurrency = append(ov.ConfirmedRevenueByCurrency, revenue)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.Result[OrdersOverviewResponse]{}, err
+	}
 	return domain.Success(ov), nil
 }
 

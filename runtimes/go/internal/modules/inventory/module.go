@@ -62,8 +62,8 @@ func New(
 		"inventory.order-placed", "OrderPlacedIntegrationEventHandler",
 		features.NewOrderPlacedIntegrationEventHandler(features.NewReserveOrderStockHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
-		"inventory.order-cancelled", "OrderCancelledIntegrationEventHandler",
-		features.NewOrderCancelledIntegrationEventHandler(features.NewReleaseOrderStockHandler(db, clock)).Handle)
+		"inventory.order-cancellation-accepted", "OrderCancellationAcceptedIntegrationEventHandler",
+		features.NewOrderCancellationAcceptedIntegrationEventHandler(features.NewReleaseOrderStockHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"inventory.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
 		features.NewShipmentDispatchedIntegrationEventHandler(features.NewCommitDispatchedStockHandler(db, clock)).Handle)

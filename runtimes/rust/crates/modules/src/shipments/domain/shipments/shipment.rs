@@ -241,14 +241,12 @@ impl Shipment {
         Ok(())
     }
 
-    pub fn cancel_before_dispatch(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
+    /// Cancels a shipment the warehouse has not started on; once picking starts the goods are committed.
+    pub fn cancel_before_fulfilment(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
         if self.status == ShipmentStatus::Cancelled {
             return Ok(());
         }
-        if matches!(
-            self.status,
-            ShipmentStatus::Dispatched | ShipmentStatus::Delivered
-        ) {
+        if self.status != ShipmentStatus::Pending {
             return Err(ShipmentErrors::invalid_transition(self.status, "cancel"));
         }
         self.status = ShipmentStatus::Cancelled;
@@ -284,7 +282,7 @@ mod tests {
         s.mark_packed(now).expect("packed");
         s.dispatch("FedEx", None, now).expect("dispatched");
         assert!(s.tracking_code.as_deref().unwrap().starts_with("TRK-"));
-        assert!(s.cancel_before_dispatch(now).is_err());
+        assert!(s.cancel_before_fulfilment(now).is_err());
         s.confirm_delivery(now).expect("delivered");
         // Fulfilment started (once, on leaving Pending), dispatched, delivered.
         let events = s.take_domain_events();
@@ -328,8 +326,8 @@ mod tests {
             now,
         );
         // Cancel before dispatch works and is idempotent
-        s.cancel_before_dispatch(now).expect("cancelled");
-        s.cancel_before_dispatch(now).expect("idempotent cancel");
+        s.cancel_before_fulfilment(now).expect("cancelled");
+        s.cancel_before_fulfilment(now).expect("idempotent cancel");
         assert!(s.start_picking(now).is_err());
         assert!(s.mark_packed(now).is_err());
         assert!(s.dispatch("DHL", None, now).is_err());

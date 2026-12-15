@@ -11,6 +11,23 @@ use super::{
     ProductStatus,
 };
 
+/// The largest amount `catalog.products.unit_price` (`numeric(18,2)`) holds.
+pub fn max_unit_price() -> Decimal {
+    Decimal::new(999_999_999_999_999_999, 2)
+}
+
+/// Rounds a unit price to cents (banker's rounding) and checks it is positive and fits its column.
+pub fn round_unit_price(unit_price: Decimal) -> AppResult<Decimal> {
+    let rounded = unit_price.round_dp(2);
+    if rounded <= Decimal::ZERO {
+        return Err(CatalogErrors::non_positive_price());
+    }
+    if rounded > max_unit_price() {
+        return Err(CatalogErrors::price_too_large());
+    }
+    Ok(rounded)
+}
+
 #[derive(Debug, Clone)]
 pub struct Product {
     pub id: Uuid,
@@ -39,9 +56,7 @@ impl Product {
         weight_grams: i32,
         created_at_utc: DateTime<Utc>,
     ) -> AppResult<Self> {
-        if unit_price <= Decimal::ZERO {
-            return Err(CatalogErrors::non_positive_price());
-        }
+        let unit_price = round_unit_price(unit_price)?;
         let resolved_currency = if currency.trim().is_empty() {
             "USD".to_string()
         } else {
@@ -53,7 +68,7 @@ impl Product {
             sku: sku.trim().to_ascii_uppercase(),
             name: name.trim().to_string(),
             description: description.trim().to_string(),
-            unit_price: unit_price.round_dp(2),
+            unit_price,
             currency: resolved_currency,
             weight_grams: weight_grams.max(1),
             status: ProductStatus::Draft,
@@ -145,10 +160,7 @@ impl Product {
         if self.status == ProductStatus::Discontinued {
             return Err(CatalogErrors::cannot_modify_discontinued());
         }
-        if new_unit_price <= Decimal::ZERO {
-            return Err(CatalogErrors::non_positive_price());
-        }
-        let rounded = new_unit_price.round_dp(2);
+        let rounded = round_unit_price(new_unit_price)?;
         if self.unit_price == rounded {
             return Ok(());
         }

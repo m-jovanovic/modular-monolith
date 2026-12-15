@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, model_validator
+from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -31,10 +35,32 @@ def format_utc(dt: datetime | None) -> str | None:
     return utc_dt.isoformat().replace("+00:00", "Z")
 
 
-def to_money(value: Decimal | float | int) -> float:
-    if isinstance(value, Decimal):
-        return float(round(value, 2))
-    return round(float(value), 2)
+def to_money(value: Decimal | float | int) -> Decimal:
+    """An amount rounded to cents, kept exact: ``ExactJSONResponse`` writes it as a JSON number."""
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    return amount.quantize(Decimal("0.01"))
+
+
+# A Decimal is first written as a string that carries this per-process token, then the quoted string is replaced by
+# the bare number. Request text can never forge the token: it is random, and json.dumps escapes the NUL it starts with.
+_DECIMAL_TOKEN = f"\u0000{secrets.token_hex(8)}:"
+_DECIMAL_PLACEHOLDER = re.compile('"' + re.escape(json.dumps(_DECIMAL_TOKEN)[1:-1]) + r'(-?[0-9]+(?:\.[0-9]+)?)"')
+
+
+def _encode_decimal(value: object) -> str:
+    if isinstance(value, Decimal) and value.is_finite():
+        return _DECIMAL_TOKEN + format(value, "f")
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+class ExactJSONResponse(JSONResponse):
+    """A JSON response that writes Decimal amounts as exact JSON numbers, never through a binary float."""
+
+    def render(self, content: Any) -> bytes:
+        text = json.dumps(
+            content, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"), default=_encode_decimal
+        )
+        return _DECIMAL_PLACEHOLDER.sub(r"\1", text).encode("utf-8")
 
 
 def problem_response(error: Error) -> JSONResponse:
@@ -160,6 +186,23 @@ JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number)]
 """A decimal that must arrive as a JSON number (never a string)."""
 
 EMPTY_UUID = UUID(int=0)
+
+_RequestModelT = TypeVar("_RequestModelT", bound=BaseModel)
+
+
+def exact_json_body(model: type[_RequestModelT]) -> Callable[[Request], Awaitable[_RequestModelT]]:
+    """A body dependency that reads JSON numbers exactly (``parse_float=Decimal``): FastAPI's own body parsing reads
+    them as binary floats, so 12.3450000000000001 would become 12.345 and 90071992547409.93 would lose its cents.
+    Malformed JSON or a field of the wrong type is ``Request.InvalidJson``, as for any other body."""
+
+    async def read(request: Request) -> _RequestModelT:
+        try:
+            data = json.loads(await request.body(), parse_float=Decimal)
+            return model.model_validate(data)
+        except (ValueError, PydanticValidationError) as exc:
+            raise RequestValidationError([{"loc": ("body",), "msg": str(exc), "type": "value_error"}]) from exc
+
+    return read
 
 
 class RequestModel(BaseModel):

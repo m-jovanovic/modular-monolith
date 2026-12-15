@@ -1,5 +1,5 @@
 import type { DbQueryExecutor } from "../../../common/database.js";
-import { Result } from "../../../common/domain/index.js";
+import { Money, Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
@@ -15,7 +15,13 @@ export interface OrdersOverviewResponse {
   readonly shippedCount: number;
   readonly deliveredCount: number;
   readonly rejectedOrCancelledCount: number;
-  readonly confirmedRevenue: number;
+  /** Revenue per currency: amounts in different currencies are never added together. */
+  readonly confirmedRevenueByCurrency: readonly CurrencyAmountResponse[];
+}
+
+export interface CurrencyAmountResponse {
+  readonly currency: string;
+  readonly amount: Money;
 }
 
 interface OverviewSqlRow extends Record<string, unknown> {
@@ -25,7 +31,11 @@ interface OverviewSqlRow extends Record<string, unknown> {
   shipped_count: number | string;
   delivered_count: number | string;
   rejected_or_cancelled_count: number | string;
-  confirmed_revenue: number | string;
+}
+
+interface RevenueSqlRow extends Record<string, unknown> {
+  currency: string;
+  amount: string;
 }
 
 export class GetOrdersOverviewQueryHandler {
@@ -41,13 +51,22 @@ export class GetOrdersOverviewQueryHandler {
         COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
         COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
         COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
-        COUNT(*) FILTER (WHERE status IN ('StockRejected', 'Cancelled'))::int AS rejected_or_cancelled_count,
-        COALESCE(SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')), 0) AS confirmed_revenue
+        COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count
       FROM orders.orders
       WHERE ($1::uuid IS NULL OR customer_id = $1)
     `;
     const rows = await this.db.query<OverviewSqlRow>(sql, [query.customerId ?? null]);
     const r = rows[0];
+    const revenue = await this.db.query<RevenueSqlRow>(
+      `
+      SELECT currency, SUM(total_amount)::text AS amount
+      FROM orders.orders
+      WHERE ($1::uuid IS NULL OR customer_id = $1) AND status IN ('Confirmed', 'Shipped', 'Delivered')
+      GROUP BY currency
+      ORDER BY currency
+    `,
+      [query.customerId ?? null],
+    );
     return Result.ok({
       totalOrders: Number(r?.total_orders ?? 0),
       pendingStockCount: Number(r?.pending_stock_count ?? 0),
@@ -55,7 +74,7 @@ export class GetOrdersOverviewQueryHandler {
       shippedCount: Number(r?.shipped_count ?? 0),
       deliveredCount: Number(r?.delivered_count ?? 0),
       rejectedOrCancelledCount: Number(r?.rejected_or_cancelled_count ?? 0),
-      confirmedRevenue: Number(r?.confirmed_revenue ?? 0),
+      confirmedRevenueByCurrency: revenue.map((row) => ({ currency: row.currency, amount: Money.of(row.amount) })),
     });
   }
 }

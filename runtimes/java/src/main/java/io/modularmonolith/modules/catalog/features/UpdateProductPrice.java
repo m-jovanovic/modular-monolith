@@ -67,7 +67,7 @@ public final class UpdateProductPrice {
         public Result<Void> handle(UpdateProductPriceCommand cmd) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notEmptyUuid("ProductId", cmd.productId())
-                    .greaterThanZero("UnitPrice", cmd.unitPrice())
+                    .money("UnitPrice", cmd.unitPrice())
                     .build();
             if (err.isPresent()) {
                 return Result.failure(err.get());

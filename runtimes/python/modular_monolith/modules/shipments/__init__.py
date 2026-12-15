@@ -16,12 +16,14 @@ from modular_monolith.modules.orders.contracts import OrderCancelledIntegrationE
 from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
 from modular_monolith.modules.shipments.domain import (
+    OrderCancellationAcceptedDomainEvent,
     ShipmentDeliveredDomainEvent,
     ShipmentDispatchedDomainEvent,
     ShipmentFulfilmentStartedDomainEvent,
 )
 from modular_monolith.modules.shipments.features.cancel_shipment_by_order import (
     CancelShipmentByOrderCommandHandler,
+    OrderCancellationAcceptedDomainEventHandler,
     OrderCancelledIntegrationEventHandler,
 )
 from modular_monolith.modules.shipments.features.confirm_shipment_delivery import (
@@ -90,6 +92,12 @@ def build_shipments_module(
         ShipmentFulfilmentStartedDomainEvent,
         "ShipmentFulfilmentStartedDomainEventHandler",
         fulfilment_ev_h.handle,
+    )
+    cancellation_accepted_ev_h = OrderCancellationAcceptedDomainEventHandler(event_bus)
+    db.on(
+        OrderCancellationAcceptedDomainEvent,
+        "OrderCancellationAcceptedDomainEventHandler",
+        cancellation_accepted_ev_h.handle,
     )
     stock_reserved_ie_h = OrderStockReservedIntegrationEventHandler(create_for_order_h)
     order_cancelled_ie_h = OrderCancelledIntegrationEventHandler(cancel_by_order_h)

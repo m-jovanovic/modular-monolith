@@ -58,7 +58,7 @@ public final class CreateProduct {
                     .matches("Sku", cmd.sku(), CODE_PATTERN, "'Sku' must contain only letters, digits, or hyphens.")
                     .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
                     .maxLength("Description", desc, 2000)
-                    .greaterThanZero("UnitPrice", cmd.unitPrice())
+                    .money("UnitPrice", cmd.unitPrice())
                     .notBlank("Currency", curr).exactLength("Currency", curr.toUpperCase(Locale.ROOT), 3)
                     .greaterThanZero("WeightGrams", cmd.weightGrams())
                     .build();

@@ -42,7 +42,10 @@ internal sealed class UpdateProductPriceCommandValidator : AbstractValidator<Upd
         RuleFor(c => c.UnitPrice).GreaterThan(0)
             .Must(price => decimal.Round(price, 2) > 0)
             .WithErrorCode(ValidationRules.GreaterThan)
-            .WithMessage("Unit price must be at least 0.01 once rounded to cents.");
+            .WithMessage("Unit price must be at least 0.01 once rounded to cents.")
+            .Must(price => decimal.Round(price, 2) <= Product.MaxUnitPrice)
+            .WithErrorCode(ValidationRules.LessThanOrEqual)
+            .WithMessage("Unit price must be at most 9999999999999999.99 once rounded to cents.");
     }
 }
 

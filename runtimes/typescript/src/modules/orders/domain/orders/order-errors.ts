@@ -17,6 +17,10 @@ export const OrderErrors = {
       `Product '{${productId}}' is not active in the catalog.`.replace("{", "").replace("}", ""),
     );
   },
+  amountTooLarge: Errors.problem(
+    "Orders.AmountTooLarge",
+    "A line total or the order total exceeds 9999999999999999.99.",
+  ),
   emptyOrder: Errors.problem("Orders.EmptyItems", "An order must contain at least one line item."),
   mixedCurrenciesNotSupported: Errors.problem(
     "Orders.MixedCurrencies",

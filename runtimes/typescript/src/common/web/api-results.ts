@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuthenticatedPrincipal } from "../auth/auth.js";
-import { type DomainError, ErrorType, Errors, type Result, isValidationError } from "../domain/index.js";
+import { type DomainError, ErrorType, Errors, Money, type Result, isValidationError } from "../domain/index.js";
 import { INT32_MAX, INT32_MIN } from "../kernel.js";
 
 export interface AppHttpEnv {
@@ -102,6 +102,7 @@ export type BodyField =
   | "string"
   | "number"
   | "number?"
+  | "money"
   | "integer"
   | "integer?"
   | "boolean"
@@ -123,6 +124,11 @@ function invalidJson(): Result<never> {
   };
 }
 
+/** A JSON number together with its exact source text, so money never passes through a binary double. */
+class JsonNumber {
+  public constructor(public readonly value: number, public readonly source: string) {}
+}
+
 function fieldMatches(kind: BodyField, value: unknown): boolean {
   if (Array.isArray(kind)) {
     const [itemSchema] = kind as readonly [BodySchema];
@@ -131,15 +137,19 @@ function fieldMatches(kind: BodyField, value: unknown): boolean {
   if (value === null) {
     return typeof kind === "string" && (kind === "string" || kind.endsWith("?"));
   }
+  if (kind === "money") {
+    return value instanceof JsonNumber;
+  }
+  const plain = value instanceof JsonNumber ? value.value : value;
   switch (kind) {
     case "string":
-      return typeof value === "string";
+      return typeof plain === "string";
     case "number":
     case "number?":
-      return typeof value === "number";
+      return typeof plain === "number";
     case "integer":
     case "integer?":
-      return Number.isInteger(value) && (value as number) >= INT32_MIN && (value as number) <= INT32_MAX;
+      return Number.isInteger(plain) && (plain as number) >= INT32_MIN && (plain as number) <= INT32_MAX;
     case "boolean":
       return typeof value === "boolean";
     default:
@@ -149,7 +159,7 @@ function fieldMatches(kind: BodyField, value: unknown): boolean {
 
 /** Reads the schema's fields (matched case-insensitively), or undefined when one has the wrong JSON type. */
 function readObject(value: unknown, schema: BodySchema): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || value instanceof JsonNumber) {
     return undefined;
   }
   const byLowerKey = new Map(Object.entries(value).map(([key, v]) => [key.toLowerCase(), v] as const));
@@ -165,7 +175,11 @@ function readObject(value: unknown, schema: BodySchema): Record<string, unknown>
     }
     result[field] = Array.isArray(kind) && Array.isArray(fieldValue)
       ? fieldValue.map((item) => readObject(item, (kind as readonly [BodySchema])[0]))
-      : fieldValue;
+      : kind === "money" && fieldValue instanceof JsonNumber
+        ? Money.of(fieldValue.source)
+        : fieldValue instanceof JsonNumber
+          ? fieldValue.value
+          : fieldValue;
   }
   return result;
 }
@@ -185,7 +199,10 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    // Every number keeps its source text: a `money` field is read from it exactly (12.3450000000000001 is above
+    // the midpoint and rounds up), every other number uses its value.
+    parsed = JSON.parse(rawText, (_key: string, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" && context?.source !== undefined ? new JsonNumber(value, context.source) : value);
   } catch {
     return invalidJson();
   }

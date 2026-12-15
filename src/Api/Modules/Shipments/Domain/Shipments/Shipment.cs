@@ -172,14 +172,15 @@ public sealed class Shipment : Entity
         return Result.Success();
     }
 
-    public Result CancelBeforeDispatch(DateTime utcNow)
+    /// <summary>Cancels a shipment the warehouse has not started on; once picking starts the goods are committed.</summary>
+    public Result CancelBeforeFulfilment(DateTime utcNow)
     {
         if (Status == ShipmentStatus.Cancelled)
         {
             return Result.Success();
         }
 
-        if (Status is ShipmentStatus.Dispatched or ShipmentStatus.Delivered)
+        if (Status != ShipmentStatus.Pending)
         {
             return Result.Failure(ShipmentErrors.InvalidTransition(Status, "cancel"));
         }

@@ -55,6 +55,13 @@ impl OrderErrors {
         )
     }
 
+    pub fn amount_too_large() -> AppError {
+        AppError::problem(
+            "Orders.AmountTooLarge",
+            "A line total or the order total exceeds 9999999999999999.99.",
+        )
+    }
+
     pub fn idempotency_key_conflict() -> AppError {
         AppError::conflict(
             "Orders.IdempotencyKeyConflict",

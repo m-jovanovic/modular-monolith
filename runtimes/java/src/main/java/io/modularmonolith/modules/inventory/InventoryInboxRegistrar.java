@@ -5,7 +5,7 @@ import io.modularmonolith.common.inbox.Inbox;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.ShipmentDispatchedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.ProductDiscontinuedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProductPublishedIntegrationEventHandler;
-import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancelledIntegrationEventHandler;
+import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancellationAcceptedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.OrderPlacedIntegrationEventHandler;
 
 public final class InventoryInboxRegistrar {
@@ -19,8 +19,8 @@ public final class InventoryInboxRegistrar {
                 new ProductDiscontinuedIntegrationEventHandler(facade::markDiscontinued));
         inbox.subscribe(subscriptions, "inventory.order-placed",
                 new OrderPlacedIntegrationEventHandler(facade::reserveOrderStock));
-        inbox.subscribe(subscriptions, "inventory.order-cancelled",
-                new OrderCancelledIntegrationEventHandler(facade::releaseOrderStock));
+        inbox.subscribe(subscriptions, "inventory.order-cancellation-accepted",
+                new OrderCancellationAcceptedIntegrationEventHandler(facade::releaseOrderStock));
         inbox.subscribe(subscriptions, "inventory.shipment-dispatched",
                 new ShipmentDispatchedIntegrationEventHandler(facade::commitDispatchedStock));
     }

@@ -1,3 +1,4 @@
+import { Money } from "../../../common/domain/index.js";
 import { toIsoUtc } from "../../../common/timestamps.js";
 export interface OrderItemResponse {
   readonly id: string;
@@ -5,8 +6,8 @@ export interface OrderItemResponse {
   readonly sku: string;
   readonly productName: string;
   readonly quantity: number;
-  readonly unitPrice: number;
-  readonly lineTotal: number;
+  readonly unitPrice: Money;
+  readonly lineTotal: Money;
 }
 
 export interface OrderResponse {
@@ -20,7 +21,7 @@ export interface OrderResponse {
   readonly shippingCountry: string;
   readonly shippingPostalCode: string;
   readonly currency: string;
-  readonly totalAmount: number;
+  readonly totalAmount: Money;
   readonly status: string;
   readonly carrier: string | null;
   readonly trackingCode: string | null;
@@ -43,7 +44,7 @@ export interface OrderSqlRow extends Record<string, unknown> {
   shipping_country: string;
   shipping_postal_code: string;
   currency: string;
-  total_amount: string | number;
+  total_amount: string;
   status: string;
   carrier: string | null;
   tracking_code: string | null;
@@ -51,7 +52,18 @@ export interface OrderSqlRow extends Record<string, unknown> {
   cancellation_reason: string | null;
   created_at_utc: Date | string;
   updated_at_utc: Date | string;
-  items: readonly OrderItemResponse[];
+  items: readonly OrderItemSqlRow[];
+}
+
+/** A line as the JSON array returns it: money comes as exact decimal text. */
+export interface OrderItemSqlRow {
+  readonly id: string;
+  readonly productId: string;
+  readonly sku: string;
+  readonly productName: string;
+  readonly quantity: number;
+  readonly unitPrice: string;
+  readonly lineTotal: string;
 }
 
 /**
@@ -68,8 +80,8 @@ export function orderItemsJson(orderIdColumn: string): string {
           'sku', oi.sku,
           'productName', oi.product_name,
           'quantity', oi.quantity,
-          'unitPrice', oi.unit_price,
-          'lineTotal', oi.line_total
+          'unitPrice', oi.unit_price::text,
+          'lineTotal', oi.line_total::text
         )
         ORDER BY oi.sku ASC
       ),
@@ -92,7 +104,7 @@ export function mapOrderRow(row: OrderSqlRow): OrderResponse {
     shippingCountry: row.shipping_country,
     shippingPostalCode: row.shipping_postal_code,
     currency: row.currency,
-    totalAmount: Number(row.total_amount),
+    totalAmount: Money.of(row.total_amount),
     status: row.status,
     carrier: row.carrier ?? null,
     trackingCode: row.tracking_code ?? null,
@@ -100,6 +112,10 @@ export function mapOrderRow(row: OrderSqlRow): OrderResponse {
     cancellationReason: row.cancellation_reason ?? null,
     createdAtUtc: toIsoUtc(row.created_at_utc),
     updatedAtUtc: toIsoUtc(row.updated_at_utc),
-    items: row.items,
+    items: row.items.map((item) => ({
+      ...item,
+      unitPrice: Money.of(item.unitPrice),
+      lineTotal: Money.of(item.lineTotal),
+    })),
   };
 }

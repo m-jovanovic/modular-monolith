@@ -9,6 +9,11 @@ use super::{
     OrderStatus,
 };
 
+/// The largest amount the money columns of `orders.orders` and `orders.order_items` (`numeric(18,2)`) hold.
+pub fn max_amount() -> Decimal {
+    Decimal::new(999_999_999_999_999_999, 2)
+}
+
 #[derive(Debug, Clone)]
 pub struct Order {
     pub id: Uuid,
@@ -64,6 +69,9 @@ impl Order {
         let mut total = Decimal::ZERO;
         for line in &line_snapshots {
             let line_total = (line.unit_price * Decimal::from(line.quantity)).round_dp(2);
+            if line_total > max_amount() {
+                return Err(OrderErrors::amount_too_large());
+            }
             total += line_total;
             items.push(OrderItem {
                 id: Uuid::now_v7(),
@@ -75,6 +83,10 @@ impl Order {
                 unit_price: line.unit_price,
                 line_total,
             });
+        }
+
+        if total.round_dp(2) > max_amount() {
+            return Err(OrderErrors::amount_too_large());
         }
 
         let clean_customer_name = customer_name.trim().to_string();
@@ -204,7 +216,13 @@ impl Order {
         self.updated_at_utc = utc_now;
     }
 
+    /// Asks for the order to be cancelled. The order only becomes `Cancelled` once Shipments
+    /// accepts the cancellation (`confirm_cancellation`): this module hears about picking
+    /// asynchronously, so only Shipments can tell that the warehouse has not started on it.
     pub fn cancel(&mut self, reason: &str, utc_now: DateTime<Utc>) -> AppResult<()> {
+        if self.status == OrderStatus::CancellationPending {
+            return Ok(());
+        }
         if !matches!(
             self.status,
             OrderStatus::PendingStock | OrderStatus::Confirmed
@@ -219,7 +237,7 @@ impl Order {
         } else {
             reason.trim().to_string()
         };
-        self.status = OrderStatus::Cancelled;
+        self.status = OrderStatus::CancellationPending;
         self.cancellation_reason = Some(clean_reason.clone());
         self.updated_at_utc = utc_now;
         self.domain_events.push(DomainEventEnvelope::new(
@@ -234,18 +252,30 @@ impl Order {
         Ok(())
     }
 
+    /// Shipments accepted the cancellation: no shipment for this order will ever be picked.
+    pub fn confirm_cancellation(&mut self, utc_now: DateTime<Utc>) {
+        if self.status != OrderStatus::CancellationPending {
+            return;
+        }
+        self.status = OrderStatus::Cancelled;
+        self.updated_at_utc = utc_now;
+    }
+
     /// Records that the warehouse started picking, after which the order can no longer be cancelled.
     pub fn mark_fulfilment_started(&mut self, utc_now: DateTime<Utc>) {
         if self.fulfilment_started_at_utc.is_some() {
             return;
         }
         // A shipment exists only after stock was reserved, so this event can overtake
-        // order-stock-reserved and find the order still PendingStock.
-        if !matches!(
-            self.status,
-            OrderStatus::PendingStock | OrderStatus::Confirmed
-        ) {
-            return;
+        // order-stock-reserved and find the order still PendingStock. A pending cancellation
+        // lost the race with the warehouse: Shipments refused it and the order goes on.
+        match self.status {
+            OrderStatus::PendingStock | OrderStatus::Confirmed => {}
+            OrderStatus::CancellationPending => {
+                self.status = OrderStatus::Confirmed;
+                self.cancellation_reason = None;
+            }
+            _ => return,
         }
         self.fulfilment_started_at_utc = Some(utc_now);
         self.updated_at_utc = utc_now;
@@ -261,7 +291,11 @@ impl Order {
                     return;
                 }
             }
-            _ => self.status = OrderStatus::Shipped,
+            // A dispatch while a cancellation is pending means Shipments refused it.
+            _ => {
+                self.status = OrderStatus::Shipped;
+                self.cancellation_reason = None;
+            }
         }
         self.carrier = Some(carrier.to_string());
         self.tracking_code = Some(tracking_code.to_string());
@@ -273,11 +307,15 @@ impl Order {
         // shipment-delivered can overtake order-stock-reserved.
         if !matches!(
             self.status,
-            OrderStatus::PendingStock | OrderStatus::Confirmed | OrderStatus::Shipped
+            OrderStatus::PendingStock
+                | OrderStatus::Confirmed
+                | OrderStatus::Shipped
+                | OrderStatus::CancellationPending
         ) {
             return;
         }
         self.status = OrderStatus::Delivered;
+        self.cancellation_reason = None;
         self.updated_at_utc = utc_now;
     }
 
@@ -402,6 +440,12 @@ mod tests {
             Some("Customer requested cancellation")
         );
         assert_eq!(o.take_domain_events().len(), 1);
+        assert_eq!(o.status, OrderStatus::CancellationPending);
+        // Cancelling again while Shipments decides changes nothing.
+        o.cancel("again", now).expect("still pending");
+        assert!(o.take_domain_events().is_empty());
+        o.confirm_cancellation(now);
+        assert_eq!(o.status, OrderStatus::Cancelled);
         // Noops on cancelled order
         o.confirm_stock(now);
         o.reject_no_stock("ignored", now);
@@ -597,6 +641,7 @@ mod tests {
         cancelled
             .cancel("Changed my mind", closed_at)
             .expect("cancelled");
+        cancelled.confirm_cancellation(closed_at);
         let _ = cancelled.take_domain_events();
         let mut rejected = pending_order(now);
         rejected.reject_no_stock("Out of stock", closed_at);
@@ -616,5 +661,78 @@ mod tests {
             assert_eq!(order.updated_at_utc, closed_at);
             assert!(order.take_domain_events().is_empty());
         }
+    }
+
+    #[test]
+    fn a_cancellation_the_warehouse_refused_goes_ahead() {
+        let now = Utc::now();
+        let mut order = pending_order(now);
+        order.confirm_stock(now);
+        order.cancel("Changed my mind", now).expect("requested");
+        assert_eq!(order.status, OrderStatus::CancellationPending);
+        order.confirm_stock(now);
+        order.reject_no_stock("ignored", now);
+        assert_eq!(order.status, OrderStatus::CancellationPending);
+
+        order.mark_fulfilment_started(now);
+        assert_eq!(order.status, OrderStatus::Confirmed);
+        assert_eq!(order.cancellation_reason, None);
+        assert_eq!(
+            order.cancel("again", now).expect_err("refused").code,
+            "Orders.FulfilmentStarted"
+        );
+        order.mark_shipped("DHL", "TRK-1", now);
+        order.confirm_cancellation(now);
+        assert_eq!(order.status, OrderStatus::Shipped);
+
+        let mut shipped = pending_order(now);
+        shipped.cancel("x", now).expect("requested");
+        shipped.mark_shipped("DHL", "TRK-1", now);
+        assert_eq!(
+            (shipped.status, shipped.cancellation_reason),
+            (OrderStatus::Shipped, None)
+        );
+        let mut delivered = pending_order(now);
+        delivered.cancel("x", now).expect("requested");
+        delivered.mark_delivered(now);
+        assert_eq!(
+            (delivered.status, delivered.cancellation_reason),
+            (OrderStatus::Delivered, None)
+        );
+    }
+
+    #[test]
+    fn amounts_beyond_the_money_columns_are_refused() {
+        let line = |quantity: i32, unit_price: Decimal| OrderLineSnapshot {
+            product_id: Uuid::now_v7(),
+            sku: "SKU".into(),
+            product_name: "Item".into(),
+            quantity,
+            unit_price,
+        };
+        let create = |lines: Vec<OrderLineSnapshot>| {
+            Order::create(
+                Uuid::now_v7(),
+                "Buyer",
+                None,
+                "b@example.com",
+                "1 St",
+                "Austin",
+                "USA",
+                "78701",
+                "USD",
+                lines,
+                None,
+                Utc::now(),
+            )
+        };
+        let five_quadrillion = Decimal::new(5_000_000_000_000_000, 0);
+        let err = create(vec![line(2, five_quadrillion)]).expect_err("line too large");
+        assert_eq!(err.code, "Orders.AmountTooLarge");
+        let err = create(vec![line(1, max_amount()), line(1, Decimal::new(1, 2))])
+            .expect_err("total too large");
+        assert_eq!(err.code, "Orders.AmountTooLarge");
+        let at_limit = create(vec![line(1, max_amount())]).expect("at the limit");
+        assert_eq!(at_limit.total_amount, max_amount());
     }
 }

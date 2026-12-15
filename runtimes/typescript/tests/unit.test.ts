@@ -12,7 +12,7 @@ import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppEr
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
-import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
+import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
@@ -37,7 +37,7 @@ import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/featu
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
-import { Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
+import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
 import { createUserProfileUpdatedDomainEventHandler } from "../src/modules/users/features/update-user-profile.js";
@@ -998,7 +998,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       sku: "sku-1",
       name: "Node",
       description: "Desc",
-      unitPrice: 0,
+      unitPrice: Money.of(0),
       currency: "USD",
       weightGrams: 1000,
       createdAtUtc: FIXED_NOW,
@@ -1010,7 +1010,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       sku: "srv-01",
       name: "Blade Node",
       description: "Desc",
-      unitPrice: 1500,
+      unitPrice: Money.of(1500),
       currency: "",
       weightGrams: 5000,
       createdAtUtc: FIXED_NOW,
@@ -1024,10 +1024,10 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.weightGrams, 5000);
 
     // Update price while draft emits no domain event
-    assert.equal(product.updatePrice(1500, FIXED_NOW).isSuccess, true); // same price no-op
-    assert.equal(product.updatePrice(1550, FIXED_NOW).isSuccess, true);
+    assert.equal(product.updatePrice(Money.of(1500), FIXED_NOW).isSuccess, true); // same price no-op
+    assert.equal(product.updatePrice(Money.of(1550), FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents.length, 0);
-    assert.equal(product.updatePrice(-10, FIXED_NOW).isFailure, true);
+    assert.equal(product.updatePrice(Money.of(-10), FIXED_NOW).isFailure, true);
 
     assert.equal(product.updateDetails("Blade Node Pro", "Updated", 5200, FIXED_NOW).isSuccess, true);
     assert.equal(product.publish(FIXED_NOW).isSuccess, true);
@@ -1035,7 +1035,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPublishedDomainEvent");
 
     product.clearDomainEvents();
-    assert.equal(product.updatePrice(1650, FIXED_NOW).isSuccess, true);
+    assert.equal(product.updatePrice(Money.of(1650), FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPriceUpdatedDomainEvent");
 
     product.clearDomainEvents();
@@ -1044,7 +1044,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.discontinue(FIXED_NOW).isFailure, true);
     assert.equal(product.publish(FIXED_NOW).isFailure, true);
     assert.equal(product.updateDetails("X", "Y", 10, FIXED_NOW).isFailure, true);
-    assert.equal(product.updatePrice(1800, FIXED_NOW).isFailure, true);
+    assert.equal(product.updatePrice(Money.of(1800), FIXED_NOW).isFailure, true);
 
     // Draft discontinue raises no event
     const draft2 = Product.createDraft({
@@ -1052,7 +1052,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       sku: "drf-02",
       name: "Draft 2",
       description: "",
-      unitPrice: 100,
+      unitPrice: Money.of(100),
       currency: "EUR",
       weightGrams: 100,
       createdAtUtc: FIXED_NOW,
@@ -1068,7 +1068,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       sku: "BAD-0",
       name: "Bad",
       description: "",
-      unitPrice: 0,
+      unitPrice: Money.of(0),
       currency: "USD",
       weightGrams: 10,
       status: "Draft",
@@ -1213,13 +1213,13 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       shippingPostalCode: "94105",
       currency: "usd",
       lineSnapshots: [
-        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 2, unitPrice: 1000 },
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 2, unitPrice: Money.of(1000) },
       ],
       utcNow: FIXED_NOW,
     });
     assert.equal(orderRes.isSuccess, true);
     const order = orderRes.value;
-    assert.equal(order.totalAmount, 2000);
+    assert.equal(order.totalAmount.toString(), "2000.00");
     assert.equal(order.status, "PendingStock");
 
     assert.match(order.orderNumber, /^ORD-\d{8}-[0-9A-F]{12}$/);
@@ -1256,7 +1256,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       shippingPostalCode: "94105",
       currency: "USD",
       lineSnapshots: [
-        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: 100 },
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: Money.of(100) },
       ],
       utcNow: FIXED_NOW,
     });
@@ -1275,7 +1275,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       shippingPostalCode: "94105",
       currency: "USD",
       lineSnapshots: [
-        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: 100 },
+        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: Money.of(100) },
       ],
       utcNow: FIXED_NOW,
     });
@@ -1307,7 +1307,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(shipment.carrier, "DHL Express");
     assert.match(shipment.trackingCode ?? "", /^TRK-[0-9A-F]{12}$/);
     assert.equal(shipment.dispatch("UPS", "TRK-1", FIXED_NOW).isFailure, true);
-    assert.equal(shipment.cancelBeforeDispatch(FIXED_NOW).isFailure, true);
+    assert.equal(shipment.cancelBeforeFulfilment(FIXED_NOW).isFailure, true);
     assert.equal(shipment.confirmDelivery(FIXED_NOW).isSuccess, true);
     // Fulfilment started is raised once, on leaving Pending, before the dispatch and delivery events.
     assert.deepEqual(
@@ -1333,8 +1333,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       items: [],
       utcNow: FIXED_NOW,
     });
-    assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true);
-    assert.equal(cancelable.cancelBeforeDispatch(FIXED_NOW).isSuccess, true); // idempotent
+    assert.equal(cancelable.cancelBeforeFulfilment(FIXED_NOW).isSuccess, true);
+    assert.equal(cancelable.cancelBeforeFulfilment(FIXED_NOW).isSuccess, true); // idempotent
     assert.equal(ShipmentErrors.notFound("s").type, ErrorType.NotFound);
   });
 });
@@ -1400,7 +1400,7 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
       shippingCountry: "UK",
       shippingPostalCode: "N1",
       currency: "GBP",
-      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: 50 }],
+      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: Money.of(50) }],
       idempotencyKey: " retry-1 ",
       utcNow: FIXED_NOW,
     });
@@ -1444,7 +1444,7 @@ describe("Order saga: shipment events handled in any order", () => {
       shippingCountry: "UK",
       shippingPostalCode: "N1",
       currency: "GBP",
-      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: 50 }],
+      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity: 1, unitPrice: Money.of(50) }],
       utcNow: FIXED_NOW,
     });
     if (!created.isSuccess) throw new Error("order should be created");
@@ -1530,6 +1530,7 @@ describe("Order saga: shipment events handled in any order", () => {
   it("Cancelled and StockRejected orders ignore fulfilment started, dispatched and delivered", () => {
     const cancelled = pendingOrder();
     assert.equal(cancelled.cancel("changed my mind", LATER).isSuccess, true);
+    cancelled.confirmCancellation(LATER);
     cancelled.pullDomainEvents();
 
     const rejected = pendingOrder();
@@ -2273,5 +2274,138 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(paging.offset, (INT32_MAX - 1) * 100);
     assert.ok(Number.isSafeInteger(paging.offset));
     assert.equal(INT32_MIN, -(2 ** 31));
+  });
+});
+
+describe("Review fixes: exact money, limits and cancellation decided by Shipments", () => {
+  const T0 = new Date("2026-03-01T10:00:00.000Z");
+  const T1 = new Date("2026-03-01T11:00:00.000Z");
+
+  function order(unitPrice: Money, quantity = 1): Result<Order> {
+    return Order.create({
+      customerId: newUuid(),
+      customerName: "Ada",
+      customerEmail: "ada@example.com",
+      shippingStreet: "1 Main",
+      shippingCity: "London",
+      shippingCountry: "UK",
+      shippingPostalCode: "N1",
+      currency: "GBP",
+      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity, unitPrice }],
+      utcNow: T0,
+    });
+  }
+
+  function shipment(): Shipment {
+    return Shipment.create({
+      orderId: newUuid(),
+      orderNumber: "ORD-1",
+      recipientName: "Ada",
+      shippingStreet: "1 Main",
+      shippingCity: "London",
+      shippingCountry: "UK",
+      shippingPostalCode: "N1",
+      items: [],
+      utcNow: T0,
+    });
+  }
+
+  it("Money is exact beyond a double and writes its exact decimal to JSON", () => {
+    assert.equal(Money.of("12.3450000000000001").toString(), "12.35");
+    assert.equal(Money.of("12.345").toString(), "12.34");
+    assert.equal(Money.of("90071992547409.93").toString(), "90071992547409.93");
+    assert.equal(JSON.stringify({ price: Money.of("90071992547409.93") }), '{"price":90071992547409.93}');
+    assert.equal(Money.of("0.005").isPositive, false);
+    assert.equal(Money.of("9999999999999999.99").exceedsMoneyColumn, false);
+    assert.equal(Money.of("9999999999999999.995").exceedsMoneyColumn, true);
+    assert.equal(Money.of("1e400").exceedsMoneyColumn, true);
+    assert.equal(Money.of("1e-400").isPositive, false);
+    assert.equal(Money.of("-1e400").isPositive, false);
+    assert.equal(Money.of(2.68).times(3).toString(), "8.04");
+    assert.equal(Money.of(2.68).toNumber(), 2.68);
+    assert.equal(Money.of(Money.zero), Money.zero);
+  });
+
+  it("parseJsonBody reads a money field from the JSON number's source text", async () => {
+    const app = new Hono<AppHttpEnv>();
+    app.post("/", async (c) => {
+      const body = await parseJsonBody<{ unitPrice?: Money; quantity?: number }>(c, { unitPrice: "money", quantity: "integer" });
+      return body.isSuccess
+        ? c.json({ price: body.value.unitPrice?.toString(), quantity: body.value.quantity })
+        : c.json({ error: true }, 400);
+    });
+    const ok = await app.request("/", { method: "POST", body: '{"unitPrice":90071992547409.93,"quantity":3}' });
+    assert.deepEqual(await ok.json(), { price: "90071992547409.93", quantity: 3 });
+    const rounded = await app.request("/", { method: "POST", body: '{"unitPrice":12.3450000000000001}' });
+    assert.deepEqual(await rounded.json(), { price: "12.35" });
+    const wrongType = await app.request("/", { method: "POST", body: '{"unitPrice":"12.34"}' });
+    assert.equal(wrongType.status, 400);
+  });
+
+  it("prices that round to zero or exceed the column are refused", () => {
+    const draft = (unitPrice: Money) => Product.createDraft({
+      categoryId: newUuid(), sku: "SKU-1", name: "Item", description: "", unitPrice, currency: "USD", weightGrams: 1, createdAtUtc: T0,
+    });
+    assert.equal(draft(Money.of("0.005")).isFailure, true);
+    const tooLarge = draft(Money.of("1e16"));
+    assert.equal(tooLarge.isFailure ? tooLarge.error.code : "", "Catalog.PriceTooLarge");
+    const product = draft(Money.of("10"));
+    assert.ok(product.isSuccess);
+    const update = product.value.updatePrice(Money.of("1e16"), T1);
+    assert.equal(update.isFailure ? update.error.code : "", "Catalog.PriceTooLarge");
+  });
+
+  it("a line total or order total beyond the column is Orders.AmountTooLarge", () => {
+    const line = order(Money.of("5e15"), 2);
+    assert.equal(line.isFailure ? line.error.code : "", "Orders.AmountTooLarge");
+    const fits = order(Money.of("9999999999999999.99"));
+    assert.equal(fits.isSuccess, true);
+  });
+
+  it("cancel waits for Shipments: pending, then cancelled or reverted by picking, dispatch or delivery", () => {
+    const created = order(Money.of(10));
+    assert.ok(created.isSuccess);
+    const accepted = created.value;
+    accepted.pullDomainEvents();
+    assert.equal(accepted.cancel("changed my mind", T1).isSuccess, true);
+    assert.equal(accepted.status, "CancellationPending");
+    assert.deepEqual(accepted.pullDomainEvents().map((e) => e.eventType), ["Orders.OrderCancelledDomainEvent"]);
+    assert.equal(accepted.cancel("again", T1).isSuccess, true);
+    assert.equal(accepted.pullDomainEvents().length, 0);
+    accepted.confirmStock(T1);
+    accepted.rejectNoStock("late", T1);
+    assert.equal(accepted.status, "CancellationPending");
+    accepted.confirmCancellation(T1);
+    assert.equal(accepted.status, "Cancelled");
+
+    for (const refuse of [
+      (o: Order) => o.markFulfilmentStarted(T1),
+      (o: Order) => o.markShipped("DHL", "TRK-1", T1),
+      (o: Order) => o.markDelivered(T1),
+    ]) {
+      const refused = order(Money.of(10));
+      assert.ok(refused.isSuccess);
+      refused.value.cancel("changed my mind", T1);
+      refuse(refused.value);
+      assert.notEqual(refused.value.status, "CancellationPending");
+      assert.notEqual(refused.value.status, "Cancelled");
+      assert.equal(refused.value.cancellationReason, null);
+      refused.value.confirmCancellation(T1);
+      assert.notEqual(refused.value.status, "Cancelled");
+    }
+  });
+
+  it("Shipments accepts a cancellation only before picking starts", () => {
+    const none = OrderCancellation.decide(newUuid(), "ORD-1", null, T1);
+    assert.deepEqual(none?.domainEvents.map((e) => e.eventType), ["Shipments.OrderCancellationAcceptedDomainEvent"]);
+
+    const pending = shipment();
+    assert.notEqual(OrderCancellation.decide(pending.orderId, "ORD-1", pending, T1), null);
+    assert.equal(pending.status, "Cancelled");
+
+    const picking = shipment();
+    assert.equal(picking.startPicking(T1).isSuccess, true);
+    assert.equal(OrderCancellation.decide(picking.orderId, "ORD-1", picking, T1), null);
+    assert.equal(picking.status, "Picking");
   });
 });

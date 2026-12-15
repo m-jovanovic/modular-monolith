@@ -25,11 +25,12 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
     private static readonly string[] RequiredSchemas = ["users", "catalog", "inventory", "orders", "shipments"];
     private static readonly string[] ExpectedSubscriptions =
     [
-        "inventory.order-cancelled",
+        "inventory.order-cancellation-accepted",
         "inventory.order-placed",
         "inventory.product-discontinued",
         "inventory.product-published",
         "inventory.shipment-dispatched",
+        "orders.order-cancellation-accepted",
         "orders.order-stock-rejected",
         "orders.order-stock-reserved",
         "orders.shipment-delivered",
@@ -188,7 +189,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
         await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
         await Phase("8b Idempotent order placement and the fulfilment cancel lock", () => VerifyIdempotentOrdersAndFulfilmentLockAsync(runtime, baseUri, anonClient, db));
-        await Phase("8c Read contract (fields, filters, paging, ordering, timestamps)", () => VerifyReadContractAsync(runtime, baseUri, anonClient, db));
+        await Phase("8c Cancellation racing the warehouse is decided by Shipments", () => VerifyCancellationRacingFulfilmentAsync(runtime, baseUri, anonClient, db));
+        await Phase("8d Checkout with the longest customer name", () => VerifyLongCustomerNameCheckoutAsync(runtime, baseUri, anonClient, db));
+        await Phase("8e Read contract (fields, filters, paging, ordering, timestamps)", () => VerifyReadContractAsync(runtime, baseUri, anonClient, db));
 
         PurchaseOrderDto? cancelledPurchase = null;
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
@@ -632,7 +635,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         Assert.Equal("Delivered", deliveredOrder.Status);
 
         OrdersOverviewDto overview = (await buyerClient.GetFromJsonAsync<OrdersOverviewDto>("/api/orders/overview"))!;
-        Assert.True(overview.ConfirmedRevenue >= 3750.00m);
+        Assert.True(overview.ConfirmedRevenueByCurrency.Single(r => r.Currency == "USD").Amount >= 3750.00m);
     }
 
     private static async Task VerifyConcurrentLastUnitRaceAsync(
@@ -806,7 +809,8 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
     private static async Task WaitForOutboxAndBusIdleAsync(
         HttpClient anonClient,
         NpgsqlConnection db,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        bool heldShipments = false)
     {
         TimeSpan maxWait = timeout ?? TimeSpan.FromSeconds(12);
         Stopwatch sw = Stopwatch.StartNew();
@@ -821,9 +825,17 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
                 (SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL);
             """;
 
+        // While a test holds the Shipments outbox back, its held rows are not pending work.
+        string pendingSql = heldShipments
+            ? pendingOutboxSql.Replace(
+                "FROM shipments.outbox_messages WHERE processed_on_utc IS NULL OR error IS NOT NULL",
+                "FROM shipments.outbox_messages WHERE (processed_on_utc IS NULL OR error IS NOT NULL) AND COALESCE(next_attempt_on_utc, now()) <= now() + interval '1 hour'",
+                StringComparison.Ordinal)
+            : pendingOutboxSql;
+
         while (sw.Elapsed < maxWait)
         {
-            long pendingOutbox = await db.ExecuteScalarAsync<long>(pendingOutboxSql);
+            long pendingOutbox = await db.ExecuteScalarAsync<long>(pendingSql);
             (bool busIdle, int deadLetterCount, string? dlSummary) = await InspectBusTelemetryAsync(anonClient);
 
             if (deadLetterCount > 0)
@@ -834,7 +846,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             if (pendingOutbox == 0 && busIdle)
             {
                 await Task.Delay(80);
-                long recheckOutbox = await db.ExecuteScalarAsync<long>(pendingOutboxSql);
+                long recheckOutbox = await db.ExecuteScalarAsync<long>(pendingSql);
                 (bool recheckBusIdle, int recheckDl, string? recheckSummary) = await InspectBusTelemetryAsync(anonClient);
                 if (recheckDl > 0)
                 {
@@ -1064,7 +1076,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         string? TrackingCode,
         string? RejectionReason);
 
-    private sealed record OrdersOverviewDto(int TotalOrders, decimal ConfirmedRevenue);
+    private sealed record OrdersOverviewDto(int TotalOrders, int ConfirmedCount, CurrencyAmountDto[] ConfirmedRevenueByCurrency);
+
+    private sealed record CurrencyAmountDto(string Currency, decimal Amount);
 
     private sealed record ShipmentDto(Guid Id, string ShipmentNumber, Guid OrderId, string Status, string RecipientName);
 }

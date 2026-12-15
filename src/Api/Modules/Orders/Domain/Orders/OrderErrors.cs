@@ -19,6 +19,9 @@ public static class OrderErrors
     public static readonly Error MixedCurrenciesNotSupported =
         Error.Problem("Orders.MixedCurrencies", "All items in an order must share the same currency.");
 
+    public static readonly Error AmountTooLarge =
+        Error.Problem("Orders.AmountTooLarge", "A line total or the order total exceeds 9999999999999999.99.");
+
     public static readonly Error FulfilmentStarted =
         Error.Conflict("Orders.FulfilmentStarted", "The warehouse has started picking this order, so it can no longer be cancelled.");
 

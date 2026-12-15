@@ -170,10 +170,11 @@ class Shipment(Entity):
                 )
             )
 
-    def cancel_before_dispatch(self, utc_now: datetime) -> Result[None]:
+    def cancel_before_fulfilment(self, utc_now: datetime) -> Result[None]:
+        """Cancels a shipment the warehouse has not started on: only a Pending shipment can be cancelled."""
         if self.status == ShipmentStatus.CANCELLED:
             return Result.success()
-        if self.status in (ShipmentStatus.DISPATCHED, ShipmentStatus.DELIVERED):
+        if self.status != ShipmentStatus.PENDING:
             return Result.failure(ShipmentErrors.invalid_transition(self.status, "cancel"))
         self.status = ShipmentStatus.CANCELLED
         self.updated_at_utc = utc_now

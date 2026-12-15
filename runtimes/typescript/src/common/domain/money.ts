@@ -51,3 +51,97 @@ export function multiplyMoney(unitPrice: number, quantity: number): number {
 export function sumMoney(amounts: readonly number[]): number {
   return fromCents(amounts.reduce((total, amount) => total + toCents(amount), 0n));
 }
+
+declare global {
+  interface JSON {
+    /** Emits `text` verbatim as a JSON number (ES2026, Node 21+). */
+    rawJSON(text: string): unknown;
+  }
+}
+
+/** The largest amount a `numeric(18,2)` money column holds: 9999999999999999.99. */
+const MAX_MONEY_CENTS = 999_999_999_999_999_999n;
+/** An exponent beyond this makes any non-zero amount larger than every money column, or rounds it to zero. */
+const MAX_EXPONENT = 40;
+
+/**
+ * An exact amount in integer cents. It is never carried by a binary double, so 90071992547409.93 keeps its cents;
+ * JSON writes it as a plain number with two decimals and PostgreSQL receives its decimal text.
+ */
+export class Money {
+  public static readonly zero = new Money(0n);
+  /** The largest amount a money column holds. */
+  public static readonly max = new Money(MAX_MONEY_CENTS);
+
+  private constructor(public readonly cents: bigint) {}
+
+  public static fromCents(cents: bigint): Money {
+    return new Money(cents);
+  }
+
+  /** Rounds an amount (a number, its exact decimal text, or a Money) to 2 places, half to even. */
+  public static of(amount: number | string | Money): Money {
+    if (amount instanceof Money) {
+      return amount;
+    }
+    const text = String(amount).trim();
+    const match = MONEY_TEXT.exec(text);
+    if (match && Math.abs(Number(match[4] ?? "0")) > MAX_EXPONENT) {
+      const zero = /^0*$/.test((match[2] ?? "") + (match[3] ?? ""));
+      if (zero || Number(match[4]) < 0) {
+        return Money.zero;
+      }
+      // Larger than every money column: one cent past the maximum still fails every limit check.
+      return new Money(match[1] === "-" ? -(MAX_MONEY_CENTS + 1n) : MAX_MONEY_CENTS + 1n);
+    }
+    return new Money(toCents(text));
+  }
+
+  public times(quantity: number): Money {
+    return new Money(this.cents * BigInt(quantity));
+  }
+
+  public plus(other: Money): Money {
+    return new Money(this.cents + other.cents);
+  }
+
+  public equals(other: Money): boolean {
+    return this.cents === other.cents;
+  }
+
+  public get isPositive(): boolean {
+    return this.cents > 0n;
+  }
+
+  /** True when the amount is larger than a money column holds. */
+  public get exceedsMoneyColumn(): boolean {
+    return this.cents > MAX_MONEY_CENTS;
+  }
+
+  /** The exact decimal text with two places, e.g. "12.30". */
+  public toString(): string {
+    const negative = this.cents < 0n;
+    const magnitude = negative ? -this.cents : this.cents;
+    return `${negative ? "-" : ""}${magnitude / 100n}.${(magnitude % 100n).toString().padStart(2, "0")}`;
+  }
+
+  /** The nearest number, for code that only displays or compares amounts. */
+  public toNumber(): number {
+    return Number(this.toString());
+  }
+
+  /** JSON.stringify writes the exact decimal as a number. */
+  public toJSON(): unknown {
+    return JSON.rawJSON(this.toString());
+  }
+
+  /** node-postgres sends the exact decimal text as the parameter. */
+  public toPostgres(): string {
+    return this.toString();
+  }
+}
+
+/** The exact sum of amounts. */
+export function sumMoneyExact(amounts: readonly Money[]): Money {
+  return amounts.reduce((total, amount) => total.plus(amount), Money.zero);
+}

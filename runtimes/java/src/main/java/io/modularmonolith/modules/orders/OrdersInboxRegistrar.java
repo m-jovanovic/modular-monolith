@@ -2,6 +2,7 @@ package io.modularmonolith.modules.orders;
 
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
 import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.modules.orders.features.ConfirmOrderCancellation.OrderCancellationAcceptedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.ConfirmOrderStock.OrderStockReservedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.MarkOrderDelivered.ShipmentDeliveredIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.MarkOrderFulfilmentStarted.ShipmentFulfilmentStartedIntegrationEventHandler;
@@ -30,5 +31,7 @@ public final class OrdersInboxRegistrar {
                 new ShipmentDeliveredIntegrationEventHandler(cmd -> facade.markDelivered(cmd.orderId())));
         inbox.subscribe(subscriptions, "orders.shipment-fulfilment-started",
                 new ShipmentFulfilmentStartedIntegrationEventHandler(cmd -> facade.markFulfilmentStarted(cmd.orderId())));
+        inbox.subscribe(subscriptions, "orders.order-cancellation-accepted",
+                new OrderCancellationAcceptedIntegrationEventHandler(cmd -> facade.confirmCancellation(cmd.orderId())));
     }
 }

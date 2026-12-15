@@ -172,11 +172,13 @@ func (s *Shipment) ConfirmDelivery(now time.Time) domain.Result[struct{}] {
 	return domain.SuccessUnit()
 }
 
-func (s *Shipment) CancelBeforeDispatch(now time.Time) domain.Result[struct{}] {
+// CancelBeforeFulfilment cancels a shipment the warehouse has not started on; once picking starts the goods are
+// committed.
+func (s *Shipment) CancelBeforeFulfilment(now time.Time) domain.Result[struct{}] {
 	if s.Status == ShipmentStatusCancelled {
 		return domain.SuccessUnit()
 	}
-	if s.Status == ShipmentStatusDispatched || s.Status == ShipmentStatusDelivered {
+	if s.Status != ShipmentStatusPending {
 		return domain.FailureUnit(ErrInvalidShipmentTransition(s.Status, "cancel"))
 	}
 	s.Status = ShipmentStatusCancelled

@@ -292,8 +292,8 @@ partial class InventoryDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("RecipientName")
                     .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)")
+                    .HasMaxLength(201)
+                    .HasColumnType("character varying(201)")
                     .HasColumnName("recipient_name");
 
                 b.Property<string>("RejectionReason")
