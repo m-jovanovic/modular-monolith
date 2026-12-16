@@ -14,6 +14,7 @@ import {
   supportsColor,
 } from "./banner.mjs";
 import { confirmPrompt, selectPrompt, textPrompt } from "./prompts.mjs";
+import { runCheckCommand } from "./check.mjs";
 import { scaffoldProject } from "./scaffold.mjs";
 
 const PKG_JSON_PATH = fileURLToPath(new URL("../package.json", import.meta.url));
@@ -109,6 +110,7 @@ export function renderHelp({ color = false } = {}) {
 Usage:
   npx create-modular-monolith@latest [project-directory] [options]
   npm create modular-monolith@latest [project-directory] -- [options]
+  npx create-modular-monolith@latest check [directory] [--init] [--json]   (see check --help)
 
 Options:
   -r, --runtime <lang>     Backend runtime: ${RUNTIME_IDS.join(" | ")}
@@ -136,6 +138,9 @@ Examples:
 export async function runCli(argv, { input = process.stdin, output = process.stdout, env = process.env } = {}) {
   const useColor = supportsColor(output, env);
   const c = createPalette(useColor);
+  if (argv[0] === "check") {
+    return runCheckCommand(argv.slice(1), { output, c });
+  }
   const parsed = parseCliArgs(argv);
 
   if (parsed.version) {

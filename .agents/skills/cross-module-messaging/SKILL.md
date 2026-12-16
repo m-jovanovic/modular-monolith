@@ -49,4 +49,5 @@ Use **only** when a caller must synchronously validate or snapshot read-only sta
 ## Validation
 
 1. Run `dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj` to confirm modules only depend on each other's `Contracts`.
-2. Add an end-to-end test in `tests/ModularMonolith.IntegrationTests` calling `await factory.WaitForAsyncProcessingAsync()` (which automatically verifies 0 unprocessed outbox rows and 0 EventBus dead-letters).
+2. If the repository has a `modular-monolith.json` manifest, add the producer to the consumer's `dependsOn` and run `npx create-modular-monolith check`. A new edge in the module graph must be declared on purpose (`MM002`).
+3. Add an end-to-end test in `tests/ModularMonolith.IntegrationTests` calling `await factory.WaitForAsyncProcessingAsync()` (which automatically verifies 0 unprocessed outbox rows and 0 EventBus dead-letters).

@@ -430,6 +430,24 @@ jobs:
           npm pack --dry-run
 
   # ---------------------------------------------------------------------------
+  # 4a. Module manifest gate (~10s): boundaries and schema-per-module SQL in all
+  #     six runtimes, checked from modular-monolith.json on every change.
+  # ---------------------------------------------------------------------------
+  verify-module-manifest:
+    name: Check Module Boundaries (modular-monolith.json)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Run create-modular-monolith check
+        run: node cli/create-modular-monolith/bin/create-modular-monolith.mjs check
+
+  # ---------------------------------------------------------------------------
   # 4b. Runtime schemas: every runtime embeds the SQL of the module's single
   #     cumulative EF Core migration; fail when a copy drifts from the source.
   # ---------------------------------------------------------------------------
