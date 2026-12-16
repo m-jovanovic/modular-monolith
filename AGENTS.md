@@ -54,6 +54,8 @@ git worktree prune
 
 ## 2. Module Ownership & Schema Map
 
+The machine-readable version of this map is `modular-monolith.json` at the repo root: every module, its schema, its folder in each runtime, and the modules whose `Contracts` it may use (`dependsOn`). `node cli/create-modular-monolith/bin/create-modular-monolith.mjs check` enforces it on all six runtimes in seconds (CI job `verify-module-manifest`). When you add a module or a cross-module dependency, update the manifest in the same change.
+
 | Module | Schema | Responsibility | Published Seams | Subscribed Topics |
 | :--- | :--- | :--- | :--- | :--- |
 | **Users** | `users` | Accounts, `Argon2id` credentials, `HS512` JWT / OIDC JWKS JIT, RBAC permissions. | `Users.Contracts` | — |

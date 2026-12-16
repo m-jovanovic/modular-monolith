@@ -41,6 +41,7 @@ description: >-
    - Add `<ModuleName>DbContext` to `SchemaPerModuleTests.EveryModuleDbContext_MustMapAllEntitiesAndOutboxInboxToItsOwnedSchemaInSnakeCase` in `runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/SchemaPerModuleTests.cs`.
    - Add `<schema_name>` to `WaitForAsyncProcessingAsync` and `requiredSchemas` in `runtimes/dotnet/tests/ModularMonolith.IntegrationTests/PostgresSchemaAndSagaIntegrationTests.cs`.
    - Update the Module Ownership table in root `AGENTS.md`.
+   - If the repository has a `modular-monolith.json` manifest, add the module there (`name`, `schema`, `dependsOn`). `npx create-modular-monolith check` reports a module folder that is missing from it (`MM006`).
 
 ## Validation
 

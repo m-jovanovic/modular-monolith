@@ -48,6 +48,55 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 | `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
 | `-y, --yes` | — | Skip interactive prompts and accept defaults. |
 
+## Check module boundaries in any repository
+
+`check` enforces the modular monolith rules on an existing codebase, in .NET, Rust, Go, TypeScript/JavaScript, Python and Java, from one manifest file. It needs only Node, runs in seconds, and does not build your code.
+
+```sh
+npx create-modular-monolith@latest check --init   # writes a starter modular-monolith.json from your modules folders
+npx create-modular-monolith@latest check          # report violations, exit code 1 if there are any
+npx create-modular-monolith@latest check --json   # the same as JSON, for CI and coding agents
+```
+
+`modular-monolith.json`:
+
+```json
+{
+  "version": 1,
+  "roots": ["src/Modules"],
+  "publicParts": ["contracts"],
+  "requiredParts": ["contracts", "domain", "features", "database"],
+  "modules": [
+    { "name": "catalog", "schema": "catalog", "dependsOn": [] },
+    { "name": "orders", "schema": "orders", "dependsOn": ["catalog"] }
+  ]
+}
+```
+
+- `roots`: folders whose subfolders are modules. A module can live under several roots (one per language, for example).
+- `publicParts`: the subfolders other modules may use. Everything else in a module is internal.
+- `hostParts` (optional): extra parts that host code (outside every module) may use, such as `["Application"]` when controllers send commands. By default host code may use only a module's root and public parts.
+- `dependsOn` (optional): the modules whose public parts this module may use. Leave it out to allow any.
+- `schema` (optional): the PostgreSQL schema the module owns. Turns on the SQL rules for that module.
+- `exclude` (optional): globs to skip, such as `"src/Legacy/**"`. Test folders and test files are skipped by default.
+- `sql` (optional): `{ "enabled": false }` turns the SQL rules off; `{ "allowUnqualified": ["dual"] }` allows table names without a schema.
+- `anchors` (optional): the name segments that come right before a module name in imports and namespaces. By default these are the root folder names (`Modules`, `modules`), `crate`, and the Cargo crate name.
+
+| Rule | What it reports |
+| :--- | :--- |
+| `MM001` | A module uses another module's internals instead of its public parts |
+| `MM002` | A module uses a module that is not in its `dependsOn` |
+| `MM003` | Host code (outside every module) uses a module's internals. The module root and public parts are fine. |
+| `MM004` | A module folder is missing a required part |
+| `MM005` | A module in the manifest has no folder under any root |
+| `MM006` | A folder under a root is not in the manifest |
+| `MM007` | A root in the manifest does not exist |
+| `MM010` | SQL in a module uses or creates another module's schema |
+| `MM011` | SQL uses the `public` schema |
+| `MM012` | SQL names a table without a schema |
+
+The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
+
 ## Field Guide & Architecture Docs
 
 Visit **[https://modularmonolith.com](https://modularmonolith.com)** for deep-dive guides, runtime comparisons, and architecture blueprints.

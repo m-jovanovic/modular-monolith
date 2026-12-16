@@ -26,6 +26,17 @@ Runs:
 2. Module isolation, layer purity, acyclic graph, and SQL `<schema>.<table>` guardrails (`ModularMonolith.ArchitectureTests` + `PolyglotCli.cs -- audit-sql` + native AST/ArchUnit tests)
 3. Domain invariant, `Argon2id` test-vector, event bus, outbox and inbox unit tests
 
+### Language-agnostic boundary check (seconds, needs only Node)
+
+When the repository has a `modular-monolith.json` manifest, run the same boundary and schema rules on every runtime at once:
+
+```sh
+npx create-modular-monolith@latest check          # human report, exit code 1 on violations
+npx create-modular-monolith@latest check --json   # machine-readable, for agents and CI
+```
+
+Each finding names a rule (`MM001` cross-module internals, `MM002` undeclared `dependsOn`, `MM003` host reaches into internals, `MM004`–`MM007` module folders and roots, `MM010`–`MM012` SQL schema rules), the file and line, and why the rule exists. Fix the code, or change the manifest only when the module graph really changed.
+
 ## 2. Full Pre-Completion & Black-Box Conformance Gate (Requires Docker)
 
 ```powershell
