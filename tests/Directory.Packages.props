@@ -1,0 +1,24 @@
+<Project>
+  <!-- Package versions for the shared conformance harness. Dependabot updates this file in the same grouped
+       NuGet pull request as runtimes/dotnet/Directory.Packages.props, so shared packages move together. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageVersion Include="Dapper" Version="2.1.100" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
+
+    <!-- Static Analysis -->
+    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
+
+    <!-- Testing -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageVersion Include="Testcontainers.RabbitMq" Version="4.17.0" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+</Project>

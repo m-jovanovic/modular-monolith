@@ -112,7 +112,7 @@ export function buildDockerCompose({
   eventBus = "in-memory",
 }) {
   const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "modular-monolith";
-  const webContext = runtime === "dotnet" ? "./src/Web" : "./web";
+  const webContext = "./web";
   const useLocalKeycloak = authMode === "oidc" && (oidcProvider ?? "keycloak") === "keycloak";
 
   const keycloakBlock = useLocalKeycloak
@@ -469,7 +469,7 @@ http:
 }
 
 export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) {
-  const webDir = runtime === "dotnet" ? "src/Web" : "web";
+  const webDir = "web";
   // Every gate runs the full suite: the job's PostgreSQL 18 service backs the integration tests
   // (APP_TEST_DATABASE_URL; .NET starts its own with Testcontainers), and the RabbitMQ service runs
   // them over the broker when the project uses it.
@@ -585,7 +585,7 @@ ${webJob}`;
 }
 
 export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi }) {
-  const uiLocation = runtimeDescriptor.id === "dotnet" ? "src/Web" : "web";
+  const uiLocation = "web";
   const moduleTable =
     mode === "skeleton"
       ? `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
@@ -807,9 +807,9 @@ try {
 ${
   includeUi
     ? `
-    if ((-not $SkipWeb) -and (Test-Path "src/Web/package.json")) {
+    if ((-not $SkipWeb) -and (Test-Path "web/package.json")) {
         Write-Host "==> [Web] Building React 19 Operations UI..." -ForegroundColor Cyan
-        npm --prefix src/Web run build
+        npm --prefix web run build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 `
@@ -855,9 +855,9 @@ fi
 ${
   includeUi
     ? `
-if [[ "$SKIP_WEB" != "true" && -f "src/Web/package.json" ]]; then
+if [[ "$SKIP_WEB" != "true" && -f "web/package.json" ]]; then
   echo "==> [Web] Building React 19 Operations UI..."
-  npm --prefix src/Web run build
+  npm --prefix web run build
 fi
 `
     : ""

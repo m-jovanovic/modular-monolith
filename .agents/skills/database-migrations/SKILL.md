@@ -35,10 +35,10 @@ This is a template, so every module ships exactly **one** EF Core migration, `In
 
 ### Changing a module's schema
 
-1. Change the entities and `IEntityTypeConfiguration`s, then build: `dotnet build ModularMonolith.slnx`.
-2. Delete the module's migration files (`src/Api/Modules/<Module>/Database/Migrations/*`: the migration, its `.Designer.cs` and the model snapshot) and generate `InitialCreate` again:
+1. Change the entities and `IEntityTypeConfiguration`s, then build: `dotnet build runtimes/dotnet/ModularMonolith.slnx`.
+2. Delete the module's migration files (`runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/*`: the migration, its `.Designer.cs` and the model snapshot) and generate `InitialCreate` again:
    ```sh
-   dotnet ef migrations add InitialCreate \
+   cd runtimes/dotnet && dotnet ef migrations add InitialCreate \
      --project src/Api/ModularMonolith.Api.csproj \
      --startup-project src/Api/ModularMonolith.Api.csproj \
      --context <Module>DbContext \
@@ -58,4 +58,4 @@ Once a product built from this template is in production, switch to ordinary add
 
 ## Validation
 
-Run `dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj` and `dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj`.
+Run `dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj` and `dotnet test runtimes/dotnet/tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj`.

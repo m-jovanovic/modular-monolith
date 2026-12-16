@@ -8,7 +8,7 @@ Naive in-memory buses either:
 1. Push every event into a **single shared channel**, so one slow consumer stalls unrelated modules and retries are coupled across subscribers, or
 2. **Broadcast** every event to every module's queue, wasting allocations, wakeups and inbox checks on events a module never subscribed to.
 
-`InMemoryEventBus` (`src/Common/ModularMonolith.Common/EventBus`) sits behind `IEventBus` and routes each topic only to the subscriptions for it:
+`InMemoryEventBus` (`runtimes/dotnet/src/Common/ModularMonolith.Common/EventBus`) sits behind `IEventBus` and routes each topic only to the subscriptions for it:
 
 ```mermaid
 sequenceDiagram

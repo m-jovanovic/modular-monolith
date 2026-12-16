@@ -152,7 +152,7 @@ services:
 
   web:
     build:
-      context: ./src/Web
+      context: ./web
       dockerfile: Dockerfile
       args:
         VITE_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-modular-monolith-web}

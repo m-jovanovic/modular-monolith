@@ -1,6 +1,6 @@
 # Modular Monolith — Agentic Playbook (.NET 11 · Rust · Go · TypeScript · Python · Java)
 
-This repository is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, topic pub/sub choreography (in-memory bounded channels or RabbitMQ), OpenTelemetry observability, 42-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (`dotnet` in `src/`, plus drop-in runtimes under `runtimes/{rust,go,typescript,python,java}/`).
+This repository is a production-grade **Polyglot Modular Monolith** baseline and **Software Factory** engineered for autonomous AI coding agents and human teams. It implements an **"Invariant Core + Thin Language Harness"**: the architecture, module boundaries, PostgreSQL 18 schema-per-module isolation, topic pub/sub choreography (in-memory bounded channels or RabbitMQ), OpenTelemetry observability, 42-endpoint HTTP API surface, React 19 operations UI, and automated guardrails stay **100% identical**—only the implementation language changes (every runtime lives under `runtimes/{dotnet,rust,go,typescript,python,java}/`; the repository root holds only what all six share: the conformance suite in `tests/`, `scripts/`, `infra/`, `web/`, `cli/`, `docs/` and `docker-compose.yml`).
 
 ## Parallel Development & Git Worktrees (Mandatory)
 
@@ -17,6 +17,7 @@ git worktree add -b feat/<task-name> .worktrees/<task-name> origin/main
 cd .worktrees/<task-name>
 git config user.name "Milan Jovanović"
 git config user.email "milannis.995@gmail.com"
+./scripts/install-hooks.sh   # once per clone: enables the tracked git hooks in .githooks/
 
 # 3. Push the branch, open a PR to main, and follow CI checks until green
 git push -u origin feat/<task-name>
@@ -30,6 +31,7 @@ git worktree prune
 ```
 
 - **Commit authorship & zero AI attribution (Mandatory)**: Every commit MUST be authored and committed as `Milan Jovanović <milannis.995@gmail.com>` (`git config user.name "Milan Jovanović"` and `git config user.email "milannis.995@gmail.com"`). **Never** commit under an AI agent identity (`Claude`, `noreply@anthropic.com`, `Codex`, `Copilot`, etc.), and **never** add `Co-Authored-By`, `Claude-Session`, `Generated with`, or other AI attribution trailers/footers to commit messages or pull requests.
+- **Hooks enforce the cheap rules**: `.githooks/commit-msg` rejects AI trailers, footers and agent identities; `.githooks/pre-commit` checks only staged files (C# whitespace, `cargo fmt`, `gofmt`, `ruff check`, one migration per module plus `SyncRuntimeSchemas.cs --check` when migrations change). Enable them with `./scripts/install-hooks.sh` (or `.ps1`). For Claude Code, `.claude/settings.json` adds a `PreToolUse` guard that blocks edits in the primary checkout outside `.worktrees/` (skipped in cloud sessions) and blocks a second migration.
 - **Never** edit, commit, or run destructive git operations directly in the primary repo root unless explicitly instructed by the user.
 - **Never** track or commit anything under `.worktrees/` (kept ignored in `.gitignore` and `.dockerignore`).
 - Give every concurrent task a unique branch name and `.worktrees/<task-name>` folder.
@@ -38,7 +40,7 @@ git worktree prune
 
 ## 1. Golden Architectural Rules (Non-Negotiable Across All 6 Languages)
 
-1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context with four parts: `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case), and `Database`. Other modules may only use a module's `Contracts`. In .NET the solution is two projects, `ModularMonolith.Api` and `ModularMonolith.Common`: every module is a folder under `src/Api/Modules/` with its own namespace, and these boundaries (plus "host code only uses a module's root and `Contracts`") are enforced by `ModularMonolith.ArchitectureTests`; other runtimes mirror the same four parts per module. Keep it simple: no handler/repository/unit-of-work interfaces and no interface for a service with a single implementation; use cases are plain classes injected directly.
+1. **Strict Module Isolation**: Each module (`Users`, `Catalog`, `Inventory`, `Orders`, `Shipments`) is an independent Bounded Context with four parts: `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case), and `Database`. Other modules may only use a module's `Contracts`. In .NET the solution is two projects, `ModularMonolith.Api` and `ModularMonolith.Common`: every module is a folder under `runtimes/dotnet/src/Api/Modules/` with its own namespace, and these boundaries (plus "host code only uses a module's root and `Contracts`") are enforced by `ModularMonolith.ArchitectureTests`; other runtimes mirror the same four parts per module. Keep it simple: no handler/repository/unit-of-work interfaces and no interface for a service with a single implementation; use cases are plain classes injected directly.
 2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (`users`, `catalog`, `inventory`, `orders`, `shipments`), created by exactly **one cumulative migration** (the .NET EF Core `InitialCreate`, scripted for every other runtime by `dotnet run scripts/SyncRuntimeSchemas.cs`; fold schema changes into it, never add a second migration). **Zero tables are permitted in `public`.** Every SQL statement MUST qualify tables with the owning module's schema (`FROM orders.orders`) and NEVER read or join another module's schema.
 3. **CQRS & Deterministic Concurrency**:
    - **Commands (Writes)**: Rich DDD aggregates persisted with hand-written SQL inside explicit schema transactions (`snake_case`, aggregates loaded with `SELECT ... FOR UPDATE`, and sorted `SELECT ... ORDER BY product_id FOR UPDATE` row locks on contended inventory). In .NET, EF Core only defines the schema and migration; runtime SQL goes through Dapper on Npgsql (`DbSession` + `<Module>Db`).
@@ -66,7 +68,7 @@ The machine-readable version of this map is `modular-monolith.json` at the repo 
 
 | Runtime ID | Location | Stack & Bounded-Channel Primitive | Architecture & SQL Guardrails |
 | :--- | :--- | :--- | :--- |
-| **`dotnet`** *(Default)* | `src/` + `tests/` | `.NET 11`, ASP.NET Core, Dapper + Npgsql (EF Core 11 for migrations only), `System.Threading.Channels` | `ModularMonolith.ArchitectureTests` (`NetArchTest` + SQL scanner) |
+| **`dotnet`** *(Default)* | `runtimes/dotnet/` (`src/` + `tests/`, solution, `global.json`, central package versions) | `.NET 11`, ASP.NET Core, Dapper + Npgsql (EF Core 11 for migrations only), `System.Threading.Channels` | `ModularMonolith.ArchitectureTests` (`NetArchTest` + SQL scanner) |
 | **`rust`** | `runtimes/rust/` | Cargo workspace (common crates + one `modular-monolith-modules` crate, a folder per module), `Axum`, `SQLx`, `tokio::sync::mpsc::channel` | `crates/architecture-tests` + `cargo clippy -D warnings` |
 | **`go`** | `runtimes/go/` | Go 1.27 (module minimum `go 1.26`) `internal/modules/*`, `net/http`, `pgx/v5`, buffered `chan` | `tests/architecture` (`go/ast` + SQL scanner) + `go vet` |
 | **`typescript`** | `runtimes/typescript/` | Node 26 LTS, TypeScript 7 (`strict`), `Hono`, `pg`, `BoundedAsyncChannel` | `tests/architecture.test.ts` (`ts.createSourceFile`) |
@@ -87,7 +89,7 @@ Activate the matching skill in `.agents/skills/` (plus `.agents/skills/polyglot-
 | Add/modify **PostgreSQL schemas, migrations, `FOR UPDATE` locks, or SQL queries** | `.agents/skills/database-migrations/SKILL.md` |
 | Run quality gates, **Black-Box Conformance Tests**, or diagnose boundary/SQL violations | `.agents/skills/verify-architecture/SKILL.md` |
 | Query live **Grafana OpenTelemetry (`otel-lgtm`)** traces (Tempo), logs (Loki), or metrics (Prometheus) | `.agents/skills/observe-telemetry/SKILL.md` |
-| Add or update views in the **React + TailwindCSS** operations UI (`src/Web`) | `.agents/skills/frontend-feature/SKILL.md` |
+| Add or update views in the **React + TailwindCSS** operations UI (`web`) | `.agents/skills/frontend-feature/SKILL.md` |
 
 ## 5. Verification & Stack Commands
 

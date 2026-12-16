@@ -1,7 +1,7 @@
 {
   "version": 1,
   "roots": [
-    "src/Api/Modules",
+    "runtimes/dotnet/src/Api/Modules",
     "runtimes/rust/crates/modules/src",
     "runtimes/go/internal/modules",
     "runtimes/typescript/src/modules",

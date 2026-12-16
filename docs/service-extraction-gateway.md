@@ -8,7 +8,7 @@ The reference app places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy
 
 ## 1. Day-1 Topology: One Monolith, Five Explicit Edge Routers
 
-All external clients and the React 19 operations UI (`src/Web`) talk exclusively to `gateway:8080` (`http://localhost:5000`), never directly to `api:8080`:
+All external clients and the React 19 operations UI (`web`) talk exclusively to `gateway:8080` (`http://localhost:5000`), never directly to `api:8080`:
 
 | Traefik Router | Route Rule | Header Emitted | Upstream Env Var | Day-1 Target |
 | :--- | :--- | :--- | :--- | :--- |

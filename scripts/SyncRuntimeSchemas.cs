@@ -20,9 +20,11 @@ string root = FindRepositoryRoot();
 // Every .NET module with a Migrations folder; Database/Schemas.cs names its PostgreSQL schema.
 (string Folder, string Schema)[] modules = DiscoverModules(root);
 
-RunDotNet(root, "tool restore");
+// The .NET reference runtime (its solution, global.json and dotnet-ef tool manifest) lives under runtimes/dotnet.
+string dotnetRoot = Path.Combine(root, "runtimes", "dotnet");
+RunDotNet(dotnetRoot, "tool restore");
 // Restore and build once (a fresh checkout has no project.assets.json), then script every module without rebuilding.
-RunDotNet(root, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
+RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
 
 string tempDir = Directory.CreateTempSubdirectory("mm-schema-").FullName;
 var stale = new List<string>();
@@ -31,7 +33,7 @@ foreach ((string pascal, string module) in modules)
 {
     string efScript = Path.Combine(tempDir, $"{module}.sql");
     RunDotNet(
-        root,
+        dotnetRoot,
         $"ef migrations script --no-color --no-build --project src/Api/ModularMonolith.Api.csproj --context {pascal}DbContext --output \"{efScript}\"");
 
     string canonical = Canonicalize(module, await File.ReadAllTextAsync(efScript));
@@ -77,7 +79,7 @@ return 0;
 
 static (string Folder, string Schema)[] DiscoverModules(string root)
 {
-    string modulesDir = Path.Combine(root, "src", "Api", "Modules");
+    string modulesDir = Path.Combine(root, "runtimes", "dotnet", "src", "Api", "Modules");
     var found = new List<(string, string)>();
     foreach (string moduleDir in Directory.GetDirectories(modulesDir).Order(StringComparer.Ordinal))
     {
@@ -319,7 +321,7 @@ static void RunDotNet(string workingDirectory, string arguments)
 static string FindRepositoryRoot()
 {
     string? directory = Directory.GetCurrentDirectory();
-    while (directory is not null && !File.Exists(Path.Combine(directory, "ModularMonolith.slnx")))
+    while (directory is not null && !File.Exists(Path.Combine(directory, "runtimes", "dotnet", "ModularMonolith.slnx")))
     {
         directory = Path.GetDirectoryName(directory);
     }
