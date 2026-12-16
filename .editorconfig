@@ -43,3 +43,6 @@ dotnet_analyzer_diagnostic.severity = none
 
 [tests/**/*.cs]
 dotnet_diagnostic.CA1707.severity = none
+
+[runtimes/dotnet/tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none

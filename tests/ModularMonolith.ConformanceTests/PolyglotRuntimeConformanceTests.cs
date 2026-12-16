@@ -296,7 +296,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
     private static string InitialMigrationId(string repoRoot, string schema)
     {
         string module = char.ToUpperInvariant(schema[0]) + schema[1..];
-        string migrations = Path.Combine(repoRoot, "src", "Api", "Modules", module, "Database", "Migrations");
+        string migrations = Path.Combine(repoRoot, "runtimes", "dotnet", "src", "Api", "Modules", module, "Database", "Migrations");
         string[] ids = Directory.GetFiles(migrations, "*.cs")
             .Select(Path.GetFileNameWithoutExtension)
             .OfType<string>()
@@ -1024,7 +1024,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         DirectoryInfo? current = new(AppContext.BaseDirectory);
         while (current is not null)
         {
-            if (File.Exists(Path.Combine(current.FullName, "ModularMonolith.slnx")))
+            if (File.Exists(Path.Combine(current.FullName, "runtimes", "dotnet", "ModularMonolith.slnx")))
             {
                 return current.FullName;
             }
@@ -1032,7 +1032,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             current = current.Parent;
         }
 
-        throw new InvalidOperationException("Could not locate repository root containing ModularMonolith.slnx.");
+        throw new InvalidOperationException("Could not locate repository root containing runtimes/dotnet/ModularMonolith.slnx.");
     }
 
     private sealed record DemoPersonaDto(

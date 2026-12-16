@@ -10,7 +10,7 @@ description: >-
 
 # Domain Adaptation & Software Factory Bootstrap
 
-Use this runbook to transform this repository into a production modular monolith for any target business domain—in `.NET 11` (`src/`) or any of the 5 drop-in runtimes (`runtimes/{rust,go,typescript,python,java}/`; see [polyglot-adapters.md](../polyglot-adapters.md))—or to transplant its building blocks into an existing codebase.
+Use this runbook to transform this repository into a production modular monolith for any target business domain—in `.NET 11` (`runtimes/dotnet/`) or any of the 5 drop-in runtimes (`runtimes/{rust,go,typescript,python,java}/`; see [polyglot-adapters.md](../polyglot-adapters.md))—or to transplant its building blocks into an existing codebase.
 
 ## Workflow A: Re-Targeting This Baseline to a New Greenfield Domain
 
@@ -20,15 +20,15 @@ Use this runbook to transform this repository into a production modular monolith
    - Decide whether to retain the built-in `Users` module (`users` schema: Argon2id passwords, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
 
 2. **Preserve Core Infrastructure (Do Not Rewrite)**:
-   - Keep `src/Common/ModularMonolith.Common` (`Domain`, `EventBus`, `Outbox`, `Inbox`, `Auth`, `Web`), `docker-compose.yml`, `.env.example`, `Directory.Build.props`, `Directory.Packages.props`, and `tests/ModularMonolith.ArchitectureTests` intact.
+   - Keep `runtimes/dotnet/src/Common/ModularMonolith.Common` (`Domain`, `EventBus`, `Outbox`, `Inbox`, `Auth`, `Web`), `docker-compose.yml`, `.env.example`, `runtimes/dotnet/Directory.Build.props`, `runtimes/dotnet/Directory.Packages.props`, and `runtimes/dotnet/tests/ModularMonolith.ArchitectureTests` intact.
    - If renaming the root namespace prefix from `ModularMonolith` to `<Product>`:
-     1. Rename project folders, `.csproj` files, and `ModularMonolith.slnx` -> `<Product>.slnx`.
-     2. Replace `ModularMonolith.` namespace declarations across `src/`, `tests/`, `scripts/`, and `src/Api/Dockerfile`.
-     3. Update `.slnx` filename lookup in `ModuleDescriptorCatalog.FindRepositoryRoot()` inside `tests/ModularMonolith.ArchitectureTests`.
+     1. Rename project folders, `.csproj` files, and `runtimes/dotnet/ModularMonolith.slnx` -> `<Product>.slnx`.
+     2. Replace `ModularMonolith.` namespace declarations across `runtimes/dotnet/`, `tests/`, `scripts/`, and `runtimes/dotnet/Dockerfile`.
+     3. Update the `.slnx` filename lookup in `ModuleDescriptorCatalog.FindRepositoryRoot()` inside `runtimes/dotnet/tests/ModularMonolith.ArchitectureTests`, and the `runtimes/dotnet/ModularMonolith.slnx` repository-root lookups in `tests/ModularMonolith.ConformanceTests`, `scripts/SyncRuntimeSchemas.cs` and `scripts/PolyglotCli.cs`.
 
 3. **Remove Sample Commerce Modules**:
-   - Delete `src/Api/Modules/Catalog`, `src/Api/Modules/Inventory`, `src/Api/Modules/Orders`, and `src/Api/Modules/Shipments` (keep `src/Api/Modules/Users` if using built-in auth/RBAC).
-   - Remove their `Add*Module` / `Map*Endpoints` calls from `src/Api/Program.cs`, their `MigrateContextAsync` calls and demo seeding from `SystemAndMigrationExtensions.cs`, and their entries in `ModuleDescriptorCatalog.All` and `SchemaPerModuleTests`.
+   - Delete `runtimes/dotnet/src/Api/Modules/Catalog`, `runtimes/dotnet/src/Api/Modules/Inventory`, `runtimes/dotnet/src/Api/Modules/Orders`, and `runtimes/dotnet/src/Api/Modules/Shipments` (keep `runtimes/dotnet/src/Api/Modules/Users` if using built-in auth/RBAC).
+   - Remove their `Add*Module` / `Map*Endpoints` calls from `runtimes/dotnet/src/Api/Program.cs`, their `MigrateContextAsync` calls and demo seeding from `SystemAndMigrationExtensions.cs`, and their entries in `ModuleDescriptorCatalog.All` and `SchemaPerModuleTests`.
 
 4. **Scaffold & Implement Target Modules**:
    - For each new Bounded Context, follow `../scaffold-module/SKILL.md` (`./scripts/new-module.ps1` or `./scripts/new-module.sh`).
@@ -36,7 +36,7 @@ Use this runbook to transform this repository into a production modular monolith
    - Connect cross-module workflows asynchronously over `IEventBus` per `../cross-module-messaging/SKILL.md`.
 
 5. **Adapt Frontend & Documentation**:
-   - Update `src/Web/src/api.ts` and `src/Web/src/App.tsx` per `../frontend-feature/SKILL.md`.
+   - Update `web/src/api.ts` and `web/src/App.tsx` per `../frontend-feature/SKILL.md`.
    - Update the Module Ownership table in root `AGENTS.md` and `README.md`.
 
 6. **Validate**:
@@ -47,7 +47,7 @@ Use this runbook to transform this repository into a production modular monolith
 ## Workflow B: Applying to an Existing (Brownfield) Codebase
 
 1. **Transplant `Common` Building Blocks**:
-   - Copy `src/Common/ModularMonolith.Common` into `src/Common/` and create the host project `src/Api/` with an empty `src/Api/Modules/` folder (modules are folders in the Api project, not separate projects).
+   - Copy `runtimes/dotnet/src/Common/ModularMonolith.Common` into `runtimes/dotnet/src/Common/` and create the host project `runtimes/dotnet/src/Api/` with an empty `runtimes/dotnet/src/Api/Modules/` folder (modules are folders in the Api project, not separate projects).
 2. **Introduce `ArchitectureTests` First**:
    - Add `ArchitectureTests` with `SchemaPerModuleTests` and `ModuleIsolationTests` covering newly extracted modules from day one so legacy coupling cannot creep in.
 3. **Strangle One Bounded Context at a Time**:

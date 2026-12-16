@@ -2,7 +2,7 @@
 
 The reference app applies the **exact same Modular Monolith architecture, PostgreSQL 18 schema isolation, topic pub/sub through an outbox, an event bus (in-memory bounded channels or RabbitMQ) and an inbox, OpenTelemetry observability, HTTP API surface, and automated architectural guardrails** across six backend languages:
 
-1. **`.NET 11` (C# 15)** — `src/` & `tests/` *(default runtime)*
+1. **`.NET 11` (C# 15)** — `runtimes/dotnet/` *(default runtime)*
 2. **`Rust`** — `runtimes/rust/` *(Cargo Workspace: common crates + one `modular-monolith-modules` crate · Axum · SQLx · Tokio Bounded MPSC)*
 3. **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Native Buffered `chan`)*
 4. **`TypeScript`** — `runtimes/typescript/` *(Node 26 · Hono · `pg` · `BoundedAsyncChannel`)*
@@ -17,7 +17,7 @@ Most teams assume switching languages requires inventing a new architecture. In 
 
 ```mermaid
 flowchart TB
-    Web["Shared React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
+    Web["Shared React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
     GW --> Contract["Identical 42-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
     subgraph Swap["Drop-In Monolith Host (APP_RUNTIME=dotnet|rust|go|typescript|python|java)"]
@@ -45,9 +45,9 @@ flowchart TB
 
 ## 2. Thin Language Harness Matrix (The 20% Adapter Layer)
 
-| Capability | `.NET 11` (`src/`) | `Rust` (`runtimes/rust/`) | `Go 1.27` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.15` (`runtimes/python/`) | `Java 27` (`runtimes/java/`) |
+| Capability | `.NET 11` (`runtimes/dotnet/`) | `Rust` (`runtimes/rust/`) | `Go 1.27` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.15` (`runtimes/python/`) | `Java 27` (`runtimes/java/`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Module Boundary Unit** | Namespaces in folders of the `ModularMonolith.Api` project (`src/Api/Modules/<M>`) | `crates/modules/src/<m>/{contracts,domain,features,database}` folders of the `modular-monolith-modules` crate | `internal/modules/<m>/{contracts,domain,features,database}` packages | `src/modules/<m>/{contracts,domain,features,database}` directories | `modular_monolith.modules.<m>.{contracts,domain,features,database}` packages | `io.modularmonolith.modules.<m>.{contracts,domain,features,database}` packages |
+| **Module Boundary Unit** | Namespaces in folders of the `ModularMonolith.Api` project (`runtimes/dotnet/src/Api/Modules/<M>`) | `crates/modules/src/<m>/{contracts,domain,features,database}` folders of the `modular-monolith-modules` crate | `internal/modules/<m>/{contracts,domain,features,database}` packages | `src/modules/<m>/{contracts,domain,features,database}` directories | `modular_monolith.modules.<m>.{contracts,domain,features,database}` packages | `io.modularmonolith.modules.<m>.{contracts,domain,features,database}` packages |
 | **HTTP Host** | ASP.NET Core Minimal API | `axum` 0.8 + `tower-http` | `net/http` (`ServeMux`) | `Hono` (`@hono/node-server`) | `FastAPI` + `uvicorn` | Spring Boot 4.2 MVC |
 | **PostgreSQL Driver** | Dapper + `Npgsql` (EF Core 11 migrations) | `sqlx` (`postgres`) | `jackc/pgx/v5` (`pgxpool`) | `pg` | `psycopg` v3 `AsyncConnectionPool` | `JdbcTemplate` + `postgresql` |
 | **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads |

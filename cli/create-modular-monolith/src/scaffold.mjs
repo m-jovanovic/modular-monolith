@@ -57,12 +57,28 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
         .filter((line) => !line.includes("runtimes/typescript/Dockerfile") && !line.startsWith("# Build context"))
         .join("\n")
         .replaceAll("runtimes/typescript/", "");
+    case "dotnet":
+      return rawDockerfile.replaceAll("runtimes/dotnet/", "");
     case "python":
       return rawDockerfile.replaceAll("COPY runtimes/python/", "COPY ");
     case "java":
       return rawDockerfile.replaceAll("COPY runtimes/java/", "COPY ");
     default:
       return rawDockerfile;
+  }
+}
+
+function rewriteSkillPaths(dir, rewrite) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      rewriteSkillPaths(full, rewrite);
+    } else if (entry.name.endsWith(".md")) {
+      const text = fs.readFileSync(full, "utf8");
+      const next = rewrite(text);
+      if (next !== text) fs.writeFileSync(full, next, "utf8");
+    }
   }
 }
 
@@ -107,7 +123,7 @@ function buildDockerignore(runtime) {
     "*.md",
   ];
   if (runtime === "dotnet") {
-    lines.push("tests/", "src/Web/");
+    lines.push("tests/");
   }
   return `${lines.join("\n")}\n`;
 }
@@ -279,30 +295,35 @@ export async function scaffoldProject({
 
     onStep(`Promoting ${runtimeDescriptor.label} runtime to project root...`);
     if (runtimeDescriptor.id === "dotnet") {
-      for (const topFile of ["global.json", "Directory.Build.props", "Directory.Packages.props", ".editorconfig"]) {
-        const src = path.join(sourceRoot, topFile);
+      // The .NET runtime lives under runtimes/dotnet in the template repository, like the other five;
+      // a generated project gets it at the root.
+      const dotnetSource = path.join(sourceRoot, "runtimes", "dotnet");
+      for (const [base, topFile] of [
+        [dotnetSource, "global.json"],
+        [dotnetSource, "Directory.Build.props"],
+        [dotnetSource, "Directory.Packages.props"],
+        [sourceRoot, ".editorconfig"],
+      ]) {
+        const src = path.join(base, topFile);
         if (fs.existsSync(src)) {
           fs.copyFileSync(src, path.join(absTarget, topFile));
         }
       }
-      copyCleanDirectory(path.join(sourceRoot, "src", "Api"), path.join(absTarget, "src", "Api"));
-      copyCleanDirectory(path.join(sourceRoot, "src", "Common"), path.join(absTarget, "src", "Common"));
-      copyCleanDirectory(
-        path.join(sourceRoot, "tests", "ModularMonolith.ArchitectureTests"),
-        path.join(absTarget, "tests", "ModularMonolith.ArchitectureTests"),
-      );
-      copyCleanDirectory(
-        path.join(sourceRoot, "tests", "ModularMonolith.UnitTests"),
-        path.join(absTarget, "tests", "ModularMonolith.UnitTests"),
-      );
-      copyCleanDirectory(
-        path.join(sourceRoot, "tests", "ModularMonolith.IntegrationTests"),
-        path.join(absTarget, "tests", "ModularMonolith.IntegrationTests"),
-      );
+      copyCleanDirectory(path.join(dotnetSource, "src", "Api"), path.join(absTarget, "src", "Api"));
+      copyCleanDirectory(path.join(dotnetSource, "src", "Common"), path.join(absTarget, "src", "Common"));
+      for (const testProject of [
+        "ModularMonolith.ArchitectureTests",
+        "ModularMonolith.UnitTests",
+        "ModularMonolith.IntegrationTests",
+      ]) {
+        copyCleanDirectory(path.join(dotnetSource, "tests", testProject), path.join(absTarget, "tests", testProject));
+      }
 
-      fs.copyFileSync(
-        path.join(sourceRoot, "runtimes", "dotnet", "Dockerfile"),
+      const dotnetDockerfile = fs.readFileSync(path.join(dotnetSource, "Dockerfile"), "utf8");
+      fs.writeFileSync(
         path.join(absTarget, "Dockerfile"),
+        promoteSingleRuntimeDockerfile(dotnetDockerfile, "dotnet"),
+        "utf8",
       );
       fs.writeFileSync(path.join(absTarget, "ModularMonolith.slnx"), buildDotnetReferenceSlnx(), "utf8");
 
@@ -327,7 +348,7 @@ export async function scaffoldProject({
       );
 
       if (includeUi) {
-        copyCleanDirectory(path.join(sourceRoot, "src", "Web"), path.join(absTarget, "src", "Web"));
+        copyCleanDirectory(path.join(sourceRoot, "web"), path.join(absTarget, "web"));
       }
     } else {
       const rtSource = path.join(sourceRoot, "runtimes", runtimeDescriptor.id);
@@ -355,7 +376,7 @@ export async function scaffoldProject({
       );
 
       if (includeUi) {
-        copyCleanDirectory(path.join(sourceRoot, "src", "Web"), path.join(absTarget, "web"));
+        copyCleanDirectory(path.join(sourceRoot, "web"), path.join(absTarget, "web"));
       }
     }
 
@@ -426,6 +447,8 @@ export async function scaffoldProject({
         fs.copyFileSync(polyAdapter, path.join(absTarget, ".agents", "skills", "polyglot-adapters.md"));
       }
     }
+    // The template repository keeps the .NET runtime under runtimes/dotnet; a generated .NET project has it at the root.
+    rewriteSkillPaths(path.join(absTarget, ".agents", "skills"), (text) => text.replaceAll("cd runtimes/dotnet && ", "").replaceAll("runtimes/dotnet/", ""));
 
     // Write tailored single-language Compose, .env.example, CI, AGENTS.md, CLAUDE.md, README.md
     fs.writeFileSync(

@@ -62,7 +62,7 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 
 ## 3. PostgreSQL 18 Schema: One Cumulative Migration per Module
 
-Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
+Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
 
 | Runtime | Generated schema file |
 | --- | --- |

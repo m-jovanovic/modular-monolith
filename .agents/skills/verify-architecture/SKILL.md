@@ -36,7 +36,7 @@ Runs:
 
 Additionally runs:
 4. `ModularMonolith.IntegrationTests` (Disposable PostgreSQL 18 via `Testcontainers.PostgreSql`, optionally RabbitMQ with `APP_TEST_EVENT_BUS=RabbitMq`: schema isolation, `/health` & `/ready`, end-to-end Outbox -> event bus -> Inbox sagas, shortage compensation, and concurrent HTTP race proof)
-5. `npm run build` in `src/Web` (`tsc -b && vite build`)
+5. `npm run build` in `web` (`tsc -b && vite build`)
 
 ## 3. Diagnosing Common Guardrail Failures
 
