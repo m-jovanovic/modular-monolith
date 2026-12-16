@@ -60,7 +60,7 @@ fi
 
 if [ "$contains_dotnet" = true ]; then
   echo "==> [.NET 11] Restoring & compiling ModularMonolith.slnx (TreatWarningsAsErrors=true)..."
-  dotnet build ModularMonolith.slnx
+  dotnet build runtimes/dotnet/ModularMonolith.slnx
 elif [ "$CONFORMANCE" = true ]; then
   echo "==> [.NET 11] Restoring & compiling ModularMonolith.ConformanceTests..."
   dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj
@@ -71,10 +71,10 @@ RAN_SQL_AUDIT=false
 if [ "$contains_dotnet" = true ]; then
   if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
     echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-    dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
+    dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
     echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..."
-    dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
+    dotnet test runtimes/dotnet/tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
   else
     if [ "$COVERAGE" = true ]; then
       DOTNET_COVERAGE_DIR="$REPO_ROOT/coverage"
@@ -94,19 +94,19 @@ if [ "$contains_dotnet" = true ]; then
       PARALLEL_LOG_DIR="$(mktemp -d)"
       echo "==> [.NET 11] Running Architecture, Unit (coverage), Integration (coverage) & SQL Audit in parallel..."
 
-      dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build \
+      dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build \
         > "$PARALLEL_LOG_DIR/arch.log" 2>&1 &
       PID_ARCH=$!
 
-      dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
-        --settings tests/coverage.runsettings \
+      dotnet test runtimes/dotnet/tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
+        --settings runtimes/dotnet/tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/unit" \
         > "$PARALLEL_LOG_DIR/unit.log" 2>&1 &
       PID_UNIT=$!
 
-      dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build \
-        --settings tests/coverage.runsettings \
+      dotnet test runtimes/dotnet/tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build \
+        --settings runtimes/dotnet/tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/integration" \
         > "$PARALLEL_LOG_DIR/integration.log" 2>&1 &
@@ -147,11 +147,11 @@ if [ "$contains_dotnet" = true ]; then
       dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 95
     else
       echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
-      dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
+      dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
       echo "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..."
-      dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
-        --settings tests/coverage.runsettings \
+      dotnet test runtimes/dotnet/tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build \
+        --settings runtimes/dotnet/tests/coverage.runsettings \
         --collect:"XPlat Code Coverage" \
         --results-directory "$DOTNET_COVERAGE_DIR/unit"
     fi
@@ -187,7 +187,7 @@ fi
 if [ "$SKIP_WEB" = false ]; then
   echo "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..."
   (
-    cd "$REPO_ROOT/src/Web"
+    cd "$REPO_ROOT/web"
     if [ ! -d "node_modules" ]; then
       npm ci
     fi

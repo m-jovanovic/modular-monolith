@@ -29,8 +29,8 @@ Thumbs.db
 # Frontend & Polyglot Runtimes
 node_modules/
 **/node_modules/
-src/Web/dist/
-src/Web/.vite/
+web/dist/
+web/.vite/
 runtimes/typescript/dist/
 runtimes/rust/target/
 runtimes/java/target/

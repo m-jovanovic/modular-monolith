@@ -1,16 +1,17 @@
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
-COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
+COPY .editorconfig ./
+COPY runtimes/dotnet/global.json runtimes/dotnet/Directory.Build.props runtimes/dotnet/Directory.Packages.props ./
 
-COPY src/Api/ModularMonolith.Api.csproj src/Api/
-COPY src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj src/Common/ModularMonolith.Common/
+COPY runtimes/dotnet/src/Api/ModularMonolith.Api.csproj src/Api/
+COPY runtimes/dotnet/src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj src/Common/ModularMonolith.Common/
 
 # Restore and publish for the image's own platform, so the app's assemblies can be compiled ahead of time.
 RUN dotnet restore src/Api/ModularMonolith.Api.csproj --use-current-runtime -p:PublishReadyToRun=true
 
-COPY src/Common/ src/Common/
-COPY src/Api/ src/Api/
+COPY runtimes/dotnet/src/Common/ src/Common/
+COPY runtimes/dotnet/src/Api/ src/Api/
 ARG RUN_ANALYZERS=true
 # ReadyToRun: the application and its packages start from precompiled code instead of going through the JIT
 # on every cold start; hot methods are still recompiled with profile data while the process runs.

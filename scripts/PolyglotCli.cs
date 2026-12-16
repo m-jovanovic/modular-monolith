@@ -59,7 +59,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     };
 
     // Dynamically include any scaffolded module directories too
-    string dotnetModulesDir = Path.Combine(root, "src", "Api", "Modules");
+    string dotnetModulesDir = Path.Combine(root, "runtimes", "dotnet", "src", "Api", "Modules");
     if (Directory.Exists(dotnetModulesDir))
     {
         foreach (string dir in Directory.GetDirectories(dotnetModulesDir))
@@ -82,7 +82,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
         }
     }
 
-    AddTarget("dotnet", "src/Api/Modules", "*.cs");
+    AddTarget("dotnet", "runtimes/dotnet/src/Api/Modules", "*.cs");
     AddTarget("rust", "runtimes/rust/crates/modules/src", "*.rs");
     AddTarget("go", "runtimes/go/internal/modules", "*.go");
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
@@ -377,7 +377,7 @@ static string FindRepoRoot()
     DirectoryInfo? dir = new(Directory.GetCurrentDirectory());
     while (dir is not null)
     {
-        if (File.Exists(Path.Combine(dir.FullName, "ModularMonolith.slnx")))
+        if (File.Exists(Path.Combine(dir.FullName, "runtimes", "dotnet", "ModularMonolith.slnx")))
         {
             return dir.FullName;
         }

@@ -30,7 +30,7 @@ try {
 
     if ($SelectedRuntimes -contains "dotnet") {
         Write-Host "==> [.NET 11] Restoring & compiling ModularMonolith.slnx (TreatWarningsAsErrors=true)..." -ForegroundColor Cyan
-        dotnet build ModularMonolith.slnx
+        dotnet build runtimes/dotnet/ModularMonolith.slnx
     } elseif ($Conformance) {
         Write-Host "==> [.NET 11] Restoring & compiling ModularMonolith.ConformanceTests..." -ForegroundColor Cyan
         dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj
@@ -38,11 +38,11 @@ try {
 
     if ($SelectedRuntimes -contains "dotnet") {
         Write-Host "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..." -ForegroundColor Cyan
-        dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
+        dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
 
         if ($Fast -and -not $Coverage) {
             Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests (fast mode)..." -ForegroundColor Cyan
-            dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
+            dotnet test runtimes/dotnet/tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build
         } else {
             if ($Coverage -and (Test-Path $DotNetCoverageDir)) {
                 Remove-Item -Path $DotNetCoverageDir -Recurse -Force
@@ -50,15 +50,15 @@ try {
             New-Item -ItemType Directory -Path $DotNetCoverageDir -Force | Out-Null
 
             Write-Host "==> [.NET 11] Running Domain & Channels Pub/Sub Unit Tests with coverage..." -ForegroundColor Cyan
-            dotnet test tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build `
-                --settings tests/coverage.runsettings `
+            dotnet test runtimes/dotnet/tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj --no-build `
+                --settings runtimes/dotnet/tests/coverage.runsettings `
                 --collect:"XPlat Code Coverage" `
                 --results-directory (Join-Path $DotNetCoverageDir "unit")
 
             if (-not $Fast) {
                 Write-Host "==> [.NET 11] Running PostgreSQL Testcontainers Integration Tests with coverage..." -ForegroundColor Cyan
-                dotnet test tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build `
-                    --settings tests/coverage.runsettings `
+                dotnet test runtimes/dotnet/tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj --no-build `
+                    --settings runtimes/dotnet/tests/coverage.runsettings `
                     --collect:"XPlat Code Coverage" `
                     --results-directory (Join-Path $DotNetCoverageDir "integration")
 
@@ -104,7 +104,7 @@ try {
 
     if (-not $SkipWeb) {
         Write-Host "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..." -ForegroundColor Cyan
-        Push-Location (Join-Path $RepoRoot "src/Web")
+        Push-Location (Join-Path $RepoRoot "web")
         try {
             if (-not (Test-Path "node_modules")) {
                 npm ci

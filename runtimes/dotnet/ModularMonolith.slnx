@@ -7,6 +7,6 @@
     <Project Path="tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj" />
     <Project Path="tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj" />
     <Project Path="tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj" />
-    <Project Path="tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj" />
+    <Project Path="../../tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj" />
   </Folder>
 </Solution>

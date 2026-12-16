@@ -21,7 +21,7 @@
 
 The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
 
-- **`.NET 11` (C# 15)** — `src/` & `tests/` *(default runtime · native C# 15 `union Result`)*
+- **`.NET 11` (C# 15)** — `runtimes/dotnet/` *(default runtime · native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `modular-monolith-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
 - **`Go 1.27`** — `runtimes/go/` *(`internal/modules/*` · `net/http` · `pgx/v5` · Buffered `chan`)*
 - **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
@@ -54,7 +54,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 - **Topic-Routed Event Bus with two transports in every runtime**: `O(1)` in-memory bounded channels per subscriber by default, or RabbitMQ (`EVENTBUS_TRANSPORT=RabbitMq`, `docker compose --profile rabbitmq`), paired with per-module **Transactional Outbox (`FOR UPDATE SKIP LOCKED`) & claim-first Idempotent Inbox** ([details](./docs/pluggable-event-bus.md))
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → event bus (in-memory or RabbitMQ) → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
-- **Warehouse workspace** (`src/Web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
+- **Warehouse workspace** (`web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
 - **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
@@ -63,7 +63,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 
 ```mermaid
 flowchart TB
-    Web["React 19 + TailwindCSS v4 Console (src/Web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
+    Web["React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
     GW --> Api["API Host (:8080)\nAPP_RUNTIME = dotnet | rust | go | typescript | python | java"]
 
     subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
@@ -198,7 +198,7 @@ benchmarks/run.sh --publish
 
 The reference app works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
 
-- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `tests/AGENTS.md`, and `src/Web/AGENTS.md`) define non-negotiable architectural invariants.
+- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `runtimes/dotnet/src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `runtimes/dotnet/tests/AGENTS.md`, and `web/AGENTS.md`) define non-negotiable architectural invariants.
 - **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.
 - **[.agents/skills/](.agents/skills/)**:
   - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
