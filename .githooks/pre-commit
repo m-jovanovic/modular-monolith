@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Fast checks on staged files only (a few seconds); the full gates stay in ./scripts/verify.sh and CI.
+# A check whose tool is not installed is skipped, never failed. Enabled with ./scripts/install-hooks.sh.
+# Bypass once with `git commit --no-verify`.
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR)
+[ "${#staged[@]}" -eq 0 ] && exit 0
+
+pick() { printf '%s\n' "${staged[@]}" | grep -E "$1" || true; }
+skip() { echo "pre-commit: $1 not found, skipping $2." >&2; }
+failed=0
+
+# Never commit the isolated agent worktrees.
+if [ -n "$(pick '^\.worktrees/')" ]; then
+  echo "pre-commit: files under .worktrees/ must never be committed." >&2
+  failed=1
+fi
+
+# .NET: whitespace and .editorconfig formatting of the staged C# files (code style is enforced by the build).
+mapfile -t cs < <(pick '\.cs$')
+if [ "${#cs[@]}" -gt 0 ]; then
+  if command -v dotnet >/dev/null 2>&1; then
+    dotnet format whitespace . --folder --verify-no-changes --include "${cs[@]}" ||
+      { echo "pre-commit: run 'dotnet format whitespace . --folder --include <files>' to fix." >&2; failed=1; }
+  else
+    skip dotnet "C# formatting"
+  fi
+fi
+
+# Rust: the whole workspace is rustfmt-clean, so check all of it (about a second).
+if [ -n "$(pick '^runtimes/rust/.*\.rs$')" ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    (cd runtimes/rust && cargo fmt --check) ||
+      { echo "pre-commit: run 'cargo fmt' in runtimes/rust to fix." >&2; failed=1; }
+  else
+    skip cargo "Rust formatting"
+  fi
+fi
+
+# Go: gofmt the staged files.
+mapfile -t gofiles < <(pick '^runtimes/go/.*\.go$')
+if [ "${#gofiles[@]}" -gt 0 ]; then
+  if command -v gofmt >/dev/null 2>&1; then
+    unformatted="$(gofmt -l "${gofiles[@]}")"
+    if [ -n "$unformatted" ]; then
+      echo "pre-commit: run 'gofmt -w' on:" >&2
+      echo "$unformatted" | sed 's/^/    /' >&2
+      failed=1
+    fi
+  else
+    skip gofmt "Go formatting"
+  fi
+fi
+
+# Python: ruff lint of the staged files, with the runtime's own configuration.
+mapfile -t pyfiles < <(pick '^runtimes/python/.*\.py$')
+if [ "${#pyfiles[@]}" -gt 0 ]; then
+  ruff_bin=""
+  if [ -x runtimes/python/.venv/bin/ruff ]; then ruff_bin=runtimes/python/.venv/bin/ruff
+  elif [ -x runtimes/python/.venv/Scripts/ruff.exe ]; then ruff_bin=runtimes/python/.venv/Scripts/ruff.exe
+  elif command -v ruff >/dev/null 2>&1; then ruff_bin=ruff
+  fi
+  if [ -n "$ruff_bin" ]; then
+    "$ruff_bin" check "${pyfiles[@]}" || failed=1
+  else
+    skip ruff "Python lint"
+  fi
+fi
+
+# Schema per module: one cumulative InitialCreate migration per module, and every runtime's schema copy in sync.
+mapfile -t migrations < <(pick '^runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrations/')
+if [ "${#migrations[@]}" -gt 0 ]; then
+  for dir in $(printf '%s\n' "${migrations[@]}" | xargs -n1 dirname | sort -u); do
+    count="$(find "$dir" -maxdepth 1 -name '*.cs' ! -name '*.Designer.cs' ! -name '*ModelSnapshot.cs' | wc -l)"
+    if [ "$count" -gt 1 ]; then
+      echo "pre-commit: $dir has $count migrations. Fold the change into InitialCreate (see .agents/skills/database-migrations)." >&2
+      failed=1
+    fi
+  done
+  if command -v dotnet >/dev/null 2>&1; then
+    echo "pre-commit: migrations changed, checking the runtime schema copies..." >&2
+    dotnet run scripts/SyncRuntimeSchemas.cs -- --check ||
+      { echo "pre-commit: run 'dotnet run scripts/SyncRuntimeSchemas.cs' and stage the result." >&2; failed=1; }
+  else
+    skip dotnet "the runtime schema sync check"
+  fi
+fi
+
+exit "$failed"
