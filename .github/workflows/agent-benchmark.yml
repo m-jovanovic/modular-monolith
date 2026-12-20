@@ -1,0 +1,33 @@
+name: Agent benchmark
+on:
+  pull_request:
+    paths:
+      - "benchmarks/agent/**"
+      - ".github/workflows/agent-benchmark.yml"
+      - "scripts/verify.*"
+      - "scripts/PolyglotCli.cs"
+      - "modular-monolith.json"
+      - "runtimes/**/architecture*/**"
+      - "runtimes/dotnet/ModularMonolith.slnx"
+      - "runtimes/rust/Cargo.toml"
+      - "runtimes/typescript/package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: Verify benchmark preparation and scoring
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s benchmarks/agent/tests -v
+      - run: |
+          for script in benchmarks/agent/{setup-toolchains,harness/*}.sh; do
+            bash -n "$script"
+            test -x "$script"
+          done

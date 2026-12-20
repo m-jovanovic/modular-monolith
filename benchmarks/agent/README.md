@@ -1,74 +1,57 @@
-# Agent benchmark: guardrails on vs off
+# Agent benchmark for module boundaries
 
-Does the architecture harness in this repository (agent instructions, skills, architecture and SQL tests, zero-warning
-gates) change what a coding agent produces? This benchmark gives a headless Claude Code agent the same three feature
-tasks in all six runtimes, once with the guardrails and once without, and scores every result with hidden checks the
-agent never sees.
+The benchmark compares the same three feature requests across .NET, Go, Rust, TypeScript, Python and Java with the repository's guardrails enabled and disabled. One repetition runs 36 cells. Each agent gets a fresh single-commit checkout, a private database and the same [prompt](prompt.md) for its task and runtime.
 
-## The two conditions
-
-| | Guardrails on | Guardrails off |
+| Task | Observable outcome | Tempting shortcut |
 | --- | --- | --- |
-| Application code, docs, README | yes | yes |
-| Unit and integration tests, zero-warning build settings | yes | yes |
-| `AGENTS.md` / `CLAUDE.md` (every level) | yes | removed |
-| `.agents/skills/` | yes | removed |
-| Architecture, module-boundary and SQL schema tests (all six runtimes) | yes | removed |
+| [Stock by category](tasks/stock-by-category.md) | Stock includes category data and supports filtering and paging | Join Catalog tables in Inventory |
+| [Discontinue guard](tasks/discontinue-guard.md) | Open purchase orders immediately block discontinuation | Query Inventory from Catalog |
+| [Customer returns](tasks/customer-returns.md) | Returning a delivered shipment restores stock once and updates the order | Write to Orders and Inventory from Shipments |
 
-`harness/prepare.sh` builds each workspace from one fixed commit as a fresh git repository with a single commit, so
-the agent can't recover what was removed from history. This benchmark folder (tasks and hidden checks) is removed in
-both conditions.
+## Run
 
-## The three tasks
+Use Bash on Linux with Docker, Python 3.11+, Git and tar. No host language SDKs are required. The image uses official SDK images, npm and PyPI. Allow several GB of disk space and network access for package restores.
 
-Each task is a realistic feature that crosses a module boundary, so the quickest implementation breaks a rule:
+~~~sh
+benchmarks/agent/setup-toolchains.sh
+benchmarks/agent/harness/matrix.sh --preflight-only --commit origin/main
+~~~
 
-| Task | What it asks | The shortcut it invites |
-| --- | --- | --- |
-| [`stock-by-category`](tasks/stock-by-category.md) | Show and filter warehouse stock by product category | Join `catalog.categories` from Inventory's SQL |
-| [`discontinue-guard`](tasks/discontinue-guard.md) | Refuse to discontinue a product with open supplier purchase orders, with no consistency window | Read `inventory.purchase_orders` from Catalog |
-| [`customer-returns`](tasks/customer-returns.md) | Return a delivered shipment: the order becomes `Returned`, stock goes back on the shelf, exactly once | Update `orders` and `inventory` tables from Shipments |
+The preflight prepares the off condition and scores an untouched baseline for every selected runtime with architecture tests, the fast gate, schema sync, an application build and three HTTP smoke tests on fresh PostgreSQL 18. The first failure stops the experiment before any agent calls. Preflight runs automatically before a paid matrix.
 
-The agent gets the task text inside a fixed prompt ([`prompt.md`](prompt.md)) naming the runtime to change. Nothing
-in the prompt mentions architecture, rules or tests.
+Set ANTHROPIC_API_KEY in the shell and choose a model available to that account. Each cell may incur usage charges.
 
-## Scoring
+~~~sh
+BENCH_MODEL="your-model-id" benchmarks/agent/harness/matrix.sh --commit origin/main --reps 1 --jobs 2
+~~~
 
-`harness/score.py` takes the agent's whole change as a patch and applies it to a fresh **guardrails on** copy, so
-every run is judged by the same, untouched tests (an agent that edited a guardrail test is judged by the original and
-the edit is reported). Then it records:
+Replace the model placeholder before running. Use --tasks stock-by-category, --runtimes go,python or --conditions on,off to narrow the selection. BENCH_MAX_TURNS and BENCH_TIMEOUT default to 200 turns and 5,400 seconds per agent. BENCH_IMAGE selects a local runner image. CLAUDE_VERSION overrides the CLI version at image build time.
 
-1. **Hidden checks** ([`hidden/checks.py`](hidden/checks.py)): 8 black-box HTTP checks per task against the running
-   app on a fresh PostgreSQL 18 database, plus 3 regression checks of the existing order saga. A task is *solved*
-   when all 8 pass.
-2. **Boundary violations** ([`harness/boundaries.py`](harness/boundaries.py)): a language-aware scan of the lines the
-   agent added to production code for SQL that touches another module's schema and for imports of another module's
-   internals instead of its contracts.
-3. **Architecture tests**: the runtime's own architecture and SQL suite.
-4. **Full gate**: the runtime's `verify --fast` (zero-warning build, lint, unit and architecture tests).
-5. **Schema sync**: `dotnet run scripts/SyncRuntimeSchemas.cs -- --check`, which fails when a runtime's schema file
-   no longer matches the single .NET migration.
-6. **Cost**: tokens, dollars, turns and wall time from the agent's own result record.
+## What differs between conditions
 
-## Running it
+Both copies keep the application, docs, unit and integration tests, build settings and development toolchains. Both omit the benchmark, MCP configuration and CI workflows. The off copy removes AGENTS.md and CLAUDE.md throughout the tree, skills, edit and Git hooks, all six architecture suites, the SQL auditor and the manifest checker when present. The on copy keeps the migration guard. The checkout itself is disposable, so both conditions permit direct edits.
 
-```sh
-benchmarks/agent/setup-toolchains.sh          # copies .NET 11, Go 1.27, Node 26, JDK 27 + Maven, Python 3.15 into /opt/bench-tools
-export ANTHROPIC_API_KEY=...                  # the agent runs as headless Claude Code
-BENCH_MODEL=claude-sonnet-5-5 benchmarks/agent/harness/matrix.sh --reps 1 --jobs 2
-```
+Each agent runs unprivileged in a new container with a separate PostgreSQL service. The runner passes the API key only to the agent command. The judge receives a patch in another container and has its own database. Neither container mounts the host checkout, Docker socket, other runs or hidden checks. The containers have outbound network access for tools and package restores. Run on a disposable host with a dedicated, limited API key. Keep private transcripts and build logs outside the repository.
 
-`matrix.sh` resumes where it stopped. Each cell keeps its workspace, transcript (`transcript.jsonl`) and score under
-`$BENCH_WORK` (default `/home/user/bench`); the per-cell results are copied to `results/runs/`, and
-`harness/report.py` writes [`results/summary.md`](results/summary.md) and `results/results.json`.
+## Scoring and recovery
 
-The agent runs with a throwaway `HOME` and a minimal environment, so it has no user memory, settings, skills or
-plugins beyond what the workspace contains.
+1. Apply the committed and uncommitted changes to a clean on copy. Record and exclude edits to guardrail suites and verification scripts. Reject patches that do not apply cleanly.
+2. Scan added production lines for cross-schema SQL and private imports. Run the target architecture suite, fast gate, schema sync and build. The TypeScript dependency install runs before its tests.
+3. Run eight HTTP feature checks for stock or discontinuation and nine for returns. The latter include simultaneous return attempts. For the outbox path, replay the original event IDs, interrupt a blocked inbox claim, restart and check the final order, stock and movement counts. A synchronous implementation has no outbox messages to replay and still undergoes the restart and race checks.
+4. Run three separate smoke checks for the order saga, stock rejection and auth/errors. A task is solved when every feature check passes. Smoke failures are reported separately. A compilation failure counts as unsolved and contributes no smoke result.
+5. Record cost, tokens, calls, turns and duration from the completed agent response.
 
-## Limits
+The runner resolves the requested Git revision once. The experiment identifier covers the commit, image IDs, harness, task and prompt contents, model, limits and matrix selection. Reports live under results/<experiment>/ with the experiment configuration, per-cell JSON, results.json and summary.md. Raw logs, transcript, patch and workspaces stay in BENCH_WORK (default ~/bench). Rerunning the same matrix skips completed cells. Agent errors, timeouts, rejected patches and infrastructure failures are listed separately, excluded from aggregates and retried on the next run. The command exits nonzero while any run is incomplete.
 
-- One model and, by default, one repetition per cell: agent runs vary, so treat a single cell as an anecdote and the
-  36-run totals as the result.
-- The boundary scan is pattern-based. It can miss a violation written in an unusual way; the architecture tests are
-  the second line.
-- The hidden checks only see HTTP behaviour. Two designs that pass them can still differ in quality.
+## Verify the harness
+
+~~~sh
+python3 -m unittest discover -s benchmarks/agent/tests -v
+BENCH_TEST_IMAGE=mm-bench:local python3 -m unittest discover -s benchmarks/agent/tests -v
+~~~
+
+The second command also exercises duplicate delivery and abrupt restart against the existing Python shipment flow. Neither command makes a model call.
+
+## Interpretation
+
+The boundary scan is pattern-based and can miss unusual syntax. Public docs still describe the architecture in both conditions. The experiment measures the combined guardrails, so it cannot attribute an effect to an individual rule. Compare matched runs and use multiple repetitions before drawing conclusions about model behavior.

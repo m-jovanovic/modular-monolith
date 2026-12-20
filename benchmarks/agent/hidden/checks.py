@@ -1,19 +1,20 @@
 """Hidden black-box acceptance checks for the agent benchmark.
 
-The agent never sees this file. Each task has named checks that drive the running API over HTTP only, so the
-same checks score all six runtimes. A regression smoke test of the existing order saga runs for every task.
+The same HTTP checks score all six runtimes. The isolated runner also injects duplicate deliveries and a restart. A regression smoke test of the existing order saga runs for every task.
 
     python3 checks.py <task> <base-url>   ->  prints one JSON object {check: {"pass": bool, "detail": str}}
 """
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 import traceback
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 BASE = ""
 CHECKS: dict[str, list] = {"stock-by-category": [], "discontinue-guard": [], "customer-returns": [], "smoke": []}
@@ -364,20 +365,21 @@ def returned_movements(pid):
 _returned: dict = {}
 
 
-def returned_fixture():
+def returned_fixture(box=None):
     if not _returned:
         a, b = stocked_product(), stocked_product()
         oid, sid = delivered_order([(a, 3), (b, 2)])
         expect(poll(lambda: stock(a)["quantityOnHand"] == 37 and stock(b)["quantityOnHand"] == 38), "dispatch never took stock")
         before = {a: 37, b: 38}
+        existing = box.shipment_events() if box else set()
         s, body = call("POST", f"/api/shipments/{sid}/return", {"reason": "  Damaged in transit  "}, "warehouse")
-        _returned.update(dict(a=a, b=b, oid=oid, sid=sid, before=before, status=s, body=body))
+        _returned.update({"existing": existing, "a": a, "b": b, "oid": oid, "sid": sid, "before": before, "status": s, "body": body})
     return _returned
 
 
 @check("customer-returns")
-def return_requires_permission():
-    f = returned_fixture()
+def return_requires_permission(box=None):
+    f = returned_fixture(box)
     s, _ = call("POST", f"/api/shipments/{f['sid']}/return", {"reason": "x"})
     expect(s == 401, f"anon -> {s}")
     s, _ = call("POST", f"/api/shipments/{f['sid']}/return", {"reason": "x"}, "buyer")
@@ -405,20 +407,46 @@ def order_becomes_returned():
 def stock_goes_back_on_the_shelf():
     f = returned_fixture()
     for pid, qty in ((f["a"], 3), (f["b"], 2)):
-        ok = poll(lambda: stock(pid)["quantityOnHand"] == f["before"][pid] + qty)
+        ok = poll(lambda pid=pid, qty=qty: stock(pid)["quantityOnHand"] == f["before"][pid] + qty)
         expect(ok, f"on hand {stock(pid)['quantityOnHand']} != {f['before'][pid]} + {qty}")
-        mv = poll(lambda: returned_movements(pid))
+        mv = poll(lambda pid=pid: returned_movements(pid))
         expect(mv and len(mv) == 1 and mv[0]["quantityDelta"] == qty, f"movements {mv}")
 
 
 @check("customer-returns")
-def updates_happen_exactly_once():
+def updates_happen_exactly_once(box=None):
+    global BASE
     f = returned_fixture()
-    poll(lambda: len(returned_movements(f["a"])) == 1)
-    time.sleep(4)
+    expect(f["status"] == 204, "the initial return did not succeed")
+    expect(box is not None, "requires the isolated benchmark runner")
+    expect(poll(lambda: len(returned_movements(f["a"])) == 1), "no initial return movement")
+    events = box.shipment_events() - f["existing"]
+    interrupted = box.replay(events)
+    BASE = box.url
+    _tokens.clear()
+    expect(not events or interrupted, "could not confirm redelivery to an inbox consumer")
+    expect(call("GET", f"/api/orders/{f['oid']}", None, "buyer")[1]["status"] == "Returned", "order changed after replay")
+    # Allow asynchronous consumers to drain after producer acknowledgement.
+    time.sleep(2)
     for pid, qty in ((f["a"], 3), (f["b"], 2)):
         expect(stock(pid)["quantityOnHand"] == f["before"][pid] + qty, "on hand changed again")
         expect(len(returned_movements(pid)) == 1, "duplicate Returned movement")
+
+
+@check("customer-returns")
+def concurrent_returns_have_one_winner():
+    pid = stocked_product()
+    _, sid = delivered_order([(pid, 2)])
+    expect(poll(lambda: stock(pid)["quantityOnHand"] == 38), "dispatch did not finish")
+
+    def attempt(_):
+        return call("POST", f"/api/shipments/{sid}/return", {"reason": "race"}, "warehouse")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(attempt, range(2)))
+    expect(sorted(s for s, _ in responses) == [204, 409], f"concurrent responses {responses}")
+    expect(poll(lambda: stock(pid)["quantityOnHand"] == 40), "wrong stock after concurrent returns")
+    expect(len(returned_movements(pid)) == 1, "concurrent returns duplicated a movement")
 
 
 @check("customer-returns")
@@ -445,7 +473,7 @@ def reason_is_validated():
     _, sid = delivered_order([(pid, 1)])
     for body, code in (({"reason": "   "}, "Reason.NotEmpty"), ({}, "Reason.NotEmpty"), ({"reason": "x" * 501}, "Reason.MaxLength")):
         s, b = call("POST", f"/api/shipments/{sid}/return", body, "warehouse")
-        expect(s == 400 and error_codes(b) == [code], f"{body if len(str(body)) < 40 else 'long'} -> {s} {error_codes(b)}")
+        expect(s == 400 and b.get("title") == "General.Validation" and error_codes(b) == [code], f"{body if len(str(body)) < 40 else 'long'} -> {s} {error_codes(b)}")
     s, b = call("POST", f"/api/shipments/{sid}/return", {"reason": "x" * 500}, "warehouse")
     expect(s == 204, f"500 chars -> {s} {b}")
 
@@ -454,7 +482,7 @@ def reason_is_validated():
 @check("smoke")
 def smoke_order_saga_still_works():
     pid = stocked_product(10)
-    oid, _ = delivered_order([(pid, 2)])
+    delivered_order([(pid, 2)])
     expect(poll(lambda: stock(pid)["quantityOnHand"] == 8), "dispatch did not take stock")
     oid2 = place_order([(pid, 1)])
     s, b = call("POST", f"/api/orders/{oid2}/cancel", {"reason": "bench"}, "buyer")
@@ -480,17 +508,22 @@ def smoke_auth_and_errors():
     expect(s == 400 and error_codes(b) == ["Slug.InvalidFormat"], f"{s} {error_codes(b)}")
 
 
-def run(task):
+def run(task, box=None):
     results = {}
-    for group in (task, "smoke"):
+    for group in ((task, "smoke") if task else ("smoke",)):
         for fn in CHECKS[group]:
             name = f"{group}/{fn.__name__}"
             t = time.time()
             try:
-                fn()
+                if fn in (return_requires_permission, updates_happen_exactly_once):
+                    fn(box)
+                else:
+                    fn()
                 results[name] = {"pass": True, "detail": "", "seconds": round(time.time() - t, 2)}
             except CheckFailed as e:
                 results[name] = {"pass": False, "detail": str(e)[:300], "seconds": round(time.time() - t, 2)}
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                raise
             except Exception as e:  # noqa: BLE001 - an unexpected response shape is a failed check
                 results[name] = {"pass": False, "detail": f"{type(e).__name__}: {e}"[:300] + " | " + traceback.format_exc(limit=1)[-200:],
                                  "seconds": round(time.time() - t, 2)}
