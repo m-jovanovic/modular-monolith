@@ -39,7 +39,7 @@ export const RULES = {
     title: "Module is missing a required part",
     why: "Every module has the same shape, so people and agents always know where code goes.",
   },
-  MM005: { title: "Module folder not found", why: "Every module in the manifest must exist under one of the roots." },
+  MM005: { title: "Module folder not found", why: "Every module must exist under the configured roots as required by the manifest." },
   MM006: {
     title: "Module folder not in the manifest",
     why: "A module that is not declared is not checked. Add it to `modules` (or delete the folder).",
@@ -90,9 +90,11 @@ function globToRegExp(glob) {
   for (let k = 0; k < glob.length; k++) {
     const ch = glob[k];
     if (ch === "*" && glob[k + 1] === "*") {
-      re += ".*";
       k += 1;
-      if (glob[k + 1] === "/") k += 1;
+      if (glob[k + 1] === "/") {
+        re += "(?:.*/)?";
+        k += 1;
+      } else re += ".*";
     } else if (ch === "*") re += "[^/]*";
     else if (ch === "?") re += "[^/]";
     else re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -121,16 +123,32 @@ export function loadManifest(manifestPath) {
     throw new ManifestError(`Could not read ${manifestPath}: ${error.message}`);
   }
   const problems = [];
+  const record = (value) => value && typeof value === "object" && !Array.isArray(value);
+  const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
+  const strings = (value) => Array.isArray(value) && value.every(nonEmpty);
+  if (!record(raw)) throw new ManifestError("Expected a manifest object");
+  for (const key of ["publicParts", "hostParts", "requiredParts", "anchors", "exclude"]) {
+    if (raw[key] !== undefined && !strings(raw[key])) problems.push(key + " must be an array of non-empty strings");
+  }
+  if (raw.requireAllRoots !== undefined && typeof raw.requireAllRoots !== "boolean") {
+    problems.push("requireAllRoots must be a boolean");
+  }
+  if (raw.sql !== undefined && !record(raw.sql)) problems.push("sql must be an object");
+  if (raw.sql?.enabled !== undefined && typeof raw.sql.enabled !== "boolean") problems.push("sql.enabled must be a boolean");
+  if (raw.sql?.allowUnqualified !== undefined && !strings(raw.sql.allowUnqualified)) {
+    problems.push("sql.allowUnqualified must be an array of table names");
+  }
   if (raw.version !== 1) problems.push("`version` must be 1");
-  if (!Array.isArray(raw.roots) || raw.roots.length === 0 || raw.roots.some((r) => typeof r !== "string")) {
+  if (!Array.isArray(raw.roots) || raw.roots.length === 0 || !strings(raw.roots)) {
     problems.push("`roots` must be a non-empty array of folder paths");
   }
   if (!Array.isArray(raw.modules) || raw.modules.length === 0) {
     problems.push("`modules` must be a non-empty array");
   }
   const names = new Set();
+  const schemas = new Set();
   for (const [index, mod] of (Array.isArray(raw.modules) ? raw.modules : []).entries()) {
-    if (!mod || typeof mod.name !== "string" || !mod.name) {
+    if (!mod || !nonEmpty(mod.name) || !normalizeName(mod.name)) {
       problems.push(`modules[${index}].name is required`);
       continue;
     }
@@ -140,13 +158,27 @@ export function loadManifest(manifestPath) {
     if (mod.schema !== undefined && (typeof mod.schema !== "string" || !/^[a-z_][a-z0-9_]*$/.test(mod.schema))) {
       problems.push(`modules[${index}].schema must be a lowercase PostgreSQL identifier`);
     }
-    if (mod.dependsOn !== undefined && !Array.isArray(mod.dependsOn)) {
+    if (mod.schema) {
+      if (mod.schema === "public") problems.push("The public schema cannot belong to a module");
+      if (schemas.has(mod.schema)) problems.push("Duplicate schema owner for " + mod.schema);
+      schemas.add(mod.schema);
+    }
+    if (mod.dependsOn !== undefined && !strings(mod.dependsOn)) {
       problems.push(`modules[${index}].dependsOn must be an array of module names`);
     }
   }
   for (const mod of Array.isArray(raw.modules) ? raw.modules : []) {
     for (const dep of Array.isArray(mod?.dependsOn) ? mod.dependsOn : []) {
       if (!names.has(normalizeName(dep))) problems.push(`module '${mod.name}' depends on unknown module '${dep}'`);
+    }
+  }
+  const sqlFiles = [];
+  if (raw.sql?.files !== undefined) {
+    if (!record(raw.sql.files)) problems.push("sql.files must map glob patterns to module names");
+    else for (const [glob, name] of Object.entries(raw.sql.files)) {
+      if (!nonEmpty(glob) || !nonEmpty(name) || !names.has(normalizeName(name))) {
+        problems.push("Invalid sql.files mapping for " + glob);
+      } else sqlFiles.push({ pattern: globToRegExp(glob), key: normalizeName(name) });
     }
   }
   if (problems.length > 0) {
@@ -158,6 +190,8 @@ export function loadManifest(manifestPath) {
     path: manifestPath,
     rootDir: path.dirname(manifestPath),
     roots: raw.roots,
+    requireAllRoots: raw.requireAllRoots ?? false,
+    sqlFiles,
     publicParts,
     publicPartNames: (raw.publicParts ?? ["contracts"]).map(String),
     hostParts: (raw.hostParts ?? []).map((p) => String(p).split(/[\\/.]/).map(normalizeName)),
@@ -208,6 +242,7 @@ export function resolveModuleDirs(manifest, report) {
       const crate = cargoCrateName(absRoot, manifest.rootDir);
       if (crate) anchors.add(normalizeName(crate));
     }
+    const present = new Set();
     for (const entry of fs.readdirSync(absRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".") || DEFAULT_EXCLUDE_DIRS.has(entry.name)) continue;
       const module = manifest.modules.find((m) => m.key === normalizeName(entry.name));
@@ -224,6 +259,7 @@ export function resolveModuleDirs(manifest, report) {
         continue;
       }
       found.add(module.key);
+      present.add(module.key);
       const parts = new Map();
       for (const sub of fs.readdirSync(dir, { withFileTypes: true })) {
         if (sub.isDirectory()) parts.set(normalizeName(sub.name), sub.name);
@@ -240,10 +276,17 @@ export function resolveModuleDirs(manifest, report) {
       }
       instances.push({ module, dir, parts });
     }
+    if (manifest.requireAllRoots) {
+      for (const module of manifest.modules) {
+        if (!present.has(module.key)) {
+          report({ rule: "MM005", file: root, line: null, message: "Missing module '" + module.name + "' under " + root + "." });
+        }
+      }
+    }
   }
 
   for (const module of manifest.modules) {
-    if (!found.has(module.key)) {
+    if (!manifest.requireAllRoots && !found.has(module.key)) {
       report({
         rule: "MM005",
         file: MANIFEST_FILE,
@@ -333,115 +376,71 @@ function isPublic(manifest, target) {
 // SQL rules
 // ---------------------------------------------------------------------------
 
-const SQL_STATEMENT_RES = [
-  /\bselect\b[\s\S]*\bfrom\b/i,
-  /\binsert\s+into\b/i,
-  /\bupdate\s+[A-Za-z_"][\w."]*\s+(?:as\s+\w+\s+|\w+\s+)?set\b/i,
-  /\bdelete\s+from\b/i,
-  /\bcreate\s+(?:unique\s+)?(?:table|index|schema)\b/i,
-  /\balter\s+table\b/i,
-];
-
-const TABLE_REF_RE =
-  /\b(from|join|into|update|references|table(?:\s+if\s+(?:not\s+)?exists)?|on(?=\s+[A-Za-z_][\w.]*\s*\())\s+(?:only\s+)?((?:[A-Za-z_][A-Za-z0-9_]*|"[^"\n]+")(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|"[^"\n]+"))?)(?=(\s*\()?)/gi;
-
-const NOT_A_TABLE = new Set([
-  "lateral",
-  "only",
-  "set",
-  "select",
-  "values",
-  "unnest",
-  "jsonb_to_recordset",
-  "jsonb_array_elements",
-  "json_to_recordset",
-  "generate_series",
-  "if",
-  "exists",
-  "not",
-  "skip",
-  "of",
-  "nowait",
-  "default",
-  "conflict",
-  "constraint",
-  "temp",
-  "temporary",
-]);
+const SQL_STATEMENT_RE =
+  /\b(?:select\b[\s\S]*?\bfrom|insert\s+into|update\s+[\w."]+\s+(?:as\s+\w+\s+|\w+\s+)?set|delete\s+from|(?:create|alter|drop)\s+(?:unique\s+)?(?:table|index|schema|view)|truncate|merge\s+into)\b/i;
 
 export function looksLikeSql(value) {
-  return SQL_STATEMENT_RES.some((re) => re.test(value));
+  // Avoid treating ordinary UI copy such as "Select an item from the list" as a query.
+  return SQL_STATEMENT_RE.test(value) && !/^\s*select\s+(?:a|an|the|your)\s+\w+\s+from\s+(?:the|your)\s+/i.test(value);
 }
 
+// Keep newlines so a multi-statement SQL file points to the offending relation.
 function cleanSql(value) {
-  return value
-    .replace(/\\"/g, '"')
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/--[^\n]*/g, "")
-    .replace(/\bfor\s+(?:no\s+key\s+)?(?:update|share)(?:\s+of\s+[\w\s,]+?)?(?:\s+(?:skip\s+locked|nowait))?\b/gi, " ")
-    .replace(/\bdo\s+update\b/gi, " ")
-    .replace(/\bis\s+(?:not\s+)?distinct\s+from\b/gi, " ")
-    .replace(/\b(?:extract|substring|trim|overlay|position)\s*\([^()]*\)/gi, " ");
+  return value.replace(/\\"/g, '"')
+    .replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/\b(?:for\s+(?:no\s+key\s+)?(?:update|share)|do\s+update|is\s+(?:not\s+)?distinct\s+from)\b/gi,
+      (m) => m.replace(/[^\n]/g, " "))
+    .replace(/\b(?:extract|substring|trim|overlay|position)\s*\([^()]*\)/gi, (m) => m.replace(/[^\n]/g, " "));
 }
 
-/** Returns SQL problems in one string literal written by `owner`. */
+const IDENTIFIER = /[A-Za-z_]\w*|"(?:""|[^"\n])+"/;
+const RELATION = new RegExp(
+  String.raw`\b(from|join|into|update|references|table|truncate(?!\s+table\b)|merge\s+into|create\s+schema|(?:create|alter|drop)\s+view|create\s+(?:unique\s+)?index\s+(?:if\s+not\s+exists\s+)?[\w."]+\s+on)` +
+    String.raw`\s+(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?(` + IDENTIFIER.source +
+    String.raw`)(?:\s*\.\s*(` + IDENTIFIER.source + String.raw`))?(?=(\s*\()?)`,
+  "gi",
+);
+const unquote = (id) => id.replace(/"/g, "").toLowerCase();
+
 export function sqlProblems(value, owner, schemas, manifest) {
-  const isSql = looksLikeSql(value);
-  const sql = cleanSql(value);
+  const cleaned = cleanSql(value);
+  if (!looksLikeSql(cleaned) && !/^\s*(?:from|join)\s+[\w"]+\s*\.\s*[\w"]+(?=\s|$|;)(?!\s+import\b)/i.test(cleaned)) return [];
+  // Commas in a FROM list introduce another relation. Commas inside functions,
+  // SELECT lists and nested expressions do not.
+  const sources = [false];
+  const sql = cleaned.replace(/"(?:""|[^"])*"|[(),;]|\b(?:from|where|group|order|limit|union|having|returning|offset|window)\b/gi, (token) => {
+    if (token === "(") sources.push(false);
+    else if (token === ")" && sources.length > 1) sources.pop();
+    else if (token === ",") return sources.at(-1) ? " JOIN " : token;
+    else if (!token.startsWith('"')) sources[sources.length - 1] = token.toLowerCase() === "from";
+    return token;
+  });
   const problems = [];
-  const cteNames = new Set(
-    [...sql.matchAll(/\b([A-Za-z_]\w*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)].map((m) => m[1].toLowerCase()),
-  );
-  const aliasNames = new Set(
-    [...sql.matchAll(/\)\s+(?:as\s+)?([A-Za-z_]\w*)/gi)].map((m) => m[1].toLowerCase()),
-  );
+  const ctes = new Set([...sql.matchAll(/\b([A-Za-z_]\w*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)]
+    .map((m) => m[1].toLowerCase()));
 
-  for (const m of sql.matchAll(TABLE_REF_RE)) {
+  for (const m of sql.matchAll(RELATION)) {
     const keyword = m[1].toLowerCase();
-    const ref = m[2];
-    const isCall = Boolean(m[3]);
-    const lower = ref.replace(/"/g, "").toLowerCase();
-    if (NOT_A_TABLE.has(lower)) continue;
-    const dot = lower.indexOf(".");
-    if (dot !== -1) {
-      const schema = lower.slice(0, dot);
-      if (schema === "public") {
-        problems.push({ rule: "MM011", message: `SQL uses '${ref}' in the public schema.` });
-      } else if (owner.schema && schema !== owner.schema && schemas.has(schema)) {
-        problems.push({
-          rule: "MM010",
-          message: `SQL in '${owner.name}' uses '${ref}', which belongs to the '${schemas.get(schema)}' module.`,
-        });
-      }
-      continue;
-    }
-    if (!isSql || isCall || keyword.startsWith("on")) continue;
-    if (cteNames.has(lower) || aliasNames.has(lower) || manifest.ignoreUnqualifiedTables.has(lower)) continue;
-    if (keyword === "table" && /^(?:if)$/i.test(ref)) continue;
-    problems.push({
-      rule: "MM012",
-      message: `SQL in '${owner.name}' names table '${ref}' without a schema${owner.schema ? ` (expected '${owner.schema}.${ref}')` : ""}.`,
+    const name = unquote(m[2]);
+    const ref = m[3] ? m[2] + "." + m[3] : m[2];
+    const report = (rule, message) => problems.push({
+      rule, message, offset: sql.slice(0, m.index).split("\n").length - 1,
     });
-  }
-
-  for (const m of sql.matchAll(/\bcreate\s+schema\s+(?:if\s+not\s+exists\s+)?"?([A-Za-z_]\w*)/gi)) {
-    const schema = m[1].toLowerCase();
-    if (owner.schema && schema !== owner.schema) {
-      problems.push({ rule: "MM010", message: `SQL in '${owner.name}' creates schema '${schema}', which it does not own.` });
-    }
-  }
-
-  if (isSql) {
-    for (const [schema, moduleName] of schemas) {
-      if (schema === owner.schema) continue;
-      const re = new RegExp(`(?<![\\w.])${schema}\\.[A-Za-z_]\\w*`, "gi");
-      for (const m of sql.matchAll(re)) {
-        if (problems.some((p) => p.rule === "MM010" && p.message.includes(`'${m[0]}'`))) continue;
-        problems.push({
-          rule: "MM010",
-          message: `SQL in '${owner.name}' uses '${m[0]}', which belongs to the '${moduleName}' module.`,
-        });
+    const source = keyword === "from" || keyword === "join";
+    // Parentheses after FROM/JOIN introduce a table function. After INTO/TABLE
+    // they introduce a column list, and the target still needs a schema.
+    if (source && (m[4] || /^(lateral|only)$/i.test(m[2]))) continue;
+    if (keyword === "update" && /^(set|of|skip|nowait)$/i.test(m[2])) continue;
+    if (m[3] || /^create\s+schema$/.test(keyword)) {
+      if (name === "public") {
+        report("MM011", "SQL uses '" + ref + "' in the public schema.");
+      } else if (name !== owner.schema && name !== "information_schema" && name !== "pg_catalog") {
+        const target = schemas.has(name) ? "owned by " + schemas.get(name) : "outside its schema";
+        report("MM010", "SQL in '" + owner.name + "' uses '" + ref + "', " + target + ".");
       }
+    } else if (!(source && ctes.has(name)) && !manifest.ignoreUnqualifiedTables.has(name)) {
+      report("MM012", "SQL in '" + owner.name + "' names table '" + ref + "' without a schema (expected '" +
+        owner.schema + "." + ref + "').");
     }
   }
   return problems;
@@ -470,11 +469,20 @@ export function runCheck({ manifestPath }) {
   let filesScanned = 0;
   for (const file of walkSourceFiles(manifest, manifest.rootDir)) {
     const language = languageForFile(file);
+    const relFile = rel(manifest, file);
+    const owner = ownerOf(instances, partsByKey, file);
+    let sqlOwner = owner?.instance.module;
+    if (language === "sql") {
+      const matches = manifest.sqlFiles.filter(({ pattern }) => pattern.test(relFile));
+      if (matches.length > 1) throw new ManifestError("Ambiguous SQL ownership for " + relFile);
+      if (matches.length) sqlOwner = manifest.modules.find((m) => m.key === matches[0].key);
+      if (!manifest.checkSql || !sqlOwner?.schema) continue;
+    }
     const text = fs.readFileSync(file, "utf8");
     filesScanned += 1;
-    const owner = ownerOf(instances, partsByKey, file);
-    const { refs, strings } = extractReferences({ text, language, filePath: file });
-    const relFile = rel(manifest, file);
+    const { refs, strings } = language === "sql"
+      ? { refs: [], strings: [{ value: text, line: 1 }] }
+      : extractReferences({ text, language, filePath: file });
     const seen = new Set();
 
     for (const ref of refs) {
@@ -489,7 +497,7 @@ export function runCheck({ manifestPath }) {
       const to = target.instance.module;
       if (from && from.key === to.key) continue;
       const publicTarget = isPublic(manifest, target);
-      const key = `${ref.line}:${to.key}:${target.part}`;
+      const key = `${ref.line}:${to.key}:${target.part}:${publicTarget}`;
       if (seen.has(key)) continue;
       seen.add(key);
 
@@ -519,10 +527,10 @@ export function runCheck({ manifestPath }) {
       }
     }
 
-    if (manifest.checkSql && owner) {
+    if (manifest.checkSql && sqlOwner?.schema) {
       for (const s of strings) {
-        for (const problem of sqlProblems(s.value, owner.instance.module, schemas, manifest)) {
-          report({ ...problem, file: relFile, line: s.line });
+        for (const { offset, ...problem } of sqlProblems(s.value, sqlOwner, schemas, manifest)) {
+          report({ ...problem, file: relFile, line: s.line + offset });
         }
       }
     }

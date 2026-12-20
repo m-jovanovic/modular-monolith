@@ -74,10 +74,11 @@ npx create-modular-monolith@latest check --json   # the same as JSON, for CI and
 ```
 
 - `roots`: folders whose subfolders are modules. A module can live under several roots (one per language, for example).
+- `requireAllRoots` (optional) requires each module under every root when true. Leave it off for projects that split modules across roots.
 - `publicParts`: the subfolders other modules may use. Everything else in a module is internal.
 - `hostParts` (optional): extra parts that host code (outside every module) may use, such as `["Application"]` when controllers send commands. By default host code may use only a module's root and public parts.
 - `dependsOn` (optional): the modules whose public parts this module may use. Leave it out to allow any.
-- `schema` (optional): the PostgreSQL schema the module owns. Turns on the SQL rules for that module.
+- `schema` (optional): the PostgreSQL schema the module owns. Turns on the SQL rules for that module. Schema names must be unique. The public schema is reserved.
 - `exclude` (optional): globs to skip, such as `"src/Legacy/**"`. Test folders and test files are skipped by default.
 - `sql` (optional): `{ "enabled": false }` turns the SQL rules off; `{ "allowUnqualified": ["dual"] }` allows table names without a schema.
 - `anchors` (optional): the name segments that come right before a module name in imports and namespaces. By default these are the root folder names (`Modules`, `modules`), `crate`, and the Cargo crate name.
@@ -88,12 +89,21 @@ npx create-modular-monolith@latest check --json   # the same as JSON, for CI and
 | `MM002` | A module uses a module that is not in its `dependsOn` |
 | `MM003` | Host code (outside every module) uses a module's internals. The module root and public parts are fine. |
 | `MM004` | A module folder is missing a required part |
-| `MM005` | A module in the manifest has no folder under any root |
+| `MM005` | A required module folder is missing |
 | `MM006` | A folder under a root is not in the manifest |
 | `MM007` | A root in the manifest does not exist |
 | `MM010` | SQL in a module uses or creates another module's schema |
 | `MM011` | SQL uses the `public` schema |
 | `MM012` | SQL names a table without a schema |
+
+The SQL rules cover source literals and standalone SQL files under a module. To check scripts in a shared directory, map each path or glob to one module. Use the top-level exclude list to skip generated copies.
+
+~~~json
+{
+  "sql": { "files": { "db/orders/**/*.sql": "orders", "db/catalog.sql": "catalog" } },
+  "exclude": ["**/generated.sql"]
+}
+~~~
 
 The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
 

@@ -85,9 +85,11 @@ describe("check: the template repository", () => {
   it("has a manifest and no violations in any of the six runtimes", () => {
     const result = runCheck({ manifestPath: path.join(REPO_ROOT, "modular-monolith.json") });
     assert.deepEqual(rulesOf(result), []);
-    assert.equal(result.modules.length, 5);
+    const config = loadManifest(path.join(REPO_ROOT, "modular-monolith.json"));
+    assert.equal(config.requireAllRoots, true);
+    assert.equal(result.modules.length, config.modules.length);
     for (const mod of result.modules) {
-      assert.equal(mod.folders.length, 6, `${mod.name} should have one folder per runtime`);
+      assert.equal(mod.folders.length, config.roots.length, `${mod.name} should have one folder per runtime`);
     }
     assert.ok(result.filesScanned > 500);
   });
@@ -286,7 +288,7 @@ describe("check: source scanning", () => {
     const { strings, code } = lexSource(text, "csharp");
     assert.deepEqual(
       strings.map((s) => s.value),
-      ['x ""y"" z', "\n  raw {a}\n  ", "p"],
+      ['x "y" z', "\n  raw {a}\n  ", "p"],
     );
     assert.equal(code.split("\n").length, text.split("\n").length);
     assert.equal(lineAt(text, text.indexOf("var d")), 7);
@@ -458,5 +460,108 @@ describe("check: command line", () => {
     const run = spawnSync(process.execPath, [BIN_PATH, "check", root], { encoding: "utf8" });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stdout, /MM001/);
+  });
+});
+
+describe("check: regression cases from existing repositories", () => {
+  function check(files, extra = {}) {
+    const root = writeTree({
+      "modular-monolith.json": manifest(["modules"], extra),
+      ...moduleSkeleton("modules", ["catalog", "orders", "billing"], ".cs"),
+      ...files,
+    });
+    return rulesOf(runCheck({ manifestPath: path.join(root, "modular-monolith.json") }));
+  }
+
+  it("tracks SQL targets independently of aliases, column lists, functions and quotes", () => {
+    assert.deepEqual(check({
+      "modules/orders/database/db.cs": [
+        'var a = "INSERT INTO customers (id) VALUES (1)";',
+        'var b = "SELECT * FROM legacy.orders";',
+        'var c = @"SELECT * FROM ""catalog"".""products""";',
+        'var d = "SELECT catalog.id FROM orders.orders AS catalog";',
+        'var e = "Select an item from the list";',
+        'var f = "SELECT * FROM generate_series(1,2)";',
+        'var g = "CREATE TABLE audit(id int)";',
+        'var h = "SELECT * FROM orders.orders /* JOIN catalog.products */";',
+        'var i = "SELECT o.id, o.name FROM orders.orders o, catalog.products p";',
+        'var j = "JOIN catalog.products ON true";',
+      ].join("\n"),
+    }), [
+      "MM010 modules/orders/database/db.cs:2",
+      "MM010 modules/orders/database/db.cs:3",
+      "MM010 modules/orders/database/db.cs:9",
+      "MM010 modules/orders/database/db.cs:10",
+      "MM012 modules/orders/database/db.cs:1",
+      "MM012 modules/orders/database/db.cs:7",
+    ]);
+  });
+
+  it("checks SQL inside modules and mapped resources with exclusions and accurate lines", () => {
+    const files = {
+      "modules/orders/database/db.sql": "-- FROM public.test\nSELECT *\nFROM catalog.products;",
+      "modules/orders/database/generated.sql": "SELECT * FROM public.skip;",
+      "resources/orders.sql": "SELECT 1;\nINSERT INTO public.audit(id) VALUES(1);",
+      "other.sql": "SELECT * FROM public.unowned;",
+    };
+    const sql = { files: { "resources/**/*.sql": "orders" } };
+    assert.deepEqual(check(files, { sql, exclude: ["**/generated.sql"] }), [
+      "MM010 modules/orders/database/db.sql:3", "MM011 resources/orders.sql:2",
+    ]);
+    assert.deepEqual(check(files, { sql: { ...sql, enabled: false } }), []);
+    assert.throws(() => check(files, { sql: { files: { "**/*.sql": "orders", "resources/*": "catalog" } } }), /Ambiguous/);
+  });
+
+  it("resolves grouped and relative Rust imports without mistaking prefixes for roots", () => {
+    assert.deepEqual(check({
+      "modules/orders/features/order.rs": [
+        "use crate::catalog::{contracts::Product};",
+        "use super::super::super::catalog::domain::Product;",
+        "use super::super::super::catalog::contracts::Api;",
+      ].join("\n"),
+      "modules/orders/features/mod.rs": "use super::super::billing::contracts::Event;",
+    }), ["MM001 modules/orders/features/order.rs:2", "MM002 modules/orders/features/mod.rs:1"]);
+  });
+
+  it("tracks Python names imported from packages, aliases and multiline groups", () => {
+    assert.deepEqual(check({
+      "modules/orders/features/order.py": [
+        "from app.modules.catalog import contracts",
+        "from ...catalog import contracts as api",
+        "from app.modules import billing",
+        "from app.modules.catalog import (contracts,\n domain as model)",
+      ].join("\n"),
+      "app.py": "from app.modules.catalog import domain",
+    }), [
+      "MM001 modules/orders/features/order.py:3",
+      "MM001 modules/orders/features/order.py:4",
+      "MM003 app.py:1",
+    ]);
+  });
+
+  it("checks long imports and distinct nested targets on the same line", () => {
+    assert.deepEqual(check({
+      "modules/orders/order.ts": "import {\n" + Array.from({ length: 70 }, (_, i) => "Product" + i + ",\n").join("") + '} from "../catalog/domain/index.js";',
+      "modules/catalog/application/contracts/Api.cs": "",
+      "modules/catalog/application/internal/Handler.cs": "",
+      "modules/orders/order.cs": "using App.Modules.Catalog.Application.Contracts; using App.Modules.Catalog.Application.Internal;",
+    }, { publicParts: ["application/contracts"] }), ["MM001 modules/orders/order.cs:1", "MM001 modules/orders/order.ts:72"]);
+  });
+
+  it("enforces module parity only when requested", () => {
+    const roots = ["modules", "other"];
+    const files = moduleSkeleton("other", ["catalog", "orders"], ".ts");
+    assert.deepEqual(check(files, { roots }), []);
+    assert.deepEqual(check(files, { roots, requireAllRoots: true }), ["MM005 other"]);
+  });
+
+  it("rejects duplicate or public schemas and malformed configuration", () => {
+    assert.throws(() => check({}, { modules: [{ name: "orders", schema: "orders" }, { name: "catalog", schema: "orders" }] }), /Duplicate schema/);
+    assert.throws(() => check({}, { modules: [{ name: "orders", schema: "public" }] }), /public schema/);
+    for (const bad of [{ requireAllRoots: 1 }, { sql: null }, { sql: { enabled: 1 } },
+      { sql: { allowUnqualified: [2] } }, { sql: { files: [] } }, { sql: { files: { "*.sql": "missing" } } },
+      { anchors: true }, { exclude: [""] }, { requiredParts: "domain" }, { publicParts: [null] }]) {
+      assert.throws(() => check({}, bad), ManifestError);
+    }
   });
 });

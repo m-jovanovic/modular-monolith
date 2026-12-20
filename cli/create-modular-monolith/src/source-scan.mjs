@@ -10,6 +10,7 @@
 import path from "node:path";
 
 export const LANGUAGE_BY_EXTENSION = {
+  ".sql": "sql",
   ".cs": "csharp",
   ".rs": "rust",
   ".go": "go",
@@ -158,6 +159,7 @@ export function lexSource(text, language) {
         const verbatim = m[0].includes("@");
         const end = readEscaped(q, '"', { doubledQuoteEscapes: verbatim, multiline: verbatim });
         pushString(i, end, q + 1, closeOf(q + 1, end));
+        if (verbatim) strings.at(-1).value = strings.at(-1).value.replace(/""/g, '"');
         i = end;
         continue;
       }
@@ -282,18 +284,25 @@ export function extractReferences({ text, language, filePath }) {
   const refs = [];
 
   if (language === "csharp" || language === "java" || language === "rust") {
+    const addPath = (segments, line) => {
+      if (language === "rust" && segments[0] === "super") {
+        // Rust files other than mod.rs define a module below their parent folder.
+        const { dir, name } = path.parse(filePath);
+        const base = ["mod", "lib", "main"].includes(name) ? dir : path.join(dir, name);
+        refs.push({ path: path.resolve(base, ...segments.map((s) => s === "super" ? ".." : s)), line });
+      } else refs.push({ segments, line });
+    };
+    let remaining = code;
     if (language === "rust") {
-      const useRe = /\buse\s+([^;]+);/g;
-      for (const m of code.matchAll(useRe)) {
-        for (const segments of expandRustUseTree(m[1])) {
-          refs.push({ segments, line: lineOf(m.index) });
-        }
-      }
+      // Only scan the expanded paths. A prefix before a brace is not itself an import.
+      remaining = code.replace(/\buse\s+([^;]+);/g, (statement, tree, index) => {
+        for (const segments of expandRustUseTree(tree)) addPath(segments, lineOf(index));
+        return " ".repeat(statement.length);
+      });
     }
-    for (const m of code.matchAll(CHAIN_RE)) {
+    for (const m of remaining.matchAll(CHAIN_RE)) {
       const segments = m[0].split(/\s*(?:\.|::)\s*/);
-      if (!IDENT_START.test(segments[0])) continue;
-      refs.push({ segments, line: lineOf(m.index) });
+      if (IDENT_START.test(segments[0])) addPath(segments, lineOf(m.index));
     }
   } else if (language === "go") {
     const importBlocks = [];
@@ -308,19 +317,14 @@ export function extractReferences({ text, language, filePath }) {
       }
     }
   } else if (language === "typescript") {
-    const specifiers = [];
-    const fromRe = /\b(?:import|export)\b[^;]*?\bfrom\s*$/;
+    // The previous literal or statement delimiter bounds an import, regardless
+    // of how many identifiers or lines precede "from".
+    let start = 0;
     for (const s of strings) {
-      const before = code.slice(Math.max(0, s.offset - 400), s.offset);
-      if (
-        fromRe.test(before) ||
-        /\bimport\s*$/.test(before) ||
-        /\b(?:import|require)\s*\(\s*$/.test(before)
-      ) {
-        specifiers.push(s);
-      }
-    }
-    for (const s of specifiers) {
+      const before = code.slice(start, s.offset);
+      start = s.offset + 1;
+      if (!/\b(?:import|export)\b[^;]*\bfrom\s*$/.test(before) &&
+          !/\bimport\s*$/.test(before) && !/\b(?:import|require)\s*\(\s*$/.test(before)) continue;
       const line = lineOf(s.offset);
       if (s.value.startsWith(".")) {
         refs.push({ path: path.resolve(path.dirname(filePath), s.value), line });
@@ -329,23 +333,18 @@ export function extractReferences({ text, language, filePath }) {
       }
     }
   } else if (language === "python") {
-    for (const m of code.matchAll(/^[ \t]*from\s+(\.*)([A-Za-z0-9_.]*)\s+import\s+([^\n]+)/gm)) {
+    for (const m of code.matchAll(/^[ \t]*from\s+(\.*)([\w.]*)\s+import\s+(\([^)]*\)|[^\n;]+)/gm)) {
       const dots = m[1].length;
-      const modulePath = m[2];
+      const segments = m[2] ? m[2].split(".") : [];
       const line = lineOf(m.index);
-      if (dots === 0) {
-        refs.push({ segments: modulePath.split("."), line });
-      } else {
-        let base = path.dirname(filePath);
-        for (let k = 1; k < dots; k++) base = path.dirname(base);
-        const rest = modulePath ? modulePath.split(".") : [];
-        refs.push({ path: path.join(base, ...rest), line });
-        if (!modulePath) {
-          for (const name of m[3].replace(/[()]/g, "").split(",")) {
-            const clean = name.trim().split(/\s+/)[0];
-            if (clean) refs.push({ path: path.join(base, clean), line });
-          }
-        }
+      let base = path.dirname(filePath);
+      for (let k = 1; k < dots; k++) base = path.dirname(base);
+      // The imported name may itself be a module or one of its public parts.
+      for (const item of m[3].replace(/[()]/g, "").split(",")) {
+        const name = item.trim().split(/\s+/)[0];
+        if (!name) continue;
+        if (dots) refs.push({ path: path.join(base, ...segments, name), line });
+        else refs.push({ segments: [...segments, name], line });
       }
     }
     for (const m of code.matchAll(/^[ \t]*import\s+([^\n]+)/gm)) {
