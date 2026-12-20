@@ -19,8 +19,11 @@ artifacts/
 !.env.example
 docs/
 tests/
+runtimes/dotnet/tests/
 cli/
 .agents/
+.claude/
+.githooks/
 .mcp.json
 *.md
 benchmarks/

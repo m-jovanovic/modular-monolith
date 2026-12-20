@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Rejects AI attribution in commit messages and commits made under an AI agent identity (AGENTS.md:
+# "Commit authorship & zero AI attribution"). Enabled with ./scripts/install-hooks.sh.
+set -euo pipefail
+
+msg_file="$1"
+ai_identity='claude|anthropic|codex|copilot|openai|chatgpt|gemini|cursor(agent)?|devin'
+
+# Ignore comment lines git strips anyway.
+body="$(grep -v '^#' "$msg_file" || true)"
+
+fail() {
+  echo "commit-msg: $1" >&2
+  echo "  See 'Commit authorship & zero AI attribution' in AGENTS.md." >&2
+  exit 1
+}
+
+trailers="$(grep -iE '^(Claude-Session:|(Co-Authored-By|Generated-By|Assisted-By):.*('"$ai_identity"'))' <<<"$body" || true)"
+if [ -n "$trailers" ]; then
+  fail "remove the AI attribution trailer(s):
+$(sed 's/^/    /' <<<"$trailers")"
+fi
+
+if grep -qiE 'generated with \[?(claude|codex|copilot|cursor)|🤖' <<<"$body"; then
+  fail "remove the 'Generated with ...' AI footer."
+fi
+
+for who in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+  ident="$(git var "$who" | sed -E 's/ [0-9]+ [+-][0-9]{4}$//')"
+  if grep -qiE "$ai_identity|noreply@anthropic\.com" <<<"$ident"; then
+    fail "${who%_IDENT} is an AI agent identity ($ident). Set git config user.name and user.email to a person."
+  fi
+done

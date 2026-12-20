@@ -7,7 +7,9 @@ version: 2
 
 updates:
   - package-ecosystem: nuget
-    directory: /
+    directories:
+      - /runtimes/dotnet
+      - /tests
     schedule:
       interval: weekly
       day: monday
@@ -32,7 +34,7 @@ updates:
 
   - package-ecosystem: npm
     directories:
-      - /src/Web
+      - /web
       - /runtimes/typescript
     schedule:
       interval: weekly
@@ -119,7 +121,7 @@ updates:
 
   - package-ecosystem: docker
     directories:
-      - /src/Web
+      - /web
       - /runtimes/dotnet
       - /runtimes/rust
       - /runtimes/go

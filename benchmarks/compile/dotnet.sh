@@ -6,8 +6,8 @@ PROJECT="src/Api/ModularMonolith.Api.csproj"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
 copy_sources() {
-  cp /repo/global.json /repo/Directory.Build.props /repo/Directory.Packages.props /repo/.editorconfig .
-  tar -C /repo --exclude=bin --exclude=obj -cf - src/Api src/Common | tar -xf -
+  cp /repo/runtimes/dotnet/global.json /repo/runtimes/dotnet/Directory.Build.props /repo/runtimes/dotnet/Directory.Packages.props /repo/.editorconfig .
+  tar -C /repo/runtimes/dotnet --exclude=bin --exclude=obj -cf - src/Api src/Common | tar -xf -
 }
 
 fetch_dependencies() { dotnet restore "$PROJECT"; }

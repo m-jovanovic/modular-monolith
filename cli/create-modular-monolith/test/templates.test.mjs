@@ -22,7 +22,7 @@ describe("templates module", () => {
       includeUi: true,
     });
     assert.ok(withUi.includes("name: acme-platform"));
-    assert.ok(withUi.includes("context: ./src/Web"));
+    assert.ok(withUi.includes("context: ./web"));
     assert.ok(withUi.includes("container_name: acme-platform-web"));
 
     const nonDotnetNoUi = buildDockerCompose({
@@ -138,7 +138,7 @@ describe("templates module", () => {
       const ciWithUi = buildCiWorkflow({ runtime: rt.id, includeUi: true });
       assert.ok(ciWithUi.includes(`Verify Modular Monolith (${rt.id})`));
       assert.ok(ciWithUi.includes("verify-web:"));
-      assert.ok(ciWithUi.includes(rt.id === "dotnet" ? "src/Web" : "web"));
+      assert.ok(ciWithUi.includes("npm --prefix web"));
 
       const ciNoUi = buildCiWorkflow({ runtime: rt.id, includeUi: false });
       assert.equal(ciNoUi.includes("verify-web:"), false);
@@ -240,9 +240,9 @@ describe("templates module", () => {
   });
 
   it("buildDotnetRootVerifyPs1 and buildDotnetRootVerifySh toggle web build blocks", () => {
-    assert.ok(buildDotnetRootVerifyPs1({ includeUi: true }).includes("src/Web/package.json"));
-    assert.equal(buildDotnetRootVerifyPs1({ includeUi: false }).includes("src/Web/package.json"), false);
-    assert.ok(buildDotnetRootVerifySh({ includeUi: true }).includes("src/Web/package.json"));
-    assert.equal(buildDotnetRootVerifySh({ includeUi: false }).includes("src/Web/package.json"), false);
+    assert.ok(buildDotnetRootVerifyPs1({ includeUi: true }).includes("web/package.json"));
+    assert.equal(buildDotnetRootVerifyPs1({ includeUi: false }).includes("web/package.json"), false);
+    assert.ok(buildDotnetRootVerifySh({ includeUi: true }).includes("web/package.json"));
+    assert.equal(buildDotnetRootVerifySh({ includeUi: false }).includes("web/package.json"), false);
   });
 });
