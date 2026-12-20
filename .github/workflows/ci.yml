@@ -219,7 +219,7 @@ jobs:
         id: reportgen-cache
         with:
           path: ~/.modular-monolith-tools/reportgenerator
-          key: reportgenerator-${{ runner.os }}-5.6.1
+          key: reportgenerator-${{ runner.os }}-5.6.3
 
       - name: Run .NET 11 Build, Parallel Architecture/Unit/Integration & SQL Gates (with Coverage)
         run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web --coverage
@@ -229,7 +229,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x "$HOME/.modular-monolith-tools/reportgenerator/reportgenerator" ]; then
-            dotnet tool install --tool-path "$HOME/.modular-monolith-tools/reportgenerator" dotnet-reportgenerator-globaltool --version 5.6.1
+            dotnet tool install --tool-path "$HOME/.modular-monolith-tools/reportgenerator" dotnet-reportgenerator-globaltool --version 5.6.3
           fi
           "$HOME/.modular-monolith-tools/reportgenerator/reportgenerator" \
             -reports:"coverage/**/coverage.cobertura.xml" \
