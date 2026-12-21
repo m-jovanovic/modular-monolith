@@ -111,6 +111,8 @@ class ArchitectureAndSchemaTests {
     static void importProductionClasses() {
         importedClasses = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                // javac compiles package-info.java to a synthetic interface, which is not a declared one.
+                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_PACKAGE_INFOS)
                 .importPackages("io.modularmonolith");
         assertFalse(importedClasses.isEmpty(), "Expected io.modularmonolith production classes to be imported.");
     }
