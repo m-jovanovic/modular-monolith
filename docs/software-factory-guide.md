@@ -2,17 +2,19 @@
 
 This repository is designed so AI coding agents (Google Antigravity, Claude Code, Cursor, Codex, GitHub Copilot) can build features, add modules, or re-target the entire repository to a new domain with deterministic guardrails.
 
-## 1. Context Architecture (Progressive Disclosure)
+## 1. Where a rule lives
 
-Instead of dumping thousands of lines into a single prompt file:
-1. **Always-On Guardrails (`AGENTS.md`)**:
-   - Root [AGENTS.md](../AGENTS.md) defines the 6 Golden Rules, the Module/Schema Ownership table, and the **Skills Routing Table**.
-   - Directory-scoped rules ([runtimes/dotnet/src/Api/Modules/AGENTS.md](../runtimes/dotnet/src/Api/Modules/AGENTS.md), [runtimes/dotnet/tests/AGENTS.md](../runtimes/dotnet/tests/AGENTS.md), [web/AGENTS.md](../web/AGENTS.md)) inject concise layer-specific constraints only when an agent works in those paths.
-2. **On-Demand Procedural Skills (`.agents/skills/*/SKILL.md`)**:
-   - Agents load only the runbook and templates needed for the current task, from nine skills: `domain-adaptation`, `scaffold-module`, `add-vertical-slice`, `cross-module-messaging`, `configure-auth-idp`, `database-migrations`, `verify-architecture`, `observe-telemetry`, `frontend-feature`. `.agents/skills/polyglot-adapters.md` maps each one onto the Rust, Go, TypeScript, Python and Java runtimes.
-3. **Executable Automation (`scripts/`)**:
-   - `scripts/new-module.ps1` & `scripts/new-module.sh` scaffold a new module folder (`Contracts`, `Domain`, `Features`, `Database`). For .NET that is `runtimes/dotnet/src/Api/Modules/<Module>/` in the `ModularMonolith.Api` project, with its `DbContext`, permissions and module registration; for the other runtimes (`--runtime`) it creates the folders and the schema constant.
-   - `scripts/verify.ps1` & `scripts/verify.sh` give agents a single command to validate compilation (`TreatWarningsAsErrors`), `SonarAnalyzer.CSharp`, the architecture & schema tests (56 test cases in .NET, plus each runtime's own suite with `--runtime`), unit tests, PostgreSQL integration tests, and Vite production bundling.
+A rule that a machine can check is a check, not an instruction. Agents usually follow instructions, but a failing test always stops them.
+
+| What | Where | When an agent meets it |
+| :--- | :--- | :--- |
+| Module boundaries, layers, schema ownership | Architecture tests and the SQL audit in every runtime, run by `./scripts/verify.sh` and CI | When a change breaks one |
+| One migration per module, generated schema files, formatting, commit authorship | `.githooks/`, `.claude/hooks/`, CI | Before an edit or commit |
+| Judgment calls: event order, locking, when to copy data | [AGENTS.md](../AGENTS.md) | Every session |
+| Rules for one area | [.NET modules](../runtimes/dotnet/src/Api/Modules/AGENTS.md), [web/](../web/AGENTS.md) | When it works there |
+| Multi-step jobs | `.agents/skills/`: `database-migrations`, `scaffold-module`, `domain-adaptation`, `observe-telemetry` | When the task matches |
+
+Before you add a line to `AGENTS.md`, ask whether an agent could find it out by reading the code, and whether a test could enforce it instead. If either is true, leave it out.
 
 ## 2. Example Agent Prompts
 
@@ -27,6 +29,5 @@ Instead of dumping thousands of lines into a single prompt file:
 
 ## 3. Compatibility Across Coding Agents
 
-- **Antigravity / Codex / Open Agent Skills**: Discovers `AGENTS.md` and `.agents/skills/*/SKILL.md` natively.
-- **Claude Code**: The root `CLAUDE.md` is one line, `@AGENTS.md`. If you want Claude Code to list the skills as its own, symlink `.claude/skills` -> `.agents/skills`.
-- **Cursor / Windsurf / Copilot**: Reads `AGENTS.md` natively from the repository root and subdirectories.
+- **Codex, Cursor, Copilot, OpenCode and others** read `AGENTS.md`, and most find `.agents/skills/` on their own.
+- **Claude Code** reads `CLAUDE.md`, so each `AGENTS.md` has a one-line `CLAUDE.md` beside it that imports it. It lists skills only from `.claude/skills/`, where each entry points to the playbook in `.agents/skills/`. When you change a skill's name or description, change both; a CLI test compares them.

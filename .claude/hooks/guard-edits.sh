@@ -3,6 +3,7 @@
 #   1. Edits go into an isolated .worktrees/<task> checkout, never the primary checkout. Skipped in
 #      Claude Code cloud sessions (already an isolated container) and when MM_ALLOW_PRIMARY_EDITS=1.
 #   2. A module has exactly one migration (InitialCreate); a second one is refused.
+#   3. The other runtimes' schema files are generated from that migration; editing one by hand is refused.
 # Exit code 2 blocks the tool call and shows the message to Claude.
 set -uo pipefail
 
@@ -29,7 +30,7 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] && [ "${MM_ALLOW_PRIMARY_EDITS:-}" !=
     case "$relative" in
       .worktrees/*) ;;
       *)
-        echo "Blocked: $relative is in the primary checkout. Create a worktree first (AGENTS.md, 'Parallel Development & Git Worktrees'):" >&2
+        echo "Blocked: $relative is in the primary checkout. Create a worktree first (AGENTS.md, 'Git workflow'):" >&2
         echo "  git worktree add -b feat/<task> .worktrees/<task> origin/main" >&2
         echo "and edit the file under .worktrees/<task>/. Set MM_ALLOW_PRIMARY_EDITS=1 only if the user asked to work in the primary checkout." >&2
         exit 2
@@ -46,6 +47,12 @@ if [[ "$relative" =~ (^|/)runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrati
     echo "Blocked: $(basename "$existing") already exists. Each module has exactly one migration: fold the change into InitialCreate (.agents/skills/database-migrations/SKILL.md)." >&2
     exit 2
   fi
+fi
+
+# 3. Generated schema files.
+if [[ "$relative" =~ (^|/)runtimes/((go|rust|python)/.*/database/schema\.sql|java/src/main/resources/db/[^/]+\.sql|typescript/.*/database/schema-sql\.ts)$ ]]; then
+  echo "Blocked: $relative is generated from the module's .NET EF Core migration. Change the migration, then run 'dotnet run scripts/SyncRuntimeSchemas.cs' (.agents/skills/database-migrations/SKILL.md)." >&2
+  exit 2
 fi
 
 exit 0

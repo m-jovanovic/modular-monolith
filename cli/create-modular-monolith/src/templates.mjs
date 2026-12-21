@@ -350,7 +350,7 @@ KEYCLOAK_ADMIN_PASSWORD=admin`
       ? `# --- Authentication (Manual OIDC Setup: ${provider.shortLabel} + In-App RBAC) ---
 # Replace the placeholder values below with your ${provider.shortLabel} tenant details.
 # Full recipes for Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel, and Keycloak:
-#   .agents/skills/configure-auth-idp/SKILL.md
+#   docs/external-identity-providers.md
 AUTH_MODE=Oidc
 AUTH_OIDC_AUTHORITY=${provider.authority}
 AUTH_OIDC_AUDIENCE=${provider.audience}
@@ -561,11 +561,13 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".claude/**"
   pull_request:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".claude/**"
   workflow_dispatch:
 
 concurrency:
@@ -584,71 +586,69 @@ ${verifyJob}
 ${webJob}`;
 }
 
+/** The agent skills a generated project gets. Only the .NET runtime has EF Core migrations to manage. */
+export function skillsForRuntime(runtime) {
+  return ["domain-adaptation", "scaffold-module", ...(runtime === "dotnet" ? ["database-migrations"] : []), "observe-telemetry"];
+}
+
+const MODULE_LAYOUT = {
+  dotnet: { modules: "src/Api/Modules/<Module>/" },
+  rust: { modules: "crates/modules/src/<module>/", schema: "crates/modules/src/<module>/database/schema.sql" },
+  go: { modules: "internal/modules/<module>/", schema: "internal/modules/<module>/database/schema.sql" },
+  typescript: { modules: "src/modules/<module>/", schema: "src/modules/<module>/database/schema-sql.ts" },
+  python: { modules: "modular_monolith/modules/<module>/", schema: "modular_monolith/modules/<module>/database/schema.sql" },
+  java: { modules: "src/main/java/io/modularmonolith/modules/<module>/", schema: "src/main/resources/db/<module>.sql" },
+};
+
 export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi }) {
-  const uiLocation = "web";
-  const moduleTable =
+  const layout = MODULE_LAYOUT[runtimeDescriptor.id];
+  const modules =
     mode === "skeleton"
-      ? `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
-| :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
-| *(Your Domain Modules)* | \`<module_schema>\` | Define your Bounded Contexts in \`DOMAIN_BRIEF.md\` and scaffold via \`.agents/skills/domain-adaptation/SKILL.md\`. | \`<Module>.Contracts\` | — |`
-      : `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
-| :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
-| **Catalog** | \`catalog\` | Categories, SKUs, pricing, lifecycle (\`Draft\` -> \`Active\` -> \`Discontinued\`). | \`Catalog.Contracts\` (events + \`ICatalogPublicApi\`) | — |
-| **Inventory** | \`inventory\` | Warehouse stock, \`FOR UPDATE\` order stock reservations, movements, low-stock alerts. | \`Inventory.Contracts\` | \`product-published\`, \`product-discontinued\`, \`order-placed\`, \`order-cancelled\`, \`shipment-dispatched\` |
-| **Orders** | \`orders\` | Local customer projection, purchase orders, stock confirmation / \`StockRejected\` saga compensation. | \`Orders.Contracts\` | \`user-registered\`, \`user-profile-updated\`, \`order-stock-reserved\`, \`order-stock-rejected\`, \`shipment-dispatched\`, \`shipment-delivered\` |
-| **Shipments** | \`shipments\` | Warehouse fulfillment (\`Pending\` -> \`Picking\` -> \`Packed\` -> \`Dispatched\` -> \`Delivered\`). | \`Shipments.Contracts\` | \`order-stock-reserved\`, \`order-cancelled\` |`;
+      ? "It starts with one module, `users` (accounts, roles, permissions). Describe your own in `DOMAIN_BRIEF.md`, then use the `domain-adaptation` skill."
+      : "It starts with a sample shop: `users`, `catalog`, `inventory`, `orders` and `shipments`. The `domain-adaptation` skill replaces it with your own domain.";
+  const example =
+    mode === "skeleton" ? "" : " The handlers that reserve stock for an order and create its shipment show how.";
+  const schemaChanges = layout.schema
+    ? `Each module's schema is one SQL file, \`${layout.schema}\`, which the app runs at startup. Change it in place. It uses \`IF NOT EXISTS\`, so a changed column never reaches an existing database: recreate the local one with \`docker compose down -v\`, which deletes its data. Choose a migration tool before the product has production data.`
+    : "Each module has one EF Core migration, `InitialCreate`. Until the product has production data, change that migration instead of adding more. Follow the `database-migrations` skill.";
 
-  const polyglotNote =
-    runtimeDescriptor.id !== "dotnet"
-      ? `\n> **Language Adapter Reference**: Also consult \`.agents/skills/polyglot-adapters.md\` for exact \`${runtimeDescriptor.label}\` naming, folder layout, and bounded-channel idioms.\n`
-      : "";
+  return `# ${projectName}
 
-  return `# ${projectName} — Modular Monolith Agent Playbook (${runtimeDescriptor.label})
+A modular monolith in ${runtimeDescriptor.label} with PostgreSQL 18: one deployable, split into modules in \`${layout.modules}\`. ${modules}
 
-This repository is an **Agentic Modular Monolith Software Factory** scaffolded with \`create-modular-monolith\` targeting **${runtimeDescriptor.label}** (\`${runtimeDescriptor.stack}\`), **PostgreSQL 18** schema-per-module isolation, **Traefik v3** Strangler-Fig edge routing, and **Grafana OpenTelemetry (\`grafana/otel-lgtm\`)**.
-
-## 1. Golden Architectural Rules (Non-Negotiable)
-
-1. **Strict Module Isolation**: Every Bounded Context has a public \`Contracts\` surface (integration events + optional narrow read-only public API) and private \`Domain\`, \`Features\` (one file per use case), and \`Database\` parts. **Never** use another module's \`Domain\`, \`Features\`, or \`Database\`. Keep it simple: no handler, repository, or unit-of-work interfaces.
-2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (\`snake_case\`). **Zero tables are permitted in \`public\`.** Every SQL query MUST qualify \`<module_schema>.<table>\` and NEVER join or read another module's schema.
-3. **CQRS & Deterministic Concurrency**: Rich DDD aggregates on writes (with \`SELECT *, xmin ... ORDER BY <id> FOR UPDATE\` on contended resources) and fast read-only SQL projections strictly inside the owning schema.
-4. **Bounded-Channel Topic Pub/Sub + Outbox/Inbox**: Domain events persist atomically to \`<schema>.outbox_messages\` (with W3C \`trace_parent\`), route in \`O(1)\` to per-subscriber bounded queues (\`${runtimeDescriptor.channel}\`), and execute idempotently via \`<schema>.inbox_message_consumers\`.
-5. **Typed Result Pattern Over Exceptions**: Expected domain/validation errors return typed \`Result\` values mapped to RFC 9457 \`ProblemDetails\` (\`400\`/\`404\`/\`409\` + \`errors[]\`).
-6. **Zero-Warning Build & Architecture Guardrails**: Enforced by \`${runtimeDescriptor.guardrail}\`. Never weaken architecture or SQL tests to make a failing change pass.
-
-## 2. Module Ownership & Schema Map
-
-${moduleTable}
-
-## 3. Software Factory Skills Routing
-${polyglotNote}
-| Task / Goal | Skill to Read First |
-| :--- | :--- |
-| Adapt this repo to your **business domain** (\`DOMAIN_BRIEF.md\`) | \`.agents/skills/domain-adaptation/SKILL.md\` |
-| Scaffold a **new Bounded Context module** end-to-end | \`.agents/skills/scaffold-module/SKILL.md\` |
-| Implement a **Command, Query, Aggregate behavior, or HTTP Endpoint** | \`.agents/skills/add-vertical-slice/SKILL.md\` |
-| Wire **Integration Events** over Bounded Channels or expose a \`Contracts\` public API | \`.agents/skills/cross-module-messaging/SKILL.md\` |
-| Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | \`.agents/skills/configure-auth-idp/SKILL.md\` |
-| Add/modify **PostgreSQL schemas, migrations, \`FOR UPDATE\` locks, or SQL queries** | \`.agents/skills/database-migrations/SKILL.md\` |
-| Run quality gates & diagnose boundary/SQL guardrail violations | \`.agents/skills/verify-architecture/SKILL.md\` |
-| Query live **Grafana OpenTelemetry (\`otel-lgtm\`)** traces (Tempo), logs (Loki), or metrics | \`.agents/skills/observe-telemetry/SKILL.md\` |${
-    includeUi
-      ? `\n| Add or update views in the **React 19 + TailwindCSS** UI (\`${uiLocation}\`) | \`.agents/skills/frontend-feature/SKILL.md\` |`
-      : ""
-  }
-
-## 4. Verification & Local Stack Commands
+## Commands
 
 \`\`\`sh
-# Fast inner-loop build, zero-warning linter, architecture/SQL guardrails & unit tests:
-./verify.sh          # or ./verify.ps1 on Windows PowerShell
-
-# Boot PostgreSQL 18 + Monolith API + Traefik v3 (:5000) + Grafana OTel (:3001)${includeUi ? " + React UI (:3000)" : ""}:
-cp .env.example .env
-docker compose up -d --build
+./verify.sh --fast               # build, lint, architecture and SQL rules, unit tests (verify.ps1 -Fast on Windows)
+./verify.sh                      # adds integration tests (Docker)
+docker compose up -d --build     # the whole stack; copy .env.example to .env first
 \`\`\`
+
+## Rules
+
+The architecture tests enforce these, and their failure messages name the fix. Never weaken a test to get a change through.
+
+- A module uses another module only through its \`contracts\`. The host uses only a module's root and \`contracts\`.
+- A module's SQL names its own schema on every table (\`users.users\`) and never touches another module's schema or \`public\`.
+
+Tests can't fully check these:
+
+- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in \`contracts\` only when a request must validate or snapshot something right now, and never to change its state.
+- **Event handlers**: events arrive more than once, at the same time, and out of order. Lock the aggregate's row, check its state, and give the right result when a later event comes first.${example}
+- **Publishing**: raise a domain event on the aggregate. It is written to the module's outbox in the same transaction as the change. Don't publish to the bus from a command handler.
+- **Locking**: load what you change with \`SELECT ... FOR UPDATE\`. Lock several rows in one sorted statement (\`ORDER BY id FOR UPDATE\`), or concurrent requests deadlock.
+- **Errors**: return a \`Result\` for an expected failure (it becomes RFC 9457 \`ProblemDetails\`). Exceptions are for infrastructure faults.
+- **Simplicity**: one file per use case, concrete classes, no interface with a single implementation. \`contracts\` is the exception.
+
+## Schema changes
+
+${schemaChanges}
+
+## Skills
+
+\`.agents/skills/\` has a playbook for each multi-step job: ${skillsForRuntime(runtimeDescriptor.id).map((skill) => `\`${skill}\``).join(", ")}. For anything else, copy the nearest existing use case.${
+    includeUi ? "\n\nThe React console is in `web/` and has its own `AGENTS.md`." : ""
+  }
 `;
 }
 
@@ -717,7 +717,7 @@ This local Compose profile imports the [development realm](./infra/keycloak/modu
       ? `
 ## Manual OIDC Setup (${provider.shortLabel})
 
-Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options.
+Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`docs/external-identity-providers.md\`](./docs/external-identity-providers.md) for provider recipes and claim mapping options.
 `
       : "";
 

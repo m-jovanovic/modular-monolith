@@ -157,6 +157,8 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
         }
     }
 
+    violations.AddRange(FindSchemaCopyDrift(root));
+
     if (violations.Count > 0)
     {
         Console.Error.WriteLine($"SQL Schema-per-Module Audit FAILED ({violations.Count} violation(s) across {scannedFiles} files):");
@@ -170,6 +172,65 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
 
     Console.WriteLine($"SQL Schema-per-Module Audit PASSED: 0 cross-schema or unqualified SQL references across {scannedFiles} module source files ({targets.Count} runtime(s)).");
     return 0;
+}
+
+// The schema files of the other runtimes are generated from the module's EF Core migration, so they must name that
+// migration and hold the same SQL. This catches a hand edit in milliseconds, without building .NET; CI also runs
+// SyncRuntimeSchemas.cs --check, which compares them with the migration itself.
+static IEnumerable<string> FindSchemaCopyDrift(string root)
+{
+    const string Fix =
+        "Never edit this file: change the module's EF Core migration, then run 'dotnet run scripts/SyncRuntimeSchemas.cs' (.agents/skills/database-migrations/SKILL.md).";
+
+    string modulesDir = Path.Combine(root, "runtimes", "dotnet", "src", "Api", "Modules");
+    foreach (string moduleDir in Directory.Exists(modulesDir) ? Directory.GetDirectories(modulesDir) : [])
+    {
+        string migrationsDir = Path.Combine(moduleDir, "Database", "Migrations");
+        string? migrationId = Directory.Exists(migrationsDir)
+            ? Directory.GetFiles(migrationsDir, "*_InitialCreate.cs").Select(Path.GetFileNameWithoutExtension).SingleOrDefault()
+            : null;
+        string schemasFile = Path.Combine(moduleDir, "Database", "Schemas.cs");
+        if (migrationId is null || !File.Exists(schemasFile))
+        {
+            continue;
+        }
+
+        string schema = Regex.Match(File.ReadAllText(schemasFile), @"const string \w+ = ""([a-z][a-z0-9_]*)""", RegexOptions.None, TimeSpan.FromSeconds(1)).Groups[1].Value;
+        string[] copies =
+        [
+            $"runtimes/go/internal/modules/{schema}/database/schema.sql",
+            $"runtimes/rust/crates/modules/src/{schema}/database/schema.sql",
+            $"runtimes/python/modular_monolith/modules/{schema}/database/schema.sql",
+            $"runtimes/java/src/main/resources/db/{schema}.sql",
+            $"runtimes/typescript/src/modules/{schema}/database/schema-sql.ts",
+        ];
+
+        (string Path, string Sql)[] found = copies
+            .Where(copy => File.Exists(Path.Combine(root, copy)))
+            .Select(copy => (copy, ReadSchemaSql(Path.Combine(root, copy))))
+            .ToArray();
+        string? agreed = found.GroupBy(f => f.Sql).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key;
+
+        foreach ((string path, string sql) in found)
+        {
+            if (!sql.Contains($"EF Core migration {migrationId}.", StringComparison.Ordinal))
+            {
+                yield return $"[schema] {path} was not generated from {migrationId}. {Fix}";
+            }
+            else if (sql != agreed)
+            {
+                yield return $"[schema] {path} differs from the same module's schema in the other runtimes. {Fix}";
+            }
+        }
+    }
+
+    static string ReadSchemaSql(string path)
+    {
+        string text = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string TypeScriptStart = "String.raw`\n";
+        int start = path.EndsWith(".ts", StringComparison.Ordinal) ? text.IndexOf(TypeScriptStart, StringComparison.Ordinal) : -1;
+        return start < 0 ? text : text[(start + TypeScriptStart.Length)..text.LastIndexOf('`')];
+    }
 }
 
 static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
@@ -197,111 +258,111 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
     switch (runtime)
     {
         case "rust":
-        {
-            // One modular-monolith-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
-            string modulesSrc = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src");
-            string modDir = Path.Combine(modulesSrc, schemaName);
-            foreach (string part in new[] { "contracts", "domain", "features", "database" })
             {
-                Directory.CreateDirectory(Path.Combine(modDir, part));
-                File.WriteAllText(Path.Combine(modDir, part, "mod.rs"), $"//! {moduleName} {part}.\n", utf8);
+                // One modular-monolith-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
+                string modulesSrc = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src");
+                string modDir = Path.Combine(modulesSrc, schemaName);
+                foreach (string part in new[] { "contracts", "domain", "features", "database" })
+                {
+                    Directory.CreateDirectory(Path.Combine(modDir, part));
+                    File.WriteAllText(Path.Combine(modDir, part, "mod.rs"), $"//! {moduleName} {part}.\n", utf8);
+                }
+                File.WriteAllText(
+                    Path.Combine(modDir, "mod.rs"),
+                    $"//! {moduleName} module root. Other modules may only use `contracts`.\n\npub mod contracts;\npub mod database;\npub mod domain;\npub mod features;\n\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n",
+                    utf8);
+                string libRs = Path.Combine(modulesSrc, "lib.rs");
+                if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
+                {
+                    File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
+                }
+                Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
             }
-            File.WriteAllText(
-                Path.Combine(modDir, "mod.rs"),
-                $"//! {moduleName} module root. Other modules may only use `contracts`.\n\npub mod contracts;\npub mod database;\npub mod domain;\npub mod features;\n\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n",
-                utf8);
-            string libRs = Path.Combine(modulesSrc, "lib.rs");
-            if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
-            {
-                File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
-            }
-            Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-            PrintSchemaNextSteps(moduleName, schemaName, runtime);
-            return 0;
-        }
         case "go":
-        {
-            // A module is contracts/domain/features/database packages plus module.go at the module root.
-            string modDir = Path.Combine(root, "runtimes", "go", "internal", "modules", schemaName);
-            string pkg = schemaName.Replace("_", "");
-            foreach (string part in new[] { "contracts", "domain", "features", "database" })
             {
-                string pkgDir = Path.Combine(modDir, part);
-                Directory.CreateDirectory(pkgDir);
-                File.WriteAllText(Path.Combine(pkgDir, $"{part}.go"), $"// Package {part} holds the {moduleName} module's {part}.\npackage {part}\n", utf8);
+                // A module is contracts/domain/features/database packages plus module.go at the module root.
+                string modDir = Path.Combine(root, "runtimes", "go", "internal", "modules", schemaName);
+                string pkg = schemaName.Replace("_", "");
+                foreach (string part in new[] { "contracts", "domain", "features", "database" })
+                {
+                    string pkgDir = Path.Combine(modDir, part);
+                    Directory.CreateDirectory(pkgDir);
+                    File.WriteAllText(Path.Combine(pkgDir, $"{part}.go"), $"// Package {part} holds the {moduleName} module's {part}.\npackage {part}\n", utf8);
+                }
+                File.WriteAllText(
+                    Path.Combine(modDir, "module.go"),
+                    $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
+                    utf8);
+                Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
             }
-            File.WriteAllText(
-                Path.Combine(modDir, "module.go"),
-                $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
-                utf8);
-            Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-            PrintSchemaNextSteps(moduleName, schemaName, runtime);
-            return 0;
-        }
         case "typescript":
-        {
-            string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
-            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                Directory.CreateDirectory(Path.Combine(modDir, folder));
+                string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
+                foreach (string folder in new[] { "contracts", "domain", "features", "database" })
+                {
+                    Directory.CreateDirectory(Path.Combine(modDir, folder));
+                }
+                File.WriteAllText(Path.Combine(modDir, "contracts", "index.ts"), "// Integration events and read-only APIs other modules may import.\nexport {};\n", utf8);
+                File.WriteAllText(Path.Combine(modDir, "domain", "index.ts"), "// Aggregates, value objects, domain events and errors. No SQL, HTTP or framework imports.\nexport {};\n", utf8);
+                File.WriteAllText(Path.Combine(modDir, "database", "schema.ts"), $"export const SCHEMA_NAME = \"{schemaName}\" as const;\n", utf8);
+                File.WriteAllText(
+                    Path.Combine(modDir, "index.ts"),
+                    $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
+                    utf8);
+                Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
             }
-            File.WriteAllText(Path.Combine(modDir, "contracts", "index.ts"), "// Integration events and read-only APIs other modules may import.\nexport {};\n", utf8);
-            File.WriteAllText(Path.Combine(modDir, "domain", "index.ts"), "// Aggregates, value objects, domain events and errors. No SQL, HTTP or framework imports.\nexport {};\n", utf8);
-            File.WriteAllText(Path.Combine(modDir, "database", "schema.ts"), $"export const SCHEMA_NAME = \"{schemaName}\" as const;\n", utf8);
-            File.WriteAllText(
-                Path.Combine(modDir, "index.ts"),
-                $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
-                utf8);
-            Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-            PrintSchemaNextSteps(moduleName, schemaName, runtime);
-            return 0;
-        }
         case "python":
-        {
-            string modDir = Path.Combine(root, "runtimes", "python", "modular_monolith", "modules", schemaName);
-            Directory.CreateDirectory(modDir);
-            foreach (string folder in new[] { "contracts", "domain", "features", "database" })
             {
-                Directory.CreateDirectory(Path.Combine(modDir, folder));
-                File.WriteAllText(Path.Combine(modDir, folder, "__init__.py"), "", utf8);
+                string modDir = Path.Combine(root, "runtimes", "python", "modular_monolith", "modules", schemaName);
+                Directory.CreateDirectory(modDir);
+                foreach (string folder in new[] { "contracts", "domain", "features", "database" })
+                {
+                    Directory.CreateDirectory(Path.Combine(modDir, folder));
+                    File.WriteAllText(Path.Combine(modDir, folder, "__init__.py"), "", utf8);
+                }
+                File.WriteAllText(Path.Combine(modDir, "database", "schema.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
+                File.WriteAllText(
+                    Path.Combine(modDir, "__init__.py"),
+                    $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
+                    utf8);
+                Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
             }
-            File.WriteAllText(Path.Combine(modDir, "database", "schema.py"), $"SCHEMA_NAME = \"{schemaName}\"\n", utf8);
-            File.WriteAllText(
-                Path.Combine(modDir, "__init__.py"),
-                $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
-                utf8);
-            Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-            PrintSchemaNextSteps(moduleName, schemaName, runtime);
-            return 0;
-        }
         case "java":
-        {
-            string pkgSlug = schemaName.Replace("_", "");
-            string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "modularmonolith", "modules", pkgSlug);
-            var folders = new (string Name, string Purpose)[]
             {
+                string pkgSlug = schemaName.Replace("_", "");
+                string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "modularmonolith", "modules", pkgSlug);
+                var folders = new (string Name, string Purpose)[]
+                {
                 ("contracts", "Integration events and read-only APIs other modules may depend on."),
                 ("domain", "Aggregates, value objects, domain events and errors. No Spring, SQL or HTTP."),
                 ("features", "One class per use case holding its command, handler, endpoint and event handlers."),
                 ("database", "Concrete repositories, the module database (transactions) and schema migrations."),
-            };
-            foreach (var (name, purpose) in folders)
-            {
-                string folderDir = Path.Combine(modDir, name);
-                Directory.CreateDirectory(folderDir);
+                };
+                foreach (var (name, purpose) in folders)
+                {
+                    string folderDir = Path.Combine(modDir, name);
+                    Directory.CreateDirectory(folderDir);
+                    File.WriteAllText(
+                        Path.Combine(folderDir, "package-info.java"),
+                        $"/** {moduleName} {name}: {purpose} */\npackage io.modularmonolith.modules.{pkgSlug}.{name};\n",
+                        utf8);
+                }
                 File.WriteAllText(
-                    Path.Combine(folderDir, "package-info.java"),
-                    $"/** {moduleName} {name}: {purpose} */\npackage io.modularmonolith.modules.{pkgSlug}.{name};\n",
+                    Path.Combine(modDir, $"{moduleName}Module.java"),
+                    $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
                     utf8);
+                Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
             }
-            File.WriteAllText(
-                Path.Combine(modDir, $"{moduleName}Module.java"),
-                $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
-                utf8);
-            Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-            PrintSchemaNextSteps(moduleName, schemaName, runtime);
-            return 0;
-        }
         default:
             Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
             return 1;

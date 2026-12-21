@@ -43,6 +43,9 @@ public sealed partial class SchemaPerModuleTests
             ("Shipments", ModularMonolith.Modules.Shipments.Database.Schemas.Shipments, BuildContext<ShipmentsDbContext>((o) => new ShipmentsDbContext(o)))
         ];
 
+        // A module that is missing here would never be checked.
+        Assert.Equal(ModuleDescriptorCatalog.All.Select(m => m.Name), contexts.Select(c => c.Module));
+
         foreach ((string module, string expectedSchema, DbContext context) in contexts)
         {
             using (context)
