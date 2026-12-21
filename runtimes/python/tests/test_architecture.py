@@ -57,6 +57,32 @@ _TARGET_RE = re.compile(
 )
 _NOT_A_TABLE: frozenset[str] = frozenset({"set", "on", "or", "of", "only", "lateral"})
 
+# Schema files (schema.sql and the numbered migrations) are scanned as text, with comments, string literals and the
+# uses of FROM and UPDATE that name no table removed first.
+_SQL_FILE_NOISE_RE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
+_SQL_FILE_NO_REF_RE = re.compile(
+    r"\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b", re.IGNORECASE
+)
+_SQL_FILE_CTE_RE = re.compile(r"\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(", re.IGNORECASE)
+_SQL_FILE_TABLE_RE = re.compile(
+    r"\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?"
+    r"|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)"
+    r"(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?",
+    re.IGNORECASE,
+)
+
+
+def _schema_file_references(sql: str) -> list[str]:
+    """Every table, view, sequence and index a schema file names, in lowercase and as written (`schema.table`)."""
+    sql = _SQL_FILE_NO_REF_RE.sub(" ", _SQL_FILE_NOISE_RE.sub(" ", sql).replace('"', ""))
+    ctes = {name.lower() for name in _SQL_FILE_CTE_RE.findall(sql)}
+    return [
+        ref.lower()
+        for clause, ref, call in _SQL_FILE_TABLE_RE.findall(sql)
+        # FROM and JOIN can also name a common table expression or call a function.
+        if not (clause.upper() in {"FROM", "JOIN"} and (call or ref.lower() in ctes))
+    ]
+
 
 def _without_strings_and_comments(sql: str) -> str:
     return _SQL_NOISE_RE.sub(lambda noise: "''" if noise[0].startswith("'") else " ", sql)
@@ -533,6 +559,49 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
             total += sql_count
         # A new module may have no SQL yet, but a scan that finds next to none is broken.
         self.assertGreaterEqual(total, 8, f"Expected SQL statements in the modules, found only {total}")
+
+    def test_schema_files_only_name_their_own_schema(self) -> None:
+        for module, schema in MODULES.items():
+            sql_files = sorted((MODULES_DIR / module).rglob("*.sql"))
+            references: list[str] = []
+            for sql_file in sql_files:
+                self.assertEqual(
+                    MODULES_DIR / module / "database",
+                    sql_file.parent,
+                    f"{sql_file} is never applied: schema files belong directly in the module's database folder",
+                )
+                found = _schema_file_references(sql_file.read_text(encoding="utf-8"))
+                foreign = [ref for ref in found if not ref.startswith(f"{schema}.")]
+                self.assertEqual([], foreign, f"{sql_file} names tables outside schema '{schema}' or without a schema")
+                references += found
+            # A new module may have no schema file yet, but one that names no table means the scan is broken.
+            if sql_files:
+                self.assertTrue(references, f"Expected table references in {module}/database/schema.sql")
+
+    def test_schema_file_scanner_finds_foreign_and_unqualified_tables(self) -> None:
+        clean = """
+            -- copied from the old notes table
+            ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+            ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name)
+                ON UPDATE CASCADE;
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+            WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
+            INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';
+        """
+        self.assertEqual({"users.users", "users.user_roles", "users.roles"}, set(_schema_file_references(clean)))
+        for sql, expected in {
+            "ALTER TABLE accounts ADD COLUMN note text;": ["accounts"],
+            "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;": ["billing.accounts"],
+            'CREATE TABLE public."notes" (id uuid);': ["public.notes"],
+            "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));": ["users.notes", "accounts"],
+            "CREATE INDEX ix_note ON accounts (note);": ["accounts"],
+            "DROP INDEX IF EXISTS ix_note;": ["ix_note"],
+            "UPDATE users.users u SET note = a.note FROM accounts a;": ["users.users", "accounts"],
+            "DELETE FROM accounts;": ["accounts"],
+            "TRUNCATE billing.accounts;": ["billing.accounts"],
+        }.items():
+            with self.subTest(sql):
+                self.assertEqual(expected, _schema_file_references(sql))
 
     def test_inventory_stock_reservation_uses_ordered_for_update_lock_and_xmin(self) -> None:
         if "inventory" not in MODULES:
