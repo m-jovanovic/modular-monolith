@@ -25,6 +25,6 @@ public final class ShipmentsSchemaMigration implements ModuleSchemaMigration {
 
     @Override
     public void migrate() {
-        ModuleSchemaScript.apply(jdbc, "db/shipments.sql");
+        ModuleSchemaScript.apply(jdbc, SCHEMA);
     }
 }

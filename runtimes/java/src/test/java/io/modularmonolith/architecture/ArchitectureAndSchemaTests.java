@@ -84,6 +84,18 @@ class ArchitectureAndSchemaTests {
         return Pattern.compile(regex.replace("IDENT", IDENT), Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     }
 
+    // Schema files (db/<schema>.sql and the numbered migrations) are scanned as text, with comments, string literals and
+    // the uses of FROM and UPDATE that name no table removed first.
+    private static final Pattern SCHEMA_FILE_NOISE = Pattern.compile("(?s)--[^\\n]*|/\\*.*?\\*/|'(?:[^']|'')*'");
+    private static final Pattern SCHEMA_FILE_NO_REFERENCE = Pattern.compile(
+            "(?i)\\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\\s+UPDATE|DISTINCT\\s+FROM|EXTRACT\\s*\\(\\s*\\w+\\s+FROM)\\b");
+    private static final Pattern SCHEMA_FILE_CTE = Pattern.compile(
+            "(?i)\\b(\\w+)\\s+AS\\s+(?:(?:NOT\\s+)?MATERIALIZED\\s+)?\\(");
+    private static final Pattern SCHEMA_FILE_TABLE = Pattern.compile(
+            "(?i)\\b(FROM|JOIN|(?:INSERT|MERGE)\\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\\s+TABLE)?"
+                    + "|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\\s+INDEX)(?:\\s+IF\\s+(?:NOT\\s+)?EXISTS)?|INDEX\\b[^;()]*?\\sON)"
+                    + "(?:\\s+ONLY)?\\s+([a-z_]\\w*(?:\\.\\w+)?)(\\s*\\()?");
+
     private static JavaClasses importedClasses;
 
     /**
@@ -443,6 +455,77 @@ class ArchitectureAndSchemaTests {
             }
         }
         return new SqlScan(tableReferences, violations);
+    }
+
+    @ParameterizedTest
+    @MethodSource("moduleNames")
+    void schemaFilesOnlyNameTheirOwnSchema(String module) throws IOException {
+        String schema = discoverModules(MODULES_DIR).get(module);
+        Path db = Path.of("src", "main", "resources", "db");
+        List<Path> files = new ArrayList<>();
+        // A new module may have no schema file yet.
+        if (Files.exists(db.resolve(schema + ".sql"))) {
+            files.add(db.resolve(schema + ".sql"));
+        }
+        if (Files.isDirectory(db.resolve(schema))) {
+            try (Stream<Path> numbered = Files.walk(db.resolve(schema))) {
+                numbered.filter(Files::isRegularFile).forEach(files::add);
+            }
+        }
+        for (Path file : files) {
+            assertTrue(file.getParent().equals(db) || file.getParent().equals(db.resolve(schema)),
+                    file + " is never applied: numbered migrations belong directly in " + db.resolve(schema));
+            List<String> references = schemaFileReferences(Files.readString(file));
+            List<String> foreign = references.stream().filter(r -> !r.startsWith(schema + ".")).toList();
+            assertEquals(List.of(), foreign, file + " names tables outside schema '" + schema + "' or without a schema");
+            assertTrue(!file.getParent().equals(db) || !references.isEmpty(), "Expected table references in " + file);
+        }
+    }
+
+    @Test
+    void schemaFileScannerFindsForeignAndUnqualifiedTables() {
+        String clean = """
+                -- copied from the old notes table
+                ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+                ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name)
+                    ON UPDATE CASCADE;
+                CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+                WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
+                INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x'])
+                    ON CONFLICT (name) DO UPDATE SET name = 'x';
+                """;
+        assertEquals(Set.of("users.users", "users.user_roles", "users.roles"), Set.copyOf(schemaFileReferences(clean)));
+
+        Map.of(
+                "ALTER TABLE accounts ADD COLUMN note text;", List.of("accounts"),
+                "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", List.of("billing.accounts"),
+                "CREATE TABLE public.\"notes\" (id uuid);", List.of("public.notes"),
+                "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", List.of("users.notes", "accounts"),
+                "CREATE INDEX ix_note ON accounts (note);", List.of("accounts"),
+                "DROP INDEX IF EXISTS ix_note;", List.of("ix_note"),
+                "UPDATE users.users u SET note = a.note FROM accounts a;", List.of("users.users", "accounts"),
+                "DELETE FROM accounts;", List.of("accounts"),
+                "TRUNCATE billing.accounts;", List.of("billing.accounts"))
+                .forEach((sql, expected) -> assertEquals(expected, schemaFileReferences(sql), sql));
+    }
+
+    /** Every table, view, sequence and index a schema file names, in lowercase and as written (schema.table). */
+    private static List<String> schemaFileReferences(String file) {
+        String sql = SCHEMA_FILE_NOISE.matcher(file).replaceAll(" ").replace("\"", "");
+        sql = SCHEMA_FILE_NO_REFERENCE.matcher(sql).replaceAll(" ");
+        Set<String> ctes = new TreeSet<>();
+        SCHEMA_FILE_CTE.matcher(sql).results().forEach(m -> ctes.add(m.group(1).toLowerCase(Locale.ROOT)));
+        List<String> references = new ArrayList<>();
+        Matcher m = SCHEMA_FILE_TABLE.matcher(sql);
+        while (m.find()) {
+            String reference = m.group(2).toLowerCase(Locale.ROOT);
+            boolean reads = m.group(1).equalsIgnoreCase("FROM") || m.group(1).equalsIgnoreCase("JOIN");
+            // FROM and JOIN can also name a common table expression or call a function.
+            if (!reads || (m.group(3) == null && !ctes.contains(reference))) {
+                references.add(reference);
+            }
+        }
+        return references;
     }
 
     @Test
