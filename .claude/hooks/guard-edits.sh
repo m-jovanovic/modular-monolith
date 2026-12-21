@@ -44,14 +44,14 @@ if [[ "$relative" =~ (^|/)runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrati
   [[ ! "$relative" =~ (\.Designer\.cs|ModelSnapshot\.cs)$ ]] && [ ! -e "$target" ]; then
   existing="$(find "$(dirname "$target")" -maxdepth 1 -name '*.cs' ! -name '*.Designer.cs' ! -name '*ModelSnapshot.cs' 2>/dev/null | head -n1)"
   if [ -n "$existing" ]; then
-    echo "Blocked: $(basename "$existing") already exists. Each module has exactly one migration: fold the change into InitialCreate (.agents/skills/database-migrations/SKILL.md)." >&2
+    echo "Blocked: $(basename "$existing") already exists. Each module has exactly one migration: run 'dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>' to replace it (AGENTS.md, 'Schema changes')." >&2
     exit 2
   fi
 fi
 
 # 3. Generated schema files.
 if [[ "$relative" =~ (^|/)runtimes/((go|rust|python)/.*/database/schema\.sql|java/src/main/resources/db/[^/]+\.sql|typescript/.*/database/schema-sql\.ts)$ ]]; then
-  echo "Blocked: $relative is generated from the module's .NET EF Core migration. Change the migration, then run 'dotnet run scripts/SyncRuntimeSchemas.cs' (.agents/skills/database-migrations/SKILL.md)." >&2
+  echo "Blocked: $relative is generated from the .NET entities. Change those, then run 'dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>' (AGENTS.md, 'Schema changes')." >&2
   exit 2
 fi
 

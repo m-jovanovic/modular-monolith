@@ -180,7 +180,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
 static IEnumerable<string> FindSchemaCopyDrift(string root)
 {
     const string Fix =
-        "Never edit this file: change the module's EF Core migration, then run 'dotnet run scripts/SyncRuntimeSchemas.cs' (.agents/skills/database-migrations/SKILL.md).";
+        "Never edit this file: change the .NET entities, then run 'dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>' (AGENTS.md, 'Schema changes').";
 
     string modulesDir = Path.Combine(root, "runtimes", "dotnet", "src", "Api", "Modules");
     foreach (string moduleDir in Directory.Exists(modulesDir) ? Directory.GetDirectories(modulesDir) : [])

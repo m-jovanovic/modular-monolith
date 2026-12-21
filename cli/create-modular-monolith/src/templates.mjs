@@ -586,10 +586,7 @@ ${verifyJob}
 ${webJob}`;
 }
 
-/** The agent skills a generated project gets. Only the .NET runtime has EF Core migrations to manage. */
-export function skillsForRuntime(runtime) {
-  return ["domain-adaptation", "scaffold-module", ...(runtime === "dotnet" ? ["database-migrations"] : []), "observe-telemetry"];
-}
+export const AGENT_SKILLS = ["domain-adaptation", "scaffold-module", "observe-telemetry"];
 
 const MODULE_LAYOUT = {
   dotnet: { modules: "src/Api/Modules/<Module>/" },
@@ -610,7 +607,13 @@ export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi 
     mode === "skeleton" ? "" : " The handlers that reserve stock for an order and create its shipment show how.";
   const schemaChanges = layout.schema
     ? `Each module's schema is one SQL file, \`${layout.schema}\`, which the app runs at startup. Change it in place. It uses \`IF NOT EXISTS\`, so a changed column never reaches an existing database: recreate the local one with \`docker compose down -v\`, which deletes its data. Choose a migration tool before the product has production data.`
-    : "Each module has one EF Core migration, `InitialCreate`. Until the product has production data, change that migration instead of adding more. Follow the `database-migrations` skill.";
+    : `Each module has its own EF Core migrations, which the app applies at startup. Change the entities or their configuration, then add one:
+
+\`\`\`sh
+dotnet tool restore && dotnet restore
+dotnet ef migrations add <Name> --project src/Api/ModularMonolith.Api.csproj --context <Module>DbContext \\
+  --output-dir Modules/<Module>/Database/Migrations --namespace ModularMonolith.Modules.<Module>.Database.Migrations
+\`\`\``;
 
   return `# ${projectName}
 
@@ -646,7 +649,7 @@ ${schemaChanges}
 
 ## Skills
 
-\`.agents/skills/\` has a playbook for each multi-step job: ${skillsForRuntime(runtimeDescriptor.id).map((skill) => `\`${skill}\``).join(", ")}. For anything else, copy the nearest existing use case.${
+\`.agents/skills/\` has a playbook for each multi-step job: ${AGENT_SKILLS.map((skill) => `\`${skill}\``).join(", ")}. For anything else, copy the nearest existing use case.${
     includeUi ? "\n\nThe React console is in `web/` and has its own `AGENTS.md`." : ""
   }
 `;

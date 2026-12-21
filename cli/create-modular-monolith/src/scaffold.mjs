@@ -6,6 +6,7 @@ import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntime
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
+  AGENT_SKILLS,
   buildAgentsMd,
   buildCiWorkflow,
   buildDockerCompose,
@@ -16,7 +17,6 @@ import {
   buildKeycloakRealmJson,
   buildProjectReadme,
   buildSkeletonTraefikRoutes,
-  skillsForRuntime,
 } from "./templates.mjs";
 
 const DEFAULT_REPO = "m-jovanovic/modular-monolith";
@@ -445,7 +445,7 @@ export async function scaffoldProject({
     }
 
     // Copy the agent skills, and the .claude/skills entries that make Claude Code list them (it doesn't read .agents/skills)
-    for (const skillName of skillsForRuntime(runtimeDescriptor.id)) {
+    for (const skillName of AGENT_SKILLS) {
       for (const agentDir of [".agents", ".claude"]) {
         const srcSkill = path.join(sourceRoot, agentDir, "skills", skillName);
         if (fs.existsSync(srcSkill)) {

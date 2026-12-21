@@ -12,7 +12,7 @@ A rule that a machine can check is a check, not an instruction. Agents usually f
 | One migration per module, generated schema files, formatting, commit authorship | `.githooks/`, `.claude/hooks/`, CI | Before an edit or commit |
 | Judgment calls: event order, locking, when to copy data | [AGENTS.md](../AGENTS.md) | Every session |
 | Rules for one area | [.NET modules](../runtimes/dotnet/src/Api/Modules/AGENTS.md), [web/](../web/AGENTS.md) | When it works there |
-| Multi-step jobs | `.agents/skills/`: `database-migrations`, `scaffold-module`, `domain-adaptation`, `observe-telemetry` | When the task matches |
+| Multi-step jobs | `.agents/skills/`: `scaffold-module`, `domain-adaptation`, `observe-telemetry` | When the task matches |
 
 Before you add a line to `AGENTS.md`, ask whether an agent could find it out by reading the code, and whether a test could enforce it instead. If either is true, leave it out.
 

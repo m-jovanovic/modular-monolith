@@ -178,7 +178,7 @@ describe("templates module", () => {
       mode: "reference",
       includeUi: true,
     });
-    assert.ok(agentsDotnetRef.includes("`database-migrations`"));
+    assert.ok(agentsDotnetRef.includes("dotnet ef migrations add"));
     assert.ok(agentsDotnetRef.includes("`web/`"));
     assert.ok(agentsDotnetRef.includes("`catalog`"));
 
@@ -189,7 +189,7 @@ describe("templates module", () => {
       includeUi: false,
     });
     assert.ok(agentsRustSkel.includes("crates/modules/src/<module>/database/schema.sql"));
-    assert.equal(agentsRustSkel.includes("database-migrations"), false);
+    assert.equal(agentsRustSkel.includes("dotnet ef"), false);
     assert.equal(agentsRustSkel.includes("`web/`"), false);
     assert.equal(agentsRustSkel.includes("`catalog`"), false);
     assert.ok(agentsRustSkel.includes("DOMAIN_BRIEF.md"));

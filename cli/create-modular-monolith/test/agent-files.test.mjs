@@ -42,7 +42,7 @@ describe("Agent instruction files", () => {
       const targetDir = path.join(TMP_ROOT, runtime);
       await scaffoldProject({ targetDir, projectName: "acme", runtime, initGit: false, fromLocal: REPO_ROOT });
 
-      const optional = new Set(["scripts/new-module.sh", "scripts/SyncRuntimeSchemas.cs"]);
+      const optional = new Set(["scripts/new-module.sh"]);
       const files = [path.join(targetDir, "AGENTS.md"), ...markdownFiles(path.join(targetDir, ".agents"))];
       const missing = files.flatMap((file) =>
         namedPaths(fs.readFileSync(file, "utf8"))

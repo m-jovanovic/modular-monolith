@@ -198,7 +198,6 @@ benchmarks/run.sh --publish
 
 - **[AGENTS.md](AGENTS.md)** has the commands, the rules that the tests can't fully check, and the traps. It is short on purpose: architecture tests, git hooks and CI enforce the rest. [`web/`](web/AGENTS.md) and the [.NET modules](runtimes/dotnet/src/Api/Modules/AGENTS.md) have their own, which agents load when they work there. Each has a one-line `CLAUDE.md` beside it for Claude Code.
 - **[.agents/skills/](.agents/skills/)** has a playbook for each multi-step job. Codex, Cursor and others find them there, and `.claude/skills/` points Claude Code to the same files:
-  - `database-migrations`: change a module's schema in .NET and generate it for the other runtimes.
   - `scaffold-module`: add a module, with its wiring and test coverage.
   - `domain-adaptation`: replace the sample shop with your own domain, or bring the boundaries to an existing codebase.
   - `observe-telemetry`: query traces, logs and metrics from the local Grafana stack.

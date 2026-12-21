@@ -2,7 +2,7 @@
 
 One application, implemented six times. `runtimes/{dotnet,rust,go,typescript,python,java}` serve the same HTTP API from the same PostgreSQL schemas and publish the same events. .NET is the reference. The root holds what the six share: `tests/` (black-box conformance suite), `web/`, `cli/`, `infra/`, `scripts/` and `docs/`.
 
-A behaviour change belongs in all six runtimes unless the task names some of them. If you change only some, say which ones are now behind.
+A behaviour change belongs in all six runtimes unless the task names some of them. If you change only some, say which ones are now behind. When the API or the events change, update the conformance suite and `docs/runtime-conformance-spec.md` too.
 
 ## Commands
 
@@ -15,7 +15,8 @@ A behaviour change belongs in all six runtimes unless the task names some of the
 APP_RUNTIME=go docker compose up -d --build          # the whole stack; copy .env.example to .env first
 ```
 
-The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
+- The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
+- To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database.
 
 ## Rules
 
@@ -35,11 +36,16 @@ Tests can't fully check these:
 
 ## Schema changes
 
-The .NET EF Core migration is the only source of the schema, **also when you work in another runtime**. The `schema.sql` and `schema-sql.ts` files in the other five are generated from it, so never edit them. Each module has exactly one migration. Follow the `database-migrations` skill.
+The schema comes from the .NET entities, **also when you work in another runtime**. Each module has one EF Core migration, and the `schema.sql` and `schema-sql.ts` files of the other five runtimes are generated from it. Don't edit any of these by hand.
+
+1. Change the entities or their `IEntityTypeConfiguration` in `runtimes/dotnet/src/Api/Modules/<Module>/`.
+2. Run `dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>`. It replaces the module's migration and writes the other five files.
+3. Update the SQL in each runtime. A new column must be nullable or have a default until every runtime writes it.
+4. Recreate the local database with `docker compose down -v`, which deletes its data. A runtime refuses to start on an older schema.
 
 ## Skills
 
-`.agents/skills/` has a playbook for each multi-step job: `database-migrations`, `scaffold-module`, `domain-adaptation` and `observe-telemetry`. For anything else, copy the nearest existing use case.
+`.agents/skills/` has a playbook for each multi-step job: `scaffold-module`, `domain-adaptation` and `observe-telemetry`. For anything else, copy the nearest existing use case.
 
 ## Git workflow
 
