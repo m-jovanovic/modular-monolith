@@ -108,11 +108,7 @@ public static class ${MODULE_NAME}Module
     {
         // Register every use case handler, validator, and domain event handler here (see the add-vertical-slice skill).
 
-        services.AddModuleDatabase<${MODULE_NAME}DbContext>(
-            configuration,
-            moduleName: "$MODULE_NAME",
-            schemaName: Schemas.$MODULE_NAME,
-            domainAssembly: typeof(${MODULE_NAME}DbContext).Assembly);
+        services.AddModuleDatabase<${MODULE_NAME}DbContext>(moduleName: "$MODULE_NAME", schemaName: Schemas.$MODULE_NAME);
 
         return services;
     }
