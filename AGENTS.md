@@ -2,7 +2,7 @@
 
 One application, implemented six times. `runtimes/{dotnet,rust,go,typescript,python,java}` serve the same HTTP API from the same PostgreSQL schemas and publish the same events. .NET is the reference. The root holds what the six share: `tests/` (black-box conformance suite), `web/`, `cli/`, `infra/`, `scripts/` and `docs/`.
 
-A behaviour change belongs in all six runtimes unless the task names some of them. If you change only some, say which ones are now behind. When the API or the events change, update the conformance suite and `docs/runtime-conformance-spec.md` too.
+A behaviour change belongs in all six runtimes unless the task names some of them. If you change only some, say which ones are now behind. When the API or the events change, update the conformance suite and `docs/runtime-conformance-spec.md` too. The suite checks exact fields, so name the runtimes that have the change.
 
 ## Commands
 
@@ -16,7 +16,7 @@ APP_RUNTIME=go docker compose up -d --build          # the whole stack; copy .en
 ```
 
 - The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
-- To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database.
+- To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database and `APP_TEST_RABBITMQ_URL` to a broker.
 
 ## Rules
 
