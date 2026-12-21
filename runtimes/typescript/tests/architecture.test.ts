@@ -1,32 +1,51 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CATALOG_SCHEMA } from "../src/modules/catalog/database/schema.js";
-import { INVENTORY_SCHEMA } from "../src/modules/inventory/database/schema.js";
-import { ORDERS_SCHEMA } from "../src/modules/orders/database/schema.js";
-import { SHIPMENTS_SCHEMA } from "../src/modules/shipments/database/schema.js";
-import { USERS_SCHEMA } from "../src/modules/users/database/schema.js";
+
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
-const SRC_ROOT = path.join(PROJECT_ROOT, "src");
 
 interface ModuleDescriptor {
   readonly folder: string;
   readonly schema: string;
 }
 
-const MODULES: readonly ModuleDescriptor[] = [
-  { folder: "users", schema: USERS_SCHEMA },
-  { folder: "catalog", schema: CATALOG_SCHEMA },
-  { folder: "inventory", schema: INVENTORY_SCHEMA },
-  { folder: "orders", schema: ORDERS_SCHEMA },
-  { folder: "shipments", schema: SHIPMENTS_SCHEMA },
-];
+/**
+ * The modules on disk: every folder in src/modules, with the schema its database/schema.ts exports
+ * (`ORDERS_SCHEMA = "orders"` or `SCHEMA_NAME = "orders"`). Nothing registers a module here, so a new
+ * folder is under every rule at once.
+ */
+function discoverModules(root: string): readonly ModuleDescriptor[] {
+  const modules: ModuleDescriptor[] = [];
+  for (const entry of fs.readdirSync(path.join(root, "src/modules"), { withFileTypes: true })) {
+    const folder = entry.name;
+    if (!entry.isDirectory()) {
+      assert.ok(!folder.endsWith(".ts"), `src/modules/${folder} is outside every module: move it into a module folder.`);
+      continue;
+    }
+    const schemaFile = path.join(root, "src/modules", folder, "database/schema.ts");
+    const source = fs.existsSync(schemaFile) ? fs.readFileSync(schemaFile, "utf8") : "";
+    const found = [...source.matchAll(/^export const (?:\w+_SCHEMA|SCHEMA_NAME)\b[^=\n]*=\s*["']([^"']*)["']/gm)].map((m) => m[1]!);
+    const schema = found[0] ?? "";
+    assert.ok(
+      found.length === 1 && /^[a-z][a-z0-9_]*$/.test(schema) && schema !== "public",
+      `Module '${folder}' declares schemas ${JSON.stringify(found)}: declare exactly one snake_case schema, never 'public', by adding 'export const ${folder.toUpperCase()}_SCHEMA = "<schema>";' to src/modules/${folder}/database/schema.ts.`,
+    );
+    const owner = modules.find((m) => m.schema === schema);
+    assert.ok(!owner, `Modules '${owner?.folder}' and '${folder}' both declare schema '${schema}'. Every module owns its own.`);
+    modules.push({ folder, schema });
+  }
+  assert.ok(modules.length > 0, "No modules found under src/modules.");
+  return modules;
+}
 
-function normalizeRelPath(absPath: string): string {
-  return path.relative(PROJECT_ROOT, absPath).split(path.sep).join("/");
+const MODULES = discoverModules(PROJECT_ROOT);
+
+function normalizeRelPath(root: string, absPath: string): string {
+  return path.relative(root, absPath).split(path.sep).join("/");
 }
 
 function collectTsFiles(dir: string): string[] {
@@ -51,7 +70,7 @@ interface ParsedSource {
   readonly stringLiterals: readonly string[];
 }
 
-function resolveInternalImport(importerAbsPath: string, specifier: string): string | null {
+function resolveInternalImport(root: string, importerAbsPath: string, specifier: string): string | null {
   if (!specifier.startsWith(".")) {
     return null;
   }
@@ -68,11 +87,11 @@ function resolveInternalImport(importerAbsPath: string, specifier: string): stri
 
   for (const c of candidates) {
     if (fs.existsSync(c) && fs.statSync(c).isFile()) {
-      return normalizeRelPath(c);
+      return normalizeRelPath(root, c);
     }
   }
 
-  return normalizeRelPath(candidateBase);
+  return normalizeRelPath(root, candidateBase);
 }
 
 function scanTypeScriptSource(content: string): {
@@ -197,19 +216,19 @@ function scanTypeScriptSource(content: string): {
   return { rawImports, stringLiterals };
 }
 
-function parseAllSrcFiles(): readonly ParsedSource[] {
-  const tsFiles = collectTsFiles(SRC_ROOT);
+function parseAllSrcFiles(root: string): readonly ParsedSource[] {
+  const tsFiles = collectTsFiles(path.join(root, "src"));
   return tsFiles.map((absPath) => {
     const content = fs.readFileSync(absPath, "utf8");
     const { rawImports, stringLiterals } = scanTypeScriptSource(content);
 
     const resolvedInternalImports = rawImports
-      .map((spec) => resolveInternalImport(absPath, spec))
+      .map((spec) => resolveInternalImport(root, absPath, spec))
       .filter((v): v is string => v !== null);
 
     return {
       absPath,
-      relPath: normalizeRelPath(absPath),
+      relPath: normalizeRelPath(root, absPath),
       rawImports,
       resolvedInternalImports,
       stringLiterals,
@@ -217,74 +236,124 @@ function parseAllSrcFiles(): readonly ParsedSource[] {
   });
 }
 
-const ALL_PARSED = parseAllSrcFiles();
+const ALL_PARSED = parseAllSrcFiles(PROJECT_ROOT);
+
+function moduleOf(relPath: string): { module: string; area: string } | null {
+  const parts = relPath.split("/");
+  if (parts[0] !== "src" || parts[1] !== "modules" || parts.length < 4) {
+    return null;
+  }
+  return { module: parts[2]!, area: parts.length === 4 ? "root" : parts[3]! };
+}
+
+function layoutViolations(files: readonly ParsedSource[], mod: ModuleDescriptor): readonly string[] {
+  const violations: string[] = [];
+  const base = `src/modules/${mod.folder}`;
+  for (const required of ["index.ts", "contracts/index.ts", "domain/index.ts"]) {
+    if (!files.some((f) => f.relPath === `${base}/${required}`)) {
+      violations.push(`Module '${mod.folder}' is incomplete: add ${base}/${required}.`);
+    }
+  }
+  for (const folder of ["features", "database"]) {
+    if (!files.some((f) => f.relPath.startsWith(`${base}/${folder}/`))) {
+      violations.push(`Module '${mod.folder}' is incomplete: add a source file to ${base}/${folder}/.`);
+    }
+  }
+  const allowedAreas = new Set(["root", "contracts", "domain", "features", "database"]);
+  for (const file of files) {
+    const owner = moduleOf(file.relPath);
+    if (owner?.module === mod.folder && !allowedAreas.has(owner.area)) {
+      violations.push(
+        `Unexpected module folder in ${file.relPath}. Modules contain only index.ts, contracts/, domain/, features/ and database/.`,
+      );
+    }
+  }
+  return violations;
+}
+
+function isolationViolations(files: readonly ParsedSource[], mod: ModuleDescriptor): readonly string[] {
+  const violations: string[] = [];
+  for (const file of files) {
+    if (moduleOf(file.relPath)?.module !== mod.folder) {
+      continue;
+    }
+    for (const target of file.resolvedInternalImports) {
+      const owner = moduleOf(target);
+      if (owner && owner.module !== mod.folder && owner.area !== "contracts") {
+        violations.push(
+          `Illegal cross-module import in ${file.relPath} -> ${target}. Only another module's contracts/ is permitted.`,
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+const SQL_STATEMENT =
+  /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|INSERT\s+INTO\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
+// Identifiers may be quoted, as in users."__EFMigrationsHistory"; the quotes are not part of the name.
+const FROM_JOIN_INTO = /\b(?:FROM|JOIN|INTO)\s+(?:"?([a-zA-Z_][a-zA-Z0-9_]*)"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
+const UPDATE_TABLE =
+  /(?<!\.)(?<!\bDO\s+)(?<!\bFOR\s+)\bUPDATE\s+(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
+
+function scanSql(
+  files: readonly ParsedSource[],
+  mod: ModuleDescriptor,
+): { readonly statements: number; readonly violations: readonly string[] } {
+  let statements = 0;
+  const violations: string[] = [];
+  for (const file of files) {
+    if (moduleOf(file.relPath)?.module !== mod.folder) {
+      continue;
+    }
+    for (const literal of file.stringLiterals) {
+      if (!SQL_STATEMENT.test(literal)) {
+        continue;
+      }
+      statements += 1;
+      for (const match of [...literal.matchAll(FROM_JOIN_INTO), ...literal.matchAll(UPDATE_TABLE)]) {
+        const schema = match[1] ?? "";
+        const table = match[2] ?? "";
+        // Ignore the SQL keyword 'SET'
+        if (table.toUpperCase() === "SET") {
+          continue;
+        }
+        if (schema === "") {
+          violations.push(`Unqualified SQL table '${table}' in ${file.relPath}. Every table must be prefixed with '${mod.schema}.'.`);
+        } else if (schema.toLowerCase() === "public") {
+          violations.push(`Forbidden 'public.${table}' SQL table reference in ${file.relPath}.`);
+        } else if (schema !== mod.schema) {
+          violations.push(
+            `Cross-schema SQL violation in ${file.relPath}: referenced '${schema}.${table}', but module '${mod.folder}' owns only '${mod.schema}'.`,
+          );
+        }
+      }
+    }
+  }
+  return { statements, violations };
+}
 
 describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
   const FRAMEWORK_PACKAGES = ["hono", "@hono/node-server", "pg", "postgres"];
   const SQL_DRIVERS = ["pg", "postgres"];
   const importsPackage = (raw: string, pkgs: readonly string[]): boolean =>
     pkgs.some((pkg) => raw === pkg || raw.startsWith(`${pkg}/`));
-  const moduleOf = (relPath: string): { module: string; area: string } | null => {
-    const parts = relPath.split("/");
-    if (parts[0] !== "src" || parts[1] !== "modules" || parts.length < 4) {
-      return null;
-    }
-    return { module: parts[2]!, area: parts.length === 4 ? "root" : parts[3]! };
-  };
-  const SQL_STATEMENT =
-    /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|INSERT\s+INTO\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
 
-  it("discovers all 5 modules, each with a root plus contracts, domain, features and database folders", () => {
+  it("discovers every module, each with a root plus contracts, domain, features and database folders", () => {
     assert.ok(ALL_PARSED.length >= 25, "Expected all production TypeScript source files in src/");
 
-    for (const mod of MODULES) {
-      for (const required of ["index.ts", "contracts/index.ts", "domain/index.ts"]) {
-        const expected = `src/modules/${mod.folder}/${required}`;
-        assert.ok(ALL_PARSED.some((f) => f.relPath === expected), `Missing module file: ${expected}`);
-      }
-      for (const folder of ["features", "database"]) {
-        assert.ok(
-          ALL_PARSED.some((f) => f.relPath.startsWith(`src/modules/${mod.folder}/${folder}/`)),
-          `Module '${mod.folder}' must have a ${folder}/ folder`,
-        );
-      }
-    }
-
-    const allowedAreas = new Set(["root", "contracts", "domain", "features", "database"]);
-    for (const file of ALL_PARSED) {
-      const owner = moduleOf(file.relPath);
-      if (owner) {
-        assert.ok(
-          allowedAreas.has(owner.area),
-          `Unexpected module folder in ${file.relPath}. Modules contain only index.ts, contracts/, domain/, features/ and database/.`,
-        );
-      }
-    }
+    assert.deepEqual(MODULES.flatMap((mod) => layoutViolations(ALL_PARSED, mod)), []);
 
     assert.ok(
-      ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/contracts/catalog-public-api.ts"),
+      !MODULES.some((mod) => mod.folder === "catalog") ||
+        ALL_PARSED.some((f) => f.relPath === "src/modules/catalog/contracts/catalog-public-api.ts"),
       "Catalog module must expose its synchronous read-only public API in contracts/",
     );
   });
 
   for (const mod of MODULES) {
     it(`Module Isolation: '${mod.folder}' only imports other modules' contracts`, () => {
-      const moduleFiles = ALL_PARSED.filter((f) => f.relPath.startsWith(`src/modules/${mod.folder}/`));
-      assert.ok(moduleFiles.length > 0);
-
-      for (const file of moduleFiles) {
-        for (const target of file.resolvedInternalImports) {
-          const owner = moduleOf(target);
-          if (!owner || owner.module === mod.folder) {
-            continue;
-          }
-          assert.equal(
-            owner.area,
-            "contracts",
-            `Illegal cross-module import in ${file.relPath} -> ${target}. Only another module's contracts/ is permitted.`,
-          );
-        }
-      }
+      assert.deepEqual(isolationViolations(ALL_PARSED, mod), []);
     });
   }
 
@@ -312,7 +381,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
 
   it("Contracts: contracts/ has zero dependencies on module internals, frameworks or drivers", () => {
     const contractFiles = ALL_PARSED.filter((f) => moduleOf(f.relPath)?.area === "contracts");
-    assert.ok(contractFiles.length >= 6);
+    assert.ok(contractFiles.length >= MODULES.length);
 
     for (const file of contractFiles) {
       for (const raw of file.rawImports) {
@@ -466,78 +535,100 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
     }
   });
 
-  it("Schema Ownership: all 5 modules own unique snake_case schemas and never 'public'", () => {
-    const seen = new Set<string>();
-    for (const mod of MODULES) {
-      assert.match(mod.schema, /^[a-z][a-z0-9_]*$/);
-      assert.notEqual(mod.schema.toLowerCase(), "public");
-      assert.ok(!seen.has(mod.schema), `Duplicate schema '${mod.schema}'`);
-      seen.add(mod.schema);
-    }
-    assert.equal(seen.size, 5);
-  });
-
   for (const mod of MODULES) {
     it(`SQL Schema-per-Module Guardrail: '${mod.folder}' SQL queries only target '${mod.schema}.<table>'`, () => {
-      const moduleFiles = ALL_PARSED.filter((f) =>
-        f.relPath.startsWith(`src/modules/${mod.folder}/`),
-      );
-
-      const sqlKeywordCheck =
-        /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|INSERT\s+INTO\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
-      // Identifiers may be quoted, as in users."__EFMigrationsHistory"; the quotes are not part of the name.
-      const fromJoinIntoRegex =
-        /\b(?:FROM|JOIN|INTO)\s+(?:"?([a-zA-Z_][a-zA-Z0-9_]*)"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
-      const updateClauseRegex =
-        /(?<!\.)(?<!\bDO\s+)(?<!\bFOR\s+)\bUPDATE\s+(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
-
-      let checkedStatements = 0;
-
-      for (const file of moduleFiles) {
-        for (const literal of file.stringLiterals) {
-          if (!sqlKeywordCheck.test(literal)) {
-            continue;
-          }
-          checkedStatements += 1;
-
-          for (const regex of [fromJoinIntoRegex, updateClauseRegex]) {
-            regex.lastIndex = 0;
-            let match: RegExpExecArray | null = regex.exec(literal);
-            while (match !== null) {
-              const schemaToken = match[1] ?? "";
-              const tableToken = match[2] ?? "";
-
-              // Ignore SQL keyword 'OF' if FOR UPDATE OF ever appears, or 'SET'
-              if (tableToken.toUpperCase() === "SET") {
-                match = regex.exec(literal);
-                continue;
-              }
-
-              assert.ok(
-                schemaToken.length > 0,
-                `Unqualified SQL table '${tableToken}' in ${file.relPath}. Every table must be prefixed with '${mod.schema}.'.`,
-              );
-              assert.notEqual(
-                schemaToken.toLowerCase(),
-                "public",
-                `Forbidden 'public.${tableToken}' SQL table reference in ${file.relPath}.`,
-              );
-              assert.equal(
-                schemaToken,
-                mod.schema,
-                `Cross-schema SQL violation in ${file.relPath}: referenced '${schemaToken}.${tableToken}', but module '${mod.folder}' owns only '${mod.schema}'.`,
-              );
-
-              match = regex.exec(literal);
-            }
-          }
-        }
-      }
-
+      const { statements, violations } = scanSql(ALL_PARSED, mod);
+      assert.deepEqual(violations, []);
       assert.ok(
-        checkedStatements >= 3,
-        `Expected SQL statements to be scanned and verified in module '${mod.folder}'`,
+        statements > 0,
+        `Found no SQL in module '${mod.folder}'. Its queries and locks belong in src/modules/${mod.folder}/database/ or features/.`,
       );
     });
   }
+
+  it("the SQL scanner saw the modules' statements", () => {
+    assert.ok(MODULES.reduce((total, mod) => total + scanSql(ALL_PARSED, mod).statements, 0) >= 3);
+  });
+});
+
+// The rules above prove nothing about a module they never look at. These trees hold modules no test names.
+describe("Unregistered modules are under every rule", () => {
+  const roots: string[] = [];
+  after(() => roots.forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
+
+  const write = (root: string, file: string, source: string): void => {
+    const target = path.join(root, "src/modules", file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, source);
+  };
+  const writeModule = (root: string, name: string, schema: string, imports: string, sql: string): void => {
+    for (const file of ["index.ts", "contracts/index.ts", "domain/index.ts"]) {
+      write(root, `${name}/${file}`, "export {};\n");
+    }
+    write(root, `${name}/database/schema.ts`, `export const ${name.toUpperCase()}_SCHEMA = "${schema}";\n`);
+    write(root, `${name}/features/list.ts`, `${imports}\nexport const query = \`${sql}\`;\n`);
+  };
+  const newRoot = (): string => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "architecture-"));
+    roots.push(root);
+    writeModule(root, "purchase_orders", "purchase_orders", "", "SELECT id FROM purchase_orders.lines");
+    return root;
+  };
+  const violationsIn = (root: string): readonly string[] => {
+    const files = parseAllSrcFiles(root);
+    return discoverModules(root).flatMap((mod) => [
+      ...layoutViolations(files, mod),
+      ...isolationViolations(files, mod),
+      ...scanSql(files, mod).violations,
+    ]);
+  };
+
+  it("passes a clean module", () => {
+    const root = newRoot();
+    writeModule(
+      root,
+      "billing",
+      "billing",
+      'import type { PurchaseOrderPlaced } from "../../purchase_orders/contracts/index.js";',
+      "SELECT id FROM billing.invoices",
+    );
+    assert.deepEqual(violationsIn(root), []);
+  });
+
+  it("reports a foreign join and a foreign internal import", () => {
+    const root = newRoot();
+    writeModule(
+      root,
+      "billing",
+      "billing",
+      'import { PurchaseOrder } from "../../purchase_orders/domain/index.js";',
+      "SELECT i.id FROM billing.invoices i JOIN purchase_orders.lines l ON l.id = i.line_id",
+    );
+    const violations = violationsIn(root);
+    assert.equal(violations.length, 2, violations.join("\n"));
+    assert.match(violations[0]!, /features\/list\.ts -> src\/modules\/purchase_orders\/domain\/index\.ts/);
+    assert.match(violations[1]!, /referenced 'purchase_orders\.lines'/);
+  });
+
+  it("reports a missing part", () => {
+    const root = newRoot();
+    fs.rmSync(path.join(root, "src/modules/purchase_orders/domain"), { recursive: true });
+    assert.deepEqual(violationsIn(root), ["Module 'purchase_orders' is incomplete: add src/modules/purchase_orders/domain/index.ts."]);
+  });
+
+  it("never skips a module it cannot check", () => {
+    const root = newRoot();
+    write(root, "billing/index.ts", "export {};\n");
+    assert.throws(() => discoverModules(root), /by adding 'export const BILLING_SCHEMA = /);
+
+    writeModule(root, "billing", "purchase_orders", "", "");
+    assert.throws(() => discoverModules(root), /both declare schema 'purchase_orders'/);
+
+    fs.rmSync(path.join(root, "src/modules"), { recursive: true });
+    fs.mkdirSync(path.join(root, "src/modules"));
+    assert.throws(() => discoverModules(root), /No modules found/);
+
+    write(root, "billing.ts", "export {};\n");
+    assert.throws(() => discoverModules(root), /outside every module/);
+  });
 });
