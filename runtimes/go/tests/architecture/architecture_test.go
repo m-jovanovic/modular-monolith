@@ -1,13 +1,17 @@
 package architecture_test
 
 import (
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +19,87 @@ import (
 
 const modulePrefix = "github.com/m-jovanovic/modular-monolith/runtimes/go"
 
-var allModules = []string{"users", "catalog", "inventory", "orders", "shipments"}
+const modulesDir = "internal/modules"
+
+// module is a bounded context found on disk: its folder under internal/modules and the PostgreSQL schema it
+// declares as SchemaName. Nothing registers a module here, so a new folder is under every rule from its first file.
+type module struct{ name, schema string }
+
+func discoverModules(root string) ([]module, error) {
+	entries, err := os.ReadDir(filepath.Join(root, modulesDir))
+	if err != nil {
+		return nil, err
+	}
+	var modules []module
+	var problems []error
+	owners := map[string]string{}
+	for _, e := range entries {
+		if !e.IsDir() {
+			if strings.HasSuffix(e.Name(), ".go") {
+				problems = append(problems, fmt.Errorf("%s/%s is outside every module: move it into a module folder", modulesDir, e.Name()))
+			}
+			continue
+		}
+		schema, err := declaredSchema(filepath.Join(root, modulesDir, e.Name()))
+		if err != nil {
+			problems = append(problems, fmt.Errorf("module '%s': %w", e.Name(), err))
+			continue
+		}
+		if owner, taken := owners[schema]; taken {
+			problems = append(problems, fmt.Errorf("modules '%s' and '%s' both declare schema '%s': every module owns its own", owner, e.Name(), schema))
+		}
+		owners[schema] = e.Name()
+		modules = append(modules, module{name: e.Name(), schema: schema})
+	}
+	if len(modules) == 0 && len(problems) == 0 {
+		problems = append(problems, fmt.Errorf("no modules found under %s", modulesDir))
+	}
+	return modules, errors.Join(problems...)
+}
+
+var schemaNameRe = regexp.MustCompile(`(?m)^\s*(?:const\s+)?SchemaName(?:\s+string)?\s*=\s*"([^"]*)"`)
+
+// declaredSchema reads `const SchemaName = "..."` from the module's root or database package.
+func declaredSchema(moduleDir string) (string, error) {
+	var found []string
+	for _, dir := range []string{moduleDir, filepath.Join(moduleDir, "database")} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			return "", err
+		}
+		for _, file := range files {
+			source, err := os.ReadFile(file)
+			if err != nil {
+				return "", err
+			}
+			for _, m := range schemaNameRe.FindAllStringSubmatch(string(source), -1) {
+				if !slices.Contains(found, m[1]) {
+					found = append(found, m[1])
+				}
+			}
+		}
+	}
+	if len(found) != 1 || found[0] == "public" || !regexp.MustCompile(`^[a-z][a-z0-9_]*$`).MatchString(found[0]) {
+		return "", fmt.Errorf(`found schemas %q: declare exactly one snake_case schema, never 'public', by adding 'const SchemaName = "<schema>"' to its database package`, found)
+	}
+	return found[0], nil
+}
+
+func modulesOf(t *testing.T, root string) []module {
+	t.Helper()
+	modules, err := discoverModules(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return modules
+}
+
+func report(t *testing.T, violations []string) {
+	t.Helper()
+	for _, v := range violations {
+		t.Error(v)
+	}
+}
 
 func goRuntimeRoot(t *testing.T) string {
 	t.Helper()
@@ -102,32 +186,29 @@ func modulePackage(relPkg string) (module, kind string, ok bool) {
 	return module, kind, true
 }
 
-func TestModulesOnlyContainTheirFixedPackages(t *testing.T) {
-	root := goRuntimeRoot(t)
-	pkgs := loadAllProductionPackages(t, root)
-
-	found := map[string]bool{}
+func layoutViolations(modules []module, pkgs map[string]*parsedPkg) (violations []string) {
 	for relPkg := range pkgs {
-		module, kind, ok := modulePackage(relPkg)
-		if !ok {
-			continue
-		}
-		found[module] = true
-		if !modulePackageKinds[kind] {
-			t.Errorf("package '%s' is not allowed: a module only has its root, contracts, domain, features and database packages", relPkg)
+		if _, kind, ok := modulePackage(relPkg); ok && !modulePackageKinds[kind] {
+			violations = append(violations, fmt.Sprintf("package '%s' is not allowed: a module only has its root, contracts, domain, features and database packages", relPkg))
 		}
 	}
-	for _, m := range allModules {
-		if !found[m] {
-			t.Errorf("expected module '%s' under internal/modules", m)
+	for _, m := range modules {
+		for kind := range modulePackageKinds {
+			dir := path.Join(modulesDir, m.name, kind)
+			if _, exists := pkgs[dir]; !exists {
+				violations = append(violations, fmt.Sprintf("module '%s' is incomplete: add a Go file to %s", m.name, dir))
+			}
 		}
 	}
+	return violations
 }
 
-func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
+func TestModulesOnlyContainTheirFixedPackages(t *testing.T) {
 	root := goRuntimeRoot(t)
-	pkgs := loadAllProductionPackages(t, root)
+	report(t, layoutViolations(modulesOf(t, root), loadAllProductionPackages(t, root)))
+}
 
+func boundaryViolations(pkgs map[string]*parsedPkg) (violations []string) {
 	for relPkg, pkg := range pkgs {
 		sourceModule, _, isModule := modulePackage(relPkg)
 		for _, imp := range pkg.imports {
@@ -136,16 +217,21 @@ func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
 				continue
 			}
 			if targetKind == "" && relPkg != "cmd/modular-monolith-api" {
-				t.Errorf("composition root violation: '%s' imports module root '%s' (only cmd/modular-monolith-api may)", relPkg, imp)
+				violations = append(violations, fmt.Sprintf("composition root violation: '%s' imports module root '%s' (only cmd/modular-monolith-api may)", relPkg, imp))
 			}
 			if isModule && targetModule != sourceModule && targetKind != "contracts" {
-				t.Errorf("module isolation violation: '%s' imports '%s'; other modules may only be used through their contracts package", relPkg, imp)
+				violations = append(violations, fmt.Sprintf("module isolation violation: '%s' imports '%s'; other modules may only be used through their contracts package", relPkg, imp))
 			}
 			if !isModule && targetKind != "" && targetKind != "contracts" {
-				t.Errorf("host violation: '%s' imports '%s'; code outside the modules only uses a module's root and contracts", relPkg, imp)
+				violations = append(violations, fmt.Sprintf("host violation: '%s' imports '%s'; code outside the modules only uses a module's root and contracts", relPkg, imp))
 			}
 		}
 	}
+	return violations
+}
+
+func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
+	report(t, boundaryViolations(loadAllProductionPackages(t, goRuntimeRoot(t))))
 }
 
 func TestLayerDependencies(t *testing.T) {
@@ -259,8 +345,8 @@ func TestInterfacesOnlyInContractsOrCommonSeams(t *testing.T) {
 func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 	root := goRuntimeRoot(t)
 	fset := token.NewFileSet()
-	for _, mod := range allModules {
-		dir := filepath.Join(root, "internal", "modules", mod, "features")
+	for _, mod := range modulesOf(t, root) {
+		dir := filepath.Join(root, modulesDir, mod.name, "features")
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
@@ -291,7 +377,7 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 				}
 				useCase := strings.TrimSuffix(fd.Name.Name, "Endpoint")
 				if !handlers[useCase] && !handlers[strings.Replace(useCase, "Current", "", 1)] {
-					t.Errorf("%s/features/%s: endpoint %s has no %sHandler in the same file", mod, e.Name(), fd.Name.Name, useCase)
+					t.Errorf("%s/features/%s: endpoint %s has no %sHandler in the same file", mod.name, e.Name(), fd.Name.Name, useCase)
 				}
 			}
 		}
@@ -349,96 +435,84 @@ var (
 	sqlIndicatorRe   = regexp.MustCompile(`(?i)\b(SELECT|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
 )
 
+type sqlStatement struct{ file, text string }
+
+// moduleSQL returns every string literal in the module's production code that looks like SQL.
+func moduleSQL(t *testing.T, root string, mod module) []sqlStatement {
+	t.Helper()
+	fset := token.NewFileSet()
+	var statements []sqlStatement
+	err := filepath.WalkDir(filepath.Join(root, modulesDir, mod.name), func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fileAST, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		relFile, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(fileAST, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if val, err := strconv.Unquote(lit.Value); err == nil && sqlIndicatorRe.MatchString(val) {
+					statements = append(statements, sqlStatement{file: filepath.ToSlash(relFile), text: val})
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scanning module %s failed: %v", mod.name, err)
+	}
+	return statements
+}
+
+func sqlViolations(mod module, statements []sqlStatement) (violations []string) {
+	for _, stmt := range statements {
+		// SQL lives in database (writes, locks, migrations) and in features (read queries), never in domain or contracts.
+		if !strings.Contains(stmt.file, "/database/") && !strings.Contains(stmt.file, "/features/") {
+			violations = append(violations, fmt.Sprintf("SQL statement found outside the database and features packages in %s: %q", stmt.file, stmt.text))
+		}
+		for _, ref := range extractSQLTableReferences(stmt.text) {
+			schema, _, qualified := strings.Cut(strings.ToLower(ref), ".")
+			switch {
+			case schema == "public" && qualified:
+				violations = append(violations, fmt.Sprintf("forbidden public schema reference '%s' in %s", ref, stmt.file))
+			case !qualified:
+				violations = append(violations, fmt.Sprintf("unqualified SQL table reference '%s' in %s (must prefix '%s.<table>')", ref, stmt.file, mod.schema))
+			case schema != mod.schema:
+				violations = append(violations, fmt.Sprintf(
+					"cross-schema SQL violation in %s: module '%s' referenced '%s' (owned schema is '%s')",
+					stmt.file, mod.name, ref, mod.schema,
+				))
+			}
+		}
+	}
+	return violations
+}
+
 func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 	root := goRuntimeRoot(t)
-	fset := token.NewFileSet()
-
-	foundInventoryForUpdate := false
-
-	for _, mod := range allModules {
-		ownedSchema := mod
-		modDir := filepath.Join(root, "internal", "modules", mod)
-		sqlStatementCount := 0
-
-		err := filepath.WalkDir(modDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-
-			fileAST, err := parser.ParseFile(fset, path, nil, 0)
-			if err != nil {
-				return err
-			}
-
-			relFile, _ := filepath.Rel(root, path)
-			relFile = filepath.ToSlash(relFile)
-
-			ast.Inspect(fileAST, func(n ast.Node) bool {
-				lit, ok := n.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return true
-				}
-				val, err := strconv.Unquote(lit.Value)
-				if err != nil || !sqlIndicatorRe.MatchString(val) {
-					return true
-				}
-
-				// SQL lives in database (writes, locks, migrations) and in features (read queries), never in domain or contracts.
-				if !strings.Contains(relFile, "/database/") && !strings.Contains(relFile, "/features/") {
-					t.Errorf("SQL statement found outside the database and features packages in %s: %q", relFile, val)
-				}
-
-				sqlStatementCount++
-				if mod == "inventory" &&
-					strings.Contains(val, "FROM inventory.stock_items") &&
-					strings.Contains(val, "ORDER BY product_id") &&
-					strings.Contains(val, "FOR UPDATE") {
-					foundInventoryForUpdate = true
-				}
-
-				refs := extractSQLTableReferences(val)
-				for _, ref := range refs {
-					lowerRef := strings.ToLower(ref)
-					if strings.HasPrefix(lowerRef, "public.") {
-						t.Errorf("forbidden public schema reference '%s' in %s", ref, relFile)
-						continue
-					}
-					dot := strings.IndexByte(lowerRef, '.')
-					if dot <= 0 {
-						t.Errorf("unqualified SQL table reference '%s' in %s (must prefix '%s.<table>')", ref, relFile, ownedSchema)
-						continue
-					}
-					schemaPrefix := lowerRef[:dot]
-					if schemaPrefix != ownedSchema {
-						t.Errorf(
-							"cross-schema SQL violation in %s: module '%s' referenced '%s' (owned schema is '%s')",
-							relFile, mod, ref, ownedSchema,
-						)
-					}
-				}
-				return true
-			})
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("scanning module %s failed: %v", mod, err)
+	for _, mod := range modulesOf(t, root) {
+		statements := moduleSQL(t, root, mod)
+		if len(statements) == 0 {
+			t.Errorf("found no SQL in module '%s': its queries and locks belong in %s/%s/database or features", mod.name, modulesDir, mod.name)
 		}
-		if sqlStatementCount == 0 {
-			t.Fatalf("expected SQL statements in module %s, found 0", mod)
-		}
-	}
+		report(t, sqlViolations(mod, statements))
 
-	hasInventory := false
-	for _, m := range allModules {
-		if m == "inventory" {
-			hasInventory = true
+		if mod.name == "inventory" && !slices.ContainsFunc(statements, func(stmt sqlStatement) bool {
+			return strings.Contains(stmt.text, "FROM inventory.stock_items") &&
+				strings.Contains(stmt.text, "ORDER BY product_id") &&
+				strings.Contains(stmt.text, "FOR UPDATE")
+		}) {
+			t.Errorf("expected inventory database to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
 		}
-	}
-	if hasInventory && !foundInventoryForUpdate {
-		t.Errorf("expected inventory database to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
 	}
 }
 
@@ -457,4 +531,116 @@ func extractSQLTableReferences(sql string) []string {
 		}
 	}
 	return out
+}
+
+// The rules above prove nothing about a module they never look at. These trees hold modules that no test names.
+
+func writeModule(t *testing.T, root, name, schema, query string, featureImports ...string) {
+	t.Helper()
+	imports := ""
+	for _, imp := range featureImports {
+		imports += fmt.Sprintf("import _ %q\n", modulePrefix+"/"+imp)
+	}
+	pkg := strings.ReplaceAll(name, "_", "")
+	for file, source := range map[string]string{
+		"module.go":              "package " + pkg + "\n",
+		"contracts/contracts.go": "package contracts\n",
+		"domain/domain.go":       "package domain\n",
+		"features/list.go":       "package features\n" + imports + "const query = `" + query + "`\n",
+		"database/db.go":         "package database\nconst SchemaName = \"" + schema + "\"\n",
+	} {
+		writeFile(t, filepath.Join(root, modulesDir, name, filepath.FromSlash(file)), source)
+	}
+}
+
+func writeFile(t *testing.T, path, source string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func allViolations(t *testing.T, root string) (violations []string) {
+	t.Helper()
+	modules := modulesOf(t, root)
+	pkgs := loadAllProductionPackages(t, root)
+	violations = append(layoutViolations(modules, pkgs), boundaryViolations(pkgs)...)
+	for _, mod := range modules {
+		violations = append(violations, sqlViolations(mod, moduleSQL(t, root, mod))...)
+	}
+	return violations
+}
+
+func TestUnregisteredModulesAreUnderEveryRule(t *testing.T) {
+	newRoot := func(t *testing.T) string {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "cmd", "modular-monolith-api", "main.go"), "package main\n")
+		writeModule(t, root, "purchase_orders", "purchase_orders", "SELECT id FROM purchase_orders.lines")
+		return root
+	}
+
+	t.Run("a clean module passes", func(t *testing.T) {
+		root := newRoot(t)
+		writeModule(t, root, "billing", "billing", "SELECT id FROM billing.invoices", "internal/modules/purchase_orders/contracts")
+		report(t, allViolations(t, root))
+	})
+
+	t.Run("a foreign join and a foreign internal import are reported", func(t *testing.T) {
+		root := newRoot(t)
+		writeModule(t, root, "billing", "billing",
+			"SELECT i.id FROM billing.invoices i JOIN purchase_orders.lines l ON l.id = i.line_id", "internal/modules/purchase_orders/domain")
+		violations := strings.Join(allViolations(t, root), "\n")
+		for _, want := range []string{"cross-schema SQL violation", "module isolation violation"} {
+			if strings.Count(violations, want) != 1 {
+				t.Errorf("expected one %q, got:\n%s", want, violations)
+			}
+		}
+	})
+
+	t.Run("a missing part is reported", func(t *testing.T) {
+		root := newRoot(t)
+		if err := os.RemoveAll(filepath.Join(root, modulesDir, "purchase_orders", "domain")); err != nil {
+			t.Fatal(err)
+		}
+		if v := allViolations(t, root); len(v) != 1 || !strings.Contains(v[0], "add a Go file to internal/modules/purchase_orders/domain") {
+			t.Errorf("expected the missing domain package, got %v", v)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		arrange func(t *testing.T, root string)
+		want    string
+	}{
+		"a module without a schema fails discovery": {
+			func(t *testing.T, root string) {
+				writeFile(t, filepath.Join(root, modulesDir, "billing", "module.go"), "package billing\n")
+			}, "adding 'const SchemaName",
+		},
+		"a schema owned twice fails discovery": {
+			func(t *testing.T, root string) { writeModule(t, root, "billing", "purchase_orders", "") }, "both declare schema 'purchase_orders'",
+		},
+		"a file outside every module fails discovery": {
+			func(t *testing.T, root string) {
+				writeFile(t, filepath.Join(root, modulesDir, "billing.go"), "package modules\n")
+			}, "outside every module",
+		},
+		"no modules at all fails discovery": {
+			func(t *testing.T, root string) {
+				if err := os.RemoveAll(filepath.Join(root, modulesDir, "purchase_orders")); err != nil {
+					t.Fatal(err)
+				}
+			}, "no modules found",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRoot(t)
+			tc.arrange(t, root)
+			if _, err := discoverModules(root); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("expected an error with %q, got %v", tc.want, err)
+			}
+		})
+	}
 }
