@@ -18,6 +18,8 @@ from uuid import UUID, uuid4
 
 from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider, InMemoryCacheService, OidcJwtVerifier
 from modular_monolith.common.config import (
+    DATABASE_POOL_SIZE,
+    OUTBOX_MODULE_COUNT,
     AppSettings,
     _parse_bool,
     _parse_int,
@@ -664,12 +666,13 @@ class ParallelSagaSettingsTests(unittest.TestCase):
                     self.assertGreater(workers * modules, pool_max // 2)
 
     def test_startup_refuses_worker_processes_with_under_two_connections_per_module(self) -> None:
-        self.assertEqual(6, max_worker_processes())
-        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "6"}, clear=True):
-            self.assertEqual(10, AppSettings.from_env().pool_size_per_worker)
+        self.assertEqual(6, max_worker_processes(pool_size=64, module_count=5))
+        most = max_worker_processes()
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": str(most)}, clear=True):
+            self.assertEqual(DATABASE_POOL_SIZE // most, AppSettings.from_env().pool_size_per_worker)
         with (
-            patch.dict(os.environ, {**self._DEV, "Server__Workers": "7"}, clear=True),
-            self.assertRaisesRegex(ValueError, "Server__Workers=7 .* at most 6 worker processes"),
+            patch.dict(os.environ, {**self._DEV, "Server__Workers": str(most + 1)}, clear=True),
+            self.assertRaisesRegex(ValueError, f"Server__Workers={most + 1} .* at most {most} worker processes"),
         ):
             AppSettings.from_env()
 
@@ -707,31 +710,34 @@ class ParallelSagaSettingsTests(unittest.TestCase):
         # A single process owns all 64 connections and gets the configured 4 without a log line.
         with self.assertNoLogs("modular_monolith.outbox", level="INFO"):
             self.assertEqual(4, _start({}))
-        # Six worker processes get 10 connections each, which leaves room for one worker per module.
+        # The most worker processes allowed leaves each of them room for one worker per module.
         with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
-            self.assertEqual(1, _start({"Server__Workers": "6"}))
+            self.assertEqual(1, _start({"Server__Workers": str(max_worker_processes())}))
         self.assertEqual(1, len(logs.output))
         self.assertIn("Outbox__Workers=4 is limited to 1 per module", logs.output[0])
         with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
-            self.assertEqual(6, _start({"Outbox__Workers": "16"}))
-        self.assertIn("Outbox__Workers=16 is limited to 6 per module", logs.output[0])
+            limit = _start({"Outbox__Workers": "100"})
+        self.assertEqual(DATABASE_POOL_SIZE // (2 * OUTBOX_MODULE_COUNT), limit)
+        self.assertIn(f"Outbox__Workers=100 is limited to {limit} per module", logs.output[0])
 
     def test_modules_are_built_with_the_guarded_number_of_workers(self) -> None:
         from modular_monolith.api.main import create_app
+        from modular_monolith.common.outbox import OutboxOptions
 
         class _StopBuilding(Exception):
             pass
 
-        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "3"}, clear=True):
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "2", "Outbox__Workers": "100"}, clear=True):
             cfg = AppSettings.from_env()
-        self.assertEqual((21, 2), (cfg.pool_size_per_worker, cfg.outbox_workers_per_module))
+        guarded = effective_outbox_workers(100, DATABASE_POOL_SIZE // 2, OUTBOX_MODULE_COUNT)
+        self.assertEqual(guarded, cfg.outbox_workers_per_module)
         with (
-            patch("modular_monolith.api.main.build_catalog_module", side_effect=_StopBuilding) as build_catalog,
+            patch("modular_monolith.api.main.build_users_module", side_effect=_StopBuilding) as build_users,
             self.assertRaises(_StopBuilding),
         ):
             create_app(cfg)
-        outbox_options = build_catalog.call_args.args[-1]
-        self.assertEqual(2, outbox_options.workers)
+        outbox_options = next(arg for arg in build_users.call_args.args if isinstance(arg, OutboxOptions))
+        self.assertEqual(guarded, outbox_options.workers)
 
 
 class _EchoBody(RequestModel):

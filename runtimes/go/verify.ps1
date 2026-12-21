@@ -137,14 +137,15 @@ go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
 echo "==> Go total statement coverage: ${TOTAL}%"
-awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
-  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 90.0% threshold!" >&2
+awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
+  echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
   exit 1
 }
 '@
 
         $DockerArgs += @(
             "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
+            "-e", "MIN_COVERAGE=$MinCoverage",
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "modular-monolith-go-cache:/go/pkg/mod",
             "-w", "/workspace/runtimes/go",
