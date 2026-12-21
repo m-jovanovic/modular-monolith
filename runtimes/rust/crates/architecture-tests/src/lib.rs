@@ -1127,6 +1127,210 @@ mod tests {
         );
     }
 
+    /// Every table, view, sequence and index that schema SQL (`schema.sql` or a numbered migration) names, in
+    /// lowercase and as written (`schema.table`). Comments, string literals and the uses of FROM and UPDATE that
+    /// name no table are removed first.
+    fn schema_file_references(sql: &str) -> Vec<String> {
+        let regex = |pattern: &str| Regex::new(pattern).expect("valid SQL regex");
+        let noise = regex(r"(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'");
+        let no_reference = regex(
+            r"(?i)\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b",
+        );
+        let cte = regex(r"(?i)\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(");
+        let table = regex(
+            r"(?i)\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?",
+        );
+
+        let sql = noise.replace_all(sql, " ").replace('"', "");
+        let sql = no_reference.replace_all(&sql, " ");
+        let ctes: HashSet<String> = cte
+            .captures_iter(&sql)
+            .map(|cap| cap[1].to_lowercase())
+            .collect();
+        table
+            .captures_iter(&sql)
+            .filter_map(|cap| {
+                let reference = cap[2].to_lowercase();
+                // FROM and JOIN can also name a common table expression or call a function.
+                let reads = matches!(cap[1].to_uppercase().as_str(), "FROM" | "JOIN");
+                (!reads || (cap.get(3).is_none() && !ctes.contains(&reference)))
+                    .then_some(reference)
+            })
+            .collect()
+    }
+
+    /// The files listed as `("name.sql", include_str!("name.sql"))` in a module's `migrations.rs`.
+    fn listed_migrations(source: &str) -> Vec<String> {
+        let comment = Regex::new(r"//[^\n]*").expect("comment regex");
+        let entry = Regex::new(r#"\(\s*"([^"]+)"\s*,\s*include_str!\(\s*"([^"]+)"\s*\)\s*,?\s*\)"#)
+            .expect("entry regex");
+        entry
+            .captures_iter(&comment.replace_all(source, ""))
+            .map(|cap| {
+                assert_eq!(
+                    &cap[1], &cap[2],
+                    "a migration is listed under another file's name"
+                );
+                cap[1].to_string()
+            })
+            .collect()
+    }
+
+    /// Checks a module's sorted `.sql` files next to `schema.sql` against the list in `migrations.rs`.
+    fn check_migration_list(files: &[String], listed: &[String]) -> Result<(), String> {
+        for (index, file) in files.iter().enumerate() {
+            let number = format!("{:04}_", index + 2);
+            if !file.starts_with(&number) {
+                return Err(format!(
+                    "{file} should start with {number}: files are numbered from 0002 without gaps or duplicates"
+                ));
+            }
+        }
+        if files != listed {
+            return Err(format!(
+                "MIGRATIONS in migrations.rs must list every numbered file once, in order: files {files:?}, listed {listed:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migration_lists_match_their_files_and_only_name_the_owned_schema() {
+        fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).expect("read module dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_sql_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "sql") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let root = workspace_root();
+        for Module { name, schema } in modules() {
+            let module_dir = modules_src(&root).join(&name);
+            let database = module_dir.join("database");
+            let mut sql_files = Vec::new();
+            collect_sql_files(&module_dir, &mut sql_files);
+            sql_files.sort();
+
+            let mut numbered = Vec::new();
+            for path in &sql_files {
+                assert_eq!(
+                    path.parent(),
+                    Some(database.as_path()),
+                    "{path:?}: schema files belong directly in the module's database folder"
+                );
+                let references =
+                    schema_file_references(&fs::read_to_string(path).expect("read .sql file"));
+                let foreign: Vec<&String> = references
+                    .iter()
+                    .filter(|r| !r.starts_with(&format!("{schema}.")))
+                    .collect();
+                assert!(
+                    foreign.is_empty(),
+                    "{path:?} names tables outside schema '{schema}' or without a schema: {foreign:?}"
+                );
+
+                let file = path.file_name().expect("file name").to_string_lossy();
+                if file == "schema.sql" {
+                    assert!(!references.is_empty(), "no table references in {path:?}");
+                } else {
+                    numbered.push(file.into_owned());
+                }
+            }
+
+            // A new module may have no migrations.rs yet, but then it may not have .sql files either.
+            let source = fs::read_to_string(database.join("migrations.rs")).unwrap_or_default();
+            if let Err(problem) = check_migration_list(&numbered, &listed_migrations(&source)) {
+                panic!("module '{name}': {problem}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_duplicated_or_misordered_migration_is_reported() {
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let source = r#"
+            /// `("0002_example.sql", include_str!("0002_example.sql")),`
+            const MIGRATIONS: &[MigrationFile] = &[
+                ("0002_a.sql", include_str!("0002_a.sql")),
+                ("0003_b.sql", include_str!("0003_b.sql")),
+            ];"#;
+        let listed = listed_migrations(source);
+        assert_eq!(listed, names(&["0002_a.sql", "0003_b.sql"]));
+        assert_eq!(check_migration_list(&listed, &listed), Ok(()));
+
+        for (files, listed) in [
+            (names(&["0002_a.sql", "0003_b.sql"]), names(&["0002_a.sql"])),
+            (names(&["0002_a.sql"]), names(&["0002_a.sql", "0003_b.sql"])),
+            (
+                names(&["0002_a.sql", "0003_b.sql"]),
+                names(&["0003_b.sql", "0002_a.sql"]),
+            ),
+            (names(&["0002_a.sql"]), names(&["0002_a.sql", "0002_a.sql"])),
+            (
+                names(&["0002_a.sql", "0002_b.sql"]),
+                names(&["0002_a.sql", "0002_b.sql"]),
+            ),
+            (names(&["0003_b.sql"]), names(&["0003_b.sql"])),
+        ] {
+            assert!(
+                check_migration_list(&files, &listed).is_err(),
+                "files {files:?} with list {listed:?} were accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn the_schema_file_scanner_finds_foreign_and_unqualified_tables() {
+        let clean = r#"
+            -- copied from the old notes table
+            ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+            ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name)
+                ON UPDATE CASCADE;
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+            WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
+            INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';"#;
+        let references = schema_file_references(clean);
+        assert_eq!(references.len(), 7, "{references:?}");
+        assert!(
+            references.iter().all(|r| r.starts_with("users.")),
+            "{references:?}"
+        );
+
+        for (sql, expected) in [
+            (
+                "ALTER TABLE accounts ADD COLUMN note text;",
+                vec!["accounts"],
+            ),
+            (
+                "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;",
+                vec!["billing.accounts"],
+            ),
+            (
+                r#"CREATE TABLE public."notes" (id uuid);"#,
+                vec!["public.notes"],
+            ),
+            (
+                "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));",
+                vec!["users.notes", "accounts"],
+            ),
+            ("CREATE INDEX ix_note ON accounts (note);", vec!["accounts"]),
+            ("DROP INDEX IF EXISTS ix_note;", vec!["ix_note"]),
+            (
+                "UPDATE users.users u SET note = a.note FROM accounts a;",
+                vec!["users.users", "accounts"],
+            ),
+            ("DELETE FROM accounts;", vec!["accounts"]),
+            ("TRUNCATE billing.accounts;", vec!["billing.accounts"]),
+        ] {
+            assert_eq!(schema_file_references(sql), expected, "{sql}");
+        }
+    }
+
     #[test]
     fn the_sql_scanner_reads_every_table_in_a_from_list() {
         let scanner = SqlScanner::new();
