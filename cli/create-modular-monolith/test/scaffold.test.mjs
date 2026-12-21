@@ -250,7 +250,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.ok(out.includes("Scaffolded cli-interactive-skel"));
     assert.ok(out.includes("rabbitmq event bus"));
     const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
-    assert.ok(compose.includes("rabbitmq:4.2-management-alpine"));
+    assert.ok(compose.includes("rabbitmq:4.4-management-alpine"));
     assert.ok(out.includes("skeleton mode"));
     assert.ok(out.includes("Keycloak OIDC"));
     assert.ok(out.includes("DOMAIN_BRIEF.md"));
