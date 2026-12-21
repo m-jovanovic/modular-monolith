@@ -8,30 +8,35 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ArchitectureAndSchemaTests {
-    private static final Map<String, String> MODULE_SCHEMAS = Map.of(
-            "users", "users",
-            "catalog", "catalog",
-            "inventory", "inventory",
-            "orders", "orders",
-            "shipments", "shipments");
+    private static final Path MODULES_DIR = Path.of("src", "main", "java", "io", "modularmonolith", "modules");
+
+    private static final List<String> MODULE_PARTS = List.of("contracts", "domain", "features", "database");
+
+    private static final Pattern SCHEMA_CONSTANT_PATTERN =
+            Pattern.compile("\\bfinal\\s+String\\s+SCHEMA\\s*=\\s*\"([^\"]*)\"");
 
     private static final Pattern STRING_LITERAL_PATTERN =
             Pattern.compile("\"(?:\\\\.|[^\"\\\\\\r\\n])*\"");
@@ -55,6 +60,53 @@ class ArchitectureAndSchemaTests {
 
     private static JavaClasses importedClasses;
 
+    /**
+     * Every module on disk: its package under {@code modules/} and the schema it declares as {@code SCHEMA} (package
+     * {@code purchaseorders} can own schema {@code purchase_orders}). Nothing registers a module here, so a new
+     * package is under every rule at once.
+     */
+    private static Map<String, String> discoverModules(Path modulesDir) throws IOException {
+        Map<String, String> schemas = new TreeMap<>();
+        for (Path path : list(modulesDir)) {
+            String module = path.getFileName().toString();
+            if (!Files.isDirectory(path)) {
+                assertFalse(module.endsWith(".java"), path + " is outside every module: move it into a module package.");
+                continue;
+            }
+            Set<String> found = new TreeSet<>();
+            for (Path dir : List.of(path, path.resolve("database"))) {
+                for (Path file : list(dir)) {
+                    if (file.toString().endsWith(".java")) {
+                        SCHEMA_CONSTANT_PATTERN.matcher(Files.readString(file)).results().forEach(m -> found.add(m.group(1)));
+                    }
+                }
+            }
+            String schema = String.join(",", found);
+            assertTrue(schema.matches("[a-z][a-z0-9_]*") && !schema.equals("public"),
+                    "Module '" + module + "' declares schemas " + found + ": declare exactly one snake_case schema, never "
+                            + "'public', by adding 'public static final String SCHEMA = \"<schema>\";' to its migration in "
+                            + path.resolve("database"));
+            assertFalse(schemas.containsValue(schema),
+                    "Module '" + module + "' declares schema '" + schema + "', which another module already owns.");
+            schemas.put(module, schema);
+        }
+        assertFalse(schemas.isEmpty(), "No modules found under " + modulesDir);
+        return schemas;
+    }
+
+    private static List<Path> list(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (Stream<Path> children = Files.list(dir)) {
+            return children.sorted().toList();
+        }
+    }
+
+    static Set<String> moduleNames() throws IOException {
+        return discoverModules(MODULES_DIR).keySet();
+    }
+
     @BeforeAll
     static void importProductionClasses() {
         importedClasses = new ClassFileImporter()
@@ -64,10 +116,10 @@ class ArchitectureAndSchemaTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
-    void moduleShouldOnlyDependOnOtherModulesContracts(String module) {
+    @MethodSource("moduleNames")
+    void moduleShouldOnlyDependOnOtherModulesContracts(String module) throws IOException {
         List<String> forbidden = new ArrayList<>();
-        for (String other : MODULE_SCHEMAS.keySet()) {
+        for (String other : moduleNames()) {
             if (other.equals(module)) {
                 continue;
             }
@@ -88,21 +140,25 @@ class ArchitectureAndSchemaTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
+    @MethodSource("moduleNames")
     void moduleHasOnlyRootContractsDomainFeaturesAndDatabasePackages(String module) throws IOException {
-        Path moduleDir = Path.of("src", "main", "java", "io", "modularmonolith", "modules", module);
-        List<String> allowed = List.of("contracts", "domain", "features", "database");
-        for (String folder : allowed) {
-            assertTrue(Files.isDirectory(moduleDir.resolve(folder)), "Missing " + folder + "/ in module " + module);
+        assertEquals(List.of(), layoutViolations(MODULES_DIR.resolve(module)));
+    }
+
+    private static List<String> layoutViolations(Path moduleDir) throws IOException {
+        List<String> violations = new ArrayList<>();
+        if (list(moduleDir).stream().noneMatch(p -> p.toString().endsWith(".java"))) {
+            violations.add("Module root class is missing: add a <Module>Module.java to " + moduleDir);
         }
-        try (Stream<Path> children = Files.list(moduleDir)) {
-            List<String> unexpected = children
-                    .filter(Files::isDirectory)
-                    .map(p -> p.getFileName().toString())
-                    .filter(name -> !allowed.contains(name))
-                    .toList();
-            assertTrue(unexpected.isEmpty(), "Unexpected packages in module " + module + ": " + unexpected);
+        for (String part : MODULE_PARTS) {
+            if (list(moduleDir.resolve(part)).isEmpty()) {
+                violations.add("Module package is missing: add " + moduleDir.resolve(part));
+            }
         }
+        list(moduleDir).stream()
+                .filter(p -> Files.isDirectory(p) && !MODULE_PARTS.contains(p.getFileName().toString()))
+                .forEach(p -> violations.add("Unexpected package " + p + ": a module only holds " + MODULE_PARTS));
+        return violations;
     }
 
     @Test
@@ -254,15 +310,16 @@ class ArchitectureAndSchemaTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
+    @MethodSource("moduleNames")
     void sqlLivesOnlyInTheModuleDatabasePackage(String module) throws IOException {
-        Path moduleDir = Path.of("src", "main", "java", "io", "modularmonolith", "modules", module);
+        Path moduleDir = MODULES_DIR.resolve(module);
         Path databaseDir = moduleDir.resolve("database");
+        Collection<String> schemas = discoverModules(MODULES_DIR).values();
         try (Stream<Path> files = Files.walk(moduleDir)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java") && !p.startsWith(databaseDir)).toList()) {
                 for (String literal : stringLiterals(Files.readString(file))) {
                     assertFalse(
-                            looksLikeSqlFragment(literal) && SQL_TABLE_CLAUSE_PATTERN.matcher(literal).find(),
+                            looksLikeSqlFragment(literal, schemas) && SQL_TABLE_CLAUSE_PATTERN.matcher(literal).find(),
                             "SQL found in " + file + ". Move it to the module's database package.");
                 }
             }
@@ -278,46 +335,50 @@ class ArchitectureAndSchemaTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"users", "catalog", "inventory", "orders", "shipments"})
+    @MethodSource("moduleNames")
     void moduleSqlStatementsMustExplicitlyPrefixOwnedSchemaAndNeverTouchPublicOrOtherSchemas(String module)
             throws IOException {
-        String expectedSchema = MODULE_SCHEMAS.get(module);
-        Path moduleDir = Path.of("src", "main", "java", "io", "modularmonolith", "modules", module);
-        assertTrue(Files.isDirectory(moduleDir), "Missing module directory: " + moduleDir);
+        SqlScan scan = scanSql(MODULES_DIR.resolve(module), module, discoverModules(MODULES_DIR));
+        assertEquals(Set.of(), scan.violations());
+        assertTrue(scan.tableReferences() > 0,
+                "Found no SQL in module " + module + ": its queries and locks belong in its database package.");
+    }
 
-        int verifiedTableRefs = 0;
+    private record SqlScan(int tableReferences, Set<String> violations) {
+    }
+
+    private static SqlScan scanSql(Path moduleDir, String module, Map<String, String> modules) throws IOException {
+        String ownedSchema = modules.get(module);
+        Set<String> violations = new LinkedHashSet<>();
+        int tableReferences = 0;
         try (Stream<Path> files = Files.walk(moduleDir)) {
-            List<Path> javaFiles = files.filter(p -> p.toString().endsWith(".java")).toList();
-            assertFalse(javaFiles.isEmpty(), "Expected Java source files in " + moduleDir);
-
-            for (Path file : javaFiles) {
+            for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
                 StringBuilder combinedLiterals = new StringBuilder();
                 for (String unquoted : stringLiterals(Files.readString(file))) {
                     combinedLiterals.append(' ').append(unquoted);
-
-                    if (!looksLikeSqlFragment(unquoted)) {
-                        continue;
+                    if (looksLikeSqlFragment(unquoted, modules.values())) {
+                        tableReferences += verifySqlFragment(unquoted, ownedSchema, file, violations);
                     }
-                    verifiedTableRefs += verifySqlFragment(unquoted, expectedSchema, file);
                 }
 
                 // Also verify concatenated multiline SQL statements inside each file
-                if (looksLikeSqlFragment(combinedLiterals.toString())) {
-                    verifySqlFragment(combinedLiterals.toString(), expectedSchema, file);
+                if (looksLikeSqlFragment(combinedLiterals.toString(), modules.values())) {
+                    verifySqlFragment(combinedLiterals.toString(), ownedSchema, file, violations);
                 }
             }
         }
-        assertTrue(verifiedTableRefs > 0, "Expected at least one SQL table reference in module " + module);
+        return new SqlScan(tableReferences, violations);
     }
 
     @Test
     void hostSqlIsSchemaQualifiedAndOnlyNamesAllowListedTables() throws IOException {
         Path hostDir = Path.of("src", "main", "java", "io", "modularmonolith", "api");
+        Collection<String> schemas = discoverModules(MODULES_DIR).values();
         Set<String> found = new TreeSet<>();
         try (Stream<Path> files = Files.walk(hostDir)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
                 for (String literal : stringLiterals(Files.readString(file))) {
-                    if (!looksLikeSqlFragment(literal)) {
+                    if (!looksLikeSqlFragment(literal, schemas)) {
                         continue;
                     }
                     Matcher m = SQL_TABLE_CLAUSE_PATTERN.matcher(literal);
@@ -371,30 +432,26 @@ class ArchitectureAndSchemaTests {
         return literals;
     }
 
-    private static int verifySqlFragment(String sqlText, String expectedSchema, Path sourceFile) {
+    /** Counts the table references in the SQL and adds each one outside the owned schema to the violations. */
+    private static int verifySqlFragment(String sqlText, String ownedSchema, Path sourceFile, Set<String> violations) {
         int count = 0;
         Matcher m = SQL_TABLE_CLAUSE_PATTERN.matcher(sqlText);
         while (m.find()) {
             String schema = m.group("schema");
             String table = m.group("table");
-            assertFalse(
-                    schema == null || schema.isBlank(),
-                    "Unqualified SQL table '" + table + "' in " + sourceFile
-                            + " — must prefix with '" + expectedSchema + ".'");
-            assertFalse(
-                    "public".equalsIgnoreCase(schema),
-                    "Forbidden 'public." + table + "' reference in " + sourceFile);
-            assertEquals(
-                    expectedSchema,
-                    schema.toLowerCase(Locale.ROOT),
-                    "Cross-schema SQL violation in " + sourceFile + ": referenced '"
-                            + schema + "." + table + "', but module owns '" + expectedSchema + "'.");
+            if (schema == null) {
+                violations.add("Unqualified SQL table '" + table + "' in " + sourceFile
+                        + ": must prefix with '" + ownedSchema + ".'");
+            } else if (!schema.toLowerCase(Locale.ROOT).equals(ownedSchema)) {
+                violations.add("Cross-schema SQL violation in " + sourceFile + ": referenced '"
+                        + schema + "." + table + "', but module owns '" + ownedSchema + "'.");
+            }
             count++;
         }
         return count;
     }
 
-    private static boolean looksLikeSqlFragment(String s) {
+    private static boolean looksLikeSqlFragment(String s, Collection<String> schemas) {
         String upper = s.toUpperCase(Locale.ROOT);
         return upper.contains("SELECT ")
                 || upper.contains("INSERT INTO ")
@@ -403,10 +460,71 @@ class ArchitectureAndSchemaTests {
                 || upper.contains("CREATE TABLE ")
                 || upper.contains("CREATE INDEX ")
                 || upper.contains("CREATE UNIQUE INDEX ")
-                || upper.contains("FROM " + "USERS.")
-                || upper.contains("FROM " + "CATALOG.")
-                || upper.contains("FROM " + "INVENTORY.")
-                || upper.contains("FROM " + "ORDERS.")
-                || upper.contains("FROM " + "SHIPMENTS.");
+                || schemas.stream().anyMatch(schema -> upper.contains("FROM " + schema.toUpperCase(Locale.ROOT) + "."));
+    }
+
+    // The rules above prove nothing about a module they never look at. These trees hold modules no test names. The
+    // import rules run on compiled classes, so here only their module list (discoverModules) is proven.
+
+    private static void writeModule(Path modulesDir, String module, String schema, String sql) throws IOException {
+        for (String part : MODULE_PARTS) {
+            write(modulesDir.resolve(module).resolve(part).resolve("package-info.java"), "");
+        }
+        write(modulesDir.resolve(module).resolve("Module.java"), "final class Module {}\n");
+        write(modulesDir.resolve(module).resolve("database").resolve("Db.java"), "final class Db {\n"
+                + "    public static final String SCHEMA = \"" + schema + "\";\n"
+                + "    String query = \"" + sql + "\";\n}\n");
+    }
+
+    private static void write(Path file, String source) throws IOException {
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, source);
+    }
+
+    @Test
+    void unregisteredCleanModulePasses(@TempDir Path modulesDir) throws IOException {
+        writeModule(modulesDir, "purchaseorders", "purchase_orders", "SELECT id FROM purchase_orders.lines");
+        writeModule(modulesDir, "billing", "billing", "SELECT id FROM billing.invoices");
+
+        Map<String, String> modules = discoverModules(modulesDir);
+
+        assertEquals(Map.of("billing", "billing", "purchaseorders", "purchase_orders"), modules);
+        for (String module : modules.keySet()) {
+            assertEquals(List.of(), layoutViolations(modulesDir.resolve(module)));
+            assertEquals(new SqlScan(1, Set.of()), scanSql(modulesDir.resolve(module), module, modules));
+        }
+    }
+
+    @Test
+    void unregisteredModuleIsCaughtJoiningAnotherSchema(@TempDir Path modulesDir) throws IOException {
+        writeModule(modulesDir, "purchaseorders", "purchase_orders", "SELECT id FROM purchase_orders.lines");
+        writeModule(modulesDir, "billing", "billing",
+                "SELECT i.id FROM billing.invoices i JOIN purchase_orders.lines l ON l.id = i.line_id");
+
+        Set<String> violations = scanSql(modulesDir.resolve("billing"), "billing", discoverModules(modulesDir)).violations();
+
+        assertEquals(1, violations.size(), violations.toString());
+        assertTrue(violations.iterator().next().contains("referenced 'purchase_orders.lines'"), violations.toString());
+    }
+
+    @Test
+    void discoveryNeverSkipsAModuleItCannotCheck(@TempDir Path modulesDir) throws IOException {
+        assertDiscoveryFails(modulesDir, "No modules found");
+
+        write(modulesDir.resolve("billing").resolve("BillingModule.java"), "final class BillingModule {}\n");
+        assertDiscoveryFails(modulesDir, "by adding 'public static final String SCHEMA");
+        assertEquals(MODULE_PARTS.size(), layoutViolations(modulesDir.resolve("billing")).size());
+
+        writeModule(modulesDir, "billing", "purchase_orders", "");
+        writeModule(modulesDir, "purchaseorders", "purchase_orders", "");
+        assertDiscoveryFails(modulesDir, "which another module already owns");
+
+        write(modulesDir.resolve("Billing.java"), "final class Billing {}\n");
+        assertDiscoveryFails(modulesDir, "outside every module");
+    }
+
+    private static void assertDiscoveryFails(Path modulesDir, String message) {
+        AssertionError error = assertThrows(AssertionError.class, () -> discoverModules(modulesDir));
+        assertTrue(error.getMessage().contains(message), error.getMessage());
     }
 }
