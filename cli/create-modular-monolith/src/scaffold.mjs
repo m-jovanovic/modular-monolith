@@ -190,9 +190,11 @@ function applyProjectIdentity(root, runtime, projectName) {
   switch (runtime) {
     case "go": {
       const templateModule = "github.com/m-jovanovic/modular-monolith/runtimes/go";
-      replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${slug}`);
+      // Go reserves the module path "go".
+      const module = slug === "go" ? "go-app" : slug;
+      replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${module}`);
       for (const file of walkFiles(root).filter((f) => /\.(go|sh|ps1|md|ya?ml)$|Dockerfile$/.test(f))) {
-        replaceInFile(file, templateModule, slug, { required: false });
+        replaceInFile(file, templateModule, module, { required: false });
       }
       break;
     }
@@ -302,10 +304,12 @@ export async function scaffoldProject({
         [dotnetSource, "global.json"],
         [dotnetSource, "Directory.Build.props"],
         [dotnetSource, "Directory.Packages.props"],
+        [dotnetSource, path.join(".config", "dotnet-tools.json")],
         [sourceRoot, ".editorconfig"],
       ]) {
         const src = path.join(base, topFile);
         if (fs.existsSync(src)) {
+          fs.mkdirSync(path.dirname(path.join(absTarget, topFile)), { recursive: true });
           fs.copyFileSync(src, path.join(absTarget, topFile));
         }
       }
@@ -456,6 +460,7 @@ export async function scaffoldProject({
       buildDockerCompose({
         projectName,
         runtime: runtimeDescriptor.id,
+        mode,
         includeUi,
         authMode,
         oidcProvider: oidcProviderDescriptor?.id ?? null,

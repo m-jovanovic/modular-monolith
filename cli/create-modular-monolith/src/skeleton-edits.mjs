@@ -232,6 +232,30 @@ export function dropUnusedGoImports(source) {
   });
 }
 
+/** Go: re-aligns the names, types and values of `const (...)` blocks the way gofmt does. */
+export function alignGoConstants(text) {
+  return text.replace(/^const \(\n([\s\S]*?)^\)/gm, (block, body) => {
+    const rows = body.split("\n").map((line) => /^\t(\w+)(?: +(\w+))? += (.*)$/.exec(line));
+    const width = (i) => Math.max(0, ...rows.map((row) => row?.[i]?.length ?? 0));
+    const [names, types] = [width(1), width(2)];
+    const lines = body.split("\n").map((line, i) => {
+      if (!rows[i]) return line;
+      const [, name, type = "", value] = rows[i];
+      return `\t${name.padEnd(names)}${types > 0 ? ` ${type.padEnd(types)}` : ""} = ${value}`;
+    });
+    return `const (\n${lines.join("\n")})`;
+  });
+}
+
+/** Java: drops single-type and static imports the file no longer uses. */
+export function dropUnusedJavaImports(source) {
+  return source.tidy((t) => {
+    const importRe = /^import (?:static )?[\w.]+\.(\w+);\n/gm;
+    const body = t.replace(importRe, "");
+    return t.replace(importRe, (stmt, name) => (new RegExp(`\\b${name}\\b`).test(body) ? stmt : ""));
+  });
+}
+
 /** Python: drops classes left without a body after pruning, and collapses runs of blank lines. */
 export function dropEmptyPythonClasses(source) {
   return source.tidy((t) => {
