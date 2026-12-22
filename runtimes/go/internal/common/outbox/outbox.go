@@ -449,7 +449,7 @@ func contains(values []string, v string) bool {
 // truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any
 // invalid byte, because PostgreSQL rejects text that is not valid UTF-8.
 func truncate(s string) string {
-	s = strings.ToValidUTF8(s, "?")
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "?"), "\x00", "?")
 	if len(s) <= maxErrorLength {
 		return s
 	}

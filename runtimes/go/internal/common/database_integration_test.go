@@ -179,7 +179,7 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 			{Name: "H2", Dispatch: func(_ context.Context, _ []byte) error {
 				h2Calls++
 				if h2Calls == 1 {
-					return errors.New(strings.Repeat("E", 2100))
+					return errors.New("bad\x00text" + strings.Repeat("E", 2100))
 				}
 				return nil
 			}},
