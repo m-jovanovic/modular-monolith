@@ -7,6 +7,7 @@ export interface OrderPlacedDomainEvent extends IDomainEvent {
   readonly orderNumber: string;
   readonly customerId: string;
   readonly customerName: string;
+  readonly recipientName: string;
   readonly customerEmail: string;
   readonly shippingStreet: string;
   readonly shippingCity: string;

@@ -216,6 +216,20 @@ mod tests {
     use crate::catalog::domain::Category;
 
     #[test]
+    fn published_price_round_trips_through_the_outbox_without_losing_cents() {
+        let now = Utc::now();
+        let price = Decimal::new(9_007_199_254_740_993, 2);
+        let mut product =
+            Product::create_draft(Uuid::now_v7(), "SKU", "Server", "", price, "USD", 1, now)
+                .unwrap();
+        product.publish(now).unwrap();
+        let event = product.take_domain_events().pop().unwrap();
+        assert_eq!(event.content["unitPrice"].to_string(), "90071992547409.93");
+        let published: ProductPublishedDomainEvent = serde_json::from_value(event.content).unwrap();
+        assert_eq!(published.unit_price, price);
+    }
+
+    #[test]
     fn product_lifecycle_enforces_publish_price_and_discontinue_invariants() {
         let now = Utc::now();
         let mut p = Product::create_draft(

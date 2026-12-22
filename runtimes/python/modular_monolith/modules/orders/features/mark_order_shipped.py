@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from uuid import UUID
 
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.orders.database.orders_db import OrdersDb
 from modular_monolith.modules.shipments.contracts import ShipmentDispatchedIntegrationEvent
-
-
-@dataclass(frozen=True)
-class MarkOrderShippedCommand:
-    order_id: UUID
-    carrier: str
-    tracking_code: str
 
 
 class MarkOrderShippedCommandHandler:

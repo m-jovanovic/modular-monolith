@@ -11,9 +11,9 @@ export interface MarkOrderDeliveredCommand {
 export class MarkOrderDeliveredCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  clock: Clock;
-},
+      db: OrdersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: MarkOrderDeliveredCommand): Promise<Result<void>> {

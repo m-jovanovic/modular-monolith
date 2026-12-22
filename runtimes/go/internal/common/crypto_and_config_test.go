@@ -420,19 +420,21 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 	}
 
 	cache := auth.NewCache()
-	if _, ok := cache.Get("missing"); ok {
+	_, found, generation := cache.Get("k1")
+	if found {
 		t.Fatal("expected cache miss")
 	}
-	cache.Set("k1", "v1", time.Minute)
-	if v, ok := cache.Get("k1"); !ok || v != "v1" {
-		t.Fatalf("expected cache hit v1, got %v %v", v, ok)
+	user := auth.UserPermissions{UserID: uuid.New()}
+	cache.SetIfCurrent("k1", user, time.Minute, generation)
+	if v, ok, _ := cache.Get("k1"); !ok || v.UserID != user.UserID {
+		t.Fatalf("expected cache hit for %v, got %v %v", user.UserID, v, ok)
 	}
-	cache.Set("expired", "old", -time.Second)
-	if _, ok := cache.Get("expired"); ok {
+	cache.SetIfCurrent("expired", user, -time.Second, generation)
+	if _, ok, _ := cache.Get("expired"); ok {
 		t.Fatal("expected expired key to miss")
 	}
 	cache.Remove("k1")
-	if _, ok := cache.Get("k1"); ok {
+	if _, ok, _ := cache.Get("k1"); ok {
 		t.Fatal("expected removed key to miss")
 	}
 

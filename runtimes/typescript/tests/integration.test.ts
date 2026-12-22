@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
 import { type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
-import { newUuid } from "../src/common/domain/index.js";
+import { Money, newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
@@ -23,6 +23,7 @@ import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/fe
 import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
 import { OrdersDb } from "../src/modules/orders/database/orders-db.js";
 import { Customer } from "../src/modules/orders/domain/index.js";
+import { PlaceOrderCommandHandler } from "../src/modules/orders/features/place-order.js";
 import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "../src/modules/orders/features/update-customer-profile.js";
 import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "../src/modules/orders/features/upsert-customer.js";
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
@@ -60,6 +61,7 @@ async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_00
     }
     await delay(20);
   }
+  assert.fail(`The outbox and event bus did not drain within ${timeoutMs}ms.`);
 }
 
 async function reqJson<T = Record<string, unknown>>(
@@ -189,9 +191,10 @@ describe(
     let warehouseToken: string;
     let buyerToken: string;
     let buyerUserId: string;
+    let config: ReturnType<typeof loadAppConfig>;
 
     before(async () => {
-      const config = loadAppConfig({
+      config = loadAppConfig({
         ...TEST_TRANSPORT_ENV,
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "true",
@@ -517,6 +520,62 @@ describe(
       assert.equal(restock.status, 400);
     });
 
+    it("bounds only the fallback profile when a long recipient orders before registration arrives", async () => {
+      const customerId = newUuid();
+      const productId = newUuid();
+      const prefix = "A".repeat(99) + "📦";
+      const recipient = prefix + " Receiving Dock";
+      const db = new OrdersDb(runtime.pool, new OutboxWakeupSignal());
+      const handler = new PlaceOrderCommandHandler({
+        db,
+        clock: () => new Date(),
+        catalogPublicApi: {
+          getActiveProductsByIds: async () => new Map([[productId, {
+            productId, sku: "FALLBACK", name: "Parcel", unitPrice: Money.of(1), currency: "USD", weightGrams: 100,
+          }]]),
+        },
+      });
+      const place = (customerId: string) => handler.handle({
+        customerId, fallbackEmail: "fallback@example.com", fallbackCustomerName: recipient,
+        shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA", shippingPostalCode: "78701",
+        items: [{ productId, quantity: 1 }],
+      });
+      const result = await place(customerId);
+      assert.ok(result.isSuccess);
+      const customer = await db.runInTransaction((tx) => tx.getCustomer(customerId));
+      assert.equal(customer?.firstName, prefix);
+      const events = await runtime.pool.query(
+        "SELECT content->>'recipientName' AS recipient FROM orders.outbox_messages WHERE content->>'orderId' = $1 AND type = 'OrderPlacedDomainEvent.v1'",
+        [result.value],
+      );
+      assert.equal(events.rows[0]?.recipient, recipient);
+
+      // A registration in progress is invisible to the initial read but wins the conflicting insert.
+      const registeredId = newUuid();
+      const holder = await runtime.pool.connect();
+      let pending: ReturnType<typeof place> | undefined;
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          `INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+           VALUES ($1, 'real@example.com', 'Real', 'Buyer', now())`, [registeredId],
+        );
+        pending = place(registeredId);
+        await waitForLockWait(runtime.pool, "orders.customers");
+        await holder.query("COMMIT");
+        const raced = await pending;
+        assert.ok(raced.isSuccess);
+        const stored = await runtime.pool.query(
+          "SELECT customer_name, customer_email FROM orders.orders WHERE id = $1", [raced.value],
+        );
+        assert.deepEqual(stored.rows, [{ customer_name: "Real Buyer", customer_email: "real@example.com" }]);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await pending?.catch(() => undefined);
+      }
+    });
+
     it("the customer projection keeps the newest profile whichever Users event is handled first", async () => {
       const upsert = new UpsertCustomerCommandHandler({
         db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()),
@@ -648,6 +707,17 @@ describe(
       assert.equal(partial?.receivedQuantity, 3);
       const updated = await reqJson<{ quantityOnHand: number }>(runtime, "GET", `/api/inventory/stock/${item.productId}`);
       assert.equal(updated.data.quantityOnHand, item.quantityOnHand + 5);
+    });
+
+    it("clamps oversized catalog and order offsets before querying PostgreSQL", async () => {
+      for (const path of ["/api/catalog/products", "/api/orders"]) {
+        const response = await reqJson<{ page: number; items: unknown[] }>(
+          runtime, "GET", `${path}?page=999999999999999999999999&pageSize=100`, { token: buyerToken },
+        );
+        assert.equal(response.status, 200);
+        assert.equal(response.data.page, 2_147_483_647);
+        assert.deepEqual(response.data.items, []);
+      }
     });
 
     it("System endpoints (/health, /ready, /architecture, /demo-personas, /openapi, dead-letters) and auth middleware work end-to-end", async () => {
@@ -834,7 +904,7 @@ describe(
       const newUserAuth = await login(runtime, uniqueEmail, "Demo!User123");
       const userToken = newUserAuth.accessToken;
 
-      // GET /api/users/me twice (second request hits 5-min permission cache)
+      // GET /api/users/me twice (second request hits the permission cache)
       const me1 = await reqJson<{ id: string; firstName: string }>(runtime, "GET", "/api/users/me", {
         token: userToken,
       });
@@ -964,6 +1034,22 @@ describe(
         204,
       );
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 200);
+
+      // A sibling process cannot evict this worker's in-memory cache after demoting the account.
+      const worker = await bootstrapModularMonolithApp({
+        ...config, workers: 2, seedDemoData: false, applyMigrationsOnStartup: false,
+      });
+      try {
+        const list = () => reqJson(worker, "GET", "/api/users", { token: userToken });
+        assert.equal((await list()).status, 200);
+        const demotion = await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+          token: adminToken, body: { roleName: "Customer" },
+        });
+        assert.equal(demotion.status, 204);
+        assert.equal((await list()).status, 403);
+      } finally {
+        await worker.shutdown();
+      }
     });
 
     it("a profile update reads the clock for its event under the user's row lock", async () => {
@@ -992,16 +1078,7 @@ describe(
         await holder.query("SELECT id FROM users.users WHERE id = $1::uuid FOR UPDATE", [userId]);
         pending = updateProfile.handle({ userId, firstName: "Admiral", lastName: "Hopper" });
 
-        const deadline = Date.now() + 10_000;
-        for (;;) {
-          const waiting = await runtime.pool.query(
-            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%users.users%' AND pid <> pg_backend_pid()",
-          );
-          if (waiting.rows.length > 0) {
-            break;
-          }
-          assert.ok(Date.now() < deadline, "Expected the profile update to wait for the user's row lock");
-        }
+        await waitForLockWait(runtime.pool, "users.users");
         assert.deepEqual(clockReadsUnderForeignLock, [], "The clock was read before the row lock was taken");
         rowLockHeld = false;
         await holder.query("COMMIT");
@@ -1286,7 +1363,6 @@ describe(
             name: "Quantum Controller v1",
             description: "Initial draft",
             unitPrice: 1200,
-            currency: "USD",
             weightGrams: 2500,
             publishImmediately: false,
           },
@@ -1316,13 +1392,14 @@ describe(
       );
 
       // Search products with filters & invalid categoryId
-      const searchRes = await reqJson<{ items: Array<{ id: string }>; totalCount: number }>(
+      const searchRes = await reqJson<{ items: Array<{ id: string; currency: string }>; totalCount: number }>(
         runtime,
         "GET",
         `/api/catalog/products?search=${sku}&categoryId=${categoryId}&status=Draft&page=1&pageSize=10`,
       );
       assert.equal(searchRes.status, 200);
       assert.equal(searchRes.data.totalCount, 1);
+      assert.equal(searchRes.data.items[0]?.currency, "USD");
 
       assert.equal(
         (await reqJson(runtime, "GET", "/api/catalog/products?categoryId=invalid")).status,
@@ -1814,6 +1891,12 @@ describe(
       );
 
       // 1) HAPPY PATH SAGA: Place order with duplicate lines (consolidation) -> Reserve -> Shipment -> Pick -> Pack -> Dispatch -> Deliver
+      // Inventory was provisioned with the original name. The shipment must use the name the buyer ordered.
+      const renamed = "Updated catalog name";
+      const rename = await reqJson(runtime, "PUT", `/api/catalog/products/${usdProductId}`, {
+        token: catalogToken, body: { name: renamed, description: "Renamed after publication", weightGrams: 1200 },
+      });
+      assert.equal(rename.status, 204);
       const happyOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
         token: buyerToken,
         body: {
@@ -1906,7 +1989,7 @@ describe(
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, other)).status, 404);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, { token: buyerToken })).status, 200);
 
-      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: unknown[] }>(
+      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: { productName: string }[] }>(
         runtime,
         "GET",
         `/api/shipments/${shipment.id}`,
@@ -1914,6 +1997,7 @@ describe(
       );
       assert.equal(shipmentDetail.status, 200);
       assert.equal(shipmentDetail.data.items.length, 1);
+      assert.equal(shipmentDetail.data.items[0]?.productName, renamed);
       assert.equal(shipmentDetail.data.recipientName, "Liam Receiving Dock");
 
       // Shipment error paths (invalid UUIDs, not found, invalid transitions, invalid dispatch body)
@@ -2413,6 +2497,7 @@ describe(
         Authentication__Oidc__Audience: "modular-monolith-web",
         Authentication__Oidc__RequireHttpsMetadata: "false",
         Authentication__Oidc__AutoProvisionUsers: "true",
+        Authentication__Oidc__EmailClaimType: "account_email",
         OTEL_EXPORTER_OTLP_ENDPOINT: authority,
       });
 
@@ -2442,7 +2527,7 @@ describe(
         const extEmail = `${extSub}@sso.example.com`;
         const extToken = signOidc({
           sub: extSub,
-          email: extEmail,
+          account_email: extEmail,
           given_name: "External",
           family_name: "Buyer",
           iss: authority,
@@ -2450,14 +2535,14 @@ describe(
           exp: nowSec + 300,
         });
 
-        const extMe = await reqJson<{ email: string; firstName: string }>(
-          oidcRuntime,
-          "GET",
-          "/api/users/me",
-          { token: extToken },
-        );
-        assert.equal(extMe.status, 200);
-        assert.equal(extMe.data.email, extEmail);
+        const firstRequests = await Promise.all(Array.from({ length: 4 }, () =>
+          reqJson<{ id: string; email: string }>(oidcRuntime, "GET", "/api/users/me", { token: extToken }),
+        ));
+        for (const me of firstRequests) {
+          assert.equal(me.status, 200);
+          assert.equal(me.data.email, extEmail);
+          assert.equal(me.data.id, firstRequests[0]!.data.id);
+        }
 
         // Place an order immediately BEFORE outbox syncs orders.customers -> exercises fallback customer creation!
         const activeProducts = await reqJson<{ items: Array<{ id: string }> }>(
@@ -2484,6 +2569,10 @@ describe(
           },
         );
         assert.equal(fallbackOrder.status, 201);
+        const order = await reqJson<{ customerEmail: string }>(
+          oidcRuntime, "GET", `/api/orders/${fallbackOrder.data.orderId}`, { token: extToken },
+        );
+        assert.equal(order.data.customerEmail, extEmail);
 
         // External user matching existing local email must not link the new subject
         const linkToken = signOidc({
@@ -2583,7 +2672,7 @@ describe(
   { skip: TEST_DATABASE_URL.length === 0 },
   () => {
     // A scratch schema with the two outbox tables, so the application's own workers never see these rows.
-    const SCHEMA = "outbox_workers_test";
+    const SCHEMA = `outbox_workers_test_${newUuid().replaceAll("-", "")}`;
     let pool: PgPool;
 
     interface ProbeDomainEvent extends IDomainEvent {
@@ -2679,8 +2768,7 @@ describe(
     before(async () => {
       pool = createPgPool({ connectionString: TEST_DATABASE_URL }, 16);
       await pool.query(
-        `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
-         CREATE SCHEMA ${SCHEMA};
+        `CREATE SCHEMA ${SCHEMA};
          CREATE TABLE ${SCHEMA}.outbox_message_consumers (
              outbox_message_id uuid NOT NULL,
              name character varying(500) NOT NULL,

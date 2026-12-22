@@ -206,7 +206,7 @@ func (o *Order) MarkFulfilmentStarted(now time.Time) {
 }
 
 func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {
-	if o.Status == OrderStatusCancelled || o.Status == OrderStatusStockRejected {
+	if o.Status == OrderStatusShipped || o.Status == OrderStatusCancelled || o.Status == OrderStatusStockRejected {
 		return
 	}
 	if o.Status == OrderStatusDelivered {

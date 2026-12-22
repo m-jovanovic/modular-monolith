@@ -21,9 +21,9 @@ export function validatePublishProduct(cmd: PublishProductCommand): readonly Dom
 export class PublishProductCommandHandler {
   public constructor(
     private readonly deps: {
-  db: CatalogDb;
-  clock: Clock;
-},
+      db: CatalogDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: PublishProductCommand): Promise<Result<void>> {

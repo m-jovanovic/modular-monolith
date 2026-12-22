@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -54,14 +53,7 @@ func SearchProductsEndpoint(h *SearchProductsHandler) http.HandlerFunc {
 			}
 		}
 
-		page := 1
-		if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
-			page = p
-		}
-		pageSize := 25
-		if ps, err := strconv.Atoi(q.Get("pageSize")); err == nil {
-			pageSize = ps
-		}
+		page, pageSize := web.PagingFromQuery(q)
 
 		res, err := h.Handle(r.Context(), SearchProductsQuery{Search: search, CategoryID: categoryID, Status: status, Page: page, PageSize: pageSize})
 		if err != nil {
@@ -103,7 +95,7 @@ func searchProducts(
 		` + filter.Where()
 	itemsSQL := `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price,
-		       p.currency, p.weight_grams, 
+		       p.currency, p.weight_grams,
 		       p.status, p.created_at_utc, p.updated_at_utc
 		FROM catalog.products p
 		JOIN catalog.categories c ON c.id = p.category_id

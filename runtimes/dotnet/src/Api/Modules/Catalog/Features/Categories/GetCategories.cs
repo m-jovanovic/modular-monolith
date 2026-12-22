@@ -3,9 +3,9 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Categories;
 
@@ -42,7 +42,8 @@ internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
             ORDER BY c.name ASC
             """;
 
-        CategoryResponse[] categories = (await connection.QueryAsync<CategoryResponse>(sql)).ToArray();
+        CategoryResponse[] categories = (await connection.QueryAsync<CategoryResponse>(
+            new CommandDefinition(sql, cancellationToken: cancellationToken))).ToArray();
         return Result.Success<IReadOnlyCollection<CategoryResponse>>(categories);
     }
 }

@@ -2,6 +2,7 @@ package io.modularmonolith.common.telemetry;
 
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -102,26 +103,25 @@ public final class TraceContext {
         if (traceParentHeader == null || traceParentHeader.isBlank()) {
             return null;
         }
-        String[] parts = traceParentHeader.trim().split("-");
-        if (parts.length != 4) {
+        String[] parts = traceParentHeader.trim().split("-", -1);
+        if (parts.length != 4 || !isHex(parts[0], 2) || "ff".equalsIgnoreCase(parts[0])
+                || !isHex(parts[1], 32) || !isHex(parts[2], 16) || !isHex(parts[3], 2)
+                || isAllZeros(parts[1]) || isAllZeros(parts[2])) {
             return null;
         }
-        String tid = parts[1].toLowerCase();
-        String sid = parts[2].toLowerCase();
-        if (tid.length() != 32 || sid.length() != 16 || isAllZeros(tid) || isAllZeros(sid)) {
-            return null;
+        return new TraceContext(parts[1].toLowerCase(Locale.ROOT), parts[2].toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isHex(String value, int length) {
+        if (value.length() != length) {
+            return false;
         }
-        for (int i = 0; i < tid.length(); i++) {
-            if (Character.digit(tid.charAt(i), 16) < 0) {
-                return null;
+        for (int i = 0; i < length; i++) {
+            if (!HexFormat.isHexDigit(value.charAt(i))) {
+                return false;
             }
         }
-        for (int i = 0; i < sid.length(); i++) {
-            if (Character.digit(sid.charAt(i), 16) < 0) {
-                return null;
-            }
-        }
-        return new TraceContext(tid, sid);
+        return true;
     }
 
     public static TraceContext newRoot() {

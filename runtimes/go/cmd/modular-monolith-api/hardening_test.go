@@ -505,27 +505,40 @@ func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
 	})
 
 	t.Run("ConcurrentFirstSignInProvisionsOneUser", func(t *testing.T) {
-		identity := "oidc:" + short()
-		holderID := uuid.New()
-		var provisioned auth.UserPermissions
-		var provisionErr error
-		whileHolding(t, ctx, pool, "%INSERT INTO users.users%",
-			[]string{
-				heldUserSQL(holderID, "first-"+short()+"@example.com", identity, time.Now().UTC()),
-				fmt.Sprintf("INSERT INTO users.user_roles (user_id, role_name) VALUES ('%s', 'Customer')", holderID),
-			},
-			func() int {
-				res, err := app.Users.PermissionService.GetOrProvisionExternalUser(ctx, auth.ExternalIdentity{
-					IdentityID: identity, Email: "second-" + short() + "@example.com", FirstName: "Grace", LastName: "Hopper",
+		for _, sameEmail := range []bool{false, true} {
+			identity := "oidc:" + short()
+			email := "first-" + short() + "@example.com"
+			secondEmail := "second-" + short() + "@example.com"
+			if sameEmail {
+				secondEmail = email
+			}
+			holderID := uuid.New()
+			var provisioned auth.UserPermissions
+			var provisionErr error
+			whileHolding(t, ctx, pool, "%INSERT INTO users.users%",
+				[]string{
+					heldUserSQL(holderID, email, identity, time.Now().UTC()),
+					fmt.Sprintf("INSERT INTO users.user_roles (user_id, role_name) VALUES ('%s', 'Customer')", holderID),
+				},
+				func() int {
+					res, err := app.Users.PermissionService.GetOrProvisionExternalUser(ctx, auth.ExternalIdentity{
+						IdentityID: identity, Email: secondEmail, FirstName: "Grace", LastName: "Hopper",
+					})
+					provisionErr = err
+					if err == nil && res.IsSuccess() {
+						provisioned = res.Value()
+					}
+					return 0
 				})
-				provisionErr = err
-				if err == nil && res.IsSuccess() {
-					provisioned = res.Value()
-				}
-				return 0
+			if provisionErr != nil || provisioned.UserID != holderID {
+				t.Fatalf("expected the user provisioned first (%s), got %s, %v", holderID, provisioned.UserID, provisionErr)
+			}
+			conflict, err := app.Users.PermissionService.GetOrProvisionExternalUser(ctx, auth.ExternalIdentity{
+				IdentityID: "oidc:" + short(), Email: email, FirstName: "Grace", LastName: "Hopper",
 			})
-		if provisionErr != nil || provisioned.UserID != holderID {
-			t.Fatalf("expected the user provisioned first (%s), got %s, %v", holderID, provisioned.UserID, provisionErr)
+			if err != nil || conflict.Error().Code != "Users.EmailAlreadyInUse" {
+				t.Fatalf("email alone must not link identities: %v, %v", conflict, err)
+			}
 		}
 	})
 

@@ -59,9 +59,9 @@ public final class RequestAuthenticator {
         AppJwtCodec.VerifiedClaims claims = verifiedOpt.get();
         String cacheKey = "auth:permissions:" + claims.identityId();
 
-        IPermissionService.PermissionsResponse resolved = cacheService
-                .get(cacheKey, IPermissionService.PermissionsResponse.class)
-                .orElseGet(() -> resolveAndCachePermissions(claims, cacheKey));
+        IPermissionService.PermissionsResponse resolved = cacheService.getOrLoad(
+                cacheKey, IPermissionService.PermissionsResponse.class, PERMISSION_CACHE_TTL,
+                () -> resolvePermissions(claims));
 
         if (resolved == null) {
             return AuthResult.unauthorized();
@@ -75,9 +75,7 @@ public final class RequestAuthenticator {
                 resolved.permissions()));
     }
 
-    private IPermissionService.PermissionsResponse resolveAndCachePermissions(
-            AppJwtCodec.VerifiedClaims claims,
-            String cacheKey) {
+    private IPermissionService.PermissionsResponse resolvePermissions(AppJwtCodec.VerifiedClaims claims) {
         IPermissionService permissionService = permissionServiceSupplier.get();
         Result<IPermissionService.PermissionsResponse> result =
                 permissionService.getUserPermissions(claims.identityId());
@@ -115,7 +113,6 @@ public final class RequestAuthenticator {
             return null;
         }
 
-        cacheService.set(cacheKey, result.value(), PERMISSION_CACHE_TTL);
         return result.value();
     }
 }

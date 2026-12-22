@@ -98,7 +98,7 @@ class OutboxProcessor:
             async with self._db.pool.connection() as conn, conn.transaction():
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        f"SELECT id, type, content, trace_parent, attempt_count FROM {self._messages} "
+                        f"SELECT id, type, content, occurred_on_utc, trace_parent, attempt_count FROM {self._messages} "
                         "WHERE processed_on_utc IS NULL AND attempt_count < %s "
                         "AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now()) "
                         "ORDER BY occurred_on_utc LIMIT %s FOR UPDATE SKIP LOCKED",
@@ -183,7 +183,12 @@ class OutboxProcessor:
             if route is None:
                 raise RuntimeError(f"Unsupported outbox event type '{row['type']}'.")
             content = row["content"]
-            event = decode(route.event_type, json.loads(content) if isinstance(content, str) else content)
+            payload = json.loads(content) if isinstance(content, str) else content
+            # A retry must keep the original inbox key and timestamp even if the payload omits them.
+            event = decode(
+                route.event_type,
+                {**payload, "id": str(row["id"]), "occurredOnUtc": row["occurred_on_utc"].isoformat()},
+            )
             # Handlers are recorded as they succeed, so only a retried message can have any to skip.
             done: set[str] = set()
             if row["attempt_count"] > 0:

@@ -58,7 +58,7 @@ def parse_traceparent(raw: str | None) -> TraceContext | None:
     if not raw:
         return None
     match = _TRACEPARENT_RE.match(raw.strip().lower())
-    if not match:
+    if not match or match[0].startswith("ff-"):
         return None
     trace_id, span_id, flags = match.groups()
     if trace_id == "0" * 32 or span_id == "0" * 16:

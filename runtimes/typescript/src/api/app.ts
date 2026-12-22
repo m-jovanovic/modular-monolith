@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { getSpanExporter, runWithSpan, setSpanExporter } from "../common/telemetry.js";
-import { type IPermissionService, type PermissionsResponse } from "../common/auth/auth.js";
+import type { ExternalIdentityInfo, IPermissionService, PermissionsResponse } from "../common/auth/auth.js";
 import { createEventBus } from "../common/event-bus/create-event-bus.js";
 import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
@@ -299,8 +299,9 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       return;
     }
 
+    const external = config.isOidcMode ? extractExternalIdentity(verifiedClaims, config.oidc) : null;
     const identityId = config.isOidcMode
-      ? extractExternalIdentity(verifiedClaims, config.oidc)?.identityId
+      ? external?.identityId
       : readClaimString(verifiedClaims, "nameid") ?? readClaimString(verifiedClaims, "sub");
 
     if (!identityId) {
@@ -311,9 +312,9 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
     const permissions = await resolvePrincipalPermissions({
       identityId,
-      verifiedClaims,
-      config,
-      cacheService,
+      provision: config.oidc.autoProvisionUsers ? external : null,
+      // A role change in another cluster worker cannot evict this process's cache.
+      cacheService: config.workers === 1 ? cacheService : null,
       permissionService: usersModule.permissionService,
     });
 
@@ -321,7 +322,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       c.set("principal", {
         userId: permissions.userId,
         identityId,
-        email: readClaimString(verifiedClaims, "email"),
+        email: permissions.email,
         permissions: permissions.permissions,
       });
     }
@@ -367,31 +368,19 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
 async function resolvePrincipalPermissions(params: {
   identityId: string;
-  verifiedClaims: Record<string, unknown>;
-  config: AppConfig;
-  cacheService: InMemoryCacheService;
+  provision: ExternalIdentityInfo | null;
+  cacheService: InMemoryCacheService | null;
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
-  const cacheKey = `auth:permissions:${params.identityId}`;
-  const cached = params.cacheService.get<PermissionsResponse>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  let result = await params.permissionService.getUserPermissions(params.identityId);
-  if (result.isFailure && params.config.isOidcMode && params.config.oidc.autoProvisionUsers) {
-    const ext = extractExternalIdentity(params.verifiedClaims, params.config.oidc);
-    if (ext) {
-      result = await params.permissionService.getOrProvisionExternalUser(ext);
+  const load = async (): Promise<PermissionsResponse | null> => {
+    let result = await params.permissionService.getUserPermissions(params.identityId);
+    if (result.isFailure && params.provision) {
+      result = await params.permissionService.getOrProvisionExternalUser(params.provision);
     }
-  }
-
-  if (result.isFailure) {
-    return null;
-  }
-
-  params.cacheService.set(cacheKey, result.value, PERMISSION_CACHE_TTL_MS);
-  return result.value;
+    return result.isFailure ? null : result.value;
+  };
+  if (!params.cacheService) return load();
+  return params.cacheService.getOrLoad(`auth:permissions:${params.identityId}`, PERMISSION_CACHE_TTL_MS, load);
 }
 
 async function seedDemoWorkspace(params: {

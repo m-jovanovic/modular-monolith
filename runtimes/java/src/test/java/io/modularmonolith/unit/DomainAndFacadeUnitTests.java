@@ -67,6 +67,8 @@ import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.GetUser.GetCurrentUserEndpoint;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserEndpoint;
+import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommand;
+import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommandHandler;
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UserProfileUpdatedDomainEventHandler;
@@ -246,6 +248,20 @@ class DomainAndFacadeUnitTests {
     }
 
     @Test
+    void concurrentFirstSignInCanCommitBetweenIdentityAndEmailChecks() {
+        UsersDb db = mock(UsersDb.class);
+        when(db.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
+        User winner = User.createFromExternalIdentity("first", "a@b.io", "A", "B", Role.CUSTOMER, NOW).value();
+        when(db.getByIdentityId("first")).thenReturn(Optional.empty()).thenReturn(Optional.of(winner));
+        when(db.existsByEmail("a@b.io")).thenReturn(true);
+        var handler = new ProvisionExternalUserCommandHandler(Clock.fixed(NOW), db);
+
+        assertEquals(winner.id(), handler.handle(new ProvisionExternalUserCommand("first", "A@b.io", "A", "B")).value());
+        assertEquals(UserErrors.EMAIL_ALREADY_IN_USE,
+                handler.handle(new ProvisionExternalUserCommand("other", "a@b.io", "A", "B")).error());
+    }
+
+    @Test
     void usersOidcAuthAndDeactivatedUserAndEndpointGuardsWork() {
         Argon2idPasswordHasher hasher = mock(Argon2idPasswordHasher.class);
         AppJwtCodec jwtProvider = mock(AppJwtCodec.class);
@@ -347,8 +363,8 @@ class DomainAndFacadeUnitTests {
         when(ordFacade.upsertCustomer(any())).thenReturn(fail);
         when(ordFacade.updateCustomerProfile(any())).thenReturn(fail);
         when(ordFacade.confirmStock(any())).thenReturn(fail);
-        when(ordFacade.rejectStock(any(), anyString())).thenReturn(fail);
-        when(ordFacade.markShipped(any(), anyString(), anyString())).thenReturn(fail);
+        when(ordFacade.rejectStock(any())).thenReturn(fail);
+        when(ordFacade.markShipped(any())).thenReturn(fail);
         when(ordFacade.markDelivered(any())).thenReturn(fail);
 
         assertThrows(AppException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
@@ -358,31 +374,31 @@ class DomainAndFacadeUnitTests {
                 .handle(new io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
         assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(
-                        cmd -> ordFacade.confirmStock(cmd.orderId()))
+                        ordFacade::confirmStock)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new OrderStockRejectedIntegrationEventHandler(
-                        cmd -> ordFacade.rejectStock(cmd.orderId(), cmd.reason()))
+                        ordFacade::rejectStock)
                 .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "short")));
-        assertThrows(AppException.class, () -> new io.modularmonolith.modules.orders.features.MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
-                        cmd -> ordFacade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode()))
+        assertThrows(AppException.class, () -> new MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
+                        ordFacade::markShipped)
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
         assertThrows(AppException.class, () -> new ShipmentDeliveredIntegrationEventHandler(
-                        cmd -> ordFacade.markDelivered(cmd.orderId()))
+                        ordFacade::markDelivered)
                 .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
         ShipmentsModule shpFacade = mock(ShipmentsModule.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
-        when(shpFacade.cancelByOrder(any(), any())).thenReturn(fail);
+        when(shpFacade.cancelByOrder(any())).thenReturn(fail);
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
-                        cmd -> shpFacade.cancelByOrder(cmd.orderId(), cmd.orderNumber()))
+                shpFacade::cancelByOrder)
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
         // Verify unused helper references compile cleanly
@@ -409,6 +425,11 @@ class DomainAndFacadeUnitTests {
                 List.of(),
                 mock(EventBusDiagnostics.class),
                 mock(RequestMappingHandlerMapping.class));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, system.ready().getStatusCode());
+        var ready = system.ready();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ready.getStatusCode());
+        var checks = ready.getBody().checks();
+        assertEquals("Schema missing", checks.get(0).error());
+        assertEquals("Schema check failed", checks.get(1).error());
+        assertEquals("Healthy", checks.get(2).status());
     }
 }

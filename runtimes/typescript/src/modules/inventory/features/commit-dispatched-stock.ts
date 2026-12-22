@@ -13,9 +13,9 @@ export interface CommitDispatchedStockCommand {
 export class CommitDispatchedStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CommitDispatchedStockCommand): Promise<Result<void>> {
@@ -29,10 +29,7 @@ export class CommitDispatchedStockCommandHandler {
       const wasReleased = reservation.status === "Released";
 
       const utcNow = this.deps.clock();
-      const productIds = Array.from(
-        new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
       if (!reservation.markCommitted(utcNow)) {
         return Result.ok();

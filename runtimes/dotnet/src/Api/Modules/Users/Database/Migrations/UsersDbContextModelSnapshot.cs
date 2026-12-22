@@ -8,7 +8,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 #nullable disable
 
-namespace ModularMonolith.Api.Modules.Users.Database.Migrations;
+namespace ModularMonolith.Modules.Users.Database.Migrations;
 
 [DbContext(typeof(UsersDbContext))]
 partial class UsersDbContextModelSnapshot : ModelSnapshot

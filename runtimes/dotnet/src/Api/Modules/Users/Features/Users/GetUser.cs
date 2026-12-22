@@ -4,11 +4,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
-using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Users.Domain.Users;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Users.Features.Users;
 
@@ -44,7 +43,8 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
             WHERE u.id = @UserId
             """;
 
-        IEnumerable<UserRow> rows = await connection.QueryAsync<UserRow>(sql, query);
+        IEnumerable<UserRow> rows = await connection.QueryAsync<UserRow>(
+            new CommandDefinition(sql, query, cancellationToken: cancellationToken));
         UserRow[] materialized = rows.ToArray();
 
         if (materialized.Length == 0)
@@ -91,10 +91,7 @@ internal static class GetCurrentUserEndpoint
             GetUserQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue(CustomClaims.InternalUserId)
-                ?? claims.FindFirstValue("sub")
-                ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!Guid.TryParse(sub, out Guid userId))
+            if (!claims.TryGetInternalUserId(out Guid userId))
             {
                 return Results.Unauthorized();
             }
