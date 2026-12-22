@@ -91,6 +91,8 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
 
     Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    // The second and later tables of "FROM a, b".
+    Regex sqlCommaTableRegex = new(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     HashSet<string> ignoredTokens = new(StringComparer.OrdinalIgnoreCase)
     {
         "UNNEST", "VALUES", "LATERAL", "JSONB_ARRAY_ELEMENTS", "GENERATE_SERIES", "STDIN"
@@ -133,7 +135,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
                         continue;
                     }
 
-                    foreach (Match clause in sqlClauseRegex.Matches(val))
+                    foreach (Match clause in sqlClauseRegex.Matches(val).Concat(sqlCommaTableRegex.Matches(val)))
                     {
                         string schema = clause.Groups["schema"].Value;
                         string table = clause.Groups["table"].Value;
