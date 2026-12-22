@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -69,6 +70,7 @@ func New(
 		PermissionService: features.NewPermissionService(
 			features.NewGetUserPermissionsHandler(pool),
 			features.NewProvisionExternalUserHandler(db, clock),
+			db,
 		),
 		authMode:          authMode,
 		registerUser:      registerUser,
@@ -99,7 +101,11 @@ func (m *Module) EnsureFirstAdmin(ctx context.Context, email, password string) e
 	case err != nil:
 		return err
 	case res.IsFailure():
-		slog.Error("the first administrator was not created", "error", res.Error().Error())
+		reasons := []string{res.Error().Error()}
+		for _, rule := range res.Error().ValidationErrors {
+			reasons = append(reasons, rule.Code)
+		}
+		slog.Error("the first administrator was not created", "error", strings.Join(reasons, ", "))
 	case res.Value():
 		slog.Info("created the first administrator; FirstAdmin__Password can now be removed from the configuration")
 	}

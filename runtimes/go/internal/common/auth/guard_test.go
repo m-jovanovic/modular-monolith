@@ -27,16 +27,20 @@ func newStubGuard(v stubVerifier, svc PermissionService, cache *Cache, autoProvi
 }
 
 type stubPermSvc struct {
-	getRes  domain.Result[UserPermissions]
-	getErr  error
-	provRes domain.Result[UserPermissions]
-	provErr error
-	provCnt int
+	getRes   domain.Result[UserPermissions]
+	getErr   error
+	provRes  domain.Result[UserPermissions]
+	provErr  error
+	provCnt  int
+	admin    bool
+	adminErr error
 }
 
 func (s *stubPermSvc) GetUserPermissions(_ context.Context, _ string) (domain.Result[UserPermissions], error) {
 	return s.getRes, s.getErr
 }
+
+func (s *stubPermSvc) AdminExists(context.Context) (bool, error) { return s.admin, s.adminErr }
 
 func (s *stubPermSvc) GetOrProvisionExternalUser(_ context.Context, _ ExternalIdentity) (domain.Result[UserPermissions], error) {
 	s.provCnt++
@@ -151,5 +155,34 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	gOidc.RequirePermission("orders:manage", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 missing permission, got %d", w.Code)
+	}
+}
+
+func TestGuardFirstAdministratorIsOrdinaryOnceThereIsAnAdministrator(t *testing.T) {
+	status := func(svc *stubPermSvc) int {
+		claims := TokenClaims{IdentityID: "oidc-1", Email: "owner@example.com", IsOIDC: true, FirstAdmin: true}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer token")
+		w := httptest.NewRecorder()
+		newStubGuard(stubVerifier{claims: claims}, svc, NewCache(), false).RequirePermission("", func(http.ResponseWriter, *http.Request) {})(w, req)
+		return w.Code
+	}
+	perms := domain.Success(UserPermissions{UserID: uuid.New()})
+	unknown := domain.Failure[UserPermissions](domain.NewNotFound("NF", "nf"))
+
+	for _, tc := range []struct {
+		name         string
+		svc          *stubPermSvc
+		code         int
+		provisioning int
+	}{
+		{"no administrator", &stubPermSvc{getRes: perms, provRes: perms}, http.StatusOK, 1},
+		{"known, with an administrator", &stubPermSvc{getRes: perms, admin: true}, http.StatusOK, 0},
+		{"unknown, with an administrator", &stubPermSvc{getRes: unknown, admin: true}, http.StatusForbidden, 0},
+		{"the check fails", &stubPermSvc{getRes: perms, adminErr: errors.New("db")}, http.StatusInternalServerError, 0},
+	} {
+		if code := status(tc.svc); code != tc.code || tc.svc.provCnt != tc.provisioning {
+			t.Fatalf("%s: got %d after %d provisioning calls", tc.name, code, tc.svc.provCnt)
+		}
 	}
 }

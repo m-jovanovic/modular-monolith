@@ -45,6 +45,8 @@ type TokenClaims struct {
 // (and optionally provision OIDC users) without common importing a module.
 type PermissionService interface {
 	GetUserPermissions(ctx context.Context, identityID string) (domain.Result[UserPermissions], error)
+	// AdminExists tells whether any active user has the Admin role.
+	AdminExists(ctx context.Context) (bool, error)
 	GetOrProvisionExternalUser(ctx context.Context, ext ExternalIdentity) (domain.Result[UserPermissions], error)
 }
 

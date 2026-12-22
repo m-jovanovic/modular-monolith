@@ -5,6 +5,7 @@ import (
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 )
 
 // PermissionService resolves RBAC permissions for the HTTP guard, provisioning
@@ -12,14 +13,24 @@ import (
 type PermissionService struct {
 	getUserPermissions    *GetUserPermissionsHandler
 	provisionExternalUser *ProvisionExternalUserHandler
+	db                    *database.DB
 }
 
-func NewPermissionService(getUserPermissions *GetUserPermissionsHandler, provisionExternalUser *ProvisionExternalUserHandler) *PermissionService {
-	return &PermissionService{getUserPermissions: getUserPermissions, provisionExternalUser: provisionExternalUser}
+func NewPermissionService(
+	getUserPermissions *GetUserPermissionsHandler,
+	provisionExternalUser *ProvisionExternalUserHandler,
+	db *database.DB,
+) *PermissionService {
+	return &PermissionService{getUserPermissions: getUserPermissions, provisionExternalUser: provisionExternalUser, db: db}
 }
 
 func (s *PermissionService) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[auth.UserPermissions], error) {
 	return s.getUserPermissions.Handle(ctx, GetUserPermissionsQuery{IdentityID: identityID})
+}
+
+// AdminExists tells whether any active user has the Admin role.
+func (s *PermissionService) AdminExists(ctx context.Context) (bool, error) {
+	return s.db.AdminExists(ctx)
 }
 
 func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext auth.ExternalIdentity) (domain.Result[auth.UserPermissions], error) {

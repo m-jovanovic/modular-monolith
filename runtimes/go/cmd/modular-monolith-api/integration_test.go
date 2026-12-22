@@ -1243,6 +1243,13 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if code := firstAdmin("auth0|brand-new-1", "jit.user@example.com"); code != http.StatusForbidden {
 			t.Fatalf("nobody is promoted while an administrator exists, got %d", code)
 		}
+		if code := firstAdmin("auth0|owner", "owner@example.com"); code != http.StatusForbidden {
+			t.Fatalf("nobody is provisioned while an administrator exists, got %d", code)
+		}
+		var owners int
+		if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM users.users WHERE email = 'owner@example.com'").Scan(&owners); err != nil || owners != 0 {
+			t.Fatalf("the refused subject must not be stored: %d, %v", owners, err)
+		}
 		for sub, email := range map[string]string{"auth0|brand-new-1": "jit.user@example.com", "auth0|owner": "owner@example.com"} {
 			if _, err := pool.Exec(ctx, "DELETE FROM users.user_roles WHERE role_name = 'Admin'"); err != nil {
 				t.Fatalf("removing the administrators failed: %v", err)
