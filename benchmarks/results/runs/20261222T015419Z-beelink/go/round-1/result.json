@@ -1,0 +1,590 @@
+{
+  "id": "go",
+  "runtime": "Go 1.27.5 (net/http + pgx)",
+  "startupMs": 871,
+  "imageMiB": 22.30212688446045,
+  "idleMemoryMiB": 6.01640625,
+  "compile": {
+    "cleanSeconds": 6.00,
+    "incrementalSeconds": 0.68,
+    "cleanRuns": [
+      6.11,
+      6.00,
+      5.97
+    ],
+    "incrementalRuns": [
+      0.68,
+      0.68,
+      0.69
+    ],
+    "runs": 3,
+    "cleanCommand": "go build -trimpath -ldflags=\"-s -w\"",
+    "incrementalCommand": "go build",
+    "changedFile": "internal/modules/orders/features/place_order.go",
+    "toolchainImage": "golang:1.27-alpine"
+  },
+  "steady": {
+    "phase": "steady",
+    "config": {
+      "executor": "constant-arrival-rate",
+      "rate": 400,
+      "timeUnit": "1s",
+      "duration": "60s",
+      "preAllocatedVUs": 100,
+      "maxVUs": 1000
+    },
+    "durationSeconds": 60.003299625,
+    "requests": 29220,
+    "rps": 486.97321951650923,
+    "iterations": 24001,
+    "droppedIterations": 0,
+    "failedRate": 0,
+    "failedRequests": 0,
+    "checksFailed": 0,
+    "latencyMs": {
+      "avg": 1.9973214026351798,
+      "min": 0.491833,
+      "p50": 1.738833,
+      "p90": 2.7012583,
+      "p95": 3.1357247,
+      "p99": 5.021735539999989,
+      "max": 38.811125
+    },
+    "statusCounts": {
+      "409": 5
+    },
+    "dataReceivedBytes": 137450989,
+    "dataSentBytes": 14067584,
+    "endpoints": {
+      "GET /api/catalog/products": {
+        "requests": 6804,
+        "failed": 0,
+        "avg": 1.9661355590828928,
+        "min": 0.811042,
+        "p50": 1.7794585,
+        "p90": 2.938841900000001,
+        "p95": 3.4601561499999995,
+        "p99": 4.1320630199999995,
+        "max": 12.964958
+      },
+      "GET /api/catalog/products/{id}": {
+        "requests": 3410,
+        "failed": 0,
+        "avg": 1.2923058082111434,
+        "min": 0.561459,
+        "p50": 1.2621875,
+        "p90": 1.5556212,
+        "p95": 1.6742956500000001,
+        "p99": 1.9726105299999999,
+        "max": 13.989875
+      },
+      "GET /api/catalog/categories": {
+        "requests": 1375,
+        "failed": 0,
+        "avg": 1.5025439934545466,
+        "min": 0.709083,
+        "p50": 1.469125,
+        "p90": 1.8408746000000002,
+        "p95": 1.9736205999999998,
+        "p99": 2.3079704999999993,
+        "max": 3.724667
+      },
+      "GET /api/inventory/stock": {
+        "requests": 490,
+        "failed": 0,
+        "avg": 2.246706461224491,
+        "min": 1.168875,
+        "p50": 2.184771,
+        "p90": 2.6510661000000004,
+        "p95": 2.8570229499999997,
+        "p99": 3.5227526399999998,
+        "max": 10.541459
+      },
+      "GET /api/inventory/stock/{productId}": {
+        "requests": 1948,
+        "failed": 0,
+        "avg": 1.2581253039014397,
+        "min": 0.491833,
+        "p50": 1.2225205,
+        "p90": 1.5195123000000001,
+        "p95": 1.6301895999999998,
+        "p99": 2.0217110099999998,
+        "max": 13.606417
+      },
+      "GET /api/users/me": {
+        "requests": 1163,
+        "failed": 0,
+        "avg": 1.3684259570077377,
+        "min": 0.601167,
+        "p50": 1.324,
+        "p90": 1.6603586,
+        "p95": 1.8355371999999999,
+        "p99": 2.2932664999999988,
+        "max": 12.119083
+      },
+      "GET /api/orders": {
+        "requests": 2123,
+        "failed": 0,
+        "avg": 2.24915886198775,
+        "min": 1.207333,
+        "p50": 2.190958,
+        "p90": 2.772242,
+        "p95": 2.9799426,
+        "p99": 3.3552199999999996,
+        "max": 11.405209
+      },
+      "GET /api/orders/{id}": {
+        "requests": 1197,
+        "failed": 0,
+        "avg": 1.4512926399331656,
+        "min": 0.595083,
+        "p50": 1.418083,
+        "p90": 1.7672088000000001,
+        "p95": 1.9289835999999998,
+        "p99": 2.3737766799999998,
+        "max": 9.014708
+      },
+      "GET /api/orders/overview": {
+        "requests": 724,
+        "failed": 0,
+        "avg": 1.6902416174033161,
+        "min": 0.790125,
+        "p50": 1.6523539999999999,
+        "p90": 2.1250662,
+        "p95": 2.3028169499999995,
+        "p99": 2.74244091,
+        "max": 4.976041
+      },
+      "GET /api/shipments": {
+        "requests": 1466,
+        "failed": 0,
+        "avg": 2.0189398731241432,
+        "min": 0.800166,
+        "p50": 1.9877085,
+        "p90": 2.6635005,
+        "p95": 2.8675209999999995,
+        "p99": 3.3437880499999997,
+        "max": 4.363917
+      },
+      "POST /api/orders": {
+        "requests": 3044,
+        "failed": 0,
+        "avg": 2.707098670499334,
+        "min": 0.595667,
+        "p50": 2.6126255,
+        "p90": 3.3531455,
+        "p95": 3.6306893999999996,
+        "p99": 8.718065309999997,
+        "max": 24.0665
+      },
+      "POST /api/orders/{id}/cancel": {
+        "requests": 11,
+        "failed": 0,
+        "avg": 2.2717690000000004,
+        "min": 1.615375,
+        "p50": 1.9415,
+        "p90": 3.015416,
+        "p95": 3.6611664999999998,
+        "p99": 4.1777669,
+        "max": 4.306917
+      },
+      "PUT /api/users/me/profile": {
+        "requests": 221,
+        "failed": 0,
+        "avg": 2.5247160678733045,
+        "min": 1.466416,
+        "p50": 2.273167,
+        "p90": 2.9735,
+        "p95": 3.258,
+        "p99": 9.010091799999987,
+        "max": 20.597208
+      },
+      "POST /api/users/login": {
+        "requests": 130,
+        "failed": 0,
+        "avg": 21.329344561538473,
+        "min": 15.415083,
+        "p50": 20.227917,
+        "p90": 27.404371100000002,
+        "p95": 33.78994375,
+        "p99": 35.581464249999996,
+        "max": 36.130458
+      },
+      "POST /api/users/register": {
+        "requests": 58,
+        "failed": 0,
+        "avg": 22.908113465517236,
+        "min": 16.434667,
+        "p50": 20.6581875,
+        "p90": 32.981503599999996,
+        "p95": 33.93575625,
+        "p99": 37.289011249999994,
+        "max": 38.811125
+      },
+      "POST /api/shipments/{id}/dispatch": {
+        "requests": 2592,
+        "failed": 0,
+        "avg": 1.9683249992283915,
+        "min": 1.080708,
+        "p50": 1.9060000000000001,
+        "p90": 2.3813205,
+        "p95": 2.5868436,
+        "p99": 3.1765980899999997,
+        "max": 16.637917
+      },
+      "POST /api/shipments/{id}/deliver": {
+        "requests": 2333,
+        "failed": 0,
+        "avg": 1.864990465066441,
+        "min": 1.022458,
+        "p50": 1.834625,
+        "p90": 2.2119578,
+        "p95": 2.4166412,
+        "p99": 3.0663451199999994,
+        "max": 9.78025
+      },
+      "POST /api/inventory/stock/{productId}/restock": {
+        "requests": 131,
+        "failed": 0,
+        "avg": 2.2500890763358785,
+        "min": 1.337875,
+        "p50": 2.090291,
+        "p90": 2.738625,
+        "p95": 2.9981665,
+        "p99": 5.988462499999995,
+        "max": 9.012041
+      }
+    },
+    "backlogDrainSeconds": 0.108,
+    "settledRps": 486.09829070884945,
+    "backlogRowsAtEnd": 0,
+    "api": {
+      "cpuCoresAvg": 0.4028549202324701,
+      "cpuCoresPeak": 0.5346976744186046,
+      "cpuSeconds": 24.469005,
+      "memoryMiBAvg": 219.5689453125,
+      "memoryMiBPeak": 450.48046875
+    },
+    "db": {
+      "cpuCoresAvg": 0.566479395446089,
+      "cpuCoresPeak": 1.3340963035019455,
+      "cpuSeconds": 34.407392,
+      "memoryMiBAvg": 778.2393229166667,
+      "memoryMiBPeak": 801.75390625,
+      "transactionsPerSecond": 1365.9415484186384,
+      "queriesPerSecond": 4937.211817540942,
+      "queriesPerRequest": 10.138569472963724,
+      "dbTimeMsPerRequest": 0.46918996522929507,
+      "rowsReadPerRequest": 82.66064339493498,
+      "rowsWrittenPerRequest": 5.438432580424367,
+      "cacheHitRatio": 1,
+      "rollbacks": 0,
+      "connectionsAtEnd": 58
+    },
+    "cpuMsPerRequest": 0.8374060574948665
+  },
+  "capacity": {
+    "phase": "capacity",
+    "config": {
+      "executor": "constant-vus",
+      "vus": 256,
+      "duration": "60s"
+    },
+    "durationSeconds": 60.02907475,
+    "requests": 1129357,
+    "rps": 18813.5000364969,
+    "iterations": 1077691,
+    "droppedIterations": 0,
+    "failedRate": 0,
+    "failedRequests": 0,
+    "checksFailed": 0,
+    "latencyMs": {
+      "avg": 13.52078783211544,
+      "min": 0.930375,
+      "p50": 10.73725,
+      "p90": 26.582542200000006,
+      "p95": 32.0003004,
+      "p99": 37.182867959999996,
+      "max": 486.025208
+    },
+    "statusCounts": {
+      "409": 2496
+    },
+    "dataReceivedBytes": 6036197651,
+    "dataSentBytes": 490004793,
+    "endpoints": {
+      "GET /api/catalog/products": {
+        "requests": 306576,
+        "failed": 0,
+        "avg": 10.90167307728613,
+        "min": 1.174333,
+        "p50": 10.368667,
+        "p90": 13.559834,
+        "p95": 14.873260499999995,
+        "p99": 18.89423975,
+        "max": 486.025208
+      },
+      "GET /api/catalog/products/{id}": {
+        "requests": 153222,
+        "failed": 0,
+        "avg": 10.227129515532988,
+        "min": 1.18525,
+        "p50": 9.767625,
+        "p90": 12.623417,
+        "p95": 13.827906549999998,
+        "p99": 17.467637429999996,
+        "max": 231.41275
+      },
+      "GET /api/catalog/categories": {
+        "requests": 65475,
+        "failed": 0,
+        "avg": 10.473332446460478,
+        "min": 1.694,
+        "p50": 10.003916,
+        "p90": 12.91745,
+        "p95": 14.094804399999997,
+        "p99": 18.0325705,
+        "max": 221.032959
+      },
+      "GET /api/inventory/stock": {
+        "requests": 21914,
+        "failed": 0,
+        "avg": 11.10387698256818,
+        "min": 3.126041,
+        "p50": 10.5716255,
+        "p90": 13.58905,
+        "p95": 14.87278115,
+        "p99": 18.74882392,
+        "max": 221.580876
+      },
+      "GET /api/inventory/stock/{productId}": {
+        "requests": 87905,
+        "failed": 0,
+        "avg": 10.193476446902853,
+        "min": 0.934708,
+        "p50": 9.730833,
+        "p90": 12.605591800000001,
+        "p95": 13.7829164,
+        "p99": 17.51284664,
+        "max": 225.825292
+      },
+      "GET /api/users/me": {
+        "requests": 54533,
+        "failed": 0,
+        "avg": 10.305409917939576,
+        "min": 1.02375,
+        "p50": 9.829875,
+        "p90": 12.7074834,
+        "p95": 13.929158599999997,
+        "p99": 17.97213456,
+        "max": 221.810959
+      },
+      "GET /api/orders": {
+        "requests": 98502,
+        "failed": 0,
+        "avg": 12.683919618576276,
+        "min": 2.660708,
+        "p50": 12.249188,
+        "p90": 15.600799700000001,
+        "p95": 16.929542,
+        "p99": 20.846480749999994,
+        "max": 483.113
+      },
+      "GET /api/orders/{id}": {
+        "requests": 54317,
+        "failed": 0,
+        "avg": 10.375211995820797,
+        "min": 0.930375,
+        "p50": 9.889958,
+        "p90": 12.805616800000001,
+        "p95": 14.026874999999997,
+        "p99": 17.985034999999996,
+        "max": 220.406083
+      },
+      "GET /api/orders/overview": {
+        "requests": 32982,
+        "failed": 0,
+        "avg": 11.136407204293132,
+        "min": 3.107042,
+        "p50": 10.6763955,
+        "p90": 13.767112200000001,
+        "p95": 14.998477399999999,
+        "p99": 19.048104789999993,
+        "max": 221.169126
+      },
+      "GET /api/shipments": {
+        "requests": 65419,
+        "failed": 0,
+        "avg": 11.548830952185199,
+        "min": 1.888458,
+        "p50": 11.073375,
+        "p90": 14.4051916,
+        "p95": 15.723449999999998,
+        "p99": 19.613892379999992,
+        "max": 221.34325
+      },
+      "POST /api/orders": {
+        "requests": 126769,
+        "failed": 0,
+        "avg": 30.20127058933987,
+        "min": 0.985458,
+        "p50": 31.398,
+        "p90": 36.8175248,
+        "p95": 38.7029002,
+        "p99": 43.45277999999999,
+        "max": 244.482542
+      },
+      "POST /api/orders/{id}/cancel": {
+        "requests": 5212,
+        "failed": 0,
+        "avg": 14.120184970069111,
+        "min": 6.021833,
+        "p50": 13.6880415,
+        "p90": 17.4942917,
+        "p95": 18.86001455,
+        "p99": 22.513508629999993,
+        "max": 35.469458
+      },
+      "PUT /api/users/me/profile": {
+        "requests": 10884,
+        "failed": 0,
+        "avg": 14.68479512017643,
+        "min": 5.079292,
+        "p50": 14.142771,
+        "p90": 18.207016699999997,
+        "p95": 19.732254400000002,
+        "p99": 23.96344647,
+        "max": 222.177625
+      },
+      "POST /api/shipments/{id}/dispatch": {
+        "requests": 18678,
+        "failed": 0,
+        "avg": 22.52081068765384,
+        "min": 1.526,
+        "p50": 22.2533125,
+        "p90": 26.9358171,
+        "p95": 28.670864249999997,
+        "p99": 32.99946057,
+        "max": 228.428584
+      },
+      "POST /api/shipments/{id}/deliver": {
+        "requests": 21547,
+        "failed": 0,
+        "avg": 22.254116358100948,
+        "min": 1.160125,
+        "p50": 21.944542,
+        "p90": 26.4405916,
+        "p95": 28.001037699999998,
+        "p99": 32.12622114,
+        "max": 226.558501
+      },
+      "POST /api/inventory/stock/{productId}/restock": {
+        "requests": 5422,
+        "failed": 0,
+        "avg": 13.934346014939075,
+        "min": 3.561209,
+        "p50": 13.5018335,
+        "p90": 17.249258400000002,
+        "p95": 18.719680949999997,
+        "p99": 22.916440679999997,
+        "max": 38.55725
+      }
+    },
+    "backlogDrainSeconds": 68.286,
+    "settledRps": 8801.436637124352,
+    "backlogRowsAtEnd": 205066,
+    "api": {
+      "cpuCoresAvg": 4.766765806919754,
+      "cpuCoresPeak": 5.084548757170172,
+      "cpuSeconds": 289.047145,
+      "memoryMiBAvg": 138.50165519067798,
+      "memoryMiBPeak": 195.34765625
+    },
+    "db": {
+      "cpuCoresAvg": 9.305913717470894,
+      "cpuCoresPeak": 9.63442569511026,
+      "cpuSeconds": 564.291996,
+      "memoryMiBAvg": 992.6687632415254,
+      "memoryMiBPeak": 1038.2734375,
+      "transactionsPerSecond": 27955.30344235399,
+      "queriesPerSecond": 72565.353008377,
+      "queriesPerRequest": 3.8570894765782655,
+      "dbTimeMsPerRequest": 0.4043154209359845,
+      "rowsReadPerRequest": 82.09516742712889,
+      "rowsWrittenPerRequest": 1.186067824434612,
+      "cacheHitRatio": 0.9999945673948412,
+      "rollbacks": 0,
+      "connectionsAtEnd": 65
+    },
+    "cpuMsPerRequest": 0.25593957003852635
+  },
+  "signin": {
+    "phase": "signin",
+    "config": {
+      "executor": "constant-vus",
+      "vus": 32,
+      "duration": "30s"
+    },
+    "durationSeconds": 30.152731458999998,
+    "requests": 2444,
+    "rps": 81.05401672558968,
+    "iterations": 2444,
+    "droppedIterations": 0,
+    "failedRate": 0,
+    "failedRequests": 0,
+    "checksFailed": 0,
+    "latencyMs": {
+      "avg": 393.9559021333868,
+      "min": 74.17475,
+      "p50": 280.100729,
+      "p90": 840.4838128,
+      "p95": 1049.7201089999999,
+      "p99": 1213.3384635,
+      "max": 1473.807042
+    },
+    "statusCounts": {},
+    "dataReceivedBytes": 2400320,
+    "dataSentBytes": 504995,
+    "endpoints": {
+      "POST /api/users/login": {
+        "requests": 2444,
+        "failed": 0,
+        "avg": 393.9559021333868,
+        "min": 74.17475,
+        "p50": 280.100729,
+        "p90": 840.4838128,
+        "p95": 1049.7201089999999,
+        "p99": 1213.3384635,
+        "max": 1473.807042
+      }
+    },
+    "backlogDrainSeconds": 0.104,
+    "settledRps": 80.7754136732116,
+    "backlogRowsAtEnd": 0,
+    "api": {
+      "cpuCoresAvg": 3.467396750016153,
+      "cpuCoresPeak": 5.725440384615384,
+      "cpuSeconds": 107.329799,
+      "memoryMiBAvg": 1934.741935483871,
+      "memoryMiBPeak": 2048
+    },
+    "db": {
+      "cpuCoresAvg": 0.2654089293790787,
+      "cpuCoresPeak": 0.5045479186834463,
+      "cpuSeconds": 8.215468,
+      "memoryMiBAvg": 1045.3186743951612,
+      "memoryMiBPeak": 1097.44921875,
+      "transactionsPerSecond": 343.55096532748917,
+      "queriesPerSecond": 251.18785707021942,
+      "queriesPerRequest": 3.0990180032733226,
+      "dbTimeMsPerRequest": 0.3229395126841243,
+      "rowsReadPerRequest": 17.178805237315874,
+      "rowsWrittenPerRequest": 7.265548281505728,
+      "cacheHitRatio": 0.7735098902051906,
+      "rollbacks": 0,
+      "connectionsAtEnd": 65
+    },
+    "cpuMsPerRequest": 43.91562970540098
+  },
+  "sustained": null
+}
