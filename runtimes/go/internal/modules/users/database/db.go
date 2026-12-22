@@ -44,6 +44,19 @@ func (s *DB) ExistsByEmail(ctx context.Context, email string) (bool, error) {
 	return exists, err
 }
 
+// AdminExists tells whether any active user has the Admin role.
+func (s *DB) AdminExists(ctx context.Context) (bool, error) {
+	const sql = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM users.user_roles r
+			JOIN users.users u ON u.id = r.user_id
+			WHERE r.role_name = $1 AND u.is_active)`
+	var exists bool
+	err := s.pool.QueryRow(ctx, sql, string(usersdomain.RoleAdmin)).Scan(&exists)
+	return exists, err
+}
+
 func (s *DB) GetByID(ctx context.Context, id uuid.UUID) (*usersdomain.User, error) {
 	const sql = `
 		SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc

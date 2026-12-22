@@ -16,6 +16,8 @@ type ProvisionExternalUserCommand struct {
 	Email      string
 	FirstName  string
 	LastName   string
+	// FirstAdmin asks for the Admin role, which is granted only while there is no administrator.
+	FirstAdmin bool
 }
 
 type ProvisionExternalUserHandler struct {
@@ -43,7 +45,22 @@ func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd Provision
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}
+	role := usersdomain.RoleCustomer
+	if cmd.FirstAdmin {
+		adminExists, err := h.db.AdminExists(ctx)
+		if err != nil {
+			return domain.Result[uuid.UUID]{}, err
+		}
+		if !adminExists {
+			role = usersdomain.RoleAdmin
+		}
+	}
 	if byIdentity != nil {
+		if role == usersdomain.RoleAdmin {
+			if err := promoteToAdmin(ctx, h.db, byIdentity.ID); err != nil {
+				return domain.Result[uuid.UUID]{}, err
+			}
+		}
 		return domain.Success(byIdentity.ID), nil
 	}
 
@@ -61,7 +78,7 @@ func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd Provision
 		normalizedEmail,
 		cmd.FirstName,
 		cmd.LastName,
-		usersdomain.RoleCustomer,
+		role,
 		h.clock.NowUTC(),
 	)
 	if created.IsFailure() {

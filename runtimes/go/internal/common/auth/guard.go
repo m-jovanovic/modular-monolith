@@ -105,12 +105,14 @@ func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (Use
 	if err != nil {
 		return UserPermissions{}, false, err
 	}
-	if res.IsFailure() && claims.IsOIDC && g.autoProvisionOIDC && claims.Email != "" {
+	// The configured first administrator is provisioned even without auto-provisioning, and promoted if already known.
+	if claims.IsOIDC && claims.Email != "" && (claims.FirstAdmin || res.IsFailure() && g.autoProvisionOIDC) {
 		res, err = g.permissionService.GetOrProvisionExternalUser(ctx, ExternalIdentity{
 			IdentityID: claims.IdentityID,
 			Email:      claims.Email,
 			FirstName:  claims.FirstName,
 			LastName:   claims.LastName,
+			FirstAdmin: claims.FirstAdmin,
 		})
 		if err != nil {
 			return UserPermissions{}, false, err

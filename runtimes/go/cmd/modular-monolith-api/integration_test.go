@@ -1223,6 +1223,34 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", jitTok, nil); rec.Code != http.StatusOK {
 			t.Fatalf("idempotent JIT lookup failed: %d", rec.Code)
 		}
+
+		// The configured first administrator is promoted on their next request, but only while there is no other one,
+		// and is provisioned even when auto-provisioning is off.
+		firstAdmin := func(sub, email string) int {
+			t.Helper()
+			cfg := oidcCfg
+			cfg.OidcAutoProvisionUsers = false
+			cfg.FirstAdminOidcSubject = sub
+			firstAdminApp, err := newApp(oidcCtx, pool, cfg)
+			if err != nil {
+				t.Fatalf("newApp(first administrator) failed: %v", err)
+			}
+			if code := doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users/me", signOidc("auth0|somebody-else", "else@example.com"), nil).Code; code != http.StatusForbidden {
+				t.Fatalf("another subject must not be provisioned: %d", code)
+			}
+			return doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users", signOidc(sub, email), nil).Code
+		}
+		if code := firstAdmin("auth0|brand-new-1", "jit.user@example.com"); code != http.StatusForbidden {
+			t.Fatalf("nobody is promoted while an administrator exists, got %d", code)
+		}
+		for sub, email := range map[string]string{"auth0|brand-new-1": "jit.user@example.com", "auth0|owner": "owner@example.com"} {
+			if _, err := pool.Exec(ctx, "DELETE FROM users.user_roles WHERE role_name = 'Admin'"); err != nil {
+				t.Fatalf("removing the administrators failed: %v", err)
+			}
+			if code := firstAdmin(sub, email); code != http.StatusOK {
+				t.Fatalf("%s must be the first administrator, got %d", sub, code)
+			}
+		}
 	})
 
 	// 8. Readiness returns 503 Unhealthy when a schema is missing

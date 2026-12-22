@@ -47,6 +47,7 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 - **Startup Flags**:
   - `Database__ApplyMigrationsOnStartup` (or `DATABASE_APPLY_MIGRATIONS`, default `"true"`): Run all 5 module schema migrations + verify 0 tables in `public`.
   - Demo data is opt-in via `Database__SeedDemoData` or `DATABASE_SEED_DEMO_DATA`. Password personas and their credentials require Development, LocalJwt and explicit seeding.
+  - `FirstAdmin__Email` + `FirstAdmin__Password` (`FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD`; LocalJwt) or `FirstAdmin__OidcSubject` (`FIRST_ADMIN_OIDC_SUBJECT`; Oidc): the first administrator, see section 4.4. In LocalJwt, one of email and password without the other stops the start with an error. The password is not trimmed.
 - **Auth & JWT**:
   - `Authentication__Mode` (or `AUTH_MODE`, default `"LocalJwt"`, or `"Oidc"` case-insensitive).
   - `Authentication__Oidc__Authority` (`AUTH_OIDC_AUTHORITY`), `Authentication__Oidc__Audience` (`AUTH_OIDC_AUDIENCE`), `Authentication__Oidc__AutoProvisionUsers` (default `"true"`).
@@ -140,6 +141,11 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
      - `EDG-GW-PRO` | "Rugged Industrial Telemetry Gateway" | "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA." | `1150.00` | `"USD"` | `2100`g | `publishImmediately: true` (`Active`)
      - `EDG-NPU-MINI` | "Compact Vision Edge Unit (Draft)" | "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off." | `780.00` | `"USD"` | `950`g | `publishImmediately: false` (`Draft` — NOT in `inventory.stock_items` until published!)
    - Opening stock is Inventory's, not Catalog's. When the host seeds demo data, Inventory provisions these SKUs with opening stock (`Opening stock` movement): `SRV-BLADE-X2` 18 / reorder 5, `GPU-MOD-H200` 2 / 3 (starts low-stock), `SW-TOR-400G` 12 / 4, `OPT-QSFP-DD` 60 / 15, `EDG-GW-PRO` 24 / 6, `EDG-NPU-MINI` 15 / 5. Every other product is provisioned with 0 / 0 and stocked through adjustments, restocks and purchase orders.
+
+### 4.4 First Administrator
+Applies only while no active user has the `Admin` role, so the settings can stay in place. It never changes anything once there is an administrator.
+- **LocalJwt**: at startup, after migrations and demo seeding and before HTTP traffic. Registers the configured email through the same use case as `POST /api/users/register` (same validation, normalization and `UserRegisteredDomainEvent`), with the `Admin` role and the name `First Administrator`. If the email is already registered, that account's roles become `Admin` only when it is active and the configured password matches its hash: registration is open and emails are not verified, so the email alone proves nothing. Any refusal (`Users.FirstAdminEmailTaken`, a validation failure) is logged as an error and the host still starts. The password is never logged.
+- **Oidc**: when a verified token's subject equals the configured one (exact match), permission resolution provisions the user with the `Admin` role, even when auto-provisioning is off, or replaces a known active user's roles with `Admin`. Every other subject behaves as before.
 
 ---
 

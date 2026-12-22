@@ -28,6 +28,7 @@ func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext 
 		Email:      ext.Email,
 		FirstName:  ext.FirstName,
 		LastName:   ext.LastName,
+		FirstAdmin: ext.FirstAdmin,
 	})
 	if err != nil {
 		return domain.Result[auth.UserPermissions]{}, err

@@ -55,3 +55,19 @@ func TestSagaParallelismSettingsDefaultToFourAndAreReadFromTheEnvironment(t *tes
 		t.Fatalf("expected 1 and 8, got %d and %d (err=%v)", cfg.OutboxWorkers, cfg.EventBusConsumerConcurrency, err)
 	}
 }
+
+func TestFirstAdministratorNeedsBothEmailAndPassword(t *testing.T) {
+	t.Setenv("ASPNETCORE_ENVIRONMENT", "Development")
+	t.Setenv("Authentication__Mode", "LocalJwt")
+	t.Setenv("Jwt__SecretKey", "modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!")
+	t.Setenv("FirstAdmin__Email", " owner@example.com ")
+	t.Setenv("FirstAdmin__Password", "")
+	if _, err := common.LoadConfigFromEnv(); err == nil {
+		t.Fatal("expected an email without a password to be rejected")
+	}
+	t.Setenv("FirstAdmin__Password", " spaced password ")
+	cfg, err := common.LoadConfigFromEnv()
+	if err != nil || cfg.FirstAdminEmail != "owner@example.com" || cfg.FirstAdminPassword != " spaced password " {
+		t.Fatalf("unexpected first administrator: %q %q (err=%v)", cfg.FirstAdminEmail, cfg.FirstAdminPassword, err)
+	}
+}

@@ -14,7 +14,9 @@ func ErrUserNotFound(id uuid.UUID) domain.Error {
 var (
 	ErrEmailAlreadyInUse  = domain.NewConflict("Users.EmailAlreadyInUse", "The specified email address is already registered.")
 	ErrInvalidCredentials = domain.NewProblem("Users.InvalidCredentials", "Invalid email or password.")
-	ErrUserDeactivated    = domain.NewProblem("Users.Deactivated", "This user account has been deactivated.")
+	// ErrFirstAdminEmailTaken means somebody registered the configured email with another password.
+	ErrFirstAdminEmailTaken = domain.NewConflict("Users.FirstAdminEmailTaken", "The first administrator's email is already registered with a different password.")
+	ErrUserDeactivated      = domain.NewProblem("Users.Deactivated", "This user account has been deactivated.")
 )
 
 func ErrInvalidRole(roleName string) domain.Error {
