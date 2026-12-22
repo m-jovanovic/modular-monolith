@@ -351,6 +351,9 @@ func (w *faultWorkload) run(step string) {
 	} {
 		w.call(http.MethodGet, path, w.admin, nil)
 	}
+	if !w.strict { // a healthy database answers 404 for an unknown message
+		w.call(http.MethodPost, "/api/system/outbox/Users/"+uuid.NewString()+"/retry", w.admin, nil)
+	}
 	if shippedOrderID != "" {
 		w.call(http.MethodGet, "/api/orders/"+shippedOrderID, w.buyer, nil)
 	}

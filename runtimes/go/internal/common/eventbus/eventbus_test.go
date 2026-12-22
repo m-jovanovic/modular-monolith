@@ -381,6 +381,33 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	if len(delivered) != 0 {
 		t.Fatal("the unreadable message reached the handler")
 	}
+
+	// A redrive that stops halfway leaves the message in the dead-letter queue.
+	gone, stop := context.WithCancel(ctx)
+	stop()
+	if moved, err := bus.Redrive(gone, prefix+".ok"); moved != 0 || err == nil {
+		t.Fatalf("expected a cancelled redrive to fail, moved %d (%v)", moved, err)
+	}
+	waitForQueueDepth(t, ch, prefix+".ok.dead-letter", 1)
+
+	// Without its queue to go back to, a dead letter stays where it is; a copy would be lost.
+	orphans := prefix + ".orphan.dead-letter"
+	if _, err := bus.Redrive(ctx, prefix+".orphan"); err == nil {
+		t.Fatal("expected a missing dead-letter queue to be reported")
+	}
+	if _, err := ch.QueueDeclare(orphans, true, false, false, false, nil); err != nil {
+		t.Fatalf("declare %s: %v", orphans, err)
+	}
+	defer func() { _, _ = ch.QueueDelete(orphans, false, false, false) }()
+	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{Body: []byte("{}")}); err != nil {
+		t.Fatalf("publish an orphan: %v", err)
+	}
+	if moved, err := bus.Redrive(ctx, prefix+".orphan"); moved != 0 || err == nil {
+		t.Fatalf("expected a missing queue to be reported, moved %d (%v)", moved, err)
+	}
+	if q, err := ch.QueueDeclarePassive(orphans, true, false, false, false, nil); err != nil || q.Messages != 1 {
+		t.Fatalf("the orphan must still be there: %+v (%v)", q, err)
+	}
 	if err := bus.Publish(ctx, nil); err == nil {
 		t.Fatal("expected a nil event to be rejected")
 	}
