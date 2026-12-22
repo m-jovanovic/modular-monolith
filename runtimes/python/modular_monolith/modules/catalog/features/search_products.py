@@ -100,15 +100,4 @@ def register_search_products_endpoint(
         )
         if res.is_failure:
             return problem_response(res.error)
-        paged = res.value
-        return ExactJSONResponse(
-            status_code=200,
-            content={
-                "items": [serialize_product(p) for p in paged.items],
-                "page": paged.page,
-                "pageSize": paged.page_size,
-                "totalCount": paged.total_count,
-                "hasNextPage": paged.has_next_page,
-                "hasPreviousPage": paged.has_previous_page,
-            },
-        )
+        return ExactJSONResponse(status_code=200, content=res.value.to_json(serialize_product))
