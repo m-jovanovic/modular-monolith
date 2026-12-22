@@ -409,6 +409,11 @@ class DomainAndFacadeUnitTests {
                 List.of(),
                 mock(EventBusDiagnostics.class),
                 mock(RequestMappingHandlerMapping.class));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, system.ready().getStatusCode());
+        var ready = system.ready();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ready.getStatusCode());
+        var checks = ready.getBody().checks();
+        assertEquals("Schema missing", checks.get(0).error());
+        assertEquals("Schema check failed", checks.get(1).error());
+        assertEquals("Healthy", checks.get(2).status());
     }
 }
