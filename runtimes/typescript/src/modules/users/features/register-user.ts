@@ -29,10 +29,10 @@ export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainE
 export class RegisterUserCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  passwordHasher: Argon2idPasswordHasher;
-  clock: Clock;
-},
+      db: UsersDb;
+      passwordHasher: Argon2idPasswordHasher;
+      clock: Clock;
+    },
   ) {}
 
   /** Public self-registration: always a Customer. */

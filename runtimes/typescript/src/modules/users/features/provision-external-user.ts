@@ -22,9 +22,9 @@ export function validateProvisionExternalUser(cmd: ProvisionExternalUserCommand)
 export class ProvisionExternalUserCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  clock: Clock;
-},
+      db: UsersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ProvisionExternalUserCommand): Promise<Result<string>> {

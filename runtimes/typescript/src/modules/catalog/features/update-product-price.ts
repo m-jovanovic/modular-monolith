@@ -25,9 +25,9 @@ export function validateUpdateProductPrice(cmd: UpdateProductPriceCommand): read
 export class UpdateProductPriceCommandHandler {
   public constructor(
     private readonly deps: {
-  db: CatalogDb;
-  clock: Clock;
-},
+      db: CatalogDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: UpdateProductPriceCommand): Promise<Result<void>> {

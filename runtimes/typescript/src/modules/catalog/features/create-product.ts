@@ -35,9 +35,9 @@ export function validateCreateProduct(cmd: CreateProductCommand): readonly Domai
 export class CreateProductCommandHandler {
   public constructor(
     private readonly deps: {
-  db: CatalogDb;
-  clock: Clock;
-},
+      db: CatalogDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CreateProductCommand): Promise<Result<string>> {

@@ -13,9 +13,9 @@ export interface ReleaseOrderStockCommand {
 export class ReleaseOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ReleaseOrderStockCommand): Promise<Result<void>> {

@@ -11,9 +11,9 @@ export interface MarkStockDiscontinuedCommand {
 export class MarkStockDiscontinuedCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: MarkStockDiscontinuedCommand): Promise<Result<void>> {

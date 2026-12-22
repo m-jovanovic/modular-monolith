@@ -62,9 +62,9 @@ export function describeShortages(shortages: readonly string[]): string {
 export class ReserveOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ReserveOrderStockCommand): Promise<Result<void>> {

@@ -13,9 +13,9 @@ export interface CommitDispatchedStockCommand {
 export class CommitDispatchedStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CommitDispatchedStockCommand): Promise<Result<void>> {

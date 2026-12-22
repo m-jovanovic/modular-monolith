@@ -21,9 +21,9 @@ export function validateConfirmShipmentDelivery(cmd: ConfirmShipmentDeliveryComm
 export class ConfirmShipmentDeliveryCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ConfirmShipmentDeliveryCommand): Promise<Result<void>> {

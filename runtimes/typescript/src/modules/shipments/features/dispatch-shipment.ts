@@ -25,9 +25,9 @@ export function validateDispatchShipment(cmd: DispatchShipmentCommand): readonly
 export class DispatchShipmentCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: DispatchShipmentCommand): Promise<Result<void>> {
