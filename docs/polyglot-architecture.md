@@ -18,7 +18,7 @@ Most teams assume switching languages requires inventing a new architecture. In 
 ```mermaid
 flowchart TB
     Web["Shared React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
-    GW --> Contract["Identical 42-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
+    GW --> Contract["Identical 45-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
     subgraph Swap["Drop-In Monolith Host (APP_RUNTIME=dotnet|rust|go|typescript|python|java)"]
         Contract --> M1["Users (users)"]

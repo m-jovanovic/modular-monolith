@@ -372,7 +372,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
         r_openapi = self.client.get("/openapi/v1.json")
         self.assertEqual(200, r_openapi.status_code)
-        self.assertIn("paths", r_openapi.json())
+        for method, path in (
+            ("post", "/api/system/event-bus/subscriptions/{name}/redrive"),
+            ("get", "/api/system/outbox/failed"),
+            ("post", "/api/system/outbox/{module}/{message_id}/retry"),
+        ):
+            self.assertIn(method, r_openapi.json()["paths"][path])
 
         r_personas = self.client.get("/api/system/demo-personas")
         self.assertEqual(200, r_personas.status_code)
@@ -418,6 +423,57 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         r_dead = self.client.get("/api/system/event-bus/dead-letters", headers=self.admin_headers)
         self.assertEqual(200, r_dead.status_code)
         self.assertEqual([], r_dead.json())
+        self.assertEqual({0}, {s["deadLetterQueueMessages"] for s in arch["eventBus"]["subscriptions"]})
+
+    def test_12_failed_outbox_messages_are_listed_and_retried_by_operators(self) -> None:
+        import psycopg
+
+        parked_id = uuid4()
+        with psycopg.connect(TEST_DB_URL, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error) "
+                "VALUES (%s, 'Unknown.v1', '{}', '2026-01-02T03:04:05Z', 100, 'broken')",
+                (parked_id,),
+            )
+            try:
+                listed = self.client.get("/api/system/outbox/failed", headers=self.admin_headers)
+                self.assertEqual(200, listed.status_code)
+                self.assertIn(
+                    {
+                        "id": str(parked_id),
+                        "module": "Orders",
+                        "type": "Unknown.v1",
+                        "occurredOnUtc": "2026-01-02T03:04:05Z",
+                        "attempts": 100,
+                        "isParked": True,
+                        "nextAttemptOnUtc": None,
+                        "error": "broken",
+                    },
+                    listed.json(),
+                )
+
+                # Listing needs system:read; retrying and redriving need system:manage.
+                retry = f"/api/system/outbox/orders/{parked_id}/retry"
+                redrive = "/api/system/event-bus/subscriptions/unknown/redrive"
+                self.assertEqual(401, self.client.get("/api/system/outbox/failed").status_code)
+                forbidden = self.client.get("/api/system/outbox/failed", headers=self.buyer_headers)
+                self.assertEqual(403, forbidden.status_code)
+                for path in (retry, redrive):
+                    self.assertEqual(401, self.client.post(path).status_code)
+                    self.assertEqual(403, self.client.post(path, headers=self.warehouse_headers).status_code)
+
+                for path in (
+                    f"/api/system/outbox/catalog/{parked_id}/retry",
+                    f"/api/system/outbox/unknown/{parked_id}/retry",
+                    "/api/system/outbox/orders/not-a-uuid/retry",
+                    redrive,
+                ):
+                    missing = self.client.post(path, headers=self.admin_headers)
+                    self.assertEqual(404, missing.status_code, path)
+                    self.assertEqual("General.NotFound", missing.json()["title"])
+                self.assertEqual(204, self.client.post(retry, headers=self.admin_headers).status_code)
+            finally:
+                conn.execute("DELETE FROM orders.outbox_messages WHERE id = %s", (parked_id,))
 
     def test_02_users_auth_rbac_profile_and_role_management(self) -> None:
         # Auth edge cases -> 401
@@ -1915,6 +1971,101 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(peak, workers)
         self.assertFalse(outbox.is_busy)
 
+    async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
+        from modular_monolith.common.outbox import (
+            OutboxOptions,
+            OutboxProcessor,
+            list_failed_messages,
+            retry_failed_message,
+        )
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        ran: list[str] = []
+
+        async def _first(_ev: _StepDomainEvent) -> None:
+            ran.append("first")
+
+        async def _second(ev: _StepDomainEvent) -> None:
+            if ev.sequence > 0:
+                ran.append("second")
+                raise RuntimeError("always fails")
+
+        self.db.on(_StepDomainEvent, "First", _first)
+        self.db.on(_StepDomainEvent, "Second", _second)
+        healthy, poison, delayed = (_StepDomainEvent(sequence=index) for index in range(3))
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1))
+        registry = Metrics()
+
+        def _count(name: str) -> str:
+            metric = next(m for m in registry.collect() if m["name"] == name)
+            self.assertEqual("{message}", metric["unit"])
+            (point,) = metric["sum"]["dataPoints"]
+            self.assertEqual("OutboxWorkersTestDbContext", point["attributes"][0]["value"]["stringValue"])
+            return point["asInt"]
+
+        with (
+            patch("modular_monolith.common.outbox.metrics", registry),
+            self.assertLogs("modular_monolith.outbox", level="WARNING"),
+        ):
+            await self._stage([healthy, poison])
+            for _ in range(4):
+                await outbox.process_pending()
+            self.assertEqual(["first", "first", "second", "second", "second"], ran)
+            self.assertEqual(("3", "1"), (_count(OUTBOX_FAILED), _count(OUTBOX_PARKED)))
+
+            # The parked message comes first, although a message that is still being retried is newer.
+            await self._stage([delayed])
+            async with self.pool.connection() as conn:
+                await conn.execute(
+                    f"UPDATE {self.SCHEMA}.outbox_messages SET attempt_count = 1, occurred_on_utc = now(), "
+                    "next_attempt_on_utc = now() + interval '1 hour' WHERE id = %s",
+                    (delayed.id,),
+                )
+            failed = await list_failed_messages([outbox])
+            self.assertEqual([poison.id, delayed.id], [m.id for m in failed])
+            self.assertEqual(
+                ("OutboxWorkersTest", "_StepDomainEvent.v1", 3, True, None, "always fails"),
+                (
+                    failed[0].module,
+                    failed[0].type,
+                    failed[0].attempts,
+                    failed[0].is_parked,
+                    failed[0].next_attempt_on_utc,
+                    failed[0].error,
+                ),
+            )
+            self.assertEqual((1, False, ""), (failed[1].attempts, failed[1].is_parked, failed[1].error))
+            self.assertIsNotNone(failed[1].next_attempt_on_utc)
+
+            # A retry wakes the outbox, gets max_attempts - 1 more attempts and skips the handler that ran.
+            ran.clear()
+            self.assertTrue(await retry_failed_message([outbox], "outboxworkerstest", poison.id))
+            self.assertTrue(await self.db.wakeup.wait(0))
+            for _ in range(3):
+                await outbox.process_pending()
+            self.assertEqual(["second", "second"], ran)
+            self.assertEqual("2", _count(OUTBOX_PARKED))
+
+            for module, message_id in (
+                ("OutboxWorkersTest", healthy.id),  # processed
+                ("OutboxWorkersTest", uuid4()),
+                ("Unknown", poison.id),
+            ):
+                self.assertFalse(await retry_failed_message([outbox], module, message_id))
+            self.assertFalse(await self.db.wakeup.wait(0))
+
+            # With a single attempt allowed, the retried message still becomes due.
+            only_one = OutboxProcessor(self.db, OutboxOptions(1, 0, retention_days=0, workers=1))
+            ran.clear()
+            self.assertTrue(await retry_failed_message([only_one], "OutboxWorkersTest", poison.id))
+            await only_one.process_pending()
+            self.assertIn("second", ran)
+
     async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
         from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
@@ -2853,6 +3004,130 @@ class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(0, snap.subscriptions[0].pending_messages)
         finally:
             await runtime.bus.stop()
+
+
+@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
+class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
+    async def _until_dead_letters(self, bus: Any, subscription: str, count: int) -> None:
+        async with asyncio.timeout(15):
+            while await bus.dead_letter_count(subscription) != count:
+                await asyncio.sleep(0.02)
+
+    async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        run = uuid4().hex[:8]
+        healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport="RabbitMq",
+                options=EventBusOptions(max_delivery_attempts=1),
+                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"redrive-test-{run}"),
+            )
+        )
+        bus, diagnostics = runtime.bus, runtime.diagnostics
+        delivered: list[UUID] = []
+        attempted: list[UUID] = []
+        recovered: asyncio.Queue[UUID] = asyncio.Queue()
+        broken = True
+
+        async def _healthy(ev: _StepIntegrationEvent) -> None:
+            delivered.append(ev.id)
+
+        async def _failing(ev: _StepIntegrationEvent) -> None:
+            attempted.append(ev.id)
+            if broken:
+                raise RuntimeError("fails until it is fixed")
+            recovered.put_nowait(ev.id)
+
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, healthy, "HealthyHandler", _healthy)
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, failing, "FailingHandler", _failing)
+        await bus.start()
+        try:
+            event = _StepIntegrationEvent(uuid4(), utc_now(), 1)
+            with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
+                await bus.publish(event)
+                await self._until_dead_letters(bus, failing, 1)
+                self.assertTrue(await diagnostics.wait_for_idle(10))
+                rows = {s.subscription_name: s for s in (await diagnostics.snapshot()).subscriptions}
+                self.assertEqual(1, rows[failing].dead_letter_queue_messages)
+                self.assertEqual(0, rows[healthy].dead_letter_queue_messages)
+
+                # It fails again and comes back to the dead-letter queue, but it was moved only once.
+                self.assertEqual(1, await diagnostics.redrive(failing))
+                async with asyncio.timeout(15):
+                    while len(attempted) < 2:
+                        await asyncio.sleep(0.02)
+                await self._until_dead_letters(bus, failing, 1)
+            broken = False
+            self.assertEqual(1, await diagnostics.redrive(failing))
+            self.assertEqual(event.id, await asyncio.wait_for(recovered.get(), 15))
+            self.assertTrue(await diagnostics.wait_for_idle(10))
+            self.assertEqual([event.id] * 3, attempted)
+            self.assertEqual([event.id], delivered)
+            self.assertEqual([], diagnostics.dead_letters())
+            self.assertEqual(0, await diagnostics.redrive(failing))
+        finally:
+            await bus.stop()
+
+    async def test_a_redriven_copy_keeps_its_properties_and_a_failure_keeps_the_dead_letter(self) -> None:
+        import aio_pika
+
+        from modular_monolith.common.event_bus import EventBusOptions, RabbitMqEventBus, RabbitMqOptions, Subscriptions
+        from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
+
+        name = f"redrive-test.{uuid4().hex[:8]}.copy"
+        options = RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"{name}.exchange")
+        bus = RabbitMqEventBus(options, Subscriptions(), SubscriptionDispatcher(EventBusOptions()))
+        await bus.start()
+        connection = await aio_pika.connect(TEST_RABBITMQ_URL)
+        try:
+            channel = await connection.channel()
+            dead_letters = await channel.declare_queue(f"{name}.dead-letter", durable=True)
+            await channel.default_exchange.publish(
+                aio_pika.Message(
+                    body=b'{"kept": true}',
+                    message_id="message-1",
+                    type="topic-1",
+                    content_type="application/json",
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                    timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+                    headers={"traceparent": "00-trace", "x-first-death-queue": name},
+                ),
+                routing_key=dead_letters.name,
+            )
+
+            # The subscription's queue is missing: nothing moves and nothing is lost.
+            with (
+                self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"),
+                self.assertRaises(aio_pika.exceptions.ChannelNotFoundEntity),
+            ):
+                await bus.redrive(name)
+            self.assertEqual(1, await bus.dead_letter_count(name))
+
+            queue = await channel.declare_queue(name, durable=True)
+            self.assertEqual(1, await bus.redrive(name))
+            self.assertEqual(0, await bus.dead_letter_count(name))
+            copy = await queue.get()
+            await copy.ack()
+            self.assertEqual(
+                (b'{"kept": true}', "message-1", "topic-1", "application/json"),
+                (copy.body, copy.message_id, copy.type, copy.content_type),
+            )
+            self.assertEqual(aio_pika.DeliveryMode.PERSISTENT, copy.delivery_mode)
+            self.assertEqual(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), copy.timestamp)
+            self.assertEqual({"traceparent": "00-trace"}, copy.headers)
+            await queue.delete()
+            await dead_letters.delete()
+        finally:
+            await connection.close()
+            await bus.stop()
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)

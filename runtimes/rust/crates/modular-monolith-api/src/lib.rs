@@ -216,6 +216,7 @@ pub async fn build_app_with_span_sink(
         otlp_enabled: span_sink.is_some() && config.otlp_endpoint.is_some(),
         modules,
         diagnostics: Arc::clone(&runtime.diagnostics),
+        outboxes: outboxes.clone(),
         expose_demo_personas: config.expose_demo_personas,
     })
     .merge(users.router())

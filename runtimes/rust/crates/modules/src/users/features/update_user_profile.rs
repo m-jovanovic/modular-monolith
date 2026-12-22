@@ -152,6 +152,14 @@ mod tests {
         async fn pending_count(&self, _subscription_name: &str) -> usize {
             0
         }
+
+        async fn dead_letter_count(&self, _subscription_name: &str) -> usize {
+            0
+        }
+
+        async fn redrive(&self, _subscription_name: &str) -> AppResult<usize> {
+            Ok(0)
+        }
     }
 
     #[tokio::test]

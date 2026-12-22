@@ -130,6 +130,12 @@ describe('api client', () => {
         headers: { Accept: 'application/json' }
       });
 
+      fetchMock.mockResolvedValue(mockResponse([]));
+      await api.getDeadLetters('admin-tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters', {
+        headers: { Accept: 'application/json', Authorization: 'Bearer admin-tok' }
+      });
+
       fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
       await api.replayDeadLetter('dl-42', 'admin-tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters/dl-42/replay', {

@@ -59,6 +59,16 @@ public final class ApiResults {
         return ResponseEntity.created(URI.create(location)).contentType(MediaType.APPLICATION_JSON).body(payload);
     }
 
+    /** A dependency is unreachable right now. */
+    public static ResponseEntity<Object> serviceUnavailable(String detail) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "https://tools.ietf.org/html/rfc7231#section-6.6.4");
+        body.put("title", "General.ServiceUnavailable");
+        body.put("status", 503);
+        body.put("detail", detail);
+        return ResponseEntity.status(503).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(body);
+    }
+
     private static String title(DomainError error) {
         return switch (error.type()) {
             case VALIDATION, PROBLEM, NOT_FOUND, CONFLICT -> error.code();

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from modular_monolith.common.domain import new_uuid, utc_now
+from modular_monolith.common.domain import Error, Result, new_uuid, utc_now
 from modular_monolith.common.event_bus.events import IntegrationEvent
 from modular_monolith.common.event_bus.subscriptions import Subscription
 from modular_monolith.common.metrics import (
@@ -89,12 +89,16 @@ class SubscriptionDispatcher:
     def dead_letters(self) -> list[DeadLetterItem]:
         return [d.item for d in self._dead_letters.values()]
 
-    async def replay(self, dead_letter_id: UUID, transport_name: str) -> bool:
-        stored = next((d for d in self._dead_letters.values() if d.item.id == dead_letter_id), None)
-        if stored is None:
-            return False
-        await self.deliver(stored.subscription, stored.event, None, transport_name)
-        return True
+    async def replay(self, dead_letter_id: UUID, transport_name: str) -> Result[None]:
+        found = next(((key, d) for key, d in self._dead_letters.items() if d.item.id == dead_letter_id), None)
+        if found is None:
+            return Result.failure(Error.not_found("EventBus.DeadLetterNotFound", "The dead letter was not found."))
+        key, stored = found
+        if await self.deliver(stored.subscription, stored.event, None, transport_name):
+            return Result.success(None)
+        # The failed replay replaced the stored item, so it carries the latest error.
+        error = self._dead_letters[key].item.error_message
+        return Result.failure(Error.conflict("EventBus.ReplayFailed", f"The handler failed again: {error}"))
 
     async def _deliver_with_retry(
         self,

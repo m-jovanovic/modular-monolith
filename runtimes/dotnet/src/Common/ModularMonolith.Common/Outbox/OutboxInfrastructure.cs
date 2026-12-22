@@ -31,6 +31,9 @@ public static class OutboxTelemetry
 
     public static readonly Counter<long> FailedCounter =
         Meter.CreateCounter<long>("outbox.failed", description: "Domain events that failed outbox processing.");
+
+    public static readonly Counter<long> ParkedCounter =
+        Meter.CreateCounter<long>("outbox.parked", unit: "{message}", description: "Domain events that used up their outbox attempts.");
 }
 
 public sealed class OutboxMessage
@@ -58,7 +61,7 @@ public sealed class OutboxOptions
 {
     public const string SectionName = "Outbox";
 
-    /// <summary>After this many failed attempts a message stays unprocessed (a dead letter kept in the table).</summary>
+    /// <summary>After this many failed attempts a message stays unprocessed ("parked") until <see cref="OutboxRecovery"/> retries it.</summary>
     public int MaxAttempts { get; set; } = 10;
 
     public int RetryDelaySeconds { get; set; } = 30;
@@ -193,8 +196,7 @@ public sealed class OutboxMessageConsumerConfiguration : IEntityTypeConfiguratio
 /// Wakes a module's outbox workers. The channel holds at most one pulse and each pulse is read by one worker, so
 /// a pulse wakes one idle worker (or the next one to become idle), never all of them.
 /// </summary>
-public sealed class OutboxWakeupSignal<TDbContext>
-    where TDbContext : DbContext
+public abstract class OutboxWakeupSignal
 {
     private readonly Channel<bool> _channel = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1)
@@ -224,6 +226,10 @@ public sealed class OutboxWakeupSignal<TDbContext>
         }
     }
 }
+
+/// <summary>The wakeup signal of the module that owns <typeparamref name="TDbContext"/>.</summary>
+public sealed class OutboxWakeupSignal<TDbContext> : OutboxWakeupSignal
+    where TDbContext : DbContext;
 
 public sealed class OutboxSerializerRegistry
 {
@@ -573,6 +579,10 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 cancellationToken);
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+            if (attempt >= _options.MaxAttempts)
+            {
+                OutboxTelemetry.ParkedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+            }
 
             logger.LogError(
                 ex,

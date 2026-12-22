@@ -15,6 +15,9 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 )
 
+// ErrNotConnected means the broker is unreachable right now.
+var ErrNotConnected = errors.New("RabbitMQ is not connected")
+
 // RabbitMQOptions configures the broker connection.
 type RabbitMQOptions struct {
 	URL      string
@@ -247,7 +250,7 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 	publish := b.publish
 	b.mu.Unlock()
 	if publish == nil || publish.IsClosed() {
-		return errors.New("RabbitMQ is not connected")
+		return ErrNotConnected
 	}
 	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, false, false, msg)
 	if err != nil {
@@ -274,7 +277,7 @@ func (b *RabbitMQBus) waitConnected(ctx context.Context, timeout time.Duration) 
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return errors.New("RabbitMQ is not connected")
+			return ErrNotConnected
 		}
 		select {
 		case <-ctx.Done():
@@ -291,14 +294,92 @@ func (b *RabbitMQBus) PendingCount(_ context.Context, subscription string) int {
 		pending = int(counter.Load())
 	}
 
+	return pending + b.queueDepth(subscription)
+}
+
+// queueDepth is the queue's ready messages, or zero while the broker is unreachable.
+func (b *RabbitMQBus) queueDepth(name string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.inspect == nil || b.inspect.IsClosed() {
-		return pending
+		return 0
 	}
-	queue, err := b.inspect.QueueDeclarePassive(subscription, true, false, false, false, nil)
+	queue, err := b.inspect.QueueDeclarePassive(name, true, false, false, false, nil)
 	if err != nil {
-		return pending
+		return 0
 	}
-	return pending + queue.Messages
+	return queue.Messages
+}
+
+func (b *RabbitMQBus) DeadLetterCount(_ context.Context, subscription string) int {
+	return b.queueDepth(subscription + ".dead-letter")
+}
+
+// Redrive publishes each dead letter to the subscription's own queue (not to its topic, which would reach
+// every subscriber) and acks it once the broker has the copy. If anything fails in between, the message is
+// still in the dead-letter queue; at worst it is delivered twice, which the inbox ignores.
+func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, error) {
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil || conn.IsClosed() {
+		return 0, ErrNotConnected
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = ch.Close() }()
+	if err := ch.Confirm(false); err != nil {
+		return 0, err
+	}
+
+	source := subscription + ".dead-letter"
+	queue, err := ch.QueueDeclarePassive(source, true, false, false, false, nil)
+	if err != nil {
+		return 0, err
+	}
+	// A copy published to a missing queue would be confirmed and lost.
+	if _, err := ch.QueueDeclarePassive(subscription, true, false, false, false, nil); err != nil {
+		return 0, err
+	}
+	moved := 0
+	// Only what is there now: a message that fails again comes back to this queue.
+	for range queue.Messages {
+		d, ok, err := ch.Get(source, false)
+		if err != nil {
+			return moved, err
+		}
+		if !ok {
+			break
+		}
+		headers := amqp.Table{}
+		if traceParent, ok := d.Headers["traceparent"]; ok {
+			headers["traceparent"] = traceParent
+		}
+		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, false, false, amqp.Publishing{
+			MessageId:    d.MessageId,
+			Type:         d.Type,
+			ContentType:  d.ContentType,
+			DeliveryMode: amqp.Persistent,
+			Timestamp:    d.Timestamp,
+			Headers:      headers,
+			Body:         d.Body,
+		})
+		if err != nil {
+			return moved, err
+		}
+		acked, err := confirm.WaitContext(ctx)
+		if err != nil {
+			return moved, err
+		}
+		if !acked {
+			return moved, fmt.Errorf("RabbitMQ rejected dead letter %s", d.MessageId)
+		}
+		if err := d.Ack(false); err != nil {
+			return moved, err
+		}
+		moved++
+	}
+	return moved, nil
 }
