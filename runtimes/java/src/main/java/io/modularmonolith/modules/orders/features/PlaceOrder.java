@@ -94,7 +94,9 @@ public final class PlaceOrder {
         /** The most lines one order can have, so a stock rejection and its saga stay bounded. */
         public static final int MAX_LINES = 100;
 
-                private final ICatalogPublicApi catalogPublicApi;
+        private static final int FALLBACK_NAME_LIMIT = 100;
+
+        private final ICatalogPublicApi catalogPublicApi;
         private final Clock clock;
         private final OrdersDb uow;
 
@@ -103,6 +105,7 @@ public final class PlaceOrder {
             this.clock = clock;
             this.uow = uow;
         }
+
         public Result<UUID> handle(PlaceOrderCommand cmd) {
             ValidationSupport v = ValidationSupport.create()
                     .notEmptyUuid("CustomerId", cmd.customerId())
@@ -115,8 +118,7 @@ public final class PlaceOrder {
                     .maxLength("IdempotencyKey", cmd.idempotencyKey() == null ? "" : cmd.idempotencyKey().trim(), 100);
             if (cmd.items() != null && cmd.items().size() > MAX_LINES) {
                 v.addError("Items.MaxLength", "An order can have at most " + MAX_LINES + " lines.");
-            }
-            if (cmd.items() != null) {
+            } else if (cmd.items() != null) {
                 for (int i = 0; i < cmd.items().size(); i++) {
                     PlaceOrderLineRequest line = cmd.items().get(i);
                     String item = "Items[" + i + "].";
@@ -188,11 +190,9 @@ public final class PlaceOrder {
                     if (cmd.fallbackEmail() == null || cmd.fallbackEmail().isBlank()) {
                         return Result.failure(OrderErrors.customerNotFound(cmd.customerId()));
                     }
-                    String fallbackName = (cmd.recipientName() != null && !cmd.recipientName().isBlank())
-                            ? cmd.recipientName()
-                            : cmd.fallbackEmail().split("@")[0];
-                    customer = Customer.create(cmd.customerId(), cmd.fallbackEmail(), fallbackName, "", now);
-                    uow.insert(customer);
+                    uow.insert(Customer.create(cmd.customerId(), cmd.fallbackEmail(), fallbackName(cmd), "", now));
+                    // The registration event may have won the insert. Snapshot the row that actually exists.
+                    customer = uow.getCustomerById(cmd.customerId()).orElseThrow();
                 }
 
                 Result<Order> created = Order.create(
@@ -214,6 +214,16 @@ public final class PlaceOrder {
                 uow.insert(created.value());
                 return Result.success(created.value().id());
             });
+        }
+
+        // Only the temporary first_name column is limited to 100 characters. Keep the shipping recipient intact.
+        private static String fallbackName(PlaceOrderCommand cmd) {
+            String name = cmd.recipientName() != null && !cmd.recipientName().isBlank()
+                    ? cmd.recipientName().strip()
+                    : cmd.fallbackEmail().split("@", 2)[0].strip();
+            return name.codePointCount(0, name.length()) <= FALLBACK_NAME_LIMIT
+                    ? name
+                    : name.substring(0, name.offsetByCodePoints(0, FALLBACK_NAME_LIMIT));
         }
     }
 
@@ -246,7 +256,7 @@ public final class PlaceOrder {
                 HttpServletRequest req,
                 @RequestBody PlaceOrderPayload p,
                 @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             List<PlaceOrderLineRequest> lines = p.items() == null
                     ? List.of()
                     : p.items().stream()

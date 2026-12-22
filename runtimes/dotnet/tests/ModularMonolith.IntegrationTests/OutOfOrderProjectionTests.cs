@@ -2,12 +2,12 @@ using Dapper;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 using ModularMonolith.Modules.Catalog.Contracts;
 using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Features.Customers;
 using ModularMonolith.Modules.Users.Contracts;
+using Npgsql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;

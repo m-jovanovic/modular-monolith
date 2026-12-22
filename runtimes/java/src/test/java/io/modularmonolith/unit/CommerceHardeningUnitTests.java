@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.inventory.features.DemoOpeningStock;
@@ -31,6 +32,19 @@ class CommerceHardeningUnitTests {
     private static final Instant NOW = Instant.parse("2026-12-08T10:00:00Z");
     private static final Pattern ORDER_NUMBER = Pattern.compile("^ORD-\\d{8}-[0-9A-F]{12}$");
     private static final Pattern SHIPMENT_NUMBER = Pattern.compile("^SHP-\\d{8}-[0-9A-F]{12}$");
+
+    @Test
+    void manualStockChangesAcceptTheLimitAndRejectOverflowWithoutMutation() {
+        StockItem item = StockItem.provision(UUID.randomUUID(), "CAP", "Widget", 1, 2, NOW).item();
+        assertTrue(item.adjust(Integer.MAX_VALUE - 2, null, "Count", NOW).isSuccess());
+        assertTrue(item.restock(1, "Receipt", NOW).isSuccess());
+        assertEquals(InventoryErrors.STOCK_CAPACITY_EXCEEDED, item.restock(1, "Extra", NOW.plusSeconds(1)).error());
+        assertEquals(InventoryErrors.STOCK_CAPACITY_EXCEEDED, item.adjust(1, 9, "Count", NOW.plusSeconds(2)).error());
+        assertEquals(Integer.MAX_VALUE, item.quantityOnHand());
+        assertEquals(2, item.reorderThreshold());
+        assertEquals(NOW, item.updatedAtUtc());
+        assertTrue(item.domainEvents().isEmpty());
+    }
 
     @Test
     void demoOpeningStockAppliesOnlyWhenEnabled() {
@@ -97,6 +111,19 @@ class CommerceHardeningUnitTests {
         assertEquals("UPS", order.carrier());
         assertEquals("1Z-9", order.trackingCode());
         assertNull(order.rejectionReason());
+        assertEquals(dispatched, order.updatedAtUtc());
+    }
+
+    @Test
+    void repeatedDispatchBeforeDeliveryPreservesTheFirstShipmentDetails() {
+        Order order = newOrder(null);
+        order.confirmStock(NOW);
+        Instant dispatched = NOW.plusSeconds(60);
+        order.markShipped("DHL", "TRK-1", dispatched);
+        order.markShipped("FedEx", "FDX-2", dispatched.plusSeconds(60));
+        assertEquals(OrderStatus.Shipped, order.status());
+        assertEquals("DHL", order.carrier());
+        assertEquals("TRK-1", order.trackingCode());
         assertEquals(dispatched, order.updatedAtUtc());
     }
 

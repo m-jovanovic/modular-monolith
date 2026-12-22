@@ -56,7 +56,14 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
         }
 
         String authHeader = request.getHeader("Authorization");
-        RequestAuthenticator.AuthResult authResult = authenticator.authenticate(authHeader);
+        RequestAuthenticator.AuthResult authResult;
+        try {
+            authResult = authenticator.authenticate(authHeader);
+        } catch (RuntimeException failure) {
+            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            finish(request, response, failure);
+            throw failure;
+        }
         if (authResult.status() != RequestAuthenticator.Status.AUTHORIZED || authResult.user() == null) {
             return reject(request, response, HttpServletResponse.SC_UNAUTHORIZED);
         }

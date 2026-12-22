@@ -1,7 +1,6 @@
 use crate::catalog::features::get_product_by_id::map_product_row;
 use crate::catalog::features::get_product_by_id::ProductResponse;
 use crate::catalog::CatalogModule;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -13,6 +12,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::ApiQuery;
 use serde::Deserialize;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::Arc;
@@ -71,7 +71,7 @@ pub(crate) struct SearchProductsParams {
 
 pub(crate) async fn search_products(
     State(module): State<Arc<CatalogModule>>,
-    Query(params): Query<SearchProductsParams>,
+    ApiQuery(params): ApiQuery<SearchProductsParams>,
 ) -> Response {
     let category_id = match params
         .category_id

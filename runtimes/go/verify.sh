@@ -41,7 +41,7 @@ RUN_ID="$(date +%s)-$$"
 PG_CONTAINER=""
 RMQ_CONTAINER=""
 DOCKER_NET=""
-COVERAGE_FILE="${GO_ROOT}/coverage.out"
+COVERAGE_FILE="${GO_ROOT}/coverage-${RUN_ID}.out"
 
 cleanup() {
     rm -f "${COVERAGE_FILE}" || true

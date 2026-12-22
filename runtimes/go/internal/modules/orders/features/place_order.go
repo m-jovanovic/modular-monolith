@@ -19,8 +19,8 @@ import (
 )
 
 type PlaceOrderLineRequest struct {
-	ProductID uuid.UUID
-	Quantity  int
+	ProductID uuid.UUID `json:"productId"`
+	Quantity  int       `json:"quantity"`
 }
 
 type PlaceOrderCommand struct {
@@ -71,7 +71,7 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 		}
 		fbName := strings.TrimSpace(cmd.RecipientName)
 		if fbName == "" {
-			fbName = strings.Split(cmd.FallbackEmail, "@")[0]
+			fbName, _, _ = strings.Cut(cmd.FallbackEmail, "@")
 		}
 		if runes := []rune(fbName); len(runes) > fallbackCustomerNameMaxLength {
 			fbName = strings.TrimSpace(string(runes[:fallbackCustomerNameMaxLength]))
@@ -143,7 +143,10 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 		}
 		// A concurrent retry with the same key placed the order first.
 		existing, findErr := h.db.FindOrderByIdempotencyKey(ctx, cmd.CustomerID, *idempotencyKey)
-		if findErr != nil || existing == nil {
+		if findErr != nil {
+			return domain.Result[uuid.UUID]{}, findErr
+		}
+		if existing == nil {
 			return domain.Result[uuid.UUID]{}, err
 		}
 		return domain.Success(*existing), nil
@@ -168,6 +171,10 @@ func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	v.MaxLength("IdempotencyKey", strings.TrimSpace(cmd.IdempotencyKey), 100)
 	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.").
 		Rule("Items", domain.RuleMaxLength, len(cmd.Items) <= MaxOrderLines, fmt.Sprintf("An order can have at most %d lines.", MaxOrderLines))
+	if len(cmd.Items) > MaxOrderLines {
+		// Avoid building a separate error for each field of an oversized request.
+		return v.Err()
+	}
 	for i, item := range cmd.Items {
 		prefix := fmt.Sprintf("Items[%d].", i)
 		v.NotEmptyUUID(prefix+"ProductId", item.ProductID)
@@ -176,18 +183,13 @@ func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	return v.Err()
 }
 
-type orderLineInput struct {
-	ProductID uuid.UUID `json:"productId"`
-	Quantity  int       `json:"quantity"`
-}
-
 type placeOrderRequest struct {
-	RecipientName      *string          `json:"recipientName"`
-	ShippingStreet     string           `json:"shippingStreet"`
-	ShippingCity       string           `json:"shippingCity"`
-	ShippingCountry    string           `json:"shippingCountry"`
-	ShippingPostalCode string           `json:"shippingPostalCode"`
-	Items              []orderLineInput `json:"items"`
+	RecipientName      string                  `json:"recipientName"`
+	ShippingStreet     string                  `json:"shippingStreet"`
+	ShippingCity       string                  `json:"shippingCity"`
+	ShippingCountry    string                  `json:"shippingCountry"`
+	ShippingPostalCode string                  `json:"shippingPostalCode"`
+	Items              []PlaceOrderLineRequest `json:"items"`
 }
 
 // PlaceOrderEndpoint handles POST /api/orders.
@@ -205,28 +207,15 @@ func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 			return
 		}
 
-		lines := make([]PlaceOrderLineRequest, 0, len(req.Items))
-		for _, i := range req.Items {
-			lines = append(lines, PlaceOrderLineRequest{
-				ProductID: i.ProductID,
-				Quantity:  i.Quantity,
-			})
-		}
-
-		recipient := ""
-		if req.RecipientName != nil {
-			recipient = *req.RecipientName
-		}
-
 		res, err := h.Handle(r.Context(), PlaceOrderCommand{
 			CustomerID:         principal.UserID,
 			FallbackEmail:      principal.Email,
-			RecipientName:      recipient,
+			RecipientName:      req.RecipientName,
 			ShippingStreet:     req.ShippingStreet,
 			ShippingCity:       req.ShippingCity,
 			ShippingCountry:    req.ShippingCountry,
 			ShippingPostalCode: req.ShippingPostalCode,
-			Items:              lines,
+			Items:              req.Items,
 			IdempotencyKey:     r.Header.Get("Idempotency-Key"),
 		})
 		if err != nil {

@@ -80,12 +80,16 @@ public final class InMemoryEventBus implements IEventBus {
 
     @Override
     public synchronized void start() {
-        if (stopped.get() || !running.compareAndSet(false, true)) {
+        if (stopped.get() || running.get()) {
             return;
         }
-        for (Subscription subscription : subscriptions.freeze()) {
-            LinkedBlockingQueue<Envelope> queue = new LinkedBlockingQueue<>(channelCapacity);
-            queues.put(subscription.name(), queue);
+        var frozen = subscriptions.freeze();
+        for (Subscription subscription : frozen) {
+            queues.put(subscription.name(), new LinkedBlockingQueue<>(channelCapacity));
+        }
+        running.set(true);
+        for (Subscription subscription : frozen) {
+            LinkedBlockingQueue<Envelope> queue = queues.get(subscription.name());
             for (int consumer = 0; consumer < consumerConcurrency; consumer++) {
                 workers.add(Thread.ofVirtual()
                         .name("event-bus-" + subscription.name() + "-" + consumer)
@@ -116,6 +120,7 @@ public final class InMemoryEventBus implements IEventBus {
         try (TraceContext.SpanScope span = TraceContext.startSpan(
                 "publish " + topic, TraceContext.SpanKind.PRODUCER, null, attrs)) {
             List<CompletableFuture<Boolean>> handled = new ArrayList<>(targets.size());
+            long deadline = System.nanoTime() + deliveryTimeout.toNanos();
             try {
                 for (Subscription target : targets) {
                     CompletableFuture<Boolean> done = new CompletableFuture<>();
@@ -123,13 +128,19 @@ public final class InMemoryEventBus implements IEventBus {
                     handled.add(done);
                     Envelope envelope = new Envelope(event, span.context().toTraceParent(), done);
                     LinkedBlockingQueue<Envelope> queue = queues.get(target.name());
-                    while (!queue.offer(envelope, 250, TimeUnit.MILLISECONDS)) {
+                    while (true) {
                         if (stopped.get()) {
                             throw new IllegalStateException("The event bus stopped before delivering " + event.id());
                         }
+                        long remaining = deadline - System.nanoTime();
+                        if (remaining <= 0) {
+                            throw new TimeoutException("Subscription queue is full: " + target.name());
+                        }
+                        if (queue.offer(envelope, Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(250)), TimeUnit.NANOSECONDS)) {
+                            break;
+                        }
                     }
                 }
-                long deadline = System.nanoTime() + deliveryTimeout.toNanos();
                 for (CompletableFuture<Boolean> done : handled) {
                     if (!done.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
                         throw new IllegalStateException("A subscriber of '" + topic + "' dead-lettered event "
@@ -173,7 +184,7 @@ public final class InMemoryEventBus implements IEventBus {
     }
 
     @Override
-    public int pendingCount(String subscriptionName) {
+    public synchronized int pendingCount(String subscriptionName) {
         LinkedBlockingQueue<Envelope> queue = queues.get(subscriptionName);
         return queue == null ? 0 : queue.size();
     }

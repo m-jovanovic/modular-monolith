@@ -8,7 +8,7 @@ pub struct ProductSnapshot {
     pub product_id: Uuid,
     pub sku: String,
     pub name: String,
-    #[serde(with = "rust_decimal::serde::float")]
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub unit_price: Decimal,
     pub currency: String,
     pub weight_grams: i32,

@@ -19,7 +19,8 @@ func ErrInsufficientStock(sku string, requested, available int) domain.Error {
 }
 
 var (
-	ErrInvalidQuantity      = domain.NewProblem("Inventory.InvalidQuantity", "Stock quantity must be positive.")
-	ErrDiscontinuedProduct  = domain.NewProblem("Inventory.DiscontinuedProduct", "Cannot restock a discontinued product.")
-	ErrNegativeOnHandResult = domain.NewProblem("Inventory.NegativeOnHand", "Stock adjustment cannot reduce available stock below zero.")
+	ErrStockCapacityExceeded = domain.NewConflict("Inventory.StockCapacityExceeded", "Stock on hand would exceed its capacity.")
+	ErrInvalidQuantity       = domain.NewProblem("Inventory.InvalidQuantity", "Stock quantity must be positive.")
+	ErrDiscontinuedProduct   = domain.NewProblem("Inventory.DiscontinuedProduct", "Cannot restock a discontinued product.")
+	ErrNegativeOnHandResult  = domain.NewProblem("Inventory.NegativeOnHand", "Stock adjustment cannot reduce available stock below zero.")
 )

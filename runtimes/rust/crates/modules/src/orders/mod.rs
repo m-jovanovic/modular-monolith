@@ -115,102 +115,78 @@ impl OrdersModule {
         );
         let subs = ctx.subscriptions.as_ref();
 
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.user-registered",
             "UserRegisteredIntegrationEventHandler",
-            move |event: UserRegisteredIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    UserRegisteredIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: UserRegisteredIntegrationEvent| async move {
+                UserRegisteredIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.user-profile-updated",
             "UserProfileUpdatedIntegrationEventHandler",
-            move |event: UserProfileUpdatedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    UserProfileUpdatedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: UserProfileUpdatedIntegrationEvent| async move {
+                UserProfileUpdatedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.order-stock-reserved",
             "OrderStockReservedIntegrationEventHandler",
-            move |event: OrderStockReservedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: OrderStockReservedIntegrationEvent| async move {
+                OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.order-stock-rejected",
             "OrderStockRejectedIntegrationEventHandler",
-            move |event: OrderStockRejectedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderStockRejectedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: OrderStockRejectedIntegrationEvent| async move {
+                OrderStockRejectedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.order-cancellation-accepted",
             "OrderCancellationAcceptedIntegrationEventHandler",
-            move |event: OrderCancellationAcceptedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
-                        .await
-                }
+            |m, event: OrderCancellationAcceptedIntegrationEvent| async move {
+                OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                    .await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.shipment-dispatched",
             "ShipmentDispatchedIntegrationEventHandler",
-            move |event: ShipmentDispatchedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: ShipmentDispatchedIntegrationEvent| async move {
+                ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.shipment-fulfilment-started",
             "ShipmentFulfilmentStartedIntegrationEventHandler",
-            move |event: ShipmentFulfilmentStartedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    ShipmentFulfilmentStartedIntegrationEventHandler::handle(&m.db, &m.clock, event)
-                        .await
-                }
+            |m, event: ShipmentFulfilmentStartedIntegrationEvent| async move {
+                ShipmentFulfilmentStartedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                    .await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "orders.shipment-delivered",
             "ShipmentDeliveredIntegrationEventHandler",
-            move |event: ShipmentDeliveredIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    ShipmentDeliveredIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: ShipmentDeliveredIntegrationEvent| async move {
+                ShipmentDeliveredIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
     }

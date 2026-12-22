@@ -236,7 +236,7 @@ class CommonAndSecurityUnitTests {
     @Test
     void environmentConfigParsesAllDatabaseAuthCorsAndOtelVariants() {
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("DATABASE_URL", "postgresql://user%40org:p%40ss@db.local:5433/modular_monolith_prod?sslmode=disable");
+        env.put("DATABASE_URL", "postgresql://user+tag%40org:p%40ss+%20%2B@db.local:5433/modular_monolith_prod?sslmode=disable");
         env.put("Database__ApplyMigrationsOnStartup", "false");
         env.put("Database__SeedDemoData", "0");
         env.put("Jwt__SecretKey", TEST_SECRET);
@@ -252,8 +252,8 @@ class CommonAndSecurityUnitTests {
 
         AppEnvironmentConfig cfg = new AppEnvironmentConfig(env);
         assertEquals("jdbc:postgresql://db.local:5433/modular_monolith_prod?sslmode=disable", cfg.database().jdbcUrl());
-        assertEquals("user@org", cfg.database().username());
-        assertEquals("p@ss", cfg.database().password());
+        assertEquals("user+tag@org", cfg.database().username());
+        assertEquals("p@ss+ +", cfg.database().password());
         assertFalse(cfg.applyMigrationsOnStartup());
         assertFalse(cfg.seedDemoData());
         assertEquals("LocalJwt", cfg.authMode());
@@ -571,6 +571,23 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void roleChangeDuringALookupCannotRecacheRevokedPermissions() {
+        InMemoryCache cache = new InMemoryCache();
+        String key = "auth:permissions:example";
+        Duration ttl = Duration.ofMinutes(1);
+        UUID id = UUID.randomUUID();
+        PermissionsResponse revoked = new PermissionsResponse(id, Set.of("users:modify"));
+        PermissionsResponse current = new PermissionsResponse(id, Set.of("orders:read"));
+        cache.getOrLoad(key, PermissionsResponse.class, ttl, () -> {
+            // The role change commits after the read but before the old permissions are cached.
+            cache.remove(key);
+            return revoked;
+        });
+        assertEquals(current, cache.getOrLoad(key, PermissionsResponse.class, ttl, () -> current));
+        assertEquals(Optional.of(current), cache.get(key, PermissionsResponse.class));
+    }
+
+    @Test
     void cacheHasherSerializerSignalsAndTraceExporterWorkEndToEnd() throws Exception {
         InMemoryCache cache = new InMemoryCache();
         assertTrue(cache.get("missing", String.class).isEmpty());
@@ -596,6 +613,13 @@ class CommonAndSecurityUnitTests {
         assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=19$m=1,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
 
         OutboxSerializer serializer = new OutboxSerializer();
+        record PriceChanged(UUID id, Instant occurredOnUtc, BigDecimal price)
+                implements io.modularmonolith.common.domain.IDomainEvent {
+        }
+        serializer.registerDomainEvent(PriceChanged.class);
+        var price = new PriceChanged(UUID.randomUUID(), Instant.now(), new BigDecimal("90071992547409.93"));
+        assertEquals(price, serializer.deserializeDomainEvent("PriceChanged.v1", serializer.serialize(price)));
+
         serializer.registerDomainEvent(UserRegisteredDomainEvent.class);
         UserRegisteredDomainEvent ev = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.parse("2026-12-03T10:00:00Z"));
         String json = serializer.serialize(ev);
@@ -630,6 +654,10 @@ class CommonAndSecurityUnitTests {
         assertNull(TraceContext.tryParse(null));
         assertNull(TraceContext.tryParse("  "));
         assertNull(TraceContext.tryParse("00-short"));
+        assertNull(TraceContext.tryParse("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        assertNull(TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz"));
+        assertNull(TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-"));
+        assertNull(TraceContext.tryParse("00-４bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
         assertNull(TraceContext.tryParse("00-00000000000000000000000000000000-00f067aa0ba902b7-01"));
         assertNull(TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"));
         assertNull(TraceContext.tryParse("00-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-00f067aa0ba902b7-01"));
@@ -945,6 +973,16 @@ class CommonAndSecurityUnitTests {
         assertFalse(interceptor.preHandle(unauthReq, unauthRes, new HandlerMethod(ctrl, protectedMethod)));
         assertEquals(401, unauthRes.getStatus());
         interceptor.afterCompletion(unauthReq, unauthRes, ctrl, null);
+
+        when(mockAuth.authenticate("Bearer error")).thenThrow(new IllegalStateException("lookup failed"));
+        MockHttpServletRequest failedReq = new MockHttpServletRequest("GET", "/api/users/me");
+        failedReq.addHeader("Authorization", "Bearer error");
+        MockHttpServletResponse failedRes = new MockHttpServletResponse();
+        TraceContext previous = TraceContext.current();
+        assertThrows(IllegalStateException.class,
+                () -> interceptor.preHandle(failedReq, failedRes, new HandlerMethod(ctrl, protectedMethod)));
+        assertEquals(500, failedRes.getStatus());
+        assertEquals(previous, TraceContext.current());
 
         MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/users/me");
         forbReq.addHeader("Authorization", "Bearer forbidden");

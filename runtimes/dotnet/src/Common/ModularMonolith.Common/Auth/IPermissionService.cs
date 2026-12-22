@@ -2,7 +2,7 @@ using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.Auth;
 
-public sealed record PermissionsResponse(Guid UserId, HashSet<string> Permissions);
+public sealed record PermissionsResponse(Guid UserId, string Email, HashSet<string> Permissions);
 
 public sealed record ExternalIdentityInfo(
     string IdentityId,

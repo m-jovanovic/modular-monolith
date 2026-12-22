@@ -28,11 +28,23 @@ internal sealed class CancelOrderCommandHandler(
             return validationError;
         }
 
-        return await db.CancelAsync(
-            command.OrderId,
-            command.CustomerId,
-            command.Reason,
-            timeProvider.GetUtcNow().UtcDateTime,
+        return await db.Session.InTransactionAsync(
+            async () =>
+            {
+                Order? order = await db.GetForUpdateAsync(command.OrderId, cancellationToken, command.CustomerId);
+                if (order is null)
+                {
+                    return Result.Failure(OrderErrors.NotFound(command.OrderId));
+                }
+
+                Result result = order.Cancel(command.Reason, timeProvider.GetUtcNow().UtcDateTime);
+                if (result.IsSuccess)
+                {
+                    await db.UpdateAsync(order, cancellationToken);
+                }
+
+                return result;
+            },
             cancellationToken);
     }
 }

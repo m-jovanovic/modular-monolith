@@ -1,3 +1,4 @@
+using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Orders.Database;
@@ -19,8 +20,17 @@ internal sealed class OrderCancellationAcceptedIntegrationEventHandler(
     ConfirmOrderCancellationCommandHandler handler)
     : IntegrationEventHandler<OrderCancellationAcceptedIntegrationEvent>
 {
-    public override Task Handle(
+    public override async Task Handle(
         OrderCancellationAcceptedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default) =>
-        handler.Handle(new ConfirmOrderCancellationCommand(integrationEvent.OrderId), cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        Result result = await handler.Handle(
+            new ConfirmOrderCancellationCommand(integrationEvent.OrderId),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new AppException(nameof(ConfirmOrderCancellationCommand), result.Error);
+        }
+    }
 }

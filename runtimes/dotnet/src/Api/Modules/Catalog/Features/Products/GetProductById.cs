@@ -3,10 +3,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog.Domain.Products;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Products;
 
@@ -54,7 +54,8 @@ internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
             WHERE p.id = @ProductId
             """;
 
-        ProductResponse? product = await connection.QuerySingleOrDefaultAsync<ProductResponse>(sql, query);
+        ProductResponse? product = await connection.QuerySingleOrDefaultAsync<ProductResponse>(
+            new CommandDefinition(sql, query, cancellationToken: cancellationToken));
         return product is null
             ? Result.Failure<ProductResponse>(CatalogErrors.ProductNotFound(query.ProductId))
             : product;

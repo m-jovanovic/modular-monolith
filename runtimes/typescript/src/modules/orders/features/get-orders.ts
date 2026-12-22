@@ -1,4 +1,4 @@
-import { createPagedList, isValidUuid, type PagedList } from "../../../common/kernel.js";
+import { createPagedList, isValidUuid, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
@@ -20,9 +20,7 @@ export class GetOrdersQueryHandler {
   ) {}
 
   public async handle(query: GetOrdersQuery): Promise<Result<PagedList<OrderResponse>>> {
-    const page = Math.max(1, Math.trunc(query.page ?? 1));
-    const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
-    const offset = (page - 1) * pageSize;
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
 
     const customerId =
       query.customerId && query.customerId.trim().length > 0 ? query.customerId.trim() : null;
@@ -91,16 +89,11 @@ export function registerGetOrdersEndpoint(
     const filterCustomerId = mineOnly || !canManageAll ? principal.userId : null;
 
     const status = c.req.query("status") ?? null;
-    const pageRaw = c.req.query("page");
-    const pageSizeRaw = c.req.query("pageSize");
-    const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
-    const pageSize = pageSizeRaw ? Number.parseInt(pageSizeRaw, 10) : 25;
 
     const result = await deps.getOrdersHandler.handle({
       customerId: filterCustomerId,
       status,
-      page: Number.isFinite(page) ? page : 1,
-      pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+      ...pagingFromQuery((name) => c.req.query(name)),
     });
 
     if (result.isFailure) {

@@ -35,11 +35,8 @@ internal sealed class ProvisionExternalUserCommandHandler(
         }
 
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        if (await db.EmailExistsAsync(normalizedEmail, cancellationToken))
-        {
-            return UserErrors.EmailAlreadyInUse;
-        }
-
+        // A concurrent sign-in can claim both keys after the identity lookup. Resolve the winner
+        // on insert conflict so a matching subject succeeds and a different one never links by email.
         Result<User> created = User.CreateFromExternalIdentity(
             command.IdentityId,
             normalizedEmail,

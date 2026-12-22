@@ -6,7 +6,7 @@ import platform
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -404,34 +404,32 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await pool.open(wait=True)
-        await otlp_exporter.start()
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(pool.close)
+            await pool.open(wait=True)
+            cleanup.push_async_callback(otlp_exporter.stop)
+            await otlp_exporter.start()
 
-        if cfg.apply_migrations_on_startup:
-            await apply_users_migrations(pool)
-            await apply_catalog_migrations(pool)
-            await apply_inventory_migrations(pool)
-            await apply_orders_migrations(pool)
-            await apply_shipments_migrations(pool)
-            await verify_zero_public_schema_tables(pool)
+            if cfg.apply_migrations_on_startup:
+                await apply_users_migrations(pool)
+                await apply_catalog_migrations(pool)
+                await apply_inventory_migrations(pool)
+                await apply_orders_migrations(pool)
+                await apply_shipments_migrations(pool)
+                await verify_zero_public_schema_tables(pool)
 
-        await event_bus.start()
-        for outbox in outboxes:
-            await outbox.start()
-
-        if cfg.seed_demo_data:
-            inventory.enable_demo_opening_stock()
-            await _seed_demo_workspace(users, catalog)
-            await _wait_for_seed_drain(outboxes, diagnostics)
-
-        try:
-            yield
-        finally:
+            cleanup.push_async_callback(event_bus.stop)
+            await event_bus.start()
             for outbox in outboxes:
-                await outbox.stop()
-            await event_bus.stop()
-            await otlp_exporter.stop()
-            await pool.close()
+                cleanup.push_async_callback(outbox.stop)
+                await outbox.start()
+
+            if cfg.seed_demo_data:
+                inventory.enable_demo_opening_stock()
+                await _seed_demo_workspace(users, catalog)
+                await _wait_for_seed_drain(outboxes, diagnostics)
+
+            yield
 
     app = FastAPI(
         title="Modular Monolith",
@@ -468,7 +466,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             content={
                 "status": "Healthy" if healthy else "Unhealthy",
                 "totalDurationMs": total_ms,
-                "checks": checks,
+                "checks": [
+                    {**check, "error": "Schema check failed." if check["error"] else None}
+                    for check in checks
+                ],
             },
         )
 

@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from uuid import UUID
 
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.inventory.contracts import OrderStockReservedIntegrationEvent
 from modular_monolith.modules.orders.database.orders_db import OrdersDb
-
-
-@dataclass(frozen=True)
-class ConfirmOrderStockCommand:
-    order_id: UUID
 
 
 class ConfirmOrderStockCommandHandler:
