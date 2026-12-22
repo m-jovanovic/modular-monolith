@@ -153,6 +153,10 @@ public sealed class OrdersAndShipmentsDomainTests
 
         order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(2));
         Assert.Equal(OrderStatus.Shipped, order.Status);
+        Assert.False(order.MarkShipped("UPS", "TRK-OTHER", Now.AddMinutes(3)));
+        Assert.Equal("DHL", order.Carrier);
+        Assert.Equal("TRK-1", order.TrackingCode);
+        Assert.Equal(Now.AddMinutes(2), order.UpdatedAtUtc);
         order.MarkDelivered(Now.AddMinutes(3));
         order.MarkShipped("UPS", "TRK-OTHER", Now.AddMinutes(4));
 

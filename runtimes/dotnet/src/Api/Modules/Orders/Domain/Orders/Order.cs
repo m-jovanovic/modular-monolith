@@ -242,7 +242,7 @@ public sealed class Order : Entity
 
     public bool MarkShipped(string carrier, string trackingCode, DateTime utcNow)
     {
-        if (Status is OrderStatus.Cancelled or OrderStatus.StockRejected)
+        if (Status is OrderStatus.Cancelled or OrderStatus.StockRejected or OrderStatus.Shipped)
         {
             return false;
         }
