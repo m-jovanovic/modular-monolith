@@ -1081,6 +1081,20 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(CatalogErrors.duplicateSku("X").type, ErrorType.Conflict);
   });
 
+  it("rejects restocks and adjustments above stock capacity before changing the item", () => {
+    const { item } = StockItem.provision({
+      productId: newUuid(), sku: "MAX", productName: "Full warehouse",
+      initialQuantity: INT32_MAX - 1, reorderThreshold: 1, utcNow: FIXED_NOW,
+    });
+    assert.ok(item.restock(1, "last", FIXED_NOW).isSuccess);
+    for (const result of [item.restock(1, "extra", FIXED_NOW), item.adjust(1, 2, "extra", FIXED_NOW)]) {
+      assert.ok(result.isFailure);
+      assert.equal(result.error.code, "Inventory.StockCapacityExceeded");
+    }
+    assert.equal(item.quantityOnHand, INT32_MAX);
+    assert.equal(item.reorderThreshold, 1);
+  });
+
   it("Inventory StockItem & StockReservation enforce stock, restock, adjust, reserve, and transitions", () => {
     const zeroProv = StockItem.provision({
       productId: newUuid(),
