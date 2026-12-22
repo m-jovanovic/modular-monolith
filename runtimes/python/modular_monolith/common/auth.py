@@ -156,15 +156,15 @@ class Hs512JwtProvider:
                 token,
                 self._secret_bytes,
                 algorithms=["HS512"],
-                issuer=self._issuer or None,
-                audience=self._audience or None,
+                issuer=self._issuer,
+                audience=self._audience,
                 leeway=30,
                 options={
                     "require": ["exp", "iss", "aud", "sub"],
                     "verify_exp": True,
                     "verify_nbf": True,
-                    "verify_iss": bool(self._issuer),
-                    "verify_aud": bool(self._audience),
+                    "verify_iss": True,
+                    "verify_aud": True,
                 },
             )
             return decoded if isinstance(decoded, dict) else None

@@ -309,6 +309,16 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
+    def test_misconfigured_authentication_cannot_disable_validation(self) -> None:
+        for key, value in (
+            ("Jwt__Issuer", "  "),
+            ("Jwt__Audience", "  "),
+            ("Authentication__Oidc__RequireHttpsMetadata", "treu"),
+        ):
+            env = {"ASPNETCORE_ENVIRONMENT": "Development", key: value}
+            with self.subTest(key=key), patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+                AppSettings.from_env()
+
     def test_argon2id_phc_matches_canonical_cross_runtime_vector_and_rejects_other_formats(self) -> None:
         hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
