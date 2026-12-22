@@ -2936,11 +2936,13 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             # A retried message skips the handlers that already ran, and a cycle ends with the first
             # batch that is not full instead of claiming again.
             ran: list[str] = []
+            deliveries: list[UserProfileUpdatedDomainEvent] = []
 
             async def _first(_ev: Any) -> None:
                 ran.append("first")
 
-            async def _second(_ev: Any) -> None:
+            async def _second(event: UserProfileUpdatedDomainEvent) -> None:
+                deliveries.append(event)
                 ran.append("second")
                 if ran.count("second") == 1:
                     raise RuntimeError("transient")
@@ -2950,17 +2952,20 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             retry_db.on(UserProfileUpdatedDomainEvent, "Second", _second)
             retry_outbox = OutboxProcessor(retry_db, OutboxOptions(max_attempts=3, retry_delay_seconds=0))
             retried = UserProfileUpdatedDomainEvent(user_id=uuid4(), email="a@b.io", first_name="A", last_name="B")
+            payload = encode(retried)
+            del payload["id"], payload["occurredOnUtc"]
             async with pool.connection() as conn:
                 await conn.execute(
                     "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) "
-                    "VALUES (%s, 'UserProfileUpdatedDomainEvent.v1', %s::jsonb, now())",
-                    (retried.id, json.dumps(encode(retried))),
+                    "VALUES (%s, 'UserProfileUpdatedDomainEvent.v1', %s::jsonb, %s)",
+                    (retried.id, json.dumps(payload), retried.occurred_on_utc),
                 )
             with self.assertLogs("modular_monolith.outbox", level="WARNING"):
                 await retry_outbox.process_pending()
             self.assertEqual(["first", "second"], ran)
             await retry_outbox.process_pending()
             self.assertEqual(["first", "second", "second"], ran)
+            self.assertEqual([retried, retried], deliveries)
             self.assertIsNotNone(
                 await qe.fetch_val("SELECT processed_on_utc FROM users.outbox_messages WHERE id = %s", (retried.id,))
             )
