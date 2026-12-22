@@ -388,14 +388,14 @@ DATABASE_SEED_DEMO_DATA=false
 # Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
 ${upstreams}
 
-${authBlock}
-
 # Your first administrator. Read at startup, and ignored once an active user has the Admin role.
 # LocalJwt: an email and a password of at least 8 characters. Put the password in single quotes if it has a $ or a #.
 FIRST_ADMIN_EMAIL=
 FIRST_ADMIN_PASSWORD=
 # Oidc: the administrator's "sub" claim at the identity provider.
 FIRST_ADMIN_OIDC_SUBJECT=
+
+${authBlock}
 
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=modular-monolith-api
