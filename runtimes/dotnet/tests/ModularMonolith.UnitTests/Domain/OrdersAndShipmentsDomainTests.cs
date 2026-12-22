@@ -12,6 +12,23 @@ public sealed class OrdersAndShipmentsDomainTests
     private static readonly DateTime Now = new(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void OversizedOrders_ReportTheLineLimitWithoutPerLineErrors()
+    {
+        const int limit = PlaceOrderCommandValidator.MaxLines;
+        PlaceOrderLineRequest[] lines = [.. Enumerable.Repeat(new PlaceOrderLineRequest(Guid.NewGuid(), 1), limit + 1)];
+        lines[limit - 1] = new PlaceOrderLineRequest(Guid.Empty, 0);
+        PlaceOrderCommand command = new(Guid.NewGuid(), null, null, "Street", "City", "Country", "123", lines);
+        PlaceOrderCommandValidator validator = new();
+
+        var failure = Assert.Single(validator.Validate(command).Errors);
+        Assert.Equal(nameof(command.Items), failure.PropertyName);
+        Assert.Equal("MaxLength", failure.ErrorCode);
+
+        var atLimit = validator.Validate(command with { Items = lines[..limit] });
+        Assert.Contains(atLimit.Errors, e => e.PropertyName == $"Items[{limit - 1}].Quantity");
+    }
+
+    [Fact]
     public void FallbackCustomerName_IsCutToTheColumnWidthInWholeCharacters()
     {
         const int max = PlaceOrderCommandHandler.FallbackCustomerNameMaxLength;

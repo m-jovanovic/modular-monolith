@@ -194,7 +194,7 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
         {
             line.RuleFor(x => x.ProductId).NotEmpty();
             line.RuleFor(x => x.Quantity).GreaterThan(0).LessThanOrEqualTo(10_000);
-        });
+        }).When(c => c.Items is { Count: <= MaxLines });
     }
 }
 
@@ -221,7 +221,9 @@ internal static class PlaceOrderEndpoint
 
             // A missing list or a null line reaches the validator as an empty value, like any other missing field.
             IReadOnlyCollection<OrderLineItemInput?>? items = request.Items;
+            // One extra line is enough to trigger Items.MaxLength without copying the rest.
             PlaceOrderLineRequest[] lines = items?
+                .Take(PlaceOrderCommandValidator.MaxLines + 1)
                 .Select(i => new PlaceOrderLineRequest(i?.ProductId ?? Guid.Empty, i?.Quantity ?? 0))
                 .ToArray() ?? [];
 
