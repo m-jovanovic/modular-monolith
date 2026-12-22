@@ -54,6 +54,15 @@ async fn projections_end_in_the_same_state_whichever_order_their_events_are_hand
 
     app.shutdown().await;
     app.pool.close().await;
+    let users = std::sync::Arc::downgrade(&app.users);
+    let orders = std::sync::Arc::downgrade(&app.orders);
+    let inventory = std::sync::Arc::downgrade(&app.inventory);
+    let shipments = std::sync::Arc::downgrade(&app.shipments);
+    drop(app);
+    assert!(users.upgrade().is_none());
+    assert!(orders.upgrade().is_none());
+    assert!(inventory.upgrade().is_none());
+    assert!(shipments.upgrade().is_none());
 }
 
 /// What the stock item of a product looks like: on hand, reserved, reorder threshold, flag.
