@@ -3,15 +3,15 @@ using Dapper;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Npgsql;
-using ModularMonolith.Common;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog;
 using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Users;
+using Npgsql;
 
 namespace ModularMonolith.Api.Extensions;
 

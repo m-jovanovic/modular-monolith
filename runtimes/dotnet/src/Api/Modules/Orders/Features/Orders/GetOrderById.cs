@@ -4,11 +4,11 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Orders.Domain.Orders;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 

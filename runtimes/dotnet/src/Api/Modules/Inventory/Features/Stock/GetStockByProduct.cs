@@ -3,10 +3,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Inventory.Domain.Stock;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Inventory.Features.Stock;
 

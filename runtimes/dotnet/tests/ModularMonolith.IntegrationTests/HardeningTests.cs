@@ -2,7 +2,6 @@ using System.Net;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Outbox;
@@ -13,6 +12,7 @@ using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
+using Npgsql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;

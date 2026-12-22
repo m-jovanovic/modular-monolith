@@ -4,7 +4,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -15,6 +14,7 @@ using ModularMonolith.Modules.Orders.Contracts;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Domain.Customers;
 using ModularMonolith.Modules.Orders.Domain.Orders;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
