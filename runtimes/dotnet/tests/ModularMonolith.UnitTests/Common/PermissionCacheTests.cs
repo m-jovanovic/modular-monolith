@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.Web;
 using Xunit;
 
 namespace ModularMonolith.UnitTests.Common;
@@ -41,12 +42,13 @@ public sealed class PermissionCacheTests
         await transform.TransformAsync(NewPrincipal());
         ClaimsPrincipal next = await transform.TransformAsync(NewPrincipal());
 
+        Assert.Equal("stored@example.test", next.GetInternalUserEmail());
         Assert.False(next.HasClaim(CustomClaims.Permission, SystemPermissions.Manage));
         Assert.True(next.HasClaim(CustomClaims.Permission, SystemPermissions.Read));
     }
 
     private static ClaimsPrincipal NewPrincipal() =>
-        new(new ClaimsIdentity([new Claim(CustomClaims.Sub, "test-user")], "test"));
+        new(new ClaimsIdentity([new Claim(CustomClaims.Sub, "test-user"), new Claim("email", "provider@example.test")], "test"));
 
     private sealed class ChangingPermissions(IMemoryCache cache) : IPermissionService
     {
@@ -64,7 +66,7 @@ public sealed class PermissionCacheTests
                 PermissionCache.Evict(cache, identityId);
             }
 
-            return Task.FromResult(Result.Success(new PermissionsResponse(_userId, [permission])));
+            return Task.FromResult(Result.Success(new PermissionsResponse(_userId, "stored@example.test", [permission])));
         }
 
         public Task<Result<PermissionsResponse>> GetOrProvisionExternalUserAsync(

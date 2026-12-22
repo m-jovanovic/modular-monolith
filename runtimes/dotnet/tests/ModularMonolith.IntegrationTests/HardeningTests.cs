@@ -34,6 +34,8 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
 
         await using AsyncServiceScope other = factory.Services.CreateAsyncScope();
         IPermissionService service = other.ServiceProvider.GetRequiredService<IPermissionService>();
+        var existing = await service.GetOrProvisionExternalUserAsync(identity with { Email = "changed@example.test" });
+        Assert.Equal(identity.Email, existing.ValueOrThrow.Email);
         var conflict = await service.GetOrProvisionExternalUserAsync(identity with { IdentityId = $"other|{key}" });
         Assert.Equal("Users.EmailAlreadyInUse", conflict.Error.Code);
     }

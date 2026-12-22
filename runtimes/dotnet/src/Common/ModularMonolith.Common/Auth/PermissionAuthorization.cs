@@ -149,6 +149,7 @@ internal sealed class CustomClaimsTransformation(
         }
 
         LocalPermissionsIdentity claimsIdentity = new();
+        claimsIdentity.AddClaim(new Claim(ClaimTypes.Email, permissions.Email));
         claimsIdentity.AddClaim(new Claim(CustomClaims.InternalUserId, permissions.UserId.ToString()));
         if (!principal.HasClaim(c => c.Type == CustomClaims.Sub && Guid.TryParse(c.Value, out _)))
         {

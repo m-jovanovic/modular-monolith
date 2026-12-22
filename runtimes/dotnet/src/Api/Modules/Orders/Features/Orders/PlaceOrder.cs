@@ -213,7 +213,7 @@ internal static class PlaceOrderEndpoint
                 return Results.Unauthorized();
             }
 
-            string? email = claims.FindFirstValue("email") ?? claims.FindFirstValue(ClaimTypes.Email);
+            string? email = claims.GetInternalUserEmail();
 
             // A missing list or a null line reaches the validator as an empty value, like any other missing field.
             IReadOnlyCollection<OrderLineItemInput?>? items = request.Items;

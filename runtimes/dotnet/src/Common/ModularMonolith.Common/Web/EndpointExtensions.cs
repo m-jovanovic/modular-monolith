@@ -10,6 +10,9 @@ public static class EndpointExtensions
     public static bool TryGetInternalUserId(this ClaimsPrincipal principal, out Guid userId) =>
         Guid.TryParse(principal.FindFirstValue(CustomClaims.InternalUserId), out userId);
 
+    public static string? GetInternalUserEmail(this ClaimsPrincipal principal) =>
+        principal.Identities.OfType<LocalPermissionsIdentity>().FirstOrDefault()?.FindFirst(ClaimTypes.Email)?.Value;
+
     public static bool TryGetCustomerScope(
         this ClaimsPrincipal principal,
         string managePermission,

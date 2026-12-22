@@ -16,6 +16,7 @@ internal sealed class GetUserPermissionsQueryHandler(DbSession session)
             """
             SELECT DISTINCT
                 u.id AS UserId,
+                u.email AS Email,
                 rp.permission_code AS Permission
             FROM users.users u
             JOIN users.user_roles ur ON ur.user_id = u.id
@@ -33,12 +34,14 @@ internal sealed class GetUserPermissionsQueryHandler(DbSession session)
 
         return new PermissionsResponse(
             rows[0].UserId,
+            rows[0].Email,
             rows.Select(r => r.Permission).ToHashSet(StringComparer.Ordinal));
     }
 
     private sealed class UserPermissionRow
     {
         public Guid UserId { get; init; }
+        public string Email { get; init; } = string.Empty;
         public string Permission { get; init; } = string.Empty;
     }
 }
