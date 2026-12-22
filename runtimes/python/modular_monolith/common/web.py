@@ -8,7 +8,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, Decimal, InvalidOperation
 from typing import Annotated, Any, TypeVar
 from uuid import UUID
 
@@ -196,6 +196,14 @@ def _require_json_number(value: object) -> object:
     return value
 
 
+def _exact_number(text: str) -> Decimal:
+    value = Decimal(text)
+    # Without its C accelerator, the decimal module accepts an exponent it cannot calculate with.
+    if abs(value.adjusted()) > MAX_EMAX:
+        raise ValueError("The number is out of range.")
+    return value
+
+
 JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number)]
 """A decimal that must arrive as a JSON number (never a string)."""
 
@@ -208,13 +216,13 @@ _RequestModelT = TypeVar("_RequestModelT", bound=BaseModel)
 
 
 def exact_json_body(model: type[_RequestModelT]) -> Callable[[Request], Awaitable[_RequestModelT]]:
-    """A body dependency that reads JSON numbers exactly (``parse_float=Decimal``): FastAPI's own body parsing reads
+    """A body dependency that reads JSON numbers exactly (as ``Decimal``): FastAPI's own body parsing reads
     them as binary floats, so 12.3450000000000001 would become 12.345 and 90071992547409.93 would lose its cents.
     Malformed JSON or a field of the wrong type is ``Request.InvalidJson``, as for any other body."""
 
     async def read(request: Request) -> _RequestModelT:
         try:
-            data = json.loads(await request.body(), parse_float=Decimal)
+            data = json.loads(await request.body(), parse_float=_exact_number)
             return model.model_validate(data)
         except (ValueError, PydanticValidationError, InvalidOperation, RecursionError) as exc:
             raise RequestValidationError([{"loc": ("body",), "msg": str(exc), "type": "value_error"}]) from exc
