@@ -104,7 +104,7 @@ type createProductRequest struct {
 	Description        *string      `json:"description"`
 	UnitPrice          domain.Money `json:"unitPrice"`
 	Currency           *string      `json:"currency"`
-	WeightGrams        int          `json:"weightGrams"`
+	WeightGrams        int32        `json:"weightGrams"`
 	PublishImmediately *bool        `json:"publishImmediately"`
 }
 
@@ -136,7 +136,7 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 			Description:        desc,
 			UnitPrice:          req.UnitPrice,
 			Currency:           currency,
-			WeightGrams:        req.WeightGrams,
+			WeightGrams:        int(req.WeightGrams),
 			PublishImmediately: publishImmediately,
 		})
 		if err != nil {
