@@ -527,6 +527,14 @@ func TestOrderToleratesShipmentEventsInAnyOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("DuplicateDispatchBeforeDeliveryKeepsFirstTrackingAndTimestamp", func(t *testing.T) {
+		order := newOrder(t)
+		order.ConfirmStock(placedAt)
+		order.MarkShipped("DHL", "TRK-1", later)
+		order.MarkShipped("FedEx", "TRK-2", latest)
+		expectState(t, order, orddomain.OrderStatusShipped, "DHL", "TRK-1", later)
+	})
+
 	t.Run("DispatchedThenDeliveredThenDispatchedAgain", func(t *testing.T) {
 		order := newOrder(t)
 		order.ConfirmStock(placedAt)
