@@ -9,6 +9,7 @@ export interface ExternalIdentityInfo {
 
 export interface PermissionsResponse {
   readonly userId: string;
+  readonly email: string;
   readonly permissions: ReadonlySet<string>;
 }
 

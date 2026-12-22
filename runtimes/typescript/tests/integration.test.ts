@@ -2462,6 +2462,7 @@ describe(
         Authentication__Oidc__Audience: "modular-monolith-web",
         Authentication__Oidc__RequireHttpsMetadata: "false",
         Authentication__Oidc__AutoProvisionUsers: "true",
+        Authentication__Oidc__EmailClaimType: "account_email",
         OTEL_EXPORTER_OTLP_ENDPOINT: authority,
       });
 
@@ -2491,7 +2492,7 @@ describe(
         const extEmail = `${extSub}@sso.example.com`;
         const extToken = signOidc({
           sub: extSub,
-          email: extEmail,
+          account_email: extEmail,
           given_name: "External",
           family_name: "Buyer",
           iss: authority,
@@ -2533,6 +2534,10 @@ describe(
           },
         );
         assert.equal(fallbackOrder.status, 201);
+        const order = await reqJson<{ customerEmail: string }>(
+          oidcRuntime, "GET", `/api/orders/${fallbackOrder.data.orderId}`, { token: extToken },
+        );
+        assert.equal(order.data.customerEmail, extEmail);
 
         // External user matching existing local email must not link the new subject
         const linkToken = signOidc({
