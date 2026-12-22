@@ -8,6 +8,7 @@ using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Features.Categories;
 using ModularMonolith.Modules.Inventory.Features.Reservations;
 using ModularMonolith.Modules.Inventory.Features.Stock;
+using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
 using Xunit;
@@ -16,6 +17,25 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task SagaTransitions_AtTheSameTimestamp_PersistStatusAndLateTrackingDetails()
+    {
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        Guid productId = await CreateStockedProductAsync(admin, admin, "TICK", 3);
+        Guid id = await PlaceOrderAsync(buyer, productId, 1, idempotencyKey: null);
+        await factory.WaitForAsyncProcessingAsync();
+
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        OrdersDb db = scope.ServiceProvider.GetRequiredService<OrdersDb>();
+        await db.ApplySagaChangeAsync(id, o => o.MarkDelivered(o.UpdatedAtUtc), CancellationToken.None);
+        await db.ApplySagaChangeAsync(id, o => o.MarkShipped("DHL", "TRACK", o.UpdatedAtUtc), CancellationToken.None);
+
+        OrderResponse order = (await buyer.GetFromJsonAsync<OrderResponse>($"/api/orders/{id}"))!;
+        Assert.Equal("Delivered", order.Status);
+        Assert.Equal("TRACK", order.TrackingCode);
+    }
+
     [Fact]
     public async Task PlaceOrder_WithTheSameIdempotencyKey_CreatesOneOrder()
     {

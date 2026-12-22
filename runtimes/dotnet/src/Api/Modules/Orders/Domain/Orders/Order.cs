@@ -149,27 +149,29 @@ public sealed class Order : Entity
         return order;
     }
 
-    public void ConfirmStock(DateTime utcNow)
+    public bool ConfirmStock(DateTime utcNow)
     {
         if (Status != OrderStatus.PendingStock)
         {
-            return;
+            return false;
         }
 
         Status = OrderStatus.Confirmed;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 
-    public void RejectNoStock(string reason, DateTime utcNow)
+    public bool RejectNoStock(string reason, DateTime utcNow)
     {
         if (Status != OrderStatus.PendingStock)
         {
-            return;
+            return false;
         }
 
         Status = OrderStatus.StockRejected;
         RejectionReason = reason;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 
     /// <summary>
@@ -204,18 +206,19 @@ public sealed class Order : Entity
     }
 
     /// <summary>Shipments accepted the cancellation: no shipment for this order will ever be picked.</summary>
-    public void ConfirmCancellation(DateTime utcNow)
+    public bool ConfirmCancellation(DateTime utcNow)
     {
         if (Status != OrderStatus.CancellationPending)
         {
-            return;
+            return false;
         }
 
         Status = OrderStatus.Cancelled;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 
-    public void MarkFulfilmentStarted(DateTime utcNow)
+    public bool MarkFulfilmentStarted(DateTime utcNow)
     {
         // A shipment exists only after stock was reserved, so picking can start before this module has handled
         // order-stock-reserved: PendingStock is accepted too, and the order stops being cancellable. A pending
@@ -223,7 +226,7 @@ public sealed class Order : Entity
         if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.CancellationPending)
             || FulfilmentStartedAtUtc is not null)
         {
-            return;
+            return false;
         }
 
         if (Status == OrderStatus.CancellationPending)
@@ -234,13 +237,14 @@ public sealed class Order : Entity
 
         FulfilmentStartedAtUtc = utcNow;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 
-    public void MarkShipped(string carrier, string trackingCode, DateTime utcNow)
+    public bool MarkShipped(string carrier, string trackingCode, DateTime utcNow)
     {
         if (Status is OrderStatus.Cancelled or OrderStatus.StockRejected)
         {
-            return;
+            return false;
         }
 
         if (Status == OrderStatus.Delivered)
@@ -252,9 +256,10 @@ public sealed class Order : Entity
                 Carrier = carrier;
                 TrackingCode = trackingCode;
                 UpdatedAtUtc = utcNow;
+                return true;
             }
 
-            return;
+            return false;
         }
 
         // A dispatch while a cancellation is pending means Shipments refused it: the goods left the warehouse.
@@ -263,20 +268,22 @@ public sealed class Order : Entity
         Carrier = carrier;
         TrackingCode = trackingCode;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 
-    public void MarkDelivered(DateTime utcNow)
+    public bool MarkDelivered(DateTime utcNow)
     {
         // A delivered shipment implies reserved stock, so PendingStock (order-stock-reserved not handled yet) is
         // accepted like Confirmed (shipment-dispatched not handled yet).
         if (Status is not (OrderStatus.PendingStock or OrderStatus.Confirmed or OrderStatus.Shipped
             or OrderStatus.CancellationPending))
         {
-            return;
+            return false;
         }
 
         Status = OrderStatus.Delivered;
         CancellationReason = null;
         UpdatedAtUtc = utcNow;
+        return true;
     }
 }

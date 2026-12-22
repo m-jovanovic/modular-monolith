@@ -194,7 +194,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
     /// Loads the order with a row lock, applies <paramref name="change"/>, and writes it back only when the change
     /// did something. Saga events for an unknown order, or that no longer apply, are acknowledged without a write.
     /// </summary>
-    public Task<Result> ApplySagaChangeAsync(Guid orderId, Action<Order> change, CancellationToken cancellationToken) =>
+    public Task<Result> ApplySagaChangeAsync(Guid orderId, Func<Order, bool> change, CancellationToken cancellationToken) =>
         session.InTransactionAsync(
             async () =>
             {
@@ -204,9 +204,8 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
                     return Result.Success();
                 }
 
-                DateTime updatedBefore = order.UpdatedAtUtc;
-                change(order);
-                if (order.UpdatedAtUtc != updatedBefore || order.DomainEvents.Count > 0)
+                // Two real transitions can share a timestamp. Let the aggregate report whether it changed.
+                if (change(order))
                 {
                     await UpdateAsync(order, cancellationToken);
                 }
