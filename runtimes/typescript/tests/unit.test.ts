@@ -7,7 +7,6 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { createSystemRouter } from "../src/api/system.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
@@ -693,7 +692,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     await pool.end();
     const schemaRegistry = new ModuleSchemaRegistry();
     const router = createSystemRouter({
-      config, pool, schemaRegistry, eventBusDiagnostics: createEventBus(config.eventBus).diagnostics,
+      config, pool, schemaRegistry, eventBusDiagnostics: createEventBus(config.eventBus).diagnostics, outboxProcessors: [],
     });
     const response = await router.request("/ready");
     assert.equal(response.status, 503);
