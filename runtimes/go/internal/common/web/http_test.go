@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -347,5 +349,64 @@ func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 	}
 	if out := logs.String(); !strings.Contains(out, "panic=boom") || !strings.Contains(out, "stack=") || !strings.Contains(out, "path=/panic") {
 		t.Fatalf("expected the panic, path and stack in the log, got %q", out)
+	}
+}
+
+// Each request becomes one server span in the caller's trace, and only a server error marks it as failed.
+func TestTraceMiddlewareExportsAServerSpanForEachRequest(t *testing.T) {
+	type otlpSpan struct {
+		TraceID string `json:"traceId"`
+		Name    string `json:"name"`
+		Status  struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"status"`
+	}
+	spans := make(chan otlpSpan, 8)
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ResourceSpans []struct {
+				ScopeSpans []struct {
+					Spans []otlpSpan `json:"spans"`
+				} `json:"scopeSpans"`
+			} `json:"resourceSpans"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			return
+		}
+		for _, resource := range body.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					spans <- span
+				}
+			}
+		}
+	}))
+	defer collector.Close()
+	telemetry := common.NewTelemetry(common.Config{OtelServiceName: "ModularMonolith.Test", OtelHttpEndpoint: collector.URL + "/v1/traces"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	telemetry.Start(ctx)
+	handler := web.TraceAndRecoveryMiddleware(telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	for path, wantError := range map[string]string{"/missing": "", "/broken": "HTTP 502"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		select {
+		case span := <-spans:
+			if span.TraceID != traceID || span.Name != "GET "+path || span.Status.Message != wantError || (span.Status.Code == 2) != (wantError != "") {
+				t.Fatalf("%s: unexpected span %+v", path, span)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no span was exported", path)
+		}
 	}
 }

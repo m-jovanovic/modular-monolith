@@ -3,8 +3,12 @@ package eventbus_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -880,5 +884,134 @@ func TestAPanickingHandlerIsRetriedAndDeadLetteredInsteadOfCrashing(t *testing.T
 	dl := diagnostics.DeadLetters()
 	if calls.Load() != 3 || len(dl) != 1 || !strings.Contains(dl[0].ErrorMessage, "panicked: handler bug") {
 		t.Fatalf("expected 3 attempts and one dead letter naming the panic, got %d and %+v", calls.Load(), dl)
+	}
+}
+
+// brokerLink is a TCP hop in front of the broker, so a test can cut the connection of the bus.
+type brokerLink struct {
+	url  string
+	mu   sync.Mutex
+	open []net.Conn
+}
+
+func newBrokerLink(t *testing.T, brokerURL string) *brokerLink {
+	t.Helper()
+	broker, err := url.Parse(brokerURL)
+	if err != nil {
+		t.Fatalf("parse broker url: %v", err)
+	}
+	upstream := broker.Host
+	if broker.Port() == "" {
+		upstream += ":5672"
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	broker.Host = listener.Addr().String()
+	link := &brokerLink{url: broker.String()}
+	t.Cleanup(func() { _ = listener.Close(); link.cut() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", upstream)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			link.mu.Lock()
+			link.open = append(link.open, client, server)
+			link.mu.Unlock()
+			for _, pair := range [][2]net.Conn{{client, server}, {server, client}} {
+				go func() {
+					_, _ = io.Copy(pair[0], pair[1])
+					_ = pair[0].Close()
+				}()
+			}
+		}
+	}()
+	return link
+}
+
+// cut drops every open connection; new ones are still accepted.
+func (l *brokerLink) cut() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, conn := range l.open {
+		_ = conn.Close()
+	}
+	l.open = nil
+}
+
+// A lost connection takes the unacked delivery with it: the broker hands it out again once the bus is back,
+// and the acknowledgement of the first attempt, which can no longer be sent, does not hurt.
+func TestRabbitMQBusReconnectsAndHandlesTheInterruptedDeliveryAgain(t *testing.T) {
+	brokerURL := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if brokerURL == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	link := newBrokerLink(t, brokerURL)
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	queue := prefix + ".reconnect"
+
+	subs := eventbus.NewSubscriptions()
+	handled := make(chan uuid.UUID, 4)
+	firstMayFinish := make(chan struct{})
+	var attempts atomic.Int32
+	eventbus.Subscribe(subs, queue, "InterruptedHandler", func(_ context.Context, evt stockReserved) error {
+		first := attempts.Add(1) == 1
+		handled <- evt.ID
+		if first {
+			<-firstMayFinish
+		}
+		return nil
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: link.url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+
+	conn, err := amqp.Dial(brokerURL)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{queue})
+
+	expect := func(want uuid.UUID, what string) {
+		t.Helper()
+		select {
+		case id := <-handled:
+			if id != want {
+				t.Fatalf("%s: handled the wrong event %s", what, id)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("%s: never handled", what)
+		}
+	}
+	interrupted, later := newEvent(), newEvent()
+	if err := bus.Publish(ctx, interrupted); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	expect(interrupted.ID, "first delivery")
+	link.cut()
+	expect(interrupted.ID, "redelivery")
+	close(firstMayFinish)
+
+	if err := bus.Publish(ctx, later); err != nil {
+		t.Fatalf("publish after the reconnect: %v", err)
+	}
+	expect(later.ID, "event published after the reconnect")
+	waitForPending(t, bus, queue, 0)
+	if dead := bus.DeadLetterCount(ctx, queue); dead != 0 {
+		t.Fatalf("expected no dead letters, got %d", dead)
 	}
 }

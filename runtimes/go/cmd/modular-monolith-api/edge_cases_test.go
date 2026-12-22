@@ -11,11 +11,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
+	orddatabase "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
+	ordfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/features"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	userscontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 )
@@ -102,6 +106,59 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		body := expect(http.MethodGet, "/api/orders/"+orderID, w.buyer, nil, http.StatusOK, "StockRejected")
 		if !strings.Contains(string(body), "has not been provisioned") {
 			t.Fatalf("expected the rejection to name the missing stock: %s", body)
+		}
+	})
+
+	// The endpoint always has the caller's email, so these go to the handler: a customer Orders has not heard of
+	// yet, and a price only another catalog could return.
+	t.Run("PlaceOrderForAnUnknownCustomer", func(t *testing.T) {
+		catalog := &stubCatalog{price: domain.MustMoney("1")}
+		handler := ordfeatures.NewPlaceOrderHandler(orddatabase.NewDB(pool, outbox.NewSignal()), catalog, common.SystemClock)
+		place := func(change func(*ordfeatures.PlaceOrderCommand)) (uuid.UUID, domain.Result[uuid.UUID]) {
+			t.Helper()
+			cmd := ordfeatures.PlaceOrderCommand{
+				CustomerID: uuid.New(), FallbackEmail: "grace.hopper@example.com",
+				ShippingStreet: "1 Main", ShippingCity: "Austin", ShippingCountry: "USA", ShippingPostalCode: "78701",
+				Items: []ordfeatures.PlaceOrderLineRequest{{ProductID: uuid.New(), Quantity: 10_000}},
+			}
+			change(&cmd)
+			res, err := handler.Handle(ctx, cmd)
+			if err != nil {
+				t.Fatalf("place order: %v", err)
+			}
+			return cmd.CustomerID, res
+		}
+		firstName := func(customerID uuid.UUID) string {
+			t.Helper()
+			var name string
+			if err := pool.QueryRow(ctx, "SELECT first_name FROM orders.customers WHERE id = $1", customerID).Scan(&name); err != nil {
+				t.Fatalf("customer %s: %v", customerID, err)
+			}
+			return name
+		}
+
+		fromEmail, res := place(func(*ordfeatures.PlaceOrderCommand) {})
+		if res.IsFailure() || firstName(fromEmail) != "grace.hopper" {
+			t.Fatalf("expected a customer named after the email, got %+v", res)
+		}
+		// The recipient fits the order, but only its first 100 characters fit the customer.
+		longName, res := place(func(cmd *ordfeatures.PlaceOrderCommand) { cmd.RecipientName = strings.Repeat("é", 150) })
+		if res.IsFailure() || firstName(longName) != strings.Repeat("é", 100) {
+			t.Fatalf("expected the first 100 characters of the recipient, got %+v", res)
+		}
+		if _, res := place(func(cmd *ordfeatures.PlaceOrderCommand) { cmd.FallbackEmail = " " }); res.IsSuccess() ||
+			res.Error().Code != "Orders.CustomerNotFound" {
+			t.Fatalf("expected Orders.CustomerNotFound, got %+v", res)
+		}
+
+		catalog.price = domain.MustMoney("9999999999999999.99")
+		refused, res := place(func(*ordfeatures.PlaceOrderCommand) {})
+		if res.IsSuccess() || res.Error().Code != "Orders.AmountTooLarge" {
+			t.Fatalf("expected Orders.AmountTooLarge, got %+v", res)
+		}
+		var customers int
+		if err := pool.QueryRow(ctx, "SELECT COUNT(*)::int FROM orders.customers WHERE id = $1", refused).Scan(&customers); err != nil || customers != 0 {
+			t.Fatalf("a refused order must not leave a customer behind, got %d (%v)", customers, err)
 		}
 	})
 
@@ -679,4 +736,15 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		}
 		exec("DELETE FROM catalog.outbox_messages WHERE id = $1", id)
 	})
+}
+
+// stubCatalog sells every product at one price.
+type stubCatalog struct{ price domain.Money }
+
+func (c *stubCatalog) GetActiveProductsByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]catcontracts.ProductSnapshot, error) {
+	products := make(map[uuid.UUID]catcontracts.ProductSnapshot, len(ids))
+	for _, id := range ids {
+		products[id] = catcontracts.ProductSnapshot{ProductID: id, SKU: "STUB", Name: "Stub", UnitPrice: c.price, Currency: "USD", WeightGrams: 1}
+	}
+	return products, nil
 }
