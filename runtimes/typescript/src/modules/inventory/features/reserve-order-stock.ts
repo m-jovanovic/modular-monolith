@@ -127,7 +127,7 @@ export class ReserveOrderStockCommandHandler {
         reservedSnapshots.push({
           productId: line.productId,
           sku: stockItem.sku,
-          productName: stockItem.productName,
+          productName: line.productName,
           quantity: line.quantity,
         });
       }

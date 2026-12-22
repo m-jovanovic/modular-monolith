@@ -1845,6 +1845,12 @@ describe(
       );
 
       // 1) HAPPY PATH SAGA: Place order with duplicate lines (consolidation) -> Reserve -> Shipment -> Pick -> Pack -> Dispatch -> Deliver
+      // Inventory was provisioned with the original name. The shipment must use the name the buyer ordered.
+      const renamed = "Updated catalog name";
+      const rename = await reqJson(runtime, "PUT", `/api/catalog/products/${usdProductId}`, {
+        token: catalogToken, body: { name: renamed, description: "Renamed after publication", weightGrams: 1200 },
+      });
+      assert.equal(rename.status, 204);
       const happyOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
         token: buyerToken,
         body: {
@@ -1937,7 +1943,7 @@ describe(
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, other)).status, 404);
       assert.equal((await reqJson(runtime, "GET", "/api/shipments/" + shipment.id, { token: buyerToken })).status, 200);
 
-      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: unknown[] }>(
+      const shipmentDetail = await reqJson<{ id: string; recipientName: string; items: { productName: string }[] }>(
         runtime,
         "GET",
         `/api/shipments/${shipment.id}`,
@@ -1945,6 +1951,7 @@ describe(
       );
       assert.equal(shipmentDetail.status, 200);
       assert.equal(shipmentDetail.data.items.length, 1);
+      assert.equal(shipmentDetail.data.items[0]?.productName, renamed);
       assert.equal(shipmentDetail.data.recipientName, "Liam Receiving Dock");
 
       // Shipment error paths (invalid UUIDs, not found, invalid transitions, invalid dispatch body)
