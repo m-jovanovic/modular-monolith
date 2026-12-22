@@ -23,7 +23,7 @@ import { MarkOrderFulfilmentStartedCommandHandler, createShipmentFulfilmentStart
 import { createOrderPlacedDomainEventHandler, PlaceOrderCommandHandler, registerPlaceOrderEndpoint } from "./features/place-order.js";
 import { createOrdersOrderStockRejectedIntegrationEventHandler, RejectOrderStockCommandHandler } from "./features/reject-order-stock.js";
 import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "./features/upsert-customer.js";
-import type { OrderCancelledDomainEvent, OrderLineSnapshot, OrderPlacedDomainEvent } from "./domain/index.js";
+import type { OrderLineSnapshot } from "./domain/index.js";
 
 import { migrateOrdersModule } from "./database/migrations.js";
 import { ORDERS_SCHEMA } from "./database/schema.js";
@@ -107,10 +107,10 @@ export function registerOrdersModule(deps: {
   const domainHandlers: readonly DomainEventHandler[] = [
     createOrderPlacedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<OrderPlacedDomainEvent> as DomainEventHandler,
+    }),
     createOrderCancelledDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<OrderCancelledDomainEvent> as DomainEventHandler,
+    }),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
@@ -220,9 +220,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "OrderStockReservedIntegrationEvent",
     name: "orders.order-stock-reserved",
-    handler: createOrdersOrderStockReservedIntegrationEventHandler(
-        deps.confirmOrderStockHandler,
-      ),
+    handler: createOrdersOrderStockReservedIntegrationEventHandler(deps.confirmOrderStockHandler),
   });
 
   subscribeIdempotent<OrderStockRejectedIntegrationEvent>(deps.subscriptions, {
@@ -230,9 +228,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "OrderStockRejectedIntegrationEvent",
     name: "orders.order-stock-rejected",
-    handler: createOrdersOrderStockRejectedIntegrationEventHandler(
-        deps.rejectOrderStockHandler,
-      ),
+    handler: createOrdersOrderStockRejectedIntegrationEventHandler(deps.rejectOrderStockHandler),
   });
 
   subscribeIdempotent<ShipmentDispatchedIntegrationEvent>(deps.subscriptions, {
@@ -240,9 +236,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "ShipmentDispatchedIntegrationEvent",
     name: "orders.shipment-dispatched",
-    handler: createOrdersShipmentDispatchedIntegrationEventHandler(
-        deps.markOrderShippedHandler,
-      ),
+    handler: createOrdersShipmentDispatchedIntegrationEventHandler(deps.markOrderShippedHandler),
   });
 
   subscribeIdempotent<OrderCancellationAcceptedIntegrationEvent>(deps.subscriptions, {
@@ -266,9 +260,7 @@ export function registerOrdersInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "ShipmentDeliveredIntegrationEvent",
     name: "orders.shipment-delivered",
-    handler: createOrdersShipmentDeliveredIntegrationEventHandler(
-        deps.markOrderDeliveredHandler,
-      ),
+    handler: createOrdersShipmentDeliveredIntegrationEventHandler(deps.markOrderDeliveredHandler),
   });
 }
 
