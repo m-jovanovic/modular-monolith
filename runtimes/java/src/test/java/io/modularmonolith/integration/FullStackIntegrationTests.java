@@ -615,6 +615,12 @@ class FullStackIntegrationTests {
                                 Map.of("productId", eurProdId, "quantity", 1)))),
                 JsonNode.class).getStatusCode());
 
+        // Inventory was provisioned with the original name. Fulfilment must use the order snapshot.
+        String orderedName = "Saga Blade Pro";
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + usdProdId, HttpMethod.PUT,
+                authEntity(catalogToken, Map.of("name", orderedName, "description", "Updated", "weightGrams", 2500)),
+                Void.class).getStatusCode());
+
         // Fallback customer auto-creation via OrdersModule when customer not yet projected
         UUID ghostCustId = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
@@ -635,6 +641,8 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value() + "/cancel", HttpMethod.POST,
                 authEntity(buyerToken, Map.of("reason", "Owner check")), JsonNode.class).getStatusCode());
         UUID otherShipmentId = jdbcTemplate.queryForObject("SELECT id FROM shipments.shipments WHERE order_id = ?", UUID.class, fallbackOrder.value());
+        assertEquals(orderedName, jdbcTemplate.queryForObject(
+                "SELECT product_name FROM shipments.shipment_items WHERE shipment_id = ?", String.class, otherShipmentId));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + otherShipmentId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         JsonNode visible = exchange("/api/shipments", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getBody();
