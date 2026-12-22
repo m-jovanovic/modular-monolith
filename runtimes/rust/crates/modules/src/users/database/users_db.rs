@@ -151,6 +151,47 @@ impl UsersDb {
             .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
     }
 
+    /// Whether any active user has the `Admin` role.
+    pub async fn admin_exists(&self) -> AppResult<bool> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1
+                FROM users.user_roles r
+                JOIN users.users u ON u.id = r.user_id
+                WHERE r.role_name = $1 AND u.is_active)"#,
+        )
+        .bind(Role::Admin.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
+    }
+
+    /// Locks every active administrator until the transaction ends and tells whether one besides
+    /// `user_id` remains. Call it before [`UsersDb::get_by_id_for_update`]: every caller then takes
+    /// the row locks in the same order, and two administrators who remove each other are handled
+    /// one after the other. Only meaningful inside [`UsersDb::in_tx`].
+    pub async fn lock_other_administrators(&self, user_id: Uuid) -> AppResult<bool> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT u.id
+               FROM users.users u
+               JOIN users.user_roles r ON r.user_id = u.id
+               WHERE r.role_name = $1 AND u.is_active
+               ORDER BY u.id
+               FOR UPDATE"#,
+        )
+        .bind(Role::Admin.as_str())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+        Ok(ids.iter().any(|id| *id != user_id))
+    }
+
     pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;
@@ -180,6 +221,24 @@ impl UsersDb {
         Ok(())
     }
 
+    /// Writes only whether the user is active. Only meaningful inside [`UsersDb::in_tx`], after
+    /// [`UsersDb::get_by_id_for_update`].
+    pub async fn update_status(&self, user: &User) -> AppResult<()> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        sqlx::query("UPDATE users.users SET is_active = $2 WHERE id = $1")
+            .bind(user.id)
+            .bind(user.is_active)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Users.UpdateFailed", e.to_string()))?;
+        Ok(())
+    }
+
     /// Rewrites only the user's roles, leaving the profile columns alone. Only meaningful inside
     /// [`UsersDb::in_tx`], after [`UsersDb::get_by_id_for_update`].
     pub async fn replace_roles(&self, user: &User) -> AppResult<()> {
@@ -192,31 +251,28 @@ impl UsersDb {
         write_user_roles(tx, user).await
     }
 
-    pub async fn update(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("users") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
-            write_user_update(tx, user).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
+    /// Called under the same row lock as the profile read. Role and credential writes
+    /// belong to their own commands.
+    pub(crate) async fn update_profile(
+        &self,
+        user: &User,
+        events: &[DomainEventEnvelope],
+    ) -> AppResult<()> {
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        sqlx::query("UPDATE users.users SET first_name = $2, last_name = $3 WHERE id = $1")
+            .bind(user.id)
+            .bind(&user.first_name)
+            .bind(&user.last_name)
+            .execute(&mut **tx)
             .await
-            .map_err(|e| AppError::failure("Users.BeginTx", e.to_string()))?;
-        write_user_update(&mut tx, user).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Users.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+            .map_err(|e| AppError::failure("Users.UpdateFailed", e.to_string()))?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -259,29 +315,6 @@ async fn write_user_insert(
             .map_err(|e| AppError::failure("Users.RoleInsertFailed", e.to_string()))?;
     }
     Ok(())
-}
-
-async fn write_user_update(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    user: &User,
-) -> AppResult<()> {
-    sqlx::query(
-        r#"UPDATE users.users
-           SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
-           WHERE id = $1"#,
-    )
-    .bind(user.id)
-    .bind(&user.email)
-    .bind(&user.first_name)
-    .bind(&user.last_name)
-    .bind(&user.password_hash)
-    .bind(&user.identity_id)
-    .bind(user.is_active)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| AppError::failure("Users.UpdateFailed", e.to_string()))?;
-
-    write_user_roles(tx, user).await
 }
 
 async fn write_user_roles(

@@ -141,7 +141,7 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, complete, markFailed, purgeOutbox, purgeInbox string
+	claim, consumers, complete, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
 }
 
 // purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
@@ -191,6 +191,15 @@ func queriesFor(schema string) queries {
 		markFailed: `UPDATE ` + messages + `
 			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
 			WHERE id = $1`,
+		listFailed: `SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, coalesce(error, '')
+			FROM ` + messages + `
+			WHERE processed_on_utc IS NULL AND attempt_count > 0
+			ORDER BY (attempt_count >= $1) DESC, occurred_on_utc DESC, id DESC
+			LIMIT $2`,
+		// The attempt count stays above zero, so the handlers that already ran are still skipped.
+		retry: `UPDATE ` + messages + `
+			SET attempt_count = LEAST(1, $2 - 1), next_attempt_on_utc = NULL
+			WHERE id = $1 AND processed_on_utc IS NULL AND attempt_count > 0`,
 	}
 }
 
@@ -428,6 +437,9 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, ou
 		if err := outcomes[i].err; err != nil {
 			failed++
 			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
+			if msg.attempts+1 >= p.opts.MaxAttempts {
+				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
+			}
 			p.logFailure(ctx, msg, err)
 			writes.Queue(p.sql.markFailed, msg.id, truncate(err.Error()), p.opts.RetryDelay)
 			continue
@@ -511,7 +523,7 @@ func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
 // truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any
 // invalid byte, because PostgreSQL rejects text that is not valid UTF-8.
 func truncate(s string) string {
-	s = strings.ToValidUTF8(s, "?")
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "?"), "\x00", "?")
 	if len(s) <= maxErrorLength {
 		return s
 	}

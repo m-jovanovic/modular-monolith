@@ -60,7 +60,7 @@ try {
 
             $ready = $false
             for ($i = 0; $i -lt 60; $i++) {
-                docker exec $ContainerId pg_isready -U modular_monolith -d modular_monolith_test | Out-Null
+                docker exec $ContainerId pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $ready = $true
                     break
@@ -77,7 +77,7 @@ try {
             Write-Host "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
         }
 
-        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 90% line coverage gate..." -ForegroundColor Cyan
+        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with the line coverage gate (test:coverage in package.json)..." -ForegroundColor Cyan
         npm run test:coverage
         if ($LASTEXITCODE -ne 0) {
             throw "Coverage test suite (npm run test:coverage) failed with exit code $LASTEXITCODE"

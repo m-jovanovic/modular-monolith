@@ -115,7 +115,8 @@ impl ReserveOrderStockHandler {
             reserved_snapshots.push(ReservedLineSnapshot {
                 product_id: line.product_id,
                 sku: stock_item.sku.clone(),
-                product_name: stock_item.product_name.clone(),
+                // Inventory knows the publication name. The order captured any later rename.
+                product_name: line.product_name.clone(),
                 quantity: line.quantity,
             });
             all_events.extend(stock_item.take_domain_events());

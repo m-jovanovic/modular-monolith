@@ -59,6 +59,12 @@ export interface AppConfig {
   readonly database: PgConnectionOptions;
   readonly applyMigrationsOnStartup: boolean;
   readonly seedDemoData: boolean;
+  /** The first administrator, created or promoted only while no active user has the Admin role. Empty when unset. */
+  readonly firstAdmin: {
+    readonly email: string;
+    readonly password: string;
+    readonly oidcSubject: string;
+  };
   readonly authMode: "LocalJwt" | "Oidc";
   readonly isOidcMode: boolean;
   readonly oidc: OidcConfig;
@@ -98,6 +104,11 @@ function parseBool(raw: string | undefined, defaultValue: boolean): boolean {
     return false;
   }
   return defaultValue;
+}
+
+/** The first value that is not blank, trimmed. Docker Compose passes a setting that is not set as an empty string. */
+function firstNonEmpty(...values: readonly (string | undefined)[]): string {
+  return values.map((value) => value?.trim() ?? "").find((value) => value.length > 0) ?? "";
 }
 
 function parseIntOrDefault(raw: string | undefined, defaultValue: number): number {
@@ -264,6 +275,15 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     );
   }
 
+  const firstAdmin = {
+    email: firstNonEmpty(env["FirstAdmin__Email"], env["FIRST_ADMIN_EMAIL"]),
+    password: env["FirstAdmin__Password"] || env["FIRST_ADMIN_PASSWORD"] || "", // not trimmed: login compares it as typed
+    oidcSubject: firstNonEmpty(env["FirstAdmin__OidcSubject"], env["FIRST_ADMIN_OIDC_SUBJECT"]),
+  };
+  if (!isOidcMode && (firstAdmin.email === "") !== (firstAdmin.password === "")) {
+    throw new Error("FirstAdmin:Email and FirstAdmin:Password must be configured together.");
+  }
+
   const indexedCors: string[] = [];
   for (let i = 0; i < 10; i += 1) {
     const val = env[`Cors__AllowedOrigins__${i}`];
@@ -297,6 +317,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     database,
     applyMigrationsOnStartup,
     seedDemoData,
+    firstAdmin,
     authMode,
     isOidcMode,
     oidc,

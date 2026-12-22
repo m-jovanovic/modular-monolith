@@ -8,7 +8,14 @@ export const UserErrors = {
     "Users.EmailAlreadyInUse",
     "The specified email address is already registered.",
   ),
+  /** Somebody registered the configured email with another password. */
+  firstAdminEmailTaken: Errors.conflict(
+    "Users.FirstAdminEmailTaken",
+    "The first administrator's email is already registered with a different password.",
+  ),
   invalidCredentials: Errors.problem("Users.InvalidCredentials", "Invalid email or password."),
+  /** The change would leave nobody who can manage users. */
+  lastAdministrator: Errors.conflict("Users.LastAdministrator", "At least one active administrator must remain."),
   deactivated: Errors.problem("Users.Deactivated", "This user account has been deactivated."),
   invalidRole(roleName: string): DomainError {
     return Errors.problem("Users.InvalidRole", `The role '${roleName}' is not recognized.`);

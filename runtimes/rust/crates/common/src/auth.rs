@@ -41,6 +41,8 @@ pub struct ExternalIdentityInfo {
     pub email: String,
     pub first_name: String,
     pub last_name: String,
+    /// Asks for the `Admin` role while there is no administrator.
+    pub first_admin: bool,
 }
 
 pub fn external_identity_key(issuer: &str, subject: &str) -> String {
@@ -56,45 +58,65 @@ pub fn external_identity_key(issuer: &str, subject: &str) -> String {
 }
 
 struct CacheEntry {
-    value: serde_json::Value,
+    value: PermissionsResponse,
     expires_at: Instant,
+}
+
+#[derive(Default)]
+struct PermissionEntries {
+    by_key: HashMap<String, CacheEntry>,
+    generation: u64,
+    next_cleanup: Option<Instant>,
 }
 
 /// Process-local TTL cache for resolved permissions.
 #[derive(Default)]
 pub struct InMemoryCache {
-    entries: RwLock<HashMap<String, CacheEntry>>,
+    entries: RwLock<PermissionEntries>,
 }
 
 impl InMemoryCache {
-    pub fn get_json(&self, key: &str) -> Option<serde_json::Value> {
-        let now = Instant::now();
-        if let Ok(guard) = self.entries.read() {
-            if let Some(entry) = guard.get(key) {
-                if entry.expires_at > now {
-                    return Some(entry.value.clone());
+    pub async fn get_or_load(
+        &self,
+        key: &str,
+        load: impl std::future::Future<Output = AppResult<PermissionsResponse>>,
+    ) -> AppResult<PermissionsResponse> {
+        const TTL: Duration = Duration::from_secs(60);
+        let generation = {
+            let guard = self.entries.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.by_key.get(key) {
+                if entry.expires_at > Instant::now() {
+                    return Ok(entry.value.clone());
                 }
             }
-        }
-        None
-    }
+            guard.generation
+        };
 
-    pub fn set_json(&self, key: &str, value: serde_json::Value, ttl: Duration) {
-        if let Ok(mut guard) = self.entries.write() {
-            guard.insert(
+        let value = load.await?;
+        let mut guard = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        // A role change during the database read can make its result stale. Skip caching
+        // concurrent loads on any eviction so we need no per-user tombstones.
+        if guard.generation == generation {
+            let now = Instant::now();
+            if guard.next_cleanup.is_none_or(|at| at <= now) {
+                guard.by_key.retain(|_, entry| entry.expires_at > now);
+                guard.next_cleanup = Some(now + TTL);
+            }
+            guard.by_key.insert(
                 key.to_string(),
                 CacheEntry {
-                    value,
-                    expires_at: Instant::now() + ttl,
+                    value: value.clone(),
+                    expires_at: now + TTL,
                 },
             );
         }
+        Ok(value)
     }
 
     pub fn remove(&self, key: &str) {
-        if let Ok(mut guard) = self.entries.write() {
-            guard.remove(key);
-        }
+        let mut guard = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.by_key.remove(key);
     }
 }
 
@@ -161,12 +183,20 @@ static PASSWORD_WORK: LazyLock<Semaphore> = LazyLock::new(|| {
 
 /// Runs Argon2id on the blocking pool. On an async worker thread it would stall every request that
 /// worker serves, and the whole runtime while that worker is the one polling the sockets.
-async fn run_password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let _permit = PASSWORD_WORK
+async fn run_password_work<T: Send + 'static>(
+    slots: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let permit = slots
         .acquire()
         .await
         .expect("the password semaphore is never closed");
-    match tokio::task::spawn_blocking(work).await {
+    // Cancelling the request cannot stop a hash that has already started.
+    let job = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    match job.await {
         Ok(value) => value,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
@@ -174,12 +204,15 @@ async fn run_password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 
 
 /// [`hash_password`] for async callers.
 pub async fn hash_password_async(password: String) -> String {
-    run_password_work(move || hash_password(&password)).await
+    run_password_work(&PASSWORD_WORK, move || hash_password(&password)).await
 }
 
 /// [`verify_password`] for async callers.
 pub async fn verify_password_async(password: String, encoded_hash: String) -> bool {
-    run_password_work(move || verify_password(&password, &encoded_hash)).await
+    run_password_work(&PASSWORD_WORK, move || {
+        verify_password(&password, &encoded_hash)
+    })
+    .await
 }
 
 pub fn is_known_insecure_jwt_secret(secret: &str) -> bool {
@@ -198,6 +231,8 @@ pub struct AuthConfig {
     pub oidc_metadata_address: Option<String>,
     pub oidc_require_https_metadata: bool,
     pub oidc_auto_provision_users: bool,
+    /// The token subject that becomes the first administrator (`FirstAdmin__OidcSubject`).
+    pub first_admin_oidc_subject: Option<String>,
     pub jwt_issuer: String,
     pub jwt_audience: String,
     pub jwt_secret_key: String,
@@ -322,8 +357,10 @@ impl OidcJwtVerifier {
     pub fn new(authority: String, audience: Option<String>, require_https_metadata: bool) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // Apply the same transport requirement to every discovery and JWKS redirect.
+            .https_only(require_https_metadata)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("failed to build the OIDC metadata client");
         Self {
             authority: authority.trim().trim_end_matches('/').to_string(),
             audience: audience.filter(|a| !a.trim().is_empty()),
@@ -556,6 +593,7 @@ mod tests {
             oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
+            first_admin_oidc_subject: None,
             jwt_issuer: "modular-monolith-api".into(),
             jwt_audience: "modular-monolith-web".into(),
             jwt_secret_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"
@@ -592,22 +630,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_expires_entries_and_passwords_hash_with_random_salts() {
+    async fn role_change_during_a_cache_miss_cannot_restore_stale_permissions() {
         let cache = InMemoryCache::default();
-        assert!(cache.get_json("missing").is_none());
-        cache.set_json(
-            "k1",
-            serde_json::json!({"ok": true}),
-            Duration::from_secs(10),
-        );
-        assert_eq!(cache.get_json("k1").unwrap()["ok"], true);
-        cache.remove("k1");
-        assert!(cache.get_json("k1").is_none());
-        cache.set_json("exp", serde_json::json!(1), Duration::from_millis(1));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(cache.get_json("exp").is_none());
-        assert_eq!(permissions_cache_key("abc"), "auth:permissions:abc");
+        let key = permissions_cache_key("abc");
+        assert_eq!(key, "auth:permissions:abc");
+        let user_id = Uuid::now_v7();
+        let load = |permission: &str| PermissionsResponse {
+            user_id,
+            permissions: vec![permission.into()],
+        };
 
+        cache
+            .get_or_load(&key, async {
+                let stale = load("users:modify");
+                cache.remove(&key);
+                Ok(stale)
+            })
+            .await
+            .unwrap();
+        let fresh = cache
+            .get_or_load(&key, async { Ok(load("orders:read")) })
+            .await
+            .unwrap();
+        assert_eq!(fresh.permissions, ["orders:read"]);
+        let hit = cache
+            .get_or_load(&key, async { panic!("cache hit") })
+            .await
+            .unwrap();
+        assert_eq!(hit.permissions, fresh.permissions);
+        cache.remove(&key);
+        cache
+            .get_or_load(&key, async { Ok(load("orders:create")) })
+            .await
+            .unwrap();
+        {
+            let mut guard = cache.entries.write().unwrap();
+            assert_eq!(guard.by_key[&key].value.permissions, ["orders:create"]);
+            guard.by_key.get_mut(&key).unwrap().expires_at = Instant::now();
+            guard.next_cleanup = Some(Instant::now());
+        }
+        cache
+            .get_or_load("other", async { Ok(load("orders:read")) })
+            .await
+            .unwrap();
+        assert!(!cache.entries.read().unwrap().by_key.contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_keeps_its_password_slot_until_the_worker_exits() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(run_password_work(&SLOTS, move || {
+            started.send(()).unwrap();
+            wait.blocking_recv().unwrap();
+        }));
+        ready.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert_eq!(SLOTS.available_permits(), 0);
+        finish.send(()).unwrap();
+        let _released = SLOTS.acquire().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn passwords_hash_with_random_salts() {
         let random_hash = hash_password("MySecret!123");
         assert!(random_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
         assert!(verify_password("MySecret!123", &random_hash));
@@ -694,6 +781,13 @@ mod tests {
         assert!(verifier_error(&http_metadata)
             .await
             .contains("metadata URL must use HTTPS"));
+        assert!(http_metadata
+            .http
+            .get(&base)
+            .send()
+            .await
+            .unwrap_err()
+            .is_builder());
 
         let unreachable = OidcJwtVerifier::new("http://127.0.0.1:1".into(), None, false);
         assert!(verifier_error(&unreachable)

@@ -9,7 +9,7 @@ pub struct ConfirmOrderCancellationHandler;
 impl ConfirmOrderCancellationHandler {
     pub async fn handle(db: &OrdersDb, clock: &Clock, order_id: Uuid) -> AppResult<()> {
         db.apply_saga_change(order_id, |order| {
-            order.confirm_cancellation(clock.utc_now());
+            order.confirm_cancellation(clock.utc_now())
         })
         .await
     }

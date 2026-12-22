@@ -184,6 +184,18 @@ export interface TopicSubscriptionTelemetry {
   deliveredCount: number;
   retriedCount: number;
   deadLetteredCount: number;
+  deadLetterQueueMessages: number;
+}
+
+export interface FailedOutboxMessage {
+  id: string;
+  module: string;
+  type: string;
+  occurredOnUtc: string;
+  attempts: number;
+  isParked: boolean;
+  nextAttemptOnUtc: string | null;
+  error: string;
 }
 
 export interface DeadLetterItem {
@@ -214,7 +226,6 @@ export interface ArchitectureSnapshot {
     totalDeadLettered: number;
     activeInFlight: number;
     subscriptions: TopicSubscriptionTelemetry[];
-    deadLetters: DeadLetterItem[];
   };
 }
 
@@ -291,6 +302,8 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'shipments:read']
 };
 
+export const roleNames = Object.keys(ROLE_PERMISSIONS);
+
 export function permissionsForRoles(roles: string[]): string[] {
   const perms = new Set<string>();
   for (const role of roles) {
@@ -305,8 +318,20 @@ export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
   getReadiness: () => request<ReadinessReport>('/ready'),
+  getDeadLetters: (token: string) =>
+    request<DeadLetterItem[]>('/api/system/event-bus/dead-letters', {}, token),
   replayDeadLetter: (id: string, token: string) =>
     request<void>(`/api/system/event-bus/dead-letters/${id}/replay`, { method: 'POST' }, token),
+  redriveSubscription: (name: string, token: string) =>
+    request<{ moved: number }>(
+      `/api/system/event-bus/subscriptions/${encodeURIComponent(name)}/redrive`,
+      { method: 'POST' },
+      token
+    ),
+  getFailedOutbox: (token: string) =>
+    request<FailedOutboxMessage[]>('/api/system/outbox/failed', {}, token),
+  retryOutboxMessage: (module: string, id: string, token: string) =>
+    request<void>(`/api/system/outbox/${module}/${id}/retry`, { method: 'POST' }, token),
 
   login: (email: string, password: string) =>
     request<AuthSession>('/api/users/login', {
@@ -334,6 +359,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
+
+  getUsers: (token: string, page = 1) =>
+    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, {}, token),
+
+  changeUserRole: (id: string, roleName: string, token: string) =>
+    request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
+
+  setUserActive: (id: string, isActive: boolean, token: string) =>
+    request<void>(`/api/users/${id}/status`, { method: 'PUT', body: JSON.stringify({ isActive }) }, token),
 
   getCategories: () => request<Category[]>('/api/catalog/categories'),
   createCategory: (payload: { slug: string; name: string; description: string }, token: string) =>

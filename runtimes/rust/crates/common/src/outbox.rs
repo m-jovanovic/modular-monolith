@@ -2,7 +2,8 @@
 //!
 //! Batches are claimed with `FOR UPDATE SKIP LOCKED`, so several workers (and several instances) can
 //! poll the same schema without running a handler twice. A failed row is retried after
-//! `retry_delay_seconds` until it reaches `max_attempts`; then it stays parked with its last error.
+//! `retry_delay_seconds` until it reaches `max_attempts`; then it stays parked with its last error
+//! until an operator retries it ([`retry_failed`]).
 //! Only `<EventName>.v1` rows are dispatched; anything else is a failure. Processed outbox rows and
 //! inbox records older than `retention_days` are deleted in batches about once an hour, so the tables
 //! stay bounded.
@@ -17,12 +18,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures_util::stream::{self, StreamExt};
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::database::{outbox_wire_name, qualified_table, OutboxWakeupSignal};
-use crate::domain::{AppError, AppResult};
+use crate::domain::{iso_utc, iso_utc_opt, AppError, AppResult};
 use crate::telemetry::{
     unix_time_nanos, with_trace_parent, RecordedSpan, SpanKind, SpanSink, W3cTraceContext,
 };
@@ -123,6 +125,53 @@ impl OutboxRoutes {
     }
 }
 
+const MAX_FAILED_LISTED: usize = 100;
+
+/// An unprocessed outbox message whose last dispatch failed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedOutboxMessage {
+    pub id: Uuid,
+    pub module: &'static str,
+    #[serde(rename = "type")]
+    pub event_type: String,
+    #[serde(with = "iso_utc")]
+    pub occurred_on_utc: DateTime<Utc>,
+    pub attempts: i32,
+    /// Every attempt is used up: the message stays until someone retries it.
+    pub is_parked: bool,
+    #[serde(with = "iso_utc_opt")]
+    pub next_attempt_on_utc: Option<DateTime<Utc>>,
+    pub error: String,
+}
+
+/// The failed messages of every module, parked ones first, then newest first.
+pub async fn list_failed(outboxes: &[Arc<OutboxProcessor>]) -> AppResult<Vec<FailedOutboxMessage>> {
+    let mut all = Vec::new();
+    for outbox in outboxes {
+        all.extend(outbox.failed_messages().await?);
+    }
+    all.sort_by_key(|m| std::cmp::Reverse((m.is_parked, m.occurred_on_utc, m.id)));
+    all.truncate(MAX_FAILED_LISTED);
+    Ok(all)
+}
+
+/// Makes a failed message of the named module due now and wakes its outbox. Returns `false` when the
+/// module is unknown or the message is not a failed, unprocessed one.
+pub async fn retry_failed(
+    outboxes: &[Arc<OutboxProcessor>],
+    module: &str,
+    id: Uuid,
+) -> AppResult<bool> {
+    match outboxes
+        .iter()
+        .find(|o| o.module_name().eq_ignore_ascii_case(module))
+    {
+        Some(outbox) => outbox.retry_message(id).await,
+        None => Ok(false),
+    }
+}
+
 /// A claimed `outbox_messages` row.
 struct ClaimedMessage {
     id: Uuid,
@@ -195,6 +244,13 @@ impl OutboxProcessor {
             span_sink,
             busy: AtomicUsize::new(0),
         }
+    }
+
+    /// `OrdersDbContext` -> `Orders`.
+    fn module_name(&self) -> &'static str {
+        self.context_name
+            .strip_suffix("DbContext")
+            .unwrap_or(self.context_name)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -384,6 +440,13 @@ impl OutboxProcessor {
                 1,
                 &[("context", self.context_name)],
             );
+            if message.attempt_count + 1 >= self.options.max_attempts {
+                crate::metrics::metrics().add(
+                    crate::metrics::OUTBOX_PARKED,
+                    1,
+                    &[("context", self.context_name)],
+                );
+            }
             let error: String = error.chars().take(1900).collect();
             self.log_failure(
                 message.id,
@@ -427,6 +490,58 @@ impl OutboxProcessor {
             .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    async fn failed_messages(&self) -> AppResult<Vec<FailedOutboxMessage>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, \
+             COALESCE(error, '') AS error FROM {} \
+             WHERE processed_on_utc IS NULL AND attempt_count > 0 \
+             ORDER BY (attempt_count >= $1) DESC, occurred_on_utc DESC, id DESC LIMIT $2",
+            self.messages_table
+        )))
+        .bind(self.options.max_attempts)
+        .bind(MAX_FAILED_LISTED as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Outbox.ListFailed", e.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let attempts: i32 = row.get("attempt_count");
+                let is_parked = attempts >= self.options.max_attempts;
+                let next_attempt_on_utc: Option<DateTime<Utc>> = row.get("next_attempt_on_utc");
+                FailedOutboxMessage {
+                    id: row.get("id"),
+                    module: self.module_name(),
+                    event_type: row.get("type"),
+                    occurred_on_utc: row.get("occurred_on_utc"),
+                    attempts,
+                    is_parked,
+                    next_attempt_on_utc: next_attempt_on_utc.filter(|_| !is_parked),
+                    error: row.get("error"),
+                }
+            })
+            .collect())
+    }
+
+    async fn retry_message(&self, id: Uuid) -> AppResult<bool> {
+        // The attempt count stays above zero, so the handlers that already ran are still skipped.
+        let updated = sqlx::query(AssertSqlSafe(format!(
+            "UPDATE {} SET attempt_count = LEAST(1, $2 - 1), next_attempt_on_utc = NULL \
+             WHERE id = $1 AND processed_on_utc IS NULL AND attempt_count > 0",
+            self.messages_table
+        )))
+        .bind(id)
+        .bind(self.options.max_attempts)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Outbox.Retry", e.to_string()))?
+        .rows_affected();
+        if updated > 0 {
+            self.wakeup.pulse();
+        }
+        Ok(updated > 0)
     }
 
     async fn dispatch<'a>(

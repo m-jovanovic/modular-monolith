@@ -1,13 +1,16 @@
-import { UsersDb } from "../database/users-db.js";
+import { isEmailConflict, isIdentityConflict, UsersDb } from "../database/users-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type Clock, Validator } from "../../../common/kernel.js";
 import { Role, User, UserErrors } from "../domain/index.js";
+import { promoteToAdmin } from "./create-first-admin.js";
 
 export interface ProvisionExternalUserCommand {
   readonly identityId: string;
   readonly email: string;
   readonly firstName: string;
   readonly lastName: string;
+  /** Asks for the Admin role, which is granted only while there is no administrator. */
+  readonly firstAdmin?: boolean;
 }
 
 export function validateProvisionExternalUser(cmd: ProvisionExternalUserCommand): readonly DomainError[] {
@@ -22,9 +25,9 @@ export function validateProvisionExternalUser(cmd: ProvisionExternalUserCommand)
 export class ProvisionExternalUserCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  clock: Clock;
-},
+      db: UsersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ProvisionExternalUserCommand): Promise<Result<string>> {
@@ -33,32 +36,31 @@ export class ProvisionExternalUserCommandHandler {
       return Result.fail<string>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (tx) => {
-      const byIdentity = await tx.getUserByIdentityId(command.identityId.trim());
-      if (byIdentity) {
-        return Result.ok(byIdentity.id);
-      }
+    const { db } = this.deps;
+    const becomesAdmin = command.firstAdmin === true && !(await db.runInTransaction((tx) => tx.adminExists()));
+    const known = becomesAdmin ? await db.findUserIdByIdentity(command.identityId.trim()) : null;
+    if (known) {
+      await db.runInTransaction((tx) => promoteToAdmin(tx, known));
+      return Result.ok(known);
+    }
 
-      const normalizedEmail = command.email.trim().toLowerCase();
-      const byEmail = await tx.getUserByEmail(normalizedEmail);
-      if (byEmail) {
-        return Result.fail<string>(UserErrors.emailAlreadyInUse);
-      }
-
-      const created = User.createFromExternalIdentity({
-        identityId: command.identityId,
-        email: normalizedEmail,
-        firstName: command.firstName,
-        lastName: command.lastName,
-        initialRole: Role.Customer,
-        createdAtUtc: this.deps.clock(),
-      });
-      if (created.isFailure) {
-        return Result.fail<string>(created.error);
-      }
-
-      await tx.insertUser(created.value);
-      return Result.ok(created.value.id);
+    const created = User.createFromExternalIdentity({
+      ...command,
+      initialRole: becomesAdmin ? Role.Admin : Role.Customer,
+      createdAtUtc: this.deps.clock(),
     });
+    if (created.isFailure) {
+      return Result.fail<string>(created.error);
+    }
+
+    try {
+      await db.runInTransaction((tx) => tx.insertUser(created.value));
+      return Result.ok(created.value.id);
+    } catch (error) {
+      if (!isEmailConflict(error) && !isIdentityConflict(error)) throw error;
+      // Concurrent first requests can hit either index. Only the same issuer and subject may share an account.
+      const existing = await db.findUserIdByIdentity(created.value.identityId);
+      return existing ? Result.ok(existing) : Result.fail<string>(UserErrors.emailAlreadyInUse);
+    }
   }
 }

@@ -133,28 +133,22 @@ impl ShipmentsModule {
         );
         let subs = ctx.subscriptions.as_ref();
 
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "shipments.order-stock-reserved",
             "OrderStockReservedIntegrationEventHandler",
-            move |event: OrderStockReservedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: OrderStockReservedIntegrationEvent| async move {
+                OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "shipments.order-cancelled",
             "OrderCancelledIntegrationEventHandler",
-            move |event: OrderCancelledIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: OrderCancelledIntegrationEvent| async move {
+                OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
     }

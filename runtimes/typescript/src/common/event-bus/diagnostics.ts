@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { DeadLetterItem, SubscriptionDispatcher } from "./dispatcher.js";
+import type { DeadLetterItem, ReplayOutcome, SubscriptionDispatcher } from "./dispatcher.js";
 import type { IEventBus } from "./events.js";
 import type { EventBusSubscriptions } from "./subscriptions.js";
 
@@ -12,6 +12,8 @@ export interface TopicSubscriptionTelemetry {
   readonly deliveredCount: number;
   readonly retriedCount: number;
   readonly deadLetteredCount: number;
+  /** Depth of the broker dead-letter queue; zero in memory. */
+  readonly deadLetterQueueMessages: number;
 }
 
 /** The anonymous-safe view: counters and subscriptions, no error text. */
@@ -49,6 +51,7 @@ export class EventBusDiagnostics {
         deliveredCount: sub.delivered,
         retriedCount: sub.retried,
         deadLetteredCount: sub.deadLettered,
+        deadLetterQueueMessages: await this.bus.deadLetterCount(sub.name),
       });
     }
     const sum = (pick: (r: TopicSubscriptionTelemetry) => number): number => rows.reduce((acc, r) => acc + pick(r), 0);
@@ -69,8 +72,13 @@ export class EventBusDiagnostics {
   }
 
   /** Runs the dead-lettered delivery's handler again in this process. */
-  public replayDeadLetter(deadLetterId: string): Promise<boolean> {
+  public replayDeadLetter(deadLetterId: string): Promise<ReplayOutcome> {
     return this.dispatcher.replay(deadLetterId, this.bus.transportName);
+  }
+
+  /** Moves a subscription's broker dead letters back to its queue; null for an unknown subscription. */
+  public async redrive(subscriptionName: string): Promise<number | null> {
+    return this.subscriptions.byName(subscriptionName) === undefined ? null : this.bus.redrive(subscriptionName);
   }
 
   public async waitForIdle(timeoutMs: number): Promise<boolean> {

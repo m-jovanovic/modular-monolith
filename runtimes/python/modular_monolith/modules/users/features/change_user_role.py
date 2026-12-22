@@ -5,12 +5,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
 
 from modular_monolith.common.auth import AuthContext, InMemoryCacheService
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import Role, UserErrors
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
@@ -43,9 +42,13 @@ class ChangeUserRoleCommandHandler:
             return Result.failure(UserErrors.invalid_role(command.role_name))
 
         async with self._db.transaction_scope():
+            other_administrators = await self._db.lock_other_administrators(command.user_id)
             user = await self._db.get_user_for_update(command.user_id)
             if user is None:
                 return Result.failure(UserErrors.not_found(command.user_id))
+
+            if role != Role.ADMIN and user.is_active_administrator and not other_administrators:
+                return Result.failure(UserErrors.LAST_ADMINISTRATOR)
 
             user.set_single_role(role)
             self._db.replace_roles(user)
@@ -56,8 +59,7 @@ class ChangeUserRoleCommandHandler:
         return Result.success()
 
 
-class ChangeRoleRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+class ChangeRoleRequest(RequestModel):
     roleName: str = ""
 
 

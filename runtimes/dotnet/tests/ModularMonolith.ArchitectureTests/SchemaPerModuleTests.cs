@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Database;
@@ -43,11 +45,18 @@ public sealed partial class SchemaPerModuleTests
             ("Shipments", ModularMonolith.Modules.Shipments.Database.Schemas.Shipments, BuildContext<ShipmentsDbContext>((o) => new ShipmentsDbContext(o)))
         ];
 
+        // A module that is missing here would never be checked.
+        Assert.Equal(ModuleDescriptorCatalog.All.Select(m => m.Name), contexts.Select(c => c.Module));
+
         foreach ((string module, string expectedSchema, DbContext context) in contexts)
         {
             using (context)
             {
                 Assert.Equal(expectedSchema, context.Model.GetDefaultSchema());
+                var migrations = context.GetService<IMigrationsAssembly>();
+                string expectedNamespace = $"{context.GetType().Namespace}.Migrations";
+                Assert.Equal(expectedNamespace, Assert.Single(migrations.Migrations).Value.Namespace);
+                Assert.Equal(expectedNamespace, migrations.ModelSnapshot?.GetType().Namespace);
 
                 IEntityType[] entityTypes = context.Model.GetEntityTypes().ToArray();
                 Assert.NotEmpty(entityTypes);
@@ -108,11 +117,6 @@ public sealed partial class SchemaPerModuleTests
         string moduleFolder = Path.Combine(root, "src", "Api", "Modules", moduleName);
         Assert.True(Directory.Exists(moduleFolder));
 
-        HashSet<string> allKnownSchemas = ModuleDescriptorCatalog.All
-            .Select(m => m.Schema)
-            .Append("public")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         string[] csFiles = Directory.GetFiles(moduleFolder, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}Migrations{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                            !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
@@ -127,13 +131,14 @@ public sealed partial class SchemaPerModuleTests
             string source = File.ReadAllText(file);
             foreach (Match literalMatch in sqlLiteralRegex.Matches(source))
             {
-                string literal = literalMatch.Value;
-                if (!ContainsSqlStatementKeyword(literal) && !sqlUpdateStatementRegex.IsMatch(literal))
+                string literal = literalMatch.Value.Replace("\\\"", "\"", StringComparison.Ordinal);
+                if (!SqlStatementRegex().IsMatch(literal) && !sqlUpdateStatementRegex.IsMatch(literal))
                 {
                     continue;
                 }
 
                 IEnumerable<Match> tableReferences = sqlTableClauseRegex.Matches(literal)
+                    .Concat(SqlCommaTableRegex().Matches(literal))
                     .Concat(sqlUpdateStatementRegex.Matches(literal));
                 foreach (Match match in tableReferences)
                 {
@@ -144,28 +149,31 @@ public sealed partial class SchemaPerModuleTests
                         string.IsNullOrWhiteSpace(schemaToken),
                         $"Unqualified SQL table reference '{tableToken}' found in {Path.GetRelativePath(root, file)}. Always prefix tables with '{current.Schema}.'.");
 
-                    if (allKnownSchemas.Contains(schemaToken))
-                    {
-                        Assert.True(
-                            string.Equals(schemaToken, current.Schema, StringComparison.OrdinalIgnoreCase),
-                            $"Cross-schema SQL violation in module '{moduleName}' ({Path.GetRelativePath(root, file)}): referenced '{schemaToken}.{tableToken}', but module owns only '{current.Schema}'.");
-                    }
+                    Assert.True(
+                        string.Equals(schemaToken, current.Schema, StringComparison.OrdinalIgnoreCase),
+                        $"Cross-schema SQL violation in module '{moduleName}' ({Path.GetRelativePath(root, file)}): referenced '{schemaToken}.{tableToken}', but module owns only '{current.Schema}'.");
                 }
             }
         }
+    }
 
-        static bool ContainsSqlStatementKeyword(string text) =>
-            text.Contains("SELECT ", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("SELECT\n", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("SELECT\r", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("DELETE FROM", StringComparison.OrdinalIgnoreCase);
+    [Theory]
+    [InlineData("SELECT\tid FROM \"orders\" . \"orders\"")]
+    [InlineData("DELETE\nFROM orders.\"orders\"")]
+    [InlineData("INSERT\nINTO \"orders\".orders (id) VALUES (@Id)")]
+    public void SqlTableScanner_FindsQuotedTablesAndMultilineClauses(string sql)
+    {
+        Assert.Matches(SqlStatementRegex(), sql);
+        Match match = Assert.Single(SqlTableClauseRegex().Matches(sql));
+        Assert.Equal("orders", match.Groups["schema"].Value);
+        Assert.Equal("orders", match.Groups["table"].Value);
     }
 
     [Theory]
     [InlineData("UPDATE orders.orders SET status = @Status WHERE id = @Id", "orders", "orders")]
     [InlineData("UPDATE inventory.stock_items AS s\n    SET quantity_on_hand = v.quantity_on_hand", "inventory", "stock_items")]
     [InlineData("update shipments.shipments s set status = @Status", "shipments", "shipments")]
+    [InlineData("UPDATE \"unknown\" . \"items\" AS i SET name = @Name", "unknown", "items")]
     [InlineData("UPDATE orders SET status = @Status", "", "orders")]
     public void SqlUpdateScanner_FindsTheUpdatedTable(string sql, string expectedSchema, string expectedTable)
     {
@@ -184,16 +192,44 @@ public sealed partial class SchemaPerModuleTests
         Assert.Empty(SqlUpdateStatementRegex().Matches(sql));
     }
 
+    [Theory]
+    [InlineData("SELECT 1 FROM orders.orders o, users.users u WHERE u.id = o.customer_id", "users", "users")]
+    [InlineData("SELECT 1 FROM orders.orders,\n    customers", "", "customers")]
+    public void SqlCommaScanner_FindsTheLaterTablesOfAFromList(string sql, string expectedSchema, string expectedTable)
+    {
+        Match match = Assert.Single(SqlCommaTableRegex().Matches(sql));
+
+        Assert.Equal(expectedSchema, match.Groups["schema"].Value);
+        Assert.Equal(expectedTable, match.Groups["table"].Value);
+    }
+
+    [Theory]
+    [InlineData("SELECT o.id, o.status FROM orders.orders o WHERE o.id IN (1, 2) ORDER BY o.id, o.status")]
+    [InlineData("SELECT 1 FROM orders.orders o, unnest(@Ids) AS ids")]
+    public void SqlCommaScanner_IgnoresColumnListsAndFunctions(string sql)
+    {
+        Assert.Empty(SqlCommaTableRegex().Matches(sql));
+    }
+
     [GeneratedRegex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"", RegexOptions.Compiled)]
     private static partial Regex SqlStringLiteralRegex();
 
-    [GeneratedRegex(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:SELECT|INSERT\s+INTO|DELETE\s+FROM)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SqlStatementRegex();
+
+    private const string TableReference = @"(?:""?(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)""?\s*\.\s*)?""?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b""?";
+
+    [GeneratedRegex(@"\b(?:FROM|JOIN|INTO)\s+" + TableReference, RegexOptions.IgnoreCase)]
     private static partial Regex SqlTableClauseRegex();
+
+    /// <summary>The second and later tables of <c>FROM a, b</c>.</summary>
+    [GeneratedRegex(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase)]
+    private static partial Regex SqlCommaTableRegex();
 
     /// <summary>
     /// <c>UPDATE [schema.]table [[AS] alias] SET</c>. Row locks (<c>FOR UPDATE</c>, <c>FOR NO KEY UPDATE</c>) and
     /// upserts (<c>ON CONFLICT ... DO UPDATE SET</c>) are not table references and never match.
     /// </summary>
-    [GeneratedRegex(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+" + TableReference + @"(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase)]
     private static partial Regex SqlUpdateStatementRegex();
 }

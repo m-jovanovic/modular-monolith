@@ -54,7 +54,7 @@ function buildMinimalRemoteArchive() {
     createTarEntry("modular-monolith-main/infra/gateway/traefik.yml", "entryPoints:\n  web:\n"),
     createTarEntry("modular-monolith-main/infra/gateway/dynamic/routes.yml", "http:\n  routers: {}\n"),
     createTarEntry("modular-monolith-main/.agents/skills/domain-adaptation/SKILL.md", "# Skill\n"),
-    createTarEntry("modular-monolith-main/.agents/skills/polyglot-adapters.md", "# Polyglot\n"),
+    createTarEntry("modular-monolith-main/.claude/skills/domain-adaptation/SKILL.md", "# Pointer\n"),
     createTarEntry("modular-monolith-main/LICENSE", "MIT\n"),
   ];
   return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
@@ -250,7 +250,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.ok(out.includes("Scaffolded cli-interactive-skel"));
     assert.ok(out.includes("rabbitmq event bus"));
     const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
-    assert.ok(compose.includes("rabbitmq:4.2-management-alpine"));
+    assert.ok(compose.includes("rabbitmq:4.4-management-alpine"));
     assert.ok(out.includes("skeleton mode"));
     assert.ok(out.includes("Keycloak OIDC"));
     assert.ok(out.includes("DOMAIN_BRIEF.md"));
@@ -395,7 +395,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
       const dockerfile = fs.readFileSync(path.join(targetDir, "Dockerfile"), "utf8");
       assert.equal(dockerfile.includes("runtimes/go"), false);
-      assert.equal(fs.existsSync(path.join(targetDir, ".agents", "skills", "polyglot-adapters.md")), true);
+      assert.equal(fs.existsSync(path.join(targetDir, ".claude", "skills", "domain-adaptation", "SKILL.md")), true);
     } finally {
       restore.mock.restore();
     }

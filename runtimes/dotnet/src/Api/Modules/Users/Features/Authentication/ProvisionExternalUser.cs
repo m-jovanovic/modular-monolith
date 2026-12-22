@@ -7,11 +7,13 @@ using Npgsql;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
+/// <param name="FirstAdmin">Asks for the Admin role, which is granted only while there is no administrator.</param>
 public sealed record ProvisionExternalUserCommand(
     string IdentityId,
     string Email,
     string FirstName,
-    string LastName);
+    string LastName,
+    bool FirstAdmin = false);
 
 internal sealed class ProvisionExternalUserCommandHandler(
     TimeProvider timeProvider,
@@ -29,23 +31,26 @@ internal sealed class ProvisionExternalUserCommandHandler(
 
         string identityId = command.IdentityId.Trim();
         User? byIdentity = await db.GetByIdentityIdAsync(identityId, cancellationToken);
+        Role role = command.FirstAdmin && !await db.AdminExistsAsync(cancellationToken) ? Role.Admin : Role.Customer;
         if (byIdentity is not null)
         {
+            if (role == Role.Admin)
+            {
+                await CreateFirstAdminCommandHandler.PromoteAsync(db, byIdentity.Id, cancellationToken);
+            }
+
             return byIdentity.Id;
         }
 
         string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        if (await db.EmailExistsAsync(normalizedEmail, cancellationToken))
-        {
-            return UserErrors.EmailAlreadyInUse;
-        }
-
+        // A concurrent sign-in can claim both keys after the identity lookup. Resolve the winner
+        // on insert conflict so a matching subject succeeds and a different one never links by email.
         Result<User> created = User.CreateFromExternalIdentity(
             command.IdentityId,
             normalizedEmail,
             command.FirstName,
             command.LastName,
-            Role.Customer,
+            role,
             timeProvider.GetUtcNow().UtcDateTime);
 
         if (created is not User provisionedUser)

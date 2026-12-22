@@ -18,6 +18,7 @@ import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/c
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { createSystemRouter } from "../src/api/system.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
@@ -33,13 +34,15 @@ import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse
 import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
+import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
+import { validateDispatchShipment } from "../src/modules/shipments/features/dispatch-shipment.js";
 import { isEmailConflict } from "../src/modules/users/database/users-db.js";
 import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/database/catalog-db.js";
 import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
 import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
-import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
+import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../src/modules/orders/domain/index.js";
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
@@ -483,6 +486,27 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
   });
 });
 
+describe("First administrator configuration", () => {
+  it("the first administrator needs both an email and a password, and the password is not trimmed", () => {
+    const load = (env: Record<string, string>) => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ...env }).firstAdmin;
+    const unset = { email: "", password: "", oidcSubject: "" };
+    assert.deepEqual(load({}), unset);
+    assert.deepEqual(load({ FirstAdmin__Email: "", FirstAdmin__Password: "", FirstAdmin__OidcSubject: "" }), unset);
+
+    const email = " owner@example.com ";
+    const password = " spaced password ";
+    const both = { email: "owner@example.com", password, oidcSubject: "" };
+    assert.throws(() => load({ FirstAdmin__Email: email, FirstAdmin__Password: "" }), /configured together/);
+    assert.throws(() => load({ FIRST_ADMIN_PASSWORD: password }), /configured together/);
+    assert.deepEqual(load({ FirstAdmin__Email: email, FirstAdmin__Password: password }), both);
+    assert.deepEqual(load({ FirstAdmin__Email: "", FIRST_ADMIN_EMAIL: email, FirstAdmin__Password: "", FIRST_ADMIN_PASSWORD: password }), both);
+
+    // Oidc mode reads only the subject, so a lone email does not stop the start.
+    const oidc = { AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test", AUTH_OIDC_AUDIENCE: "api" };
+    assert.equal(load({ ...oidc, FirstAdmin__Email: email, FIRST_ADMIN_OIDC_SUBJECT: "auth0|owner" }).oidcSubject, "auth0|owner");
+  });
+});
+
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
   it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
     const id = newUuid();
@@ -626,6 +650,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       registry.add(MetricNames.outboxDispatched, 2, { context: "orders" });
       registry.add(MetricNames.outboxDispatched, 1, { context: "orders" });
       registry.add(MetricNames.outboxFailed, 1);
+      registry.add(MetricNames.outboxParked, 1, { context: "orders" });
       registry.record(MetricNames.httpServerRequestDuration, 0.003, { "http.route": "/api/users/me" });
       registry.record(MetricNames.httpServerRequestDuration, 42, { "http.route": "/api/users/me" });
 
@@ -648,6 +673,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       assert.equal(dispatched["sum"].isMonotonic, true);
       assert.equal(dispatched["sum"].aggregationTemporality, 2);
       assert.equal(dispatched["sum"].dataPoints[0].asInt, "3");
+      assert.equal(byName.get(MetricNames.outboxParked)!["unit"], "{message}");
       const histogram = byName.get(MetricNames.httpServerRequestDuration)!;
       assert.equal(histogram["unit"], "s");
       const point = histogram["histogram"].dataPoints[0];
@@ -672,6 +698,31 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     } finally {
       sink.close();
     }
+  });
+
+  it("does not restore old permissions if the role changes during a cache miss", async () => {
+    const cache = new InMemoryCacheService();
+    const key = "auth:permissions:buyer";
+    const oldLookup = cache.getOrLoad(key, 60_000, async () => "admin");
+    cache.remove(key);
+    await oldLookup;
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => "buyer"), "buyer");
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => assert.fail("cache miss")), "buyer");
+  });
+
+  it("readiness reports failed checks without exposing database exceptions", async () => {
+    const config = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
+    const pool = createPgPool(config.database);
+    await pool.end();
+    const schemaRegistry = new ModuleSchemaRegistry();
+    const router = createSystemRouter({
+      config, pool, schemaRegistry, eventBusDiagnostics: createEventBus(config.eventBus).diagnostics, outboxProcessors: [],
+    });
+    const response = await router.request("/ready");
+    assert.equal(response.status, 503);
+    const { checks } = await response.json() as { checks: { name: string; error: string }[] };
+    assert.ok(checks.length > 0);
+    for (const check of checks) assert.equal(check.error, "Database readiness check failed.");
   });
 
   it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
@@ -738,6 +789,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       () =>
         new ModuleOutboxProcessor({
           pool: {} as never,
+          moduleName: "Bad",
           schemaName: "BAD SCHEMA",
           contextName: "Bad",
           signal,
@@ -832,6 +884,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(normalizedBody["extra"], undefined);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":2147483647}' })).status, 200);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":-2147483648}' })).status, 200);
+    assert.equal((await app.request("/parse", { method: "POST", body: '{"name":"\\ud83d\\udce6"}' })).status, 200);
     for (const body of [
       '{"a":1.5}',
       '{"a":2147483648}',
@@ -840,6 +893,9 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       '{"a":null}',
       '{"price":"ten"}',
       '{"name":5}',
+      '{"name":"a\\u0000b"}',
+      '{"name":"\\ud83d"}',
+      '{"name":"\\udce6"}',
       '{"flag":null}',
       '{"id":"not-a-uuid"}',
       '{"items":[null]}',
@@ -1084,6 +1140,20 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(CatalogErrors.duplicateSku("X").type, ErrorType.Conflict);
   });
 
+  it("rejects restocks and adjustments above stock capacity before changing the item", () => {
+    const { item } = StockItem.provision({
+      productId: newUuid(), sku: "MAX", productName: "Full warehouse",
+      initialQuantity: INT32_MAX - 1, reorderThreshold: 1, utcNow: FIXED_NOW,
+    });
+    assert.ok(item.restock(1, "last", FIXED_NOW).isSuccess);
+    for (const result of [item.restock(1, "extra", FIXED_NOW), item.adjust(1, 2, "extra", FIXED_NOW)]) {
+      assert.ok(result.isFailure);
+      assert.equal(result.error.code, "Inventory.StockCapacityExceeded");
+    }
+    assert.equal(item.quantityOnHand, INT32_MAX);
+    assert.equal(item.reorderThreshold, 1);
+  });
+
   it("Inventory StockItem & StockReservation enforce stock, restock, adjust, reserve, and transitions", () => {
     const zeroProv = StockItem.provision({
       productId: newUuid(),
@@ -1222,6 +1292,9 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.equal(orderRes.isSuccess, true);
     const order = orderRes.value;
+    const placed = order.domainEvents[0] as OrderPlacedDomainEvent;
+    assert.equal(placed.customerName, customer.fullName);
+    assert.equal(placed.recipientName, "Custom Receiver");
     assert.equal(order.totalAmount.toString(), "2000.00");
     assert.equal(order.status, "PendingStock");
 
@@ -1398,7 +1471,7 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
       assert.equal(proxies.clientIp(peer, forwarded), expected, `peer ${peer}, X-Forwarded-For ${forwarded}`);
     }
     assert.equal(TrustedProxies.parse(undefined).clientIp("10.0.0.1", "203.0.113.9"), "10.0.0.1");
-    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x"]) {
+    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x", "10.0.0.1/", "::1/", "10.0.0.0/8/0", "10.0.0.0/0x0"]) {
       assert.throws(() => TrustedProxies.parse(bad), /ForwardedHeaders__TrustedProxies/);
     }
     assert.throws(() => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ForwardedHeaders__TrustedProxies: "nope" }));
@@ -1524,6 +1597,10 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markShipped("UPS", "TRK-OTHER", LATER);
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-3");
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markDelivered(LATER);
     order.markShipped("UPS", "TRK-OTHER", LATEST);
 
@@ -1763,6 +1840,12 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     );
     assert.equal(subscriptions.forTopic("alpha-topic").length, 3);
     assert.equal(subscriptions.forTopic("unknown-topic").length, 0);
+    const subscriber = subscriptions.forTopic("alpha-topic")[0]!;
+    const envelope = { id: newUuid(), eventTypeName: "AlphaTopicIntegrationEvent", occurredOnUtc: FIXED_NOW };
+    assert.deepEqual(subscriber.decode(JSON.stringify(envelope)), envelope);
+    for (const invalid of [null, {}, unsub, { ...envelope, id: "" }, { ...envelope, occurredOnUtc: "bad" }]) {
+      assert.throws(() => subscriber.decode(JSON.stringify(invalid)), /Invalid integration event envelope/);
+    }
 
     try {
       await bus.publish(unsub);
@@ -1802,16 +1885,126 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
       await assert.rejects(bus.publish(alpha), /dead-lettered event/);
       assert.deepEqual(diagnostics.getDeadLetters().map((item) => item.id), [dl.id]);
 
-      assert.equal(await diagnostics.replayDeadLetter(newUuid()), false);
-      assert.equal(await diagnostics.replayDeadLetter(dl.id), true);
+      assert.deepEqual(await diagnostics.replayDeadLetter(newUuid()), { found: false, error: null });
+      // A replay that fails again reports the handler's error and keeps the dead letter under its id.
+      flakyFailuresRemaining = 2;
+      assert.deepEqual(await diagnostics.replayDeadLetter(dl.id), { found: true, error: "Simulated transient subscriber fault" });
+      assert.deepEqual(diagnostics.getDeadLetters().map((item) => item.id), [dl.id]);
+      assert.deepEqual(await diagnostics.replayDeadLetter(dl.id), { found: true, error: null });
       assert.equal(await diagnostics.waitForIdle(5000), true);
 
       assert.deepEqual(flakyRecovered, ["order-42"]);
       assert.deepEqual(alphaOneReceived, ["order-42", "order-42"]);
       assert.equal(diagnostics.getDeadLetters().length, 0);
+
+      // The in-memory bus has no dead-letter queue, so there is nothing to redrive.
+      assert.ok((await diagnostics.getSnapshot()).subscriptions.every((s) => s.deadLetterQueueMessages === 0));
+      assert.equal(await diagnostics.redrive("alpha.flaky"), 0);
+      assert.equal(await diagnostics.redrive("nobody.listens"), null);
     } finally {
       await bus.stop();
     }
+  });
+
+  it("the replay and redrive endpoints answer 204, 409, 404 and 503, and need system:manage", async () => {
+    interface ReplayedEvent extends IIntegrationEvent {
+      readonly eventTypeName: "ReplayedIntegrationEvent";
+    }
+    let failing = true;
+    const createApp = (transport: "InMemory" | "RabbitMq") => {
+      // The RabbitMQ bus is never started, so its broker stays unreachable.
+      const runtime = createEventBus({
+        transport,
+        rabbitMq: { connectionString: "amqp://guest:guest@127.0.0.1:1/", exchange: "offline" },
+        channelCapacity: 16,
+        maxDeliveryAttempts: 1,
+        initialRetryDelayMs: 0,
+        consumerConcurrency: 1,
+      });
+      runtime.subscriptions.subscribe<ReplayedEvent>({
+        eventTypeName: "ReplayedIntegrationEvent",
+        name: "test.dl",
+        handler: {
+          handlerTypeName: "ReplayedConsumer",
+          async handle() {
+            if (failing) {
+              throw new Error("boom");
+            }
+          },
+        },
+      });
+      const app = new Hono<AppHttpEnv>();
+      app.use("*", async (c, next) => {
+        c.set("principal", {
+          userId: newUuid(),
+          identityId: "id",
+          email: "a@b.io",
+          permissions: new Set([c.req.header("x-test-permission") ?? "system:manage"]),
+        });
+        await next();
+      });
+      app.route(
+        "/",
+        createSystemRouter({
+          pool: {} as never,
+          config: {} as never,
+          schemaRegistry: new ModuleSchemaRegistry(),
+          eventBusDiagnostics: runtime.diagnostics,
+          outboxProcessors: [],
+        }),
+      );
+      const post = (path: string, permission = "system:manage") =>
+        app.request(`/api/system/event-bus/${path}`, { method: "POST", headers: { "x-test-permission": permission } });
+      return { ...runtime, post };
+    };
+
+    const memory = createApp("InMemory");
+    memory.bus.start();
+    try {
+      await assert.rejects(
+        memory.bus.publish<ReplayedEvent>({ id: newUuid(), eventTypeName: "ReplayedIntegrationEvent", occurredOnUtc: FIXED_NOW }),
+        /dead-lettered event/,
+      );
+      const { id } = memory.diagnostics.getDeadLetters()[0]!;
+      const replay = `dead-letters/${id}/replay`;
+      assert.equal((await memory.post(replay, "system:read")).status, 403);
+
+      const failedAgain = await memory.post(replay);
+      assert.equal(failedAgain.status, 409);
+      assert.match(failedAgain.headers.get("Content-Type") ?? "", /^application\/problem\+json/);
+      assert.deepEqual(await failedAgain.json(), {
+        type: "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+        title: "EventBus.ReplayFailed",
+        status: 409,
+        detail: "The handler failed again: boom",
+      });
+      assert.deepEqual(memory.diagnostics.getDeadLetters().map((d) => d.id), [id]);
+
+      failing = false;
+      assert.equal((await memory.post(replay)).status, 204);
+      assert.equal((await memory.post(replay)).status, 404, "a replayed dead letter is gone");
+
+      const redriven = await memory.post("subscriptions/test.dl/redrive");
+      assert.equal(redriven.status, 200);
+      assert.deepEqual(await redriven.json(), { moved: 0 });
+      assert.equal((await memory.post("subscriptions/unknown/redrive")).status, 404);
+      assert.equal((await memory.post("subscriptions/test.dl/redrive", "system:read")).status, 403);
+    } finally {
+      await memory.bus.stop();
+    }
+
+    const offline = createApp("RabbitMq");
+    const unavailable = await offline.post("subscriptions/test.dl/redrive");
+    assert.equal(unavailable.status, 503);
+    assert.match(unavailable.headers.get("Content-Type") ?? "", /^application\/problem\+json/);
+    assert.deepEqual(await unavailable.json(), {
+      type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+      title: "General.ServiceUnavailable",
+      status: 503,
+      detail: "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.",
+    });
+    assert.equal((await offline.post("subscriptions/unknown/redrive")).status, 404);
+    assert.equal((await offline.diagnostics.getSnapshot()).subscriptions[0]!.deadLetterQueueMessages, 0);
   });
 });
 
@@ -2088,6 +2281,20 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
 });
 
 describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
+  it("checks column lengths after Unicode case conversion", () => {
+    const product = validateCreateProduct({
+      categoryId: newUuid(), sku: "ABC", name: "Product", description: "", unitPrice: Money.of(1),
+      weightGrams: 1, publishImmediately: false, currency: "ßxx",
+    });
+    assert.deepEqual(product.map((e) => e.code), ["Currency.Length"]);
+    const shipment = validateDispatchShipment({ shipmentId: newUuid(), carrier: "DHL", trackingCode: "ß".repeat(41) });
+    assert.deepEqual(shipment.map((e) => e.code), ["TrackingCode.MaxLength"]);
+    const account = validateRegisterUser({
+      email: `${"İ".repeat(130)}@example.com`, password: "Password1!", firstName: "A", lastName: "B",
+    });
+    assert.deepEqual(account.map((e) => e.code), ["Email.MaxLength"]);
+  });
+
   it("checks an email in linear time and rejects one over 256 characters before scanning it", () => {
     for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
       assert.equal(isValidEmail(valid), true, valid);
@@ -2300,6 +2507,11 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       shippingStreet: "1 Main St", shippingCity: "Springfield", shippingCountry: "US", shippingPostalCode: "12345",
     };
     assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES }, () => line) }), []);
+    const invalidLine = { productId: "", quantity: 0 };
+    assert.deepEqual(
+      validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => invalidLine) }).map((e) => e.code),
+      ["Items.MaxLength"],
+    );
     assert.deepEqual(
       validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => line) }).map((e) => e.code),
       ["Items.MaxLength"],
@@ -2352,12 +2564,15 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of("12.3450000000000001").toString(), "12.35");
     assert.equal(Money.of("12.345").toString(), "12.34");
     assert.equal(Money.of("90071992547409.93").toString(), "90071992547409.93");
+    assert.equal(Money.of("20000000000000000.34").toString(), "20000000000000000.34");
     assert.equal(JSON.stringify({ price: Money.of("90071992547409.93") }), '{"price":90071992547409.93}');
     assert.equal(Money.of("0.005").isPositive, false);
     assert.equal(Money.of("9999999999999999.99").exceedsMoneyColumn, false);
     assert.equal(Money.of("9999999999999999.995").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e400").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e-400").isPositive, false);
+    assert.equal(Money.of(`12345${"0".repeat(41)}e-44`).toString(), "12.34");
+    assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
     assert.equal(Money.of(2.68).toNumber(), 2.68);

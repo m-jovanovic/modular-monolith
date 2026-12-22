@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -14,14 +16,37 @@ public static class SystemPermissions
     public const string Manage = "system:manage";
 }
 
-/// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role changes.</summary>
+/// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role and status changes.</summary>
 public static class PermissionCache
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
+    private static readonly Lock Sync = new();
+    private static long _generation;
 
     public static string Key(string identityId) => $"auth:permissions:{identityId}";
 
-    public static void Evict(IMemoryCache cache, string identityId) => cache.Remove(Key(identityId));
+    internal static long Generation => Volatile.Read(ref _generation);
+
+    public static void Evict(IMemoryCache cache, string identityId)
+    {
+        lock (Sync)
+        {
+            _generation++;
+            cache.Remove(Key(identityId));
+        }
+    }
+
+    internal static void StoreIfCurrent(IMemoryCache cache, string key, PermissionsResponse permissions, long generation)
+    {
+        // A role change during any lookup skips that fill. Existing entries for other users stay cached.
+        lock (Sync)
+        {
+            if (generation == _generation)
+            {
+                cache.Set(key, permissions, Lifetime);
+            }
+        }
+    }
 }
 
 internal sealed class PermissionRequirement(string permission) : IAuthorizationRequirement
@@ -48,48 +73,47 @@ internal sealed class PermissionAuthorizationHandler : AuthorizationHandler<Perm
     }
 }
 
+/// <summary>
+/// Answers 401 instead of 403 when no active user matches the token: whatever its signature says, an unknown or
+/// deactivated user holds no valid token.
+/// </summary>
+internal sealed class UnknownUserResultHandler : IAuthorizationMiddlewareResultHandler
+{
+    private readonly AuthorizationMiddlewareResultHandler _defaultHandler = new();
+
+    public Task HandleAsync(
+        RequestDelegate next,
+        HttpContext context,
+        AuthorizationPolicy policy,
+        PolicyAuthorizationResult authorizeResult)
+    {
+        bool isUnknown = authorizeResult.Forbidden && !context.User.Identities.Any(i => i is LocalPermissionsIdentity);
+        return _defaultHandler.HandleAsync(
+            next, context, policy, isUnknown ? PolicyAuthorizationResult.Challenge() : authorizeResult);
+    }
+}
+
 internal sealed class PermissionAuthorizationPolicyProvider(IOptions<AuthorizationOptions> options)
     : DefaultAuthorizationPolicyProvider(options)
 {
-    private readonly AuthorizationOptions _authorizationOptions = options.Value;
-    private readonly Lock _sync = new();
-
-    // Policies are pure functions of their name, so the authorization middleware may cache the combined policy
-    // per endpoint. The base class only allows that for itself, which rebuilt the policy on every request.
+    // The middleware caches the combined policy per endpoint. Keep the shared policy map read-only
+    // while concurrent requests resolve permissions for the first time.
     public override bool AllowsCachingPolicies => true;
 
-    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
-    {
-        AuthorizationPolicy? policy = await base.GetPolicyAsync(policyName);
-        if (policy is not null)
-        {
-            return policy;
-        }
-
-        lock (_sync)
-        {
-            AuthorizationPolicy? existing = _authorizationOptions.GetPolicy(policyName);
-            if (existing is not null)
-            {
-                return existing;
-            }
-
-            AuthorizationPolicy permissionPolicy = new AuthorizationPolicyBuilder()
-                .AddRequirements(new PermissionRequirement(policyName))
-                .Build();
-
-            _authorizationOptions.AddPolicy(policyName, permissionPolicy);
-            return permissionPolicy;
-        }
-    }
+    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName) =>
+        await base.GetPolicyAsync(policyName) ?? new AuthorizationPolicyBuilder()
+            .AddRequirements(new PermissionRequirement(policyName))
+            .Build();
 }
 
 internal sealed class CustomClaimsTransformation(
     IServiceScopeFactory scopeFactory,
     IMemoryCache memoryCache,
-    IOptions<AuthenticationSettings> authSettings) : IClaimsTransformation
+    IOptions<AuthenticationSettings> authSettings,
+    IOptions<FirstAdminOptions> firstAdminOptions) : IClaimsTransformation
 {
     private readonly AuthenticationSettings _auth = authSettings.Value;
+    private readonly string _firstAdminSubject = firstAdminOptions.Value.OidcSubject.Trim();
 
     public async Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
     {
@@ -123,18 +147,26 @@ internal sealed class CustomClaimsTransformation(
         PermissionsResponse? permissions = memoryCache.Get<PermissionsResponse>(cacheKey);
         if (permissions is null)
         {
+            long generation = PermissionCache.Generation;
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             IPermissionService permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
 
             Result<PermissionsResponse> result = await permissionService.GetUserPermissionsAsync(identityId);
 
-            // Just-In-Time (JIT) local user provisioning for plug-and-play external OIDC Identity Providers
-            if (result.IsFailure && _auth.IsOidcMode && _auth.Oidc.AutoProvisionUsers)
+            // Just-In-Time (JIT) local user provisioning for plug-and-play external OIDC Identity Providers.
+            // The configured first administrator is provisioned even without it, and promoted if already known.
+            // With an administrator in place that subject is an ordinary one.
+            bool isFirstAdmin = _auth.IsOidcMode &&
+                _firstAdminSubject.Length > 0 &&
+                string.Equals(principal.FindSubject(_auth.Oidc.IdentityClaimType), _firstAdminSubject, StringComparison.Ordinal) &&
+                !await permissionService.AdminExistsAsync();
+            if (_auth.IsOidcMode && (isFirstAdmin || (result.IsFailure && _auth.Oidc.AutoProvisionUsers)))
             {
                 ExternalIdentityInfo? externalIdentity = principal.TryExtractExternalIdentity(_auth.Oidc);
                 if (externalIdentity is not null)
                 {
-                    result = await permissionService.GetOrProvisionExternalUserAsync(externalIdentity);
+                    result = await permissionService.GetOrProvisionExternalUserAsync(
+                        externalIdentity with { FirstAdmin = isFirstAdmin });
                 }
             }
 
@@ -144,10 +176,11 @@ internal sealed class CustomClaimsTransformation(
             }
 
             permissions = resolvedPermissions;
-            memoryCache.Set(cacheKey, permissions, PermissionCache.Lifetime);
+            PermissionCache.StoreIfCurrent(memoryCache, cacheKey, permissions, generation);
         }
 
         LocalPermissionsIdentity claimsIdentity = new();
+        claimsIdentity.AddClaim(new Claim(ClaimTypes.Email, permissions.Email));
         claimsIdentity.AddClaim(new Claim(CustomClaims.InternalUserId, permissions.UserId.ToString()));
         if (!principal.HasClaim(c => c.Type == CustomClaims.Sub && Guid.TryParse(c.Value, out _)))
         {

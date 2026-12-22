@@ -89,7 +89,8 @@ const data: WorkspaceData = {
   orders: [],
   products: [],
   categories: [],
-  shipments: []
+  shipments: [],
+  users: []
 };
 const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
   data,

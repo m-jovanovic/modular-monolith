@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,7 +23,7 @@ func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
-// ExecuteInTx runs fn in one transaction, so GetByID locks the row it reads and SaveUser commits with it.
+// ExecuteInTx runs fn in one transaction, so GetByID locks the row it reads until the change commits.
 func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
 	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
@@ -42,6 +43,43 @@ func (s *DB) ExistsByEmail(ctx context.Context, email string) (bool, error) {
 	var exists bool
 	err := s.pool.QueryRow(ctx, sql, email).Scan(&exists)
 	return exists, err
+}
+
+// AdminExists tells whether any active user has the Admin role.
+func (s *DB) AdminExists(ctx context.Context) (bool, error) {
+	const sql = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM users.user_roles r
+			JOIN users.users u ON u.id = r.user_id
+			WHERE r.role_name = $1 AND u.is_active)`
+	var exists bool
+	err := s.pool.QueryRow(ctx, sql, string(usersdomain.RoleAdmin)).Scan(&exists)
+	return exists, err
+}
+
+// LockOtherAdministrators locks every active administrator until the ambient transaction ends and tells whether one
+// besides userID remains. Call it before GetByID: every caller then takes the row locks in the same order, and two
+// administrators who remove each other are handled one after the other.
+func (s *DB) LockOtherAdministrators(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var others bool
+	err := common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		const sql = `
+			SELECT u.id
+			FROM users.users u
+			JOIN users.user_roles r ON r.user_id = u.id
+			WHERE r.role_name = $1 AND u.is_active
+			ORDER BY u.id
+			FOR UPDATE`
+		rows, err := tx.Query(ctx, sql, string(usersdomain.RoleAdmin))
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		others = slices.ContainsFunc(ids, func(id uuid.UUID) bool { return id != userID })
+		return err
+	})
+	return others, err
 }
 
 func (s *DB) GetByID(ctx context.Context, id uuid.UUID) (*usersdomain.User, error) {
@@ -167,6 +205,14 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 	return nil
 }
 
+// UpdateStatus writes only whether the user is active, inside the ambient transaction when there is one.
+func (s *DB) UpdateStatus(ctx context.Context, user *usersdomain.User) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		_, err := tx.Exec(ctx, `UPDATE users.users SET is_active = $2 WHERE id = $1`, user.ID, user.IsActive)
+		return err
+	})
+}
+
 // ReplaceRoles writes only the user's roles, inside the ambient transaction when there is one.
 func (s *DB) ReplaceRoles(ctx context.Context, user *usersdomain.User) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
@@ -179,32 +225,14 @@ func (s *DB) ReplaceRoles(ctx context.Context, user *usersdomain.User) error {
 	})
 }
 
-func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
+func (s *DB) SaveProfile(ctx context.Context, user *usersdomain.User) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
-		// The user, its roles and its outbox events go in one batch: one round trip.
 		batch := &pgx.Batch{}
 		const updateSQL = `
 			UPDATE users.users
-			SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
+			SET first_name = $2, last_name = $3
 			WHERE id = $1`
-		batch.Queue(
-			updateSQL,
-			user.ID,
-			user.Email,
-			user.FirstName,
-			user.LastName,
-			user.PasswordHash,
-			user.IdentityID,
-			user.IsActive,
-		)
-
-		const deleteRolesSQL = `DELETE FROM users.user_roles WHERE user_id = $1`
-		batch.Queue(deleteRolesSQL, user.ID)
-
-		const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`
-		for _, r := range user.Roles {
-			batch.Queue(insertRoleSQL, user.ID, string(r))
-		}
+		batch.Queue(updateSQL, user.ID, user.FirstName, user.LastName)
 
 		events := user.DomainEvents()
 		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {

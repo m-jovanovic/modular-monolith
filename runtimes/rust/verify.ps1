@@ -158,14 +158,15 @@ if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
 fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
-echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= 90% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines 90
+echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
+cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines "$MIN_LINE_COVERAGE"
 '@
             $ContainerCmd = $ContainerCmd.Replace("`r`n", "`n")
 
             docker run --rm `
                 @DockerNetArgs `
                 @DockerEnvArgs `
+                -e "MIN_LINE_COVERAGE=$MinLineCoverage" `
                 -v "${RustRoot}:/workspace" `
                 -v "modular-monolith-rustup:/usr/local/rustup" `
                 -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" `

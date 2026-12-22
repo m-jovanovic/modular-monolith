@@ -49,8 +49,20 @@ public sealed class EventBusSubscriptions
 
     public EventBusSubscriptions(IEnumerable<EventBusSubscription> subscriptions)
     {
-        All = subscriptions
-            .DistinctBy(s => (s.EventType, s.Name.ToUpperInvariant()))
+        Dictionary<string, EventBusSubscription> byName = new(StringComparer.OrdinalIgnoreCase);
+        foreach (EventBusSubscription subscription in subscriptions)
+        {
+            if (!byName.TryGetValue(subscription.Name, out EventBusSubscription? existing))
+            {
+                byName.Add(subscription.Name, subscription);
+            }
+            else if (existing != subscription with { Name = existing.Name })
+            {
+                throw new InvalidOperationException($"Subscription '{subscription.Name}' has conflicting registrations.");
+            }
+        }
+
+        All = byName.Values
             .OrderBy(s => s.TopicName, StringComparer.Ordinal)
             .ThenBy(s => s.Name, StringComparer.Ordinal)
             .ToImmutableArray();

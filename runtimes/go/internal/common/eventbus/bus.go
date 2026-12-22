@@ -14,6 +14,11 @@ type Bus interface {
 	Publish(ctx context.Context, evt IntegrationEvent) error
 	TransportName() string
 	PendingCount(ctx context.Context, subscription string) int
+	// DeadLetterCount is how many messages wait in the subscription's broker dead-letter queue.
+	DeadLetterCount(ctx context.Context, subscription string) int
+	// Redrive moves the messages in the subscription's broker dead-letter queue back to its queue and
+	// returns how many it moved. The in-memory transport has no such queue.
+	Redrive(ctx context.Context, subscription string) (int, error)
 	Start(ctx context.Context)
 }
 

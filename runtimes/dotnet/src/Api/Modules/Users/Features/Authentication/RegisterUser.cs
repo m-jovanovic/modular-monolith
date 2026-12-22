@@ -31,7 +31,7 @@ internal sealed class RegisterUserCommandHandler(
     public Task<Result<Guid>> Handle(RegisterUserCommand command, CancellationToken cancellationToken = default) =>
         Handle(command, Role.Customer, cancellationToken);
 
-    /// <summary>Registers with a fixed role; only the development seeder picks a role other than Customer.</summary>
+    /// <summary>Registers with a fixed role; only the development seeder and the first administrator use a role other than Customer.</summary>
     internal async Task<Result<Guid>> Handle(RegisterUserCommand command, Role role, CancellationToken cancellationToken)
     {
         if (await validator.ValidateToErrorAsync(command, cancellationToken) is Error validationError)

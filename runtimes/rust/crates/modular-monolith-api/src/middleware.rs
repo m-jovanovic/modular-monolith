@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{header, HeaderName, HeaderValue};
@@ -215,18 +214,17 @@ async fn resolve_auth_outcome(
         .clone()
         .unwrap_or_else(|| "User".to_string());
 
-    let ext = if state.auth_config.oidc_auto_provision_users {
-        Some(ExternalIdentityInfo {
-            identity_id: identity_id.clone(),
-            email: email.clone(),
-            first_name,
-            last_name,
-        })
-    } else {
-        None
+    let ext = ExternalIdentityInfo {
+        identity_id: identity_id.clone(),
+        email: email.clone(),
+        first_name,
+        last_name,
+        first_admin: state.auth_config.first_admin_oidc_subject.as_deref()
+            == Some(claims.sub.as_str()),
     };
 
-    let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, ext).await? else {
+    let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, Some(ext)).await?
+    else {
         return Ok(AuthOutcome::InvalidToken);
     };
     let permissions: HashSet<String> = perms_resp.permissions.into_iter().collect();
@@ -241,40 +239,36 @@ async fn resolve_auth_outcome(
 async fn get_cached_or_load_permissions(
     state: &MiddlewareState,
     identity_id: &str,
-    external_info: Option<ExternalIdentityInfo>,
+    mut external_info: Option<ExternalIdentityInfo>,
 ) -> Result<Option<PermissionsResponse>, AppError> {
     let cache_key = permissions_cache_key(identity_id);
-    if let Some(cached_val) = state.cache.get_json(&cache_key) {
-        if let Ok(parsed) = serde_json::from_value::<PermissionsResponse>(cached_val) {
-            return Ok(Some(parsed));
+    let load = async {
+        // The configured first administrator is provisioned even without auto-provisioning, and promoted
+        // if already known. With an administrator in place that subject is an ordinary one.
+        if let Some(ext) = external_info.as_mut().filter(|ext| ext.first_admin) {
+            ext.first_admin = !state.permission_service.admin_exists().await?;
         }
-    }
-
-    let loaded = match external_info {
-        Some(ext) => {
-            state
-                .permission_service
-                .get_or_provision_external_user(ext)
-                .await
-        }
-        None => {
-            state
-                .permission_service
-                .get_user_permissions(identity_id)
-                .await
+        let external_info = external_info
+            .filter(|ext| ext.first_admin || state.auth_config.oidc_auto_provision_users);
+        match external_info {
+            Some(ext) => {
+                state
+                    .permission_service
+                    .get_or_provision_external_user(ext)
+                    .await
+            }
+            None => {
+                state
+                    .permission_service
+                    .get_user_permissions(identity_id)
+                    .await
+            }
         }
     };
-    let loaded = match loaded {
-        Ok(loaded) => loaded,
+    match state.cache.get_or_load(&cache_key, load).await {
+        Ok(loaded) => Ok(Some(loaded)),
         // An unknown, inactive or refused identity is an invalid token; a fault is not.
-        Err(error) if error.error_type == ErrorType::Failure => return Err(error),
-        Err(_) => return Ok(None),
-    };
-
-    if let Ok(json_val) = serde_json::to_value(&loaded) {
-        state
-            .cache
-            .set_json(&cache_key, json_val, Duration::from_secs(60));
+        Err(error) if error.error_type == ErrorType::Failure => Err(error),
+        Err(_) => Ok(None),
     }
-    Ok(Some(loaded))
 }

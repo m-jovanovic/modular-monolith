@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -32,6 +33,9 @@ public static class OutboxTelemetry
 
     public static readonly Counter<long> FailedCounter =
         Meter.CreateCounter<long>("outbox.failed", description: "Domain events that failed outbox processing.");
+
+    public static readonly Counter<long> ParkedCounter =
+        Meter.CreateCounter<long>("outbox.parked", unit: "{message}", description: "Domain events that used up their outbox attempts.");
 }
 
 public sealed class OutboxMessage
@@ -59,7 +63,7 @@ public sealed class OutboxOptions
 {
     public const string SectionName = "Outbox";
 
-    /// <summary>After this many failed attempts a message stays unprocessed (a dead letter kept in the table).</summary>
+    /// <summary>After this many failed attempts a message stays unprocessed ("parked") until <see cref="OutboxRecovery"/> retries it.</summary>
     public int MaxAttempts { get; set; } = 10;
 
     public int RetryDelaySeconds { get; set; } = 30;
@@ -194,8 +198,7 @@ public sealed class OutboxMessageConsumerConfiguration : IEntityTypeConfiguratio
 /// Wakes a module's outbox workers. The channel holds at most one pulse and each pulse is read by one worker, so
 /// a pulse wakes one idle worker (or the next one to become idle), never all of them.
 /// </summary>
-public sealed class OutboxWakeupSignal<TDbContext>
-    where TDbContext : DbContext
+public abstract class OutboxWakeupSignal
 {
     private readonly Channel<bool> _channel = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1)
@@ -225,6 +228,10 @@ public sealed class OutboxWakeupSignal<TDbContext>
         }
     }
 }
+
+/// <summary>The wakeup signal of the module that owns <typeparamref name="TDbContext"/>.</summary>
+public sealed class OutboxWakeupSignal<TDbContext> : OutboxWakeupSignal
+    where TDbContext : DbContext;
 
 public sealed class OutboxSerializerRegistry
 {
@@ -265,18 +272,14 @@ public sealed class OutboxSerializerRegistry
             throw new InvalidOperationException($"Unregistered domain event type '{typeName}'.");
         }
 
-        using JsonDocument document = JsonDocument.Parse(json);
-        JsonElement root = document.RootElement;
-        if (!rowId.HasValue || !rowTime.HasValue || (root.TryGetProperty("id", out _) && root.TryGetProperty("occurredOnUtc", out _)))
+        JsonObject payload = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException("Missing outbox payload.");
+        if (rowId.HasValue && rowTime.HasValue)
         {
-            return (IDomainEvent)(root.Deserialize(eventType, JsonOptions)
-                ?? throw new InvalidOperationException($"Failed to deserialize domain event '{typeName}'."));
+            // The receipt key and event time must stay stable even when a replay carries stale metadata.
+            payload["id"] = rowId.Value;
+            payload["occurredOnUtc"] = rowTime.Value;
         }
 
-        // A payload without its own id or time takes them from the row.
-        JsonObject payload = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException("Missing outbox payload.");
-        payload["id"] ??= JsonValue.Create(rowId.Value);
-        payload["occurredOnUtc"] ??= JsonValue.Create(rowTime.Value);
         return (IDomainEvent)(payload.Deserialize(eventType, JsonOptions)
             ?? throw new InvalidOperationException($"Failed to deserialize domain event '{typeName}'."));
     }
@@ -298,7 +301,7 @@ public sealed class ModuleOutbox<TDbContext>(
     /// <summary>Moves the domain events raised on <paramref name="entities"/> into the outbox.</summary>
     public async Task AddAsync(DbSession session, CancellationToken cancellationToken, params IEnumerable<Entity> entities)
     {
-        string? traceParent = Activity.Current?.Id;
+        string? traceParent = EventBusTelemetry.ToTraceParent(Activity.Current?.Context);
         bool wrote = false;
 
         foreach (Entity entity in entities)
@@ -612,8 +615,17 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            int attempt = message.AttemptCount + 1;
+            // PostgreSQL counts Unicode characters and rejects NUL. Recording a failure must not
+            // roll back other messages in the batch, even for malformed exception text.
+            string error = string.Concat(ex.Message.EnumerateRunes().Take(2000)
+                .Select(rune => rune.Value == 0 ? "\uFFFD" : rune.ToString()));
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+            if (attempt >= _options.MaxAttempts)
+            {
+                OutboxTelemetry.ParkedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+            }
 
             logger.LogError(
                 ex,
@@ -621,10 +633,10 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 message.Id,
                 message.Type,
                 contextName,
-                message.AttemptCount + 1,
+                attempt,
                 _options.MaxAttempts);
 
-            return new DispatchOutcome(message, handlersThatRan, ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message);
+            return new DispatchOutcome(message, handlersThatRan, error);
         }
     }
 

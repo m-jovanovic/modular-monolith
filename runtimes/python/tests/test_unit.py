@@ -16,8 +16,16 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider, InMemoryCacheService, OidcJwtVerifier
+from modular_monolith.common.auth import (
+    Argon2idPasswordHasher,
+    AuthContext,
+    Hs512JwtProvider,
+    InMemoryCacheService,
+    OidcJwtVerifier,
+)
 from modular_monolith.common.config import (
+    DATABASE_POOL_SIZE,
+    OUTBOX_MODULE_COUNT,
     AppSettings,
     _parse_bool,
     _parse_int,
@@ -28,7 +36,7 @@ from modular_monolith.common.config import (
 )
 from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
-from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
+from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
 from modular_monolith.common.metrics import (
@@ -286,6 +294,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
         self.assertIsNone(parse_traceparent(None))
         self.assertIsNone(parse_traceparent("invalid"))
+        self.assertIsNone(parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
         self.assertIsNone(current_trace_context())
@@ -309,6 +318,16 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
+    def test_misconfigured_authentication_cannot_disable_validation(self) -> None:
+        for key, value in (
+            ("Jwt__Issuer", "  "),
+            ("Jwt__Audience", "  "),
+            ("Authentication__Oidc__RequireHttpsMetadata", "treu"),
+        ):
+            env = {"ASPNETCORE_ENVIRONMENT": "Development", key: value}
+            with self.subTest(key=key), patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+                AppSettings.from_env()
+
     def test_argon2id_phc_matches_canonical_cross_runtime_vector_and_rejects_other_formats(self) -> None:
         hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
@@ -633,6 +652,43 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 self.assertEqual(server_ctx.trace_id, child_ctx.trace_id)
 
 
+class FirstAdministratorSettingsTests(unittest.TestCase):
+    _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
+
+    def _settings(self, **env: str) -> AppSettings:
+        with patch.dict(os.environ, {**self._DEV, **env}, clear=True):
+            return AppSettings.from_env()
+
+    def test_local_jwt_needs_both_email_and_password_and_does_not_trim_the_password(self) -> None:
+        for alone in (
+            {"FirstAdmin__Email": " owner@example.com ", "FirstAdmin__Password": ""},
+            {"FirstAdmin__Email": " ", "FIRST_ADMIN_PASSWORD": "Owner!Passw0rd"},
+        ):
+            with self.subTest(alone), self.assertRaisesRegex(ValueError, "must be configured together"):
+                self._settings(**alone)
+
+        cfg = self._settings(FirstAdmin__Email=" owner@example.com ", FirstAdmin__Password=" spaced password ")
+        self.assertEqual(("owner@example.com", " spaced password "), (cfg.first_admin_email, cfg.first_admin_password))
+        self.assertNotIn("spaced password", repr(cfg))
+
+    def test_empty_values_are_unset_and_the_aliases_are_read(self) -> None:
+        # docker compose passes an empty string for a variable the operator did not set.
+        cfg = self._settings(FirstAdmin__Email="", FirstAdmin__Password="", FirstAdmin__OidcSubject="")
+        self.assertIsNone(cfg.first_admin_email)
+        self.assertIsNone(cfg.first_admin_password)
+        self.assertIsNone(cfg.first_admin_oidc_subject)
+
+        cfg = self._settings(
+            FirstAdmin__Email="",
+            FIRST_ADMIN_EMAIL="owner@example.com",
+            FIRST_ADMIN_PASSWORD="Owner!Passw0rd",
+            FIRST_ADMIN_OIDC_SUBJECT="auth0|owner",
+        )
+        self.assertEqual("owner@example.com", cfg.first_admin_email)
+        self.assertEqual("Owner!Passw0rd", cfg.first_admin_password)
+        self.assertEqual("auth0|owner", cfg.first_admin_oidc_subject)
+
+
 class ParallelSagaSettingsTests(unittest.TestCase):
     _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
 
@@ -664,12 +720,13 @@ class ParallelSagaSettingsTests(unittest.TestCase):
                     self.assertGreater(workers * modules, pool_max // 2)
 
     def test_startup_refuses_worker_processes_with_under_two_connections_per_module(self) -> None:
-        self.assertEqual(6, max_worker_processes())
-        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "6"}, clear=True):
-            self.assertEqual(10, AppSettings.from_env().pool_size_per_worker)
+        self.assertEqual(6, max_worker_processes(pool_size=64, module_count=5))
+        most = max_worker_processes()
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": str(most)}, clear=True):
+            self.assertEqual(DATABASE_POOL_SIZE // most, AppSettings.from_env().pool_size_per_worker)
         with (
-            patch.dict(os.environ, {**self._DEV, "Server__Workers": "7"}, clear=True),
-            self.assertRaisesRegex(ValueError, "Server__Workers=7 .* at most 6 worker processes"),
+            patch.dict(os.environ, {**self._DEV, "Server__Workers": str(most + 1)}, clear=True),
+            self.assertRaisesRegex(ValueError, f"Server__Workers={most + 1} .* at most {most} worker processes"),
         ):
             AppSettings.from_env()
 
@@ -707,31 +764,34 @@ class ParallelSagaSettingsTests(unittest.TestCase):
         # A single process owns all 64 connections and gets the configured 4 without a log line.
         with self.assertNoLogs("modular_monolith.outbox", level="INFO"):
             self.assertEqual(4, _start({}))
-        # Six worker processes get 10 connections each, which leaves room for one worker per module.
+        # The most worker processes allowed leaves each of them room for one worker per module.
         with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
-            self.assertEqual(1, _start({"Server__Workers": "6"}))
+            self.assertEqual(1, _start({"Server__Workers": str(max_worker_processes())}))
         self.assertEqual(1, len(logs.output))
         self.assertIn("Outbox__Workers=4 is limited to 1 per module", logs.output[0])
         with self.assertLogs("modular_monolith.outbox", level="INFO") as logs:
-            self.assertEqual(6, _start({"Outbox__Workers": "16"}))
-        self.assertIn("Outbox__Workers=16 is limited to 6 per module", logs.output[0])
+            limit = _start({"Outbox__Workers": "100"})
+        self.assertEqual(DATABASE_POOL_SIZE // (2 * OUTBOX_MODULE_COUNT), limit)
+        self.assertIn(f"Outbox__Workers=100 is limited to {limit} per module", logs.output[0])
 
     def test_modules_are_built_with_the_guarded_number_of_workers(self) -> None:
         from modular_monolith.api.main import create_app
+        from modular_monolith.common.outbox import OutboxOptions
 
         class _StopBuilding(Exception):
             pass
 
-        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "3"}, clear=True):
+        with patch.dict(os.environ, {**self._DEV, "Server__Workers": "2", "Outbox__Workers": "100"}, clear=True):
             cfg = AppSettings.from_env()
-        self.assertEqual((21, 2), (cfg.pool_size_per_worker, cfg.outbox_workers_per_module))
+        guarded = effective_outbox_workers(100, DATABASE_POOL_SIZE // 2, OUTBOX_MODULE_COUNT)
+        self.assertEqual(guarded, cfg.outbox_workers_per_module)
         with (
-            patch("modular_monolith.api.main.build_catalog_module", side_effect=_StopBuilding) as build_catalog,
+            patch("modular_monolith.api.main.build_users_module", side_effect=_StopBuilding) as build_users,
             self.assertRaises(_StopBuilding),
         ):
             create_app(cfg)
-        outbox_options = build_catalog.call_args.args[-1]
-        self.assertEqual(2, outbox_options.workers)
+        outbox_options = next(arg for arg in build_users.call_args.args if isinstance(arg, OutboxOptions))
+        self.assertEqual(guarded, outbox_options.workers)
 
 
 class _EchoBody(RequestModel):
@@ -859,10 +919,15 @@ class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(100, MAX_ORDER_LINES)
-        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES + 1))
+        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES - 1))
+        lines += (PlaceOrderLineRequest(UUID(int=0), 0), PlaceOrderLineRequest(uuid4(), 1))
         handler = PlaceOrderCommandHandler(None, system_clock, None)  # type: ignore[arg-type]
         res = await handler.handle(PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines))
         self.assertEqual(["Items.MaxLength"], self._codes(res))
+        at_limit = await handler.handle(
+            PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines[:MAX_ORDER_LINES])
+        )
+        self.assertEqual(["Items[99].ProductId.NotEmpty", "Items[99].Quantity.GreaterThan"], self._codes(at_limit))
         self.assertIsNone(Validator().max_items("Items", lines[:MAX_ORDER_LINES], MAX_ORDER_LINES).build_error())
 
     def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:
@@ -1033,6 +1098,29 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(cancelled, return_exceptions=True)
         signal.pulse()
         self.assertTrue(await signal.wait(0))
+
+    async def test_a_role_change_during_a_query_cannot_restore_stale_grants(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from modular_monolith.common.auth import ExternalIdentityInfo, PermissionsResponse
+        from modular_monolith.modules.users.features.permission_service import UsersPermissionService
+
+        cache = InMemoryCacheService()
+        user_id = uuid4()
+        query = AsyncMock()
+        service = UsersPermissionService(query, AsyncMock(), cache, AsyncMock(return_value=True))
+
+        async def read_before_commit(identity: str) -> Result[PermissionsResponse]:
+            await cache.remove(f"auth:permissions:{identity}")
+            return Result.success(PermissionsResponse(user_id, frozenset({"users:modify"})))
+
+        query.handle.side_effect = read_before_commit
+        await service.get_or_provision_external_user(ExternalIdentityInfo("subject", "a@b.co", "A", "B"))
+        query.handle.side_effect = None
+        query.handle.return_value = Result.success(PermissionsResponse(user_id, frozenset({"users:read"})))
+        for _ in range(2):
+            self.assertEqual({"users:read"}, (await service.get_user_permissions("subject")).value.permissions)
+        self.assertEqual(2, query.handle.await_count)
 
     async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
         cache = InMemoryCacheService()
@@ -1563,6 +1651,11 @@ class DomainInvariantsTests(unittest.TestCase):
 
         order.mark_shipped("DHL Express", "TRK-FIRST", dispatched_at)
         self.assertEqual(OrderStatus.SHIPPED, order.status)
+        order.mark_shipped("UPS", "TRK-SECOND", delivered_at)
+        self.assertEqual(
+            ("DHL Express", "TRK-FIRST", dispatched_at),
+            (order.carrier, order.tracking_code, order.updated_at_utc),
+        )
         order.mark_delivered(delivered_at)
         order.mark_shipped("UPS", "TRK-SECOND", placed + timedelta(minutes=3))
         order.mark_delivered(placed + timedelta(minutes=4))
@@ -1920,6 +2013,17 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthRateLimitTests(unittest.TestCase):
+    def test_sweep_removes_expired_clients_without_scanning_on_every_request(self) -> None:
+        limiter = FixedWindowRateLimiter(permit_limit=1, window_seconds=60)
+        for index in range(10_002):
+            limiter._try_acquire(str(index), 0)
+        windows = limiter._windows
+        limiter._try_acquire("active", 50)
+        self.assertIs(windows, limiter._windows)
+        limiter._try_acquire("new", 60)
+        self.assertEqual({"active", "new"}, set(limiter._windows))
+        self.assertEqual(49, limiter._try_acquire("active", 61))
+
     def test_fixed_window_limits_each_client_and_resets(self) -> None:
         limiter = FixedWindowRateLimiter(permit_limit=2, window_seconds=60)
         self.assertIsNone(limiter._try_acquire("a", 0.0))
@@ -1937,6 +2041,20 @@ class SerializationTests(unittest.TestCase):
         data = encode(event)
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
+
+
+class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_trace_header_does_not_block_an_otherwise_valid_delivery(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        runtime = create_event_bus(EventBusConfig(transport="RabbitMq"))
+        handler = AsyncMock()
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", handler)
+        event = _sample_event("Order")
+        message = SimpleNamespace(body=json.dumps(encode(event)).encode(), headers={"traceparent": b"\xff"})
+        self.assertTrue(await runtime.bus._handle(runtime.subscriptions.all()[0], message))
+        handler.assert_awaited_once_with(event)
 
 
 def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
@@ -1958,6 +2076,34 @@ def _sample_event(order_number: str) -> SampleOrderPlacedIntegrationEvent:
 
 
 class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_releases_active_queued_and_blocked_publishers_and_allows_restart(self) -> None:
+        runtime = _in_memory_bus(consumer_concurrency=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+        delivered: list[str] = []
+
+        async def consume(event: SampleOrderPlacedIntegrationEvent) -> None:
+            entered.set()
+            await release.wait()
+            delivered.append(event.order_number)
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", consume)
+        bus = runtime.bus
+        await bus.start()
+        self.addAsyncCleanup(bus.stop)
+        publishers = [asyncio.create_task(bus.publish(_sample_event(str(i)))) for i in range(40)]
+        async with asyncio.timeout(5):
+            await entered.wait()
+            self.assertEqual(32, await bus.pending_count("orders"))
+            await bus.stop()
+            await asyncio.gather(*publishers, return_exceptions=True)
+            self.assertTrue(all(task.cancelled() for task in publishers))
+            with self.assertRaisesRegex(RuntimeError, "has not started"):
+                await bus.publish(_sample_event("stopped"))
+            await bus.start()
+            release.set()
+            await bus.publish(_sample_event("restarted"))
+        self.assertEqual(["restarted"], delivered)
+
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
@@ -2029,11 +2175,26 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
                 await bus.publish(event)
             self.assertEqual([dead_letters[0].id], [item.id for item in diagnostics.dead_letters()])
 
-            self.assertFalse(await diagnostics.replay_dead_letter(uuid4()))
+            unknown = await diagnostics.replay_dead_letter(uuid4())
+            self.assertEqual(ErrorType.NOT_FOUND, unknown.error.error_type)
+            with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
+                again = await diagnostics.replay_dead_letter(dead_letters[0].id)
+            self.assertEqual(
+                Error.conflict(
+                    "EventBus.ReplayFailed", "The handler failed again: Downstream schema unavailable"
+                ),
+                again.error,
+            )
+            # A failed replay keeps the dead letter and its id.
+            self.assertEqual([dead_letters[0].id], [item.id for item in diagnostics.dead_letters()])
             poison_fail = False
-            self.assertTrue(await diagnostics.replay_dead_letter(dead_letters[0].id))
+            self.assertTrue((await diagnostics.replay_dead_letter(dead_letters[0].id)).is_success)
             self.assertTrue(await diagnostics.wait_for_idle(3.0))
             self.assertEqual([], diagnostics.dead_letters())
+
+            # The in-memory bus has nothing to redrive.
+            self.assertEqual(0, await diagnostics.redrive("shipments.poison"))
+            self.assertIsNone(await diagnostics.redrive("nobody.listens"))
         finally:
             await bus.stop()
 
@@ -2160,6 +2321,89 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             await runtime.bus.stop()
 
 
+class DeadLetterEndpointTests(unittest.IsolatedAsyncioTestCase):
+    """The replay and redrive endpoints over a bus the test owns. They never touch the database."""
+
+    def _client(self, transport: str) -> tuple[Any, Any]:
+        import httpx
+
+        from modular_monolith.api.main import create_app
+
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport=transport,
+                options=EventBusOptions(max_delivery_attempts=1),
+                rabbitmq=RabbitMqOptions(connection_string="amqp://guest:guest@127.0.0.1:1/"),
+            )
+        )
+        with (
+            patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True),
+            patch("modular_monolith.api.main.create_event_bus", return_value=runtime),
+        ):
+            app = create_app()
+
+        async def _operator(_request: Any) -> AuthContext:
+            permissions = frozenset({"system:read", "system:manage"})
+            return AuthContext(user_id=uuid4(), identity_id="ops", email=None, permissions=permissions)
+
+        app.state.auth_resolver = _operator
+        return runtime, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    async def test_a_replay_that_fails_again_is_a_conflict_and_memory_has_nothing_to_redrive(self) -> None:
+        runtime, client = self._client("InMemory")
+        broken = True
+
+        async def _handler(_ev: SampleOrderPlacedIntegrationEvent) -> None:
+            if broken:
+                raise RuntimeError("boom")
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "test.dead-letter", "Handler", _handler)
+        await runtime.bus.start()
+        self.addAsyncCleanup(runtime.bus.stop)
+        async with client:
+            with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
+                with self.assertRaises(RuntimeError):
+                    await runtime.bus.publish(_sample_event("ORD-DL"))
+                listed = (await client.get("/api/system/event-bus/dead-letters")).json()
+                replay = f"/api/system/event-bus/dead-letters/{listed[0]['id']}/replay"
+                failed = await client.post(replay)
+            self.assertEqual(409, failed.status_code)
+            self.assertEqual("application/problem+json", failed.headers["content-type"])
+            self.assertEqual("EventBus.ReplayFailed", failed.json()["title"])
+            self.assertEqual("The handler failed again: boom", failed.json()["detail"])
+            still_listed = (await client.get("/api/system/event-bus/dead-letters")).json()
+            self.assertEqual([listed[0]["id"]], [d["id"] for d in still_listed])
+
+            broken = False
+            self.assertEqual(204, (await client.post(replay)).status_code)
+            self.assertEqual([], (await client.get("/api/system/event-bus/dead-letters")).json())
+            self.assertEqual(404, (await client.post(replay)).status_code)
+
+            redriven = await client.post("/api/system/event-bus/subscriptions/test.dead-letter/redrive")
+            self.assertEqual((200, {"moved": 0}), (redriven.status_code, redriven.json()))
+            unknown = await client.post("/api/system/event-bus/subscriptions/unknown/redrive")
+            self.assertEqual((404, "General.NotFound"), (unknown.status_code, unknown.json()["title"]))
+
+    async def test_redrive_is_service_unavailable_while_the_broker_is_unreachable(self) -> None:
+        runtime, client = self._client("RabbitMq")
+        name = "test.offline"
+
+        async def _handler(_ev: SampleOrderPlacedIntegrationEvent) -> None: ...
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, name, "Handler", _handler)
+        async with client:
+            with self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"):
+                offline = await client.post(f"/api/system/event-bus/subscriptions/{name}/redrive")
+            self.assertEqual(503, offline.status_code)
+            self.assertEqual("application/problem+json", offline.headers["content-type"])
+            self.assertEqual("General.ServiceUnavailable", offline.json()["title"])
+            self.assertEqual("https://tools.ietf.org/html/rfc7231#section-6.6.4", offline.json()["type"])
+            unknown = await client.post("/api/system/event-bus/subscriptions/unknown/redrive")
+            self.assertEqual(404, unknown.status_code)
+            subscriptions = (await client.get("/api/system/architecture")).json()["eventBus"]["subscriptions"]
+            self.assertEqual({0}, {s["deadLetterQueueMessages"] for s in subscriptions})
+
+
 class ReviewFixesTests(unittest.TestCase):
     """Exact money, column limits and the cancellation Shipments decides."""
 
@@ -2199,7 +2443,8 @@ class ReviewFixesTests(unittest.TestCase):
             response = client.post("/", content=f'{{"unitPrice":{raw}}}', headers={"Content-Type": "application/json"})
             self.assertEqual(200, response.status_code)
             self.assertEqual(b'{"price":' + expected + b',"name":"x"}', response.content)
-        for bad in ('{"unitPrice":"12.34"}', "{bad", ""):
+        nested = "[" * 2000 + "]" * 2000
+        for bad in ('{"unitPrice":"12.34"}', "{bad", "", nested, '{"unitPrice":1e99999999999999999999}'):
             response = client.post("/", content=bad, headers={"Content-Type": "application/json"})
             self.assertEqual(400, response.status_code)
             self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])

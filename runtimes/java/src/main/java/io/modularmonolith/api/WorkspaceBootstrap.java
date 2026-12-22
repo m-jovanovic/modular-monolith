@@ -76,6 +76,10 @@ public final class WorkspaceBootstrap implements SmartInitializingSingleton {
             seedDemoWorkspace();
             awaitInitialOutboxDrain();
         }
+
+        if (!config.isOidcMode() && !config.firstAdminEmail().isEmpty()) {
+            usersFacade.ensureFirstAdmin(config.firstAdminEmail(), config.firstAdminPassword());
+        }
     }
 
     private void applyModuleMigrations() {

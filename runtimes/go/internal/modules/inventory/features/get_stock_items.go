@@ -81,8 +81,9 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 
 func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		lowStockOnly, _ := strconv.ParseBool(r.URL.Query().Get("lowStockOnly"))
-		page, pageSize := web.PagingFromQuery(r)
+		q := r.URL.Query()
+		lowStockOnly, _ := strconv.ParseBool(q.Get("lowStockOnly"))
+		page, pageSize := web.PagingFromQuery(q)
 		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

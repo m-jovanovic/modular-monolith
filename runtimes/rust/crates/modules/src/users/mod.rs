@@ -16,6 +16,9 @@ use axum::middleware::from_fn_with_state;
 use database::UsersDb;
 use database::SCHEMA;
 use features::change_user_role::change_role;
+use features::change_user_status::change_status;
+use features::create_first_admin::CreateFirstAdminCommand;
+use features::create_first_admin::CreateFirstAdminHandler;
 use features::get_user::get_current_user;
 use features::get_users::get_users;
 use features::login_user::login_user;
@@ -74,33 +77,27 @@ impl UsersModule {
         });
 
         let mut routes = OutboxRoutes::default();
-        let m = Arc::clone(&module);
+        let pool = ctx.pool.clone();
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             UserRegisteredDomainEvent::EVENT_TYPE,
             "UserRegisteredDomainEventHandler",
             move |id, at, ev: UserRegisteredDomainEvent| {
-                let m = Arc::clone(&m);
+                let pool = pool.clone();
+                let bus = Arc::clone(&bus);
                 async move {
-                    UserRegisteredDomainEventHandler::handle(
-                        &m.pool,
-                        m.event_bus.as_ref(),
-                        id,
-                        at,
-                        ev,
-                    )
-                    .await
+                    UserRegisteredDomainEventHandler::handle(&pool, bus.as_ref(), id, at, ev).await
                 }
             },
         );
-        let m = Arc::clone(&module);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             UserProfileUpdatedDomainEvent::EVENT_TYPE,
             "UserProfileUpdatedDomainEventHandler",
             move |id, at, ev: UserProfileUpdatedDomainEvent| {
-                let m = Arc::clone(&m);
+                let bus = Arc::clone(&bus);
                 async move {
-                    UserProfileUpdatedDomainEventHandler::handle(m.event_bus.as_ref(), id, at, ev)
-                        .await
+                    UserProfileUpdatedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
                 }
             },
         );
@@ -125,6 +122,29 @@ impl UsersModule {
         Arc::new(UsersPermissionService(Arc::clone(self)))
     }
 
+    /// Gives the configured account the `Admin` role while there is no administrator. A refusal is
+    /// logged and does not stop the host, which would otherwise be unreachable over one setting.
+    pub async fn ensure_first_admin(&self, email: &str, password: &str) {
+        let cmd = CreateFirstAdminCommand {
+            email: email.to_string(),
+            password: password.to_string(),
+        };
+        match CreateFirstAdminHandler::handle(&self.db, &self.clock, cmd).await {
+            Ok(true) => tracing::info!(
+                "Created the first administrator; FirstAdmin__Password can now be removed from the configuration"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                let issues: Vec<&str> = error
+                    .validation_errors
+                    .iter()
+                    .map(|issue| issue.description.as_str())
+                    .collect();
+                tracing::error!(%error, ?issues, "The first administrator was not created");
+            }
+        }
+    }
+
     pub fn router(self: &Arc<Self>) -> ApiRouter {
         let limiter = Arc::clone(&self.auth_rate_limit);
         let anonymous = ApiRouter::new()
@@ -137,6 +157,7 @@ impl UsersModule {
             .get("/api/users", get_users)
             .put("/api/users/me/profile", update_profile)
             .put("/api/users/{id}/role", change_role)
+            .put("/api/users/{id}/status", change_status)
             .with_state(Arc::clone(self))
     }
 

@@ -89,7 +89,7 @@ public final class GlobalRestExceptionHandler {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
     }
 
-    private static ResponseEntity<Object> routingProblem(HttpStatus status) {
+    public static ResponseEntity<Object> routingProblem(HttpStatus status) {
         boolean notAllowed = status == HttpStatus.METHOD_NOT_ALLOWED;
         Map<String, Object> problem = new LinkedHashMap<>();
         problem.put("type", notAllowed

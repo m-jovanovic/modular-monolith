@@ -102,20 +102,16 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             await rabbitMq.StartAsync();
         }
 
-        string internalNpgsqlConn =
-            $"Host={networkAlias};Port=5432;Database={dbName};Username={dbUser};Password={dbPass};Include Error Detail=true";
-        string internalDbUrl =
-            $"postgres://{dbUser}:{dbPass}@{networkAlias}:5432/{dbName}";
-
-        IContainer CreateApiContainer(string hostRuntime, string hostImage) => new ContainerBuilder(hostImage)
+        ContainerBuilder ApiContainer(string hostRuntime, string hostImage, string database = dbName) => new ContainerBuilder(hostImage)
             .WithNetwork(network)
             .WithPortBinding(8080, true)
             .WithEnvironment("APP_RUNTIME", hostRuntime)
             .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
             .WithEnvironment("ASPNETCORE_HTTP_PORTS", "8080")
             .WithEnvironment("PORT", "8080")
-            .WithEnvironment("DATABASE_URL", internalDbUrl)
-            .WithEnvironment("ConnectionStrings__Database", internalNpgsqlConn)
+            .WithEnvironment("DATABASE_URL", $"postgres://{dbUser}:{dbPass}@{networkAlias}:5432/{database}")
+            .WithEnvironment("ConnectionStrings__Database",
+                $"Host={networkAlias};Port=5432;Database={database};Username={dbUser};Password={dbPass};Include Error Detail=true")
             .WithEnvironment("Database__ApplyMigrationsOnStartup", "true")
             .WithEnvironment("Database__SeedDemoData", "true")
             .WithEnvironment("Authentication__Mode", "LocalJwt")
@@ -134,10 +130,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
                 .UntilHttpRequestIsSucceeded(req => req
                     .ForPort(8080)
                     .ForPath("/ready")
-                    .ForStatusCode(HttpStatusCode.OK)))
-            .Build();
+                    .ForStatusCode(HttpStatusCode.OK)));
 
-        await using IContainer apiContainer = CreateApiContainer(runtime, imageTag);
+        await using IContainer apiContainer = ApiContainer(runtime, imageTag).Build();
 
         try
         {
@@ -185,6 +180,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
         await Phase("4b Money: exact decimals with banker's rounding", () => VerifyMoneyAsync(runtime, baseUri, anonClient, db));
         await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
+        await Phase("5b Failed events: list, retry and move back", () => VerifyFailedEventRecoveryAsync(runtime, baseUri, anonClient, db));
         await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
         await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
         await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
@@ -197,6 +193,15 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
             cancelledPurchase = await VerifySupplierReceivingAsync(baseUri, anonClient));
 
+        await Phase("9b First administrator of a new installation", async () =>
+        {
+            // In memory on both buses: over the same broker, the two installations would take each other's events.
+            await db.ExecuteAsync("CREATE DATABASE first_admin");
+            await VerifyFirstAdministratorAsync(ApiContainer(runtime, imageTag, "first_admin")
+                .WithEnvironment("Database__SeedDemoData", "false")
+                .WithEnvironment("EventBus__Transport", "InMemory"));
+        });
+
         // In-memory delivery keeps an undelivered event in the outbox, so a successor runtime picks it up from there.
         // Over RabbitMQ the broker holds it instead, which this phase does not model.
         if (runtime == "dotnet" && rabbitMq is null && cancelledPurchase is not null)
@@ -204,7 +209,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             await Phase("10 Pending delivery survives a runtime switch", async () =>
             {
                 string successorImage = await EnsureRuntimeImageBuiltAsync(repoRoot, "typescript");
-                await using IContainer successor = CreateApiContainer("typescript", successorImage);
+                await using IContainer successor = ApiContainer("typescript", successorImage).Build();
                 await VerifyPendingDeliverySurvivesRuntimeSwitchAsync(apiContainer, successor, anonClient, db, cancelledPurchase);
             });
         }

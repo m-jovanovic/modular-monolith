@@ -49,7 +49,7 @@ describe("templates module", () => {
       authMode: "oidc",
       oidcProvider: "keycloak",
     });
-    assert.ok(keycloakCompose.includes("quay.io/keycloak/keycloak:26.1"));
+    assert.ok(keycloakCompose.includes("quay.io/keycloak/keycloak:26.8"));
     assert.ok(keycloakCompose.includes("container_name: acme-oidc-keycloak"));
     assert.ok(keycloakCompose.includes("KC_HOSTNAME_BACKCHANNEL_DYNAMIC: \"true\""));
     assert.ok(keycloakCompose.includes("./infra/keycloak:/opt/keycloak/data/import:ro"));
@@ -91,6 +91,8 @@ describe("templates module", () => {
     });
     assert.ok(localRef.includes("DATABASE_SEED_DEMO_DATA=false"));
     assert.ok(localRef.includes("AUTH_MODE=LocalJwt"));
+    // Blank: a project must never start with an administrator whose password is public.
+    assert.match(localRef, /^FIRST_ADMIN_EMAIL=\nFIRST_ADMIN_PASSWORD=$/m);
     assert.ok(localRef.includes("CATALOG_UPSTREAM=http://api:8080"));
     assert.ok(localRef.includes("WEB_PORT=3000"));
 
@@ -149,12 +151,12 @@ describe("templates module", () => {
     const base = { projectName: "acme", runtime: "go", includeUi: false };
     const inMemory = buildDockerCompose(base);
     assert.ok(inMemory.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-InMemory}"));
-    assert.equal(inMemory.includes("rabbitmq:4.2-management-alpine"), false);
+    assert.equal(inMemory.includes("rabbitmq:4.4-management-alpine"), false);
     assert.equal(inMemory.includes("Channels"), false);
 
     const rabbit = buildDockerCompose({ ...base, eventBus: "rabbitmq" });
     assert.ok(rabbit.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-RabbitMq}"));
-    assert.ok(rabbit.includes("rabbitmq:4.2-management-alpine"));
+    assert.ok(rabbit.includes("rabbitmq:4.4-management-alpine"));
     assert.ok(rabbit.includes("EventBus__RabbitMq__ConnectionString"));
 
     const env = buildEnvExample({ projectName: "acme", mode: "reference", authMode: "local-jwt", includeUi: false, eventBus: "rabbitmq" });
@@ -178,9 +180,9 @@ describe("templates module", () => {
       mode: "reference",
       includeUi: true,
     });
-    assert.equal(agentsDotnetRef.includes("polyglot-adapters.md"), false);
-    assert.ok(agentsDotnetRef.includes("frontend-feature/SKILL.md"));
-    assert.ok(agentsDotnetRef.includes("**Catalog**"));
+    assert.ok(agentsDotnetRef.includes("dotnet ef migrations add"));
+    assert.ok(agentsDotnetRef.includes("`web/`"));
+    assert.ok(agentsDotnetRef.includes("`catalog`"));
 
     const agentsRustSkel = buildAgentsMd({
       projectName: "acme",
@@ -188,8 +190,10 @@ describe("templates module", () => {
       mode: "skeleton",
       includeUi: false,
     });
-    assert.ok(agentsRustSkel.includes("polyglot-adapters.md"));
-    assert.equal(agentsRustSkel.includes("frontend-feature/SKILL.md"), false);
+    assert.ok(agentsRustSkel.includes("crates/modules/src/<module>/database/schema.sql"));
+    assert.equal(agentsRustSkel.includes("dotnet ef"), false);
+    assert.equal(agentsRustSkel.includes("`web/`"), false);
+    assert.equal(agentsRustSkel.includes("`catalog`"), false);
     assert.ok(agentsRustSkel.includes("DOMAIN_BRIEF.md"));
 
     const brief = buildDomainBriefMd({ projectName: "acme", runtimeDescriptor: rustRt });

@@ -3,11 +3,11 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Products;
 
@@ -38,7 +38,11 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+        await using DbTransaction? transaction = searchPattern is null
+            ? null
+            : await connection.BeginTransactionAsync(cancellationToken);
+
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             Sql(where, planPerCall: searchPattern is not null),
             new
             {
@@ -47,10 +51,17 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
                 SearchPattern = searchPattern,
                 PageSize = pageSize,
                 Offset = offset
-            });
+            },
+            transaction,
+            cancellationToken: cancellationToken));
 
         int totalCount = await multi.ReadSingleAsync<int>();
         ProductResponse[] items = (await multi.ReadAsync<ProductResponse>()).ToArray();
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         return new PagedList<ProductResponse>(items, page, pageSize, totalCount);
     }
@@ -62,7 +73,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
     /// </summary>
     private static string Sql(string where, bool planPerCall) =>
         $"""
-        {(planPerCall ? "BEGIN; SET LOCAL plan_cache_mode = force_custom_plan;" : string.Empty)}
+        {(planPerCall ? "SET LOCAL plan_cache_mode = force_custom_plan;" : string.Empty)}
 
         SELECT COUNT(*)::int
         FROM catalog.products p
@@ -90,8 +101,6 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         ) p
         JOIN catalog.categories c ON c.id = p.category_id
         ORDER BY p.created_at_utc DESC, p.id DESC;
-
-        {(planPerCall ? "COMMIT;" : string.Empty)}
         """;
 }
 

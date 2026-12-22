@@ -62,9 +62,9 @@ export function describeShortages(shortages: readonly string[]): string {
 export class ReserveOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ReserveOrderStockCommand): Promise<Result<void>> {
@@ -75,11 +75,7 @@ export class ReserveOrderStockCommandHandler {
       }
 
       const utcNow = this.deps.clock();
-      const distinctProductIds = Array.from(
-        new Set(command.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-
-      const lockedItems = await tx.getByProductIdsForUpdate(distinctProductIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(command.lines.map((line) => line.productId));
 
       const shortages: string[] = [];
       for (const line of command.lines) {
@@ -125,7 +121,7 @@ export class ReserveOrderStockCommandHandler {
         reservedSnapshots.push({
           productId: line.productId,
           sku: stockItem.sku,
-          productName: stockItem.productName,
+          productName: line.productName,
           quantity: line.quantity,
         });
       }
@@ -209,9 +205,9 @@ export function createOrderPlacedIntegrationEventHandler(
     async handle(integrationEvent: OrderPlacedIntegrationEvent): Promise<void> {
       const res = await handler.handle({
         customerId: integrationEvent.customerId ?? null,
-          orderId: integrationEvent.orderId,
+        orderId: integrationEvent.orderId,
         orderNumber: integrationEvent.orderNumber,
-        recipientName: integrationEvent.customerName,
+        recipientName: integrationEvent.recipientName ?? integrationEvent.customerName,
         shippingStreet: integrationEvent.shippingStreet,
         shippingCity: integrationEvent.shippingCity,
         shippingCountry: integrationEvent.shippingCountry,

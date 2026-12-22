@@ -13,11 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
-using Npgsql;
-using OpenTelemetry.Logs;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Trace;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
@@ -25,6 +20,11 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Common.Web;
+using Npgsql;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 namespace ModularMonolith.Common;
 
@@ -149,14 +149,14 @@ public static class InfrastructureConfiguration
             // workflow alone runs about 80, each module's outbox and inbox SQL counted once per schema, and every
             // combination of list filters is a statement of its own): a smaller one keeps evicting statements and
             // preparing them again.
-            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Max Auto Prepare"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 256;
             }
 
             // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
             // (Npgsql would otherwise allow 100). A connection string that sets its own pool size wins.
-            if (!databaseConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase))
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Maximum Pool Size"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
             }
@@ -168,6 +168,7 @@ public static class InfrastructureConfiguration
         services.TryAddSingleton<OutboxSerializerRegistry>();
         services.TryAddSingleton<OutboxActivityTracker>();
         services.TryAddSingleton<OutboxWorkerCount>();
+        services.TryAddSingleton<OutboxRecovery>();
         services.Configure<OutboxOptions>(configuration.GetSection(OutboxOptions.SectionName));
 
         services.AddEventBus(configuration);
@@ -189,6 +190,7 @@ public static class InfrastructureConfiguration
     {
         services.Configure<AuthenticationSettings>(configuration.GetSection(AuthenticationSettings.SectionName));
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
+        services.Configure<FirstAdminOptions>(configuration.GetSection(FirstAdminOptions.SectionName));
 
         AuthenticationSettings authSettings = configuration
             .GetSection(AuthenticationSettings.SectionName)
@@ -202,6 +204,16 @@ public static class InfrastructureConfiguration
         if (authSettings.IsOidcMode && string.IsNullOrWhiteSpace(authSettings.Oidc.Audience))
         {
             throw new InvalidOperationException("Authentication:Oidc:Audience is required in OIDC mode.");
+        }
+
+        FirstAdminOptions firstAdmin = configuration
+            .GetSection(FirstAdminOptions.SectionName)
+            .Get<FirstAdminOptions>() ?? new FirstAdminOptions();
+
+        if (!authSettings.IsOidcMode &&
+            string.IsNullOrWhiteSpace(firstAdmin.Email) != string.IsNullOrEmpty(firstAdmin.Password))
+        {
+            throw new InvalidOperationException("FirstAdmin:Email and FirstAdmin:Password must be configured together.");
         }
 
         services
@@ -291,6 +303,7 @@ public static class InfrastructureConfiguration
         services.AddTransient<IClaimsTransformation, CustomClaimsTransformation>();
         services.AddTransient<IAuthorizationHandler, PermissionAuthorizationHandler>();
         services.AddSingleton<IAuthorizationPolicyProvider, PermissionAuthorizationPolicyProvider>();
+        services.AddSingleton<IAuthorizationMiddlewareResultHandler, UnknownUserResultHandler>();
     }
 
     private static void ConfigureOpenTelemetry(
@@ -358,7 +371,9 @@ public static class InfrastructureConfiguration
             .AddHealthChecks()
             .AddDbContextCheck<TDbContext>(
                 name: $"schema:{schemaName}",
-                tags: ["ready", "database", moduleName.ToLowerInvariant()]);
+                tags: ["ready", "database", moduleName.ToLowerInvariant()],
+                customTestQuery: (context, token) => context.Database.GetDbConnection().ExecuteScalarAsync<bool>(
+                    new CommandDefinition("SELECT to_regnamespace(@schemaName) IS NOT NULL", new { schemaName }, cancellationToken: token)));
 
         return services;
     }

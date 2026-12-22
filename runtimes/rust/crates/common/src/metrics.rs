@@ -11,6 +11,8 @@ use crate::telemetry::unix_time_nanos;
 pub const HTTP_SERVER_REQUEST_DURATION: &str = "http.server.request.duration";
 pub const OUTBOX_DISPATCHED: &str = "outbox.dispatched";
 pub const OUTBOX_FAILED: &str = "outbox.failed";
+/// Messages that used up their attempts and now wait for an operator.
+pub const OUTBOX_PARKED: &str = "outbox.parked";
 pub const EVENT_BUS_PUBLISHED: &str = "eventbus.published";
 pub const EVENT_BUS_DELIVERED: &str = "eventbus.delivered";
 pub const EVENT_BUS_RETRIED: &str = "eventbus.retried";
@@ -24,7 +26,7 @@ pub const HTTP_DURATION_BOUNDS: [f64; 14] = [
 fn unit(name: &str) -> &'static str {
     match name {
         HTTP_SERVER_REQUEST_DURATION => "s",
-        OUTBOX_DISPATCHED | OUTBOX_FAILED => "{message}",
+        OUTBOX_DISPATCHED | OUTBOX_FAILED | OUTBOX_PARKED => "{message}",
         EVENT_BUS_PUBLISHED => "{event}",
         _ => "{delivery}",
     }
@@ -199,6 +201,7 @@ mod tests {
         assert!(m.collect(1).is_empty());
         m.add(OUTBOX_DISPATCHED, 2, &[("context", "orders")]);
         m.add(OUTBOX_DISPATCHED, 1, &[("context", "orders")]);
+        m.add(OUTBOX_PARKED, 1, &[("context", "orders")]);
         m.add(EVENT_BUS_PUBLISHED, 1, &[("topic", "t")]);
         m.add(EVENT_BUS_DELIVERED, 1, &[]);
         m.record(HTTP_SERVER_REQUEST_DURATION, 0.005, &[("http.route", "/a")]);
@@ -212,13 +215,15 @@ mod tests {
                 EVENT_BUS_DELIVERED,
                 EVENT_BUS_PUBLISHED,
                 HTTP_SERVER_REQUEST_DURATION,
-                OUTBOX_DISPATCHED
+                OUTBOX_DISPATCHED,
+                OUTBOX_PARKED
             ]
         );
         let dispatched = &out[3];
         assert_eq!(dispatched["unit"], "{message}");
         assert_eq!(dispatched["sum"]["isMonotonic"], true);
         assert_eq!(dispatched["sum"]["dataPoints"][0]["asInt"], "3");
+        assert_eq!(out[4]["unit"], "{message}");
         assert_eq!(out[1]["unit"], "{event}");
         assert_eq!(out[0]["unit"], "{delivery}");
         let hist = &out[2];

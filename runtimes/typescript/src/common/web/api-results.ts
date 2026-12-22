@@ -129,13 +129,9 @@ class JsonNumber {
   public constructor(public readonly value: number, public readonly source: string) {}
 }
 
-function fieldMatches(kind: BodyField, value: unknown): boolean {
-  if (Array.isArray(kind)) {
-    const [itemSchema] = kind as readonly [BodySchema];
-    return value === null || (Array.isArray(value) && value.every((item) => readObject(item, itemSchema) !== undefined));
-  }
+function fieldMatches(kind: BodyField & string, value: unknown): boolean {
   if (value === null) {
-    return typeof kind === "string" && (kind === "string" || kind.endsWith("?"));
+    return kind === "string" || kind.endsWith("?");
   }
   if (kind === "money") {
     return value instanceof JsonNumber;
@@ -143,7 +139,8 @@ function fieldMatches(kind: BodyField, value: unknown): boolean {
   const plain = value instanceof JsonNumber ? value.value : value;
   switch (kind) {
     case "string":
-      return typeof plain === "string";
+      // PostgreSQL text cannot store NUL. Lone surrogates would silently change during UTF-8 encoding.
+      return typeof plain === "string" && !/[\0\uD800-\uDFFF]/u.test(plain);
     case "number":
     case "number?":
       return typeof plain === "number";
@@ -170,16 +167,27 @@ function readObject(value: unknown, schema: BodySchema): Record<string, unknown>
       continue;
     }
     const fieldValue = byLowerKey.get(lower);
+    if (typeof kind !== "string") {
+      if (fieldValue === null) {
+        result[field] = null;
+        continue;
+      }
+      if (!Array.isArray(fieldValue)) return undefined;
+      const items = [];
+      for (const item of fieldValue) {
+        const parsed = readObject(item, kind[0]);
+        if (!parsed) return undefined;
+        items.push(parsed);
+      }
+      result[field] = items;
+      continue;
+    }
     if (!fieldMatches(kind, fieldValue)) {
       return undefined;
     }
-    result[field] = Array.isArray(kind) && Array.isArray(fieldValue)
-      ? fieldValue.map((item) => readObject(item, (kind as readonly [BodySchema])[0]))
-      : kind === "money" && fieldValue instanceof JsonNumber
-        ? Money.of(fieldValue.source)
-        : fieldValue instanceof JsonNumber
-          ? fieldValue.value
-          : fieldValue;
+    result[field] = fieldValue instanceof JsonNumber
+      ? kind === "money" ? Money.of(fieldValue.source) : fieldValue.value
+      : fieldValue;
   }
   return result;
 }
@@ -264,6 +272,20 @@ export function routingProblemResponse(status: 404 | 405): Response {
     status,
     headers: { "Content-Type": "application/problem+json; charset=utf-8" },
   });
+}
+
+/** A 503 `General.ServiceUnavailable` body for a dependency that is unreachable right now. */
+export function serviceUnavailableResponse(c: Context<AppHttpEnv>, detail: string): Response {
+  return c.json(
+    {
+      type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+      title: "General.ServiceUnavailable",
+      status: 503,
+      detail,
+    },
+    503,
+    { "Content-Type": "application/problem+json; charset=utf-8" },
+  );
 }
 
 /** True when `path` is mapped for some method other than `method`, so the request deserves a 405, not a 404. */

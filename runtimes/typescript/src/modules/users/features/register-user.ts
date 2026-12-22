@@ -19,7 +19,10 @@ export interface RegisterUserCommand {
 
 export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainError[] {
   const v = new Validator();
-  v.notEmpty("Email", cmd.email).maxLength("Email", cmd.email, MAX_EMAIL_LENGTH).format("Email", isValidEmail(cmd.email));
+  v.notEmpty("Email", cmd.email)
+    .maxLength("Email", cmd.email, MAX_EMAIL_LENGTH)
+    .maxLength("Email", cmd.email.trim().toLowerCase(), MAX_EMAIL_LENGTH)
+    .format("Email", isValidEmail(cmd.email));
   v.notEmpty("Password", cmd.password).minLength("Password", cmd.password, 8).maxLength("Password", cmd.password, 128);
   v.notEmpty("FirstName", cmd.firstName).maxLength("FirstName", cmd.firstName, 100);
   v.notEmpty("LastName", cmd.lastName).maxLength("LastName", cmd.lastName, 100);
@@ -29,10 +32,10 @@ export function validateRegisterUser(cmd: RegisterUserCommand): readonly DomainE
 export class RegisterUserCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  passwordHasher: Argon2idPasswordHasher;
-  clock: Clock;
-},
+      db: UsersDb;
+      passwordHasher: Argon2idPasswordHasher;
+      clock: Clock;
+    },
   ) {}
 
   /** Public self-registration: always a Customer. */
@@ -40,7 +43,7 @@ export class RegisterUserCommandHandler {
     return this.handleWithRole(command, Role.Customer);
   }
 
-  /** Seeder-only path that registers an account with a given role. Never mapped to HTTP. */
+  /** Registers an account with a given role, for the demo seeder and the first administrator. Never mapped to HTTP. */
   public async handleWithRole(command: RegisterUserCommand, targetRole: Role): Promise<Result<string>> {
     const failures = validateRegisterUser(command);
     if (failures.length > 0) {

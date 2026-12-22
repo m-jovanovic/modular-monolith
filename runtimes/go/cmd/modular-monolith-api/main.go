@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -161,6 +162,12 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 		}
 	}
 
+	if cfg.FirstAdminEmail != "" && strings.EqualFold(cfg.AuthMode, "LocalJwt") {
+		if err := usersMod.EnsureFirstAdmin(ctx, cfg.FirstAdminEmail, cfg.FirstAdminPassword); err != nil {
+			return nil, err
+		}
+	}
+
 	router := web.NewRouter()
 	trustedProxies, err := web.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -173,7 +180,7 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	invMod.MapEndpoints(router, guard)
 	ordMod.MapEndpoints(router, guard)
 	shpMod.MapEndpoints(router, guard)
-	mapSystemEndpoints(router, pool, cfg, tracer, bus, diagnostics, guard)
+	mapSystemEndpoints(router, pool, cfg, tracer, bus, diagnostics, outboxes, guard)
 
 	handler := web.CORSMiddleware(
 		cfg.CorsAllowedOrigins,
@@ -374,6 +381,7 @@ func mapSystemEndpoints(
 	tracer *common.Telemetry,
 	bus eventbus.Bus,
 	diagnostics *eventbus.Diagnostics,
+	outboxes []*outbox.Processor,
 	guard *auth.Guard,
 ) {
 	router.Handle("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -402,7 +410,8 @@ func mapSystemEndpoints(
 			if err != nil {
 				overall = "Unhealthy"
 				httpStatus = http.StatusServiceUnavailable
-				msg := err.Error()
+				slog.WarnContext(r.Context(), "schema readiness check failed", "schema", sc, "error", err)
+				msg := "Schema readiness check failed."
 				check.Status = "Unhealthy"
 				check.Error = &msg
 			}
@@ -458,11 +467,53 @@ func mapSystemEndpoints(
 		if !ok {
 			return
 		}
-		if !diagnostics.ReplayDeadLetter(r.Context(), id) {
+		found, err := diagnostics.ReplayDeadLetter(r.Context(), id)
+		switch {
+		case !found:
 			w.WriteHeader(http.StatusNotFound)
+		case err != nil:
+			web.WriteProblem(w, domain.NewConflict("EventBus.ReplayFailed", "The handler failed again: "+err.Error()))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+
+	router.Handle("POST /api/system/event-bus/subscriptions/{name}/redrive", guard.RequirePermission(auth.PermSystemManage, func(w http.ResponseWriter, r *http.Request) {
+		moved, found, err := diagnostics.Redrive(r.Context(), r.PathValue("name"))
+		switch {
+		case !found:
+			web.WriteRoutingProblem(w, http.StatusNotFound)
+		case err != nil:
+			slog.ErrorContext(r.Context(), "redriving dead letters failed", "subscription", r.PathValue("name"), "moved", moved, "error", err)
+			web.WriteServiceUnavailable(w, "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.")
+		default:
+			web.WriteJSON(w, http.StatusOK, map[string]int{"moved": moved})
+		}
+	}))
+
+	router.Handle("GET /api/system/outbox/failed", guard.RequirePermission(auth.PermSystemRead, func(w http.ResponseWriter, r *http.Request) {
+		messages, err := outbox.ListFailed(r.Context(), outboxes)
+		if err != nil {
+			web.WriteUnexpectedError(w, err)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteJSON(w, http.StatusOK, messages)
+	}))
+
+	router.Handle("POST /api/system/outbox/{module}/{id}/retry", guard.RequirePermission(auth.PermSystemManage, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := web.ParsePathUUID(w, r, "id")
+		if !ok {
+			return
+		}
+		retried, err := outbox.Retry(r.Context(), outboxes, r.PathValue("module"), id)
+		switch {
+		case err != nil:
+			web.WriteUnexpectedError(w, err)
+		case !retried:
+			web.WriteRoutingProblem(w, http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
 	}))
 
 	// Always mapped: an empty list tells the console there is nothing to offer.

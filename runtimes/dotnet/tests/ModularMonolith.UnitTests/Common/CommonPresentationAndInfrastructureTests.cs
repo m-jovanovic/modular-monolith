@@ -2,8 +2,10 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Database;
@@ -17,6 +19,23 @@ namespace ModularMonolith.UnitTests.Common;
 
 public sealed class CommonPresentationAndInfrastructureTests
 {
+    [Fact]
+    public void AProviderSubject_IsNeverUsedAsTheLocalOwner()
+    {
+        Guid subject = Guid.NewGuid();
+        ClaimsIdentity identity = new([
+            new Claim(CustomClaims.Sub, subject.ToString()),
+            new Claim(ClaimTypes.NameIdentifier, subject.ToString())
+        ]);
+        ClaimsPrincipal principal = new(identity);
+        Assert.False(principal.TryGetInternalUserId(out _));
+
+        Guid owner = Guid.NewGuid();
+        identity.AddClaim(new Claim(CustomClaims.InternalUserId, owner.ToString()));
+        Assert.True(principal.TryGetInternalUserId(out Guid userId));
+        Assert.Equal(owner, userId);
+    }
+
     [Theory]
     [InlineData("UserRegisteredDomainEvent.v1")]
     public void OutboxReaderPreservesRowIdentityForVersionedTypes(string wireName)
@@ -31,6 +50,10 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Equal(userId, ev.UserId);
         Assert.Equal(rowId, ev.Id);
         Assert.Equal(time, ev.OccurredOnUtc);
+        string conflictingPayload = JsonSerializer.Serialize(new { userId, id = Guid.NewGuid(), occurredOnUtc = time.AddDays(-1) });
+        var redelivered = registry.Deserialize(wireName, conflictingPayload, rowId, time);
+        Assert.Equal(rowId, redelivered.Id);
+        Assert.Equal(time, redelivered.OccurredOnUtc);
         Assert.Equal("UserRegisteredDomainEvent.v1", OutboxSerializerRegistry.WireName(ev.GetType()));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent.v2", payload, rowId, time));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent", payload, rowId, time));
@@ -50,6 +73,7 @@ public sealed class CommonPresentationAndInfrastructureTests
             (Error.Problem("Domain.Bad", "Bad request"), StatusCodes.Status400BadRequest, "Domain.Bad"),
             (Error.NotFound("Domain.Missing", "Not found"), StatusCodes.Status404NotFound, "Domain.Missing"),
             (Error.Conflict("Domain.Clash", "Conflict"), StatusCodes.Status409Conflict, "Domain.Clash"),
+            (Error.Unavailable("Broker down"), StatusCodes.Status503ServiceUnavailable, "General.ServiceUnavailable"),
             (Error.Failure("Domain.Crash", "Internal"), StatusCodes.Status500InternalServerError, "Server failure")
         ];
 
@@ -179,6 +203,38 @@ public sealed class CommonPresentationAndInfrastructureTests
     }
 
     [Fact]
+    public void FirstAdministrator_NeedsBothEmailAndPassword_InLocalJwtMode()
+    {
+        FirstAdminOptions configured = Configure("LocalJwt", "owner@example.com", " spaced password ");
+        Assert.Equal("owner@example.com", configured.Email);
+        Assert.Equal(" spaced password ", configured.Password);
+
+        Assert.Throws<InvalidOperationException>(() => Configure("LocalJwt", "owner@example.com", ""));
+        Assert.Throws<InvalidOperationException>(() => Configure("LocalJwt", " ", "Owner!Passw0rd"));
+
+        // Compose passes empty strings for unset values, and OIDC mode does not use the pair.
+        Assert.Equal(string.Empty, Configure("LocalJwt", "", "").Email);
+        Assert.Equal("owner@example.com", Configure("Oidc", "owner@example.com", "").Email);
+
+        static FirstAdminOptions Configure(string mode, string email, string password)
+        {
+            IConfiguration configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Authentication:Mode"] = mode,
+                    ["Authentication:Oidc:Audience"] = "modular-monolith-api",
+                    ["FirstAdmin:Email"] = email,
+                    ["FirstAdmin:Password"] = password
+                })
+                .Build();
+            using ServiceProvider services = new ServiceCollection()
+                .AddCommonInfrastructure(configuration, "tests")
+                .BuildServiceProvider();
+            return services.GetRequiredService<IOptions<FirstAdminOptions>>().Value;
+        }
+    }
+
+    [Fact]
     public void ModuleSchemaRegistry_EnforcesUniqueSchemaOwnership()
     {
         ModuleSchemaRegistry empty = new();
@@ -197,6 +253,8 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // Registering different DbContext on same schema throws
         Assert.Throws<InvalidOperationException>(() => registry.Register(modConflict));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta" }));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta", DbContextType = typeof(int) }));
     }
 
     [Fact]

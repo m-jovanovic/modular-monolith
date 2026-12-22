@@ -15,11 +15,6 @@ from modular_monolith.common.web import format_utc, problem_response
 
 
 @dataclass(frozen=True)
-class GetCategoriesQuery:
-    pass
-
-
-@dataclass(frozen=True)
 class CategoryResponse:
     id: UUID
     slug: str

@@ -76,6 +76,13 @@ pub trait EventBus: Send + Sync {
 
     /// Messages waiting for a subscription that its handler has not picked up yet.
     async fn pending_count(&self, subscription_name: &str) -> usize;
+
+    /// Messages waiting in the subscription's broker dead-letter queue.
+    async fn dead_letter_count(&self, subscription_name: &str) -> usize;
+
+    /// Moves the messages in the subscription's broker dead-letter queue back to its queue and
+    /// returns how many it moved. The in-memory transport has no such queue.
+    async fn redrive(&self, subscription_name: &str) -> AppResult<usize>;
 }
 
 pub async fn publish_integration_event<E: IntegrationEvent>(

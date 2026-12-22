@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "roots": [
+    "runtimes/dotnet/src/Api/Modules",
+    "runtimes/rust/crates/modules/src",
+    "runtimes/go/internal/modules",
+    "runtimes/typescript/src/modules",
+    "runtimes/python/modular_monolith/modules",
+    "runtimes/java/src/main/java/io/modularmonolith/modules"
+  ],
+  "requireAllRoots": true,
+  "sql": {
+    "files": {
+      "runtimes/java/src/main/resources/db/users.sql": "users",
+      "runtimes/java/src/main/resources/db/catalog.sql": "catalog",
+      "runtimes/java/src/main/resources/db/inventory.sql": "inventory",
+      "runtimes/java/src/main/resources/db/orders.sql": "orders",
+      "runtimes/java/src/main/resources/db/shipments.sql": "shipments"
+    }
+  },
+  "publicParts": ["contracts"],
+  "requiredParts": ["contracts", "domain", "features", "database"],
+  "modules": [
+    {
+      "name": "users",
+      "schema": "users",
+      "dependsOn": []
+    },
+    {
+      "name": "catalog",
+      "schema": "catalog",
+      "dependsOn": []
+    },
+    {
+      "name": "inventory",
+      "schema": "inventory",
+      "dependsOn": ["catalog", "orders", "shipments"]
+    },
+    {
+      "name": "orders",
+      "schema": "orders",
+      "dependsOn": ["catalog", "inventory", "shipments", "users"]
+    },
+    {
+      "name": "shipments",
+      "schema": "shipments",
+      "dependsOn": ["inventory", "orders"]
+    }
+  ]
+}

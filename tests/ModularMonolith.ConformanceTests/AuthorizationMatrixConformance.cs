@@ -40,6 +40,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Get, "/api/system/demo-personas", null, null),
             (HttpMethod.Get, "/api/system/event-bus/dead-letters", "system:read", null),
             (HttpMethod.Post, $"/api/system/event-bus/dead-letters/{id}/replay", "system:manage", null),
+            (HttpMethod.Post, "/api/system/event-bus/subscriptions/orders.unknown/redrive", "system:manage", null),
+            (HttpMethod.Get, "/api/system/outbox/failed", "system:read", null),
+            (HttpMethod.Post, $"/api/system/outbox/Orders/{id}/retry", "system:manage", null),
 
             (HttpMethod.Post, "/api/users/register", null, new { email = "", password = "", firstName = "", lastName = "" }),
             (HttpMethod.Post, "/api/users/login", null, new { email = "", password = "" }),
@@ -47,6 +50,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Put, "/api/users/me/profile", "users:read", new { firstName = "", lastName = "" }),
             (HttpMethod.Get, "/api/users", "users:modify", null),
             (HttpMethod.Put, $"/api/users/{id}/role", "users:modify", new { roleName = "Admin" }),
+            (HttpMethod.Put, $"/api/users/{id}/status", "users:modify", new { isActive = false }),
 
             (HttpMethod.Get, "/api/catalog/categories", null, null),
             (HttpMethod.Post, "/api/catalog/categories", "catalog:modify", new { slug = "", name = "", description = (string?)null }),

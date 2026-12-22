@@ -52,7 +52,9 @@ wait_for_postgres() {
 wait_for_rabbitmq() {
     local container_name="$1"
     for _ in $(seq 1 300); do
-        if docker exec "$container_name" rabbitmq-diagnostics -q check_port_connectivity >/dev/null 2>&1; then
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if [[ "$(docker logs "$container_name" 2>&1)" == *"Server startup complete"* ]]; then
             return 0
         fi
         sleep 0.5
@@ -205,11 +207,12 @@ if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
 fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
-echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= 95% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines 95 --show-missing-lines
+echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
+cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
 '
         docker run --rm \
             "${DOCKER_EXTRA_ARGS[@]}" \
+            -e "MIN_LINE_COVERAGE=${MIN_LINE_COVERAGE}" \
             -v "${RUST_ROOT}:/workspace" \
             -v "modular-monolith-rustup:/usr/local/rustup" \
             -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" \

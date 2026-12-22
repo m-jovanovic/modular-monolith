@@ -106,3 +106,9 @@ func (b *InMemoryBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 func (b *InMemoryBus) PendingCount(_ context.Context, subscription string) int {
 	return len(b.channels[subscription])
 }
+
+// DeadLetterCount is zero: a failed event stays in the publisher's outbox.
+func (b *InMemoryBus) DeadLetterCount(context.Context, string) int { return 0 }
+
+// Redrive has nothing to move, see DeadLetterCount.
+func (b *InMemoryBus) Redrive(context.Context, string) (int, error) { return 0, nil }

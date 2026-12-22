@@ -16,6 +16,11 @@ type Config struct {
 	ApplyMigrationsOnStartup bool
 	SeedDemoData             bool
 
+	// The first administrator, created or promoted only while no active user has the Admin role.
+	FirstAdminEmail       string
+	FirstAdminPassword    string
+	FirstAdminOidcSubject string
+
 	AuthMode                 string
 	OidcAuthority            string
 	OidcAudience             string
@@ -106,6 +111,14 @@ func LoadConfigFromEnv() (Config, error) {
 	if strings.EqualFold(authMode, "Oidc") && oidcAudience == "" {
 		return Config{}, fmt.Errorf("Authentication__Oidc__Audience must be configured in Oidc mode")
 	}
+	firstAdminEmail := FirstNonEmpty(os.Getenv("FirstAdmin__Email"), os.Getenv("FIRST_ADMIN_EMAIL"))
+	firstAdminPassword := os.Getenv("FirstAdmin__Password") // not trimmed: login compares it as typed
+	if firstAdminPassword == "" {
+		firstAdminPassword = os.Getenv("FIRST_ADMIN_PASSWORD")
+	}
+	if strings.EqualFold(authMode, "LocalJwt") && (firstAdminEmail == "") != (firstAdminPassword == "") {
+		return Config{}, fmt.Errorf("FirstAdmin__Email and FirstAdmin__Password must be configured together")
+	}
 	origins := collectCorsOrigins()
 
 	transport := FirstNonEmpty(os.Getenv("EventBus__Transport"), "InMemory")
@@ -123,6 +136,10 @@ func LoadConfigFromEnv() (Config, error) {
 		DatabaseURL:              dbURL,
 		ApplyMigrationsOnStartup: parseBoolEnv([]string{"Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"}, true),
 		SeedDemoData:             isDevelopment && strings.EqualFold(authMode, "LocalJwt") && parseBoolEnv([]string{"Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"}, true),
+
+		FirstAdminEmail:       firstAdminEmail,
+		FirstAdminPassword:    firstAdminPassword,
+		FirstAdminOidcSubject: FirstNonEmpty(os.Getenv("FirstAdmin__OidcSubject"), os.Getenv("FIRST_ADMIN_OIDC_SUBJECT")),
 
 		AuthMode:                 authMode,
 		OidcAuthority:            oidcAuthority,

@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using RabbitMQ.Client;
 using Testcontainers.RabbitMq;
@@ -64,6 +67,9 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
 
         public ConcurrentBag<Guid> Pongs { get; } = [];
 
+        /// <summary>Events that the subscription which fails at first handled in the end.</summary>
+        public ConcurrentBag<PingIntegrationEvent> Recovered { get; } = [];
+
         private int _failuresRemaining;
 
         public int FailuresRemaining
@@ -86,10 +92,16 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
 
     public sealed class FailingPingHandler(Probe probe) : IntegrationEventHandler<PingIntegrationEvent>
     {
-        public override Task Handle(PingIntegrationEvent integrationEvent, CancellationToken cancellationToken = default) =>
-            probe.ShouldFail()
-                ? throw new InvalidOperationException("Simulated failure.")
-                : Task.CompletedTask;
+        public override Task Handle(PingIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
+        {
+            if (probe.ShouldFail())
+            {
+                throw new InvalidOperationException("Simulated failure.");
+            }
+
+            probe.Recovered.Add(integrationEvent);
+            return Task.CompletedTask;
+        }
     }
 
     public sealed class PongHandler(Probe probe) : IntegrationEventHandler<PongIntegrationEvent>
@@ -142,11 +154,88 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             Assert.Equal(1, snapshot.TotalDeadLettered);
 
             probe.FailuresRemaining = 0;
-            Assert.True(await diagnostics.ReplayDeadLetterAsync(deadLetter.Id));
+            Assert.True((await diagnostics.ReplayDeadLetterAsync(deadLetter.Id)).IsSuccess);
             Assert.Empty(diagnostics.GetDeadLetters());
 
             await bus.PublishAsync(new PongIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow));
             Assert.True(await WaitUntilAsync(() => probe.Pongs.Count == 1));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Redrive_MovesDeadLettersBackOnce_ToTheFailedSubscriptionOnly()
+    {
+        const string subscription = "tests.failing-ping";
+        const string deadLetterQueue = $"{subscription}.dead-letter";
+        Probe probe = new() { FailuresRemaining = int.MaxValue };
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+
+            PingIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "redrive me");
+            using (Activity request = new Activity("request").SetIdFormat(ActivityIdFormat.W3C).Start())
+            {
+                await bus.PublishAsync(message);
+            }
+
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+            EventBusSnapshot snapshot = await diagnostics.GetSnapshotAsync();
+            Assert.Equal(1, snapshot.Subscriptions.Single(s => s.SubscriptionName == subscription).DeadLetterQueueMessages);
+            Assert.Equal(0, snapshot.Subscriptions.Single(s => s.SubscriptionName == "tests.ping").DeadLetterQueueMessages);
+            CapturedProperties original = await PeekAsync(deadLetterQueue);
+            Assert.StartsWith("00-", original.TraceParent, StringComparison.Ordinal);
+
+            // The handler still fails, so the message comes back, but one call moves it only once.
+            Assert.Equal(1, (await diagnostics.RedriveAsync(subscription)).ValueOrThrow);
+            Assert.True(await WaitUntilAsync(async () => (await diagnostics.GetSnapshotAsync()).TotalDeadLettered == 2));
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+            CapturedProperties redriven = await PeekAsync(deadLetterQueue);
+            Assert.Equal(original, redriven);
+            Assert.Equal(message.Id.ToString(), redriven.MessageId);
+
+            probe.FailuresRemaining = 0;
+            Assert.Equal(1, (await diagnostics.RedriveAsync(subscription)).ValueOrThrow);
+            Assert.True(await WaitUntilAsync(() => !probe.Recovered.IsEmpty));
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(10)));
+
+            Assert.Equal([message], probe.Recovered.ToArray());
+            Assert.Equal(["redrive me"], probe.Received.ToArray());
+            Assert.Empty(diagnostics.GetDeadLetters());
+            Assert.Equal(0, await bus.GetDeadLetterCountAsync(subscription));
+            Assert.Equal(0, (await diagnostics.RedriveAsync(subscription)).ValueOrThrow);
+            Assert.Equal(ErrorType.NotFound, (await diagnostics.RedriveAsync("tests.unknown")).Error.Type);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Redrive_WhenTheSubscriptionQueueIsMissing_FailsAndKeepsTheDeadLetter()
+    {
+        const string subscription = "tests.failing-ping";
+        Probe probe = new() { FailuresRemaining = int.MaxValue };
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            await bus.PublishAsync(new PingIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "keep me"));
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+
+            await WithChannelAsync(channel => channel.QueueDeleteAsync(subscription));
+            Assert.Equal(ErrorType.Unavailable, (await bus.RedriveAsync(subscription)).Error.Type);
+            Assert.Equal(1, await bus.GetDeadLetterCountAsync(subscription));
         }
         finally
         {
@@ -194,22 +283,51 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         }
     }
 
-    private async Task<uint> CountQueueAsync(string queue)
+    private sealed record CapturedProperties(
+        string? MessageId,
+        string? Type,
+        string? ContentType,
+        DeliveryModes DeliveryMode,
+        AmqpTimestamp Timestamp,
+        string Body,
+        string TraceParent);
+
+    /// <summary>Reads the queue's only message; closing the channel without an ack puts it back.</summary>
+    private Task<CapturedProperties> PeekAsync(string queue) =>
+        WithChannelAsync(async channel =>
+        {
+            BasicGetResult message = (await channel.BasicGetAsync(queue, autoAck: false))!;
+            IReadOnlyBasicProperties properties = message.BasicProperties;
+            return new CapturedProperties(
+                properties.MessageId,
+                properties.Type,
+                properties.ContentType,
+                properties.DeliveryMode,
+                properties.Timestamp,
+                Encoding.UTF8.GetString(message.Body.Span),
+                Encoding.UTF8.GetString((byte[])properties.Headers!["traceparent"]!));
+        });
+
+    private Task<uint> CountQueueAsync(string queue) => WithChannelAsync(channel => channel.MessageCountAsync(queue));
+
+    private async Task<T> WithChannelAsync<T>(Func<IChannel, Task<T>> action)
     {
         ConnectionFactory factory = new() { Uri = new Uri(_rabbitMq.GetConnectionString()) };
         await using IConnection connection = await factory.CreateConnectionAsync();
         await using IChannel channel = await connection.CreateChannelAsync();
-        return await channel.MessageCountAsync(queue);
+        return await action(channel);
     }
 
-    private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+    private static Task<bool> WaitUntilAsync(Func<bool> condition) => WaitUntilAsync(() => Task.FromResult(condition()));
+
+    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition)
     {
-        for (int i = 0; i < 200 && !condition(); i++)
+        for (int i = 0; i < 200 && !await condition(); i++)
         {
             await Task.Delay(50);
         }
 
-        return condition();
+        return await condition();
     }
 
     private IHost BuildHost(Probe probe, int? consumerConcurrency = null)

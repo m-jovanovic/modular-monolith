@@ -23,9 +23,9 @@ export function validateReceivePurchaseOrder(command: ReceivePurchaseOrderComman
 export class ReceivePurchaseOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ReceivePurchaseOrderCommand): Promise<Result<void>> {
@@ -50,9 +50,6 @@ export class ReceivePurchaseOrderCommandHandler {
       const item = items.get(order.productId);
       if (!item) return Result.fail(InventoryErrors.stockItemNotFound(order.productId));
       if (item.isDiscontinued) return Result.fail(PurchaseOrderErrors.discontinued);
-      if (item.quantityOnHand > 2_147_483_647 - command.quantity) {
-        return Result.fail(PurchaseOrderErrors.stockCapacityExceeded);
-      }
       const movement = item.restock(command.quantity, reference, now);
       if (movement.isFailure) return movement;
 

@@ -17,6 +17,13 @@ export interface IEventBus {
   readonly transportName: string;
   publish<TEvent extends IIntegrationEvent>(event: TEvent): Promise<void>;
   pendingCount(subscriptionName: string): Promise<number>;
+  /** How many messages wait in the subscription's broker dead-letter queue. */
+  deadLetterCount(subscriptionName: string): Promise<number>;
+  /**
+   * Moves the messages in the subscription's broker dead-letter queue back to its queue and resolves to how
+   * many it moved. The in-memory transport has no such queue.
+   */
+  redrive(subscriptionName: string): Promise<number>;
   start(): void;
   stop(): Promise<void>;
 }

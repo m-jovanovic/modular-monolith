@@ -136,79 +136,64 @@ impl InventoryModule {
         );
         let subs = ctx.subscriptions.as_ref();
 
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "inventory.product-published",
             "ProductPublishedIntegrationEventHandler",
-            move |event: ProductPublishedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    ProductPublishedIntegrationEventHandler::handle(
-                        &m.db,
-                        &m.clock,
-                        &m.opening_stock,
-                        event,
-                    )
-                    .await
-                }
+            |m, event: ProductPublishedIntegrationEvent| async move {
+                ProductPublishedIntegrationEventHandler::handle(
+                    &m.db,
+                    &m.clock,
+                    &m.opening_stock,
+                    event,
+                )
+                .await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "inventory.product-discontinued",
             "ProductDiscontinuedIntegrationEventHandler",
-            move |event: ProductDiscontinuedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    ProductDiscontinuedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: ProductDiscontinuedIntegrationEvent| async move {
+                ProductDiscontinuedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "inventory.order-placed",
             "OrderPlacedIntegrationEventHandler",
-            move |event: OrderPlacedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    OrderPlacedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: OrderPlacedIntegrationEvent| async move {
+                OrderPlacedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "inventory.order-cancellation-accepted",
             "OrderCancellationAcceptedIntegrationEventHandler",
-            move |event: OrderCancellationAcceptedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    lock_order(event.order_id, true)
-                        .await
-                        .map_err(lock_failed)?;
-                    OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
-                        .await
-                }
+            |m, event: OrderCancellationAcceptedIntegrationEvent| async move {
+                lock_order(event.order_id, true)
+                    .await
+                    .map_err(lock_failed)?;
+                OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
+                    .await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "inventory.shipment-dispatched",
             "ShipmentDispatchedIntegrationEventHandler",
-            move |event: ShipmentDispatchedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    // Same per-order lock as reserve and release, so a cancellation and a dispatch
-                    // never interleave.
-                    lock_order(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?;
-                    ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
-                }
+            |m, event: ShipmentDispatchedIntegrationEvent| async move {
+                // Same per-order lock as reserve and release, so a cancellation and a dispatch
+                // never interleave.
+                lock_order(event.order_id, false)
+                    .await
+                    .map_err(lock_failed)?;
+                ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
     }

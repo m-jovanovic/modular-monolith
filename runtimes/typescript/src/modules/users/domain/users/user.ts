@@ -1,5 +1,5 @@
 import { Entity, Errors, newUuid, Result } from "../../../../common/domain/index.js";
-import type { Role } from "./role.js";
+import { Role } from "./role.js";
 import type { UserProfileUpdatedDomainEvent } from "./user-profile-updated-domain-event.js";
 import type { UserRegisteredDomainEvent } from "./user-registered-domain-event.js";
 
@@ -160,6 +160,11 @@ export class User extends Entity {
     } satisfies UserProfileUpdatedDomainEvent);
 
     return Result.ok();
+  }
+
+  /** Whether the user can sign in with the Admin role. */
+  public get isActiveAdministrator(): boolean {
+    return this.props.isActive && this.props.roles.includes(Role.Admin);
   }
 
   public setSingleRole(role: Role): void {

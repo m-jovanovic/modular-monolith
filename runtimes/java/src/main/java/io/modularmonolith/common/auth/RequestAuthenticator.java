@@ -59,9 +59,9 @@ public final class RequestAuthenticator {
         AppJwtCodec.VerifiedClaims claims = verifiedOpt.get();
         String cacheKey = "auth:permissions:" + claims.identityId();
 
-        IPermissionService.PermissionsResponse resolved = cacheService
-                .get(cacheKey, IPermissionService.PermissionsResponse.class)
-                .orElseGet(() -> resolveAndCachePermissions(claims, cacheKey));
+        IPermissionService.PermissionsResponse resolved = cacheService.getOrLoad(
+                cacheKey, IPermissionService.PermissionsResponse.class, PERMISSION_CACHE_TTL,
+                () -> resolvePermissions(claims));
 
         if (resolved == null) {
             return AuthResult.unauthorized();
@@ -75,14 +75,17 @@ public final class RequestAuthenticator {
                 resolved.permissions()));
     }
 
-    private IPermissionService.PermissionsResponse resolveAndCachePermissions(
-            AppJwtCodec.VerifiedClaims claims,
-            String cacheKey) {
+    private IPermissionService.PermissionsResponse resolvePermissions(AppJwtCodec.VerifiedClaims claims) {
         IPermissionService permissionService = permissionServiceSupplier.get();
         Result<IPermissionService.PermissionsResponse> result =
                 permissionService.getUserPermissions(claims.identityId());
 
-        if (result.isFailure() && config.isOidcMode() && config.oidcAutoProvisionUsers()) {
+        // The configured first administrator is provisioned even without auto-provisioning, and promoted if
+        // already known. With an administrator in place that subject is an ordinary one.
+        boolean firstAdmin = config.isOidcMode()
+                && claims.subject().equals(config.firstAdminOidcSubject())
+                && !permissionService.adminExists();
+        if (firstAdmin || result.isFailure() && config.isOidcMode() && config.oidcAutoProvisionUsers()) {
             String firstName = claims.givenName();
             String lastName = claims.familyName();
             if (firstName == null || firstName.isBlank()) {
@@ -108,14 +111,14 @@ public final class RequestAuthenticator {
                     claims.identityId(),
                     claims.email().toLowerCase(Locale.ROOT),
                     firstName.trim(),
-                    lastName.trim()));
+                    lastName.trim(),
+                    firstAdmin));
         }
 
         if (result.isFailure()) {
             return null;
         }
 
-        cacheService.set(cacheKey, result.value(), PERMISSION_CACHE_TTL);
         return result.value();
     }
 }

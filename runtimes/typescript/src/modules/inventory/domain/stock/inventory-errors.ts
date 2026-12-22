@@ -14,6 +14,7 @@ export const InventoryErrors = {
     );
   },
   invalidQuantity: Errors.problem("Inventory.InvalidQuantity", "Stock quantity must be positive."),
+  stockCapacityExceeded: Errors.conflict("Inventory.StockCapacityExceeded", "Quantity would exceed stock capacity."),
   discontinuedRestockForbidden: Errors.problem(
     "Inventory.DiscontinuedProduct",
     "Cannot restock a discontinued product.",

@@ -144,21 +144,6 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
     Ok(opts)
 }
 
-/// Serialises schema migrations across every runtime and instance that shares the database.
-const MIGRATION_LOCK_KEY: &str = "modular-monolith:migrations";
-
-/// Applies a module's single cumulative, idempotent migration in one transaction under a database-wide
-/// advisory lock.
-pub async fn apply_module_schema(pool: &PgPool, ddl: &'static str) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::raw_sql(ddl).execute(&mut *tx).await?;
-    tx.commit().await
-}
-
 pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
     // Plans are left to PostgreSQL's default (`plan_cache_mode = auto`): after five runs a prepared
     // statement keeps one cached plan, unless plans made for each call's values are estimated to run

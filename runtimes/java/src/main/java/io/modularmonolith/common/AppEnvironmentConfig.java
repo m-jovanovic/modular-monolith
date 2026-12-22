@@ -24,6 +24,9 @@ public final class AppEnvironmentConfig {
     private final DatabaseConnectionSpec database;
     private final boolean applyMigrationsOnStartup;
     private final boolean seedDemoData;
+    private final String firstAdminEmail;
+    private final String firstAdminPassword;
+    private final String firstAdminOidcSubject;
     private final String environment;
     private final String authMode;
     private final String oidcAuthority;
@@ -67,6 +70,13 @@ public final class AppEnvironmentConfig {
         this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
         this.seedDemoData = isDevelopment() && !isOidcMode() && parseBool(
                 firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"), false);
+        this.firstAdminEmail = firstNonBlankOrDefault(env, "", "FirstAdmin__Email", "FIRST_ADMIN_EMAIL");
+        String adminPassword = env.getOrDefault("FirstAdmin__Password", ""); // not trimmed: login compares it as typed
+        this.firstAdminPassword = adminPassword.isEmpty()
+                ? env.getOrDefault("FIRST_ADMIN_PASSWORD", "")
+                : adminPassword;
+        this.firstAdminOidcSubject = firstNonBlankOrDefault(
+                env, "", "FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT");
         this.oidcAuthority = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY");
         this.oidcAudience = firstNonBlankOrDefault(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE");
         this.oidcMetadataAddress = firstNonBlankOrDefault(
@@ -104,6 +114,10 @@ public final class AppEnvironmentConfig {
             if (!isDevelopment() && isPlaceholderSecret(jwtSecretKey)) {
                 throw new IllegalStateException(
                         "Jwt:SecretKey cannot use a development or placeholder secret outside Development.");
+            }
+            if (firstAdminEmail.isEmpty() != firstAdminPassword.isEmpty()) {
+                throw new IllegalStateException(
+                        "FirstAdmin:Email and FirstAdmin:Password must be configured together.");
             }
         }
         if (isOidcMode()) {
@@ -225,6 +239,8 @@ public final class AppEnvironmentConfig {
             String password = null;
             String userInfo = uri.getRawUserInfo();
             if (userInfo != null && !userInfo.isEmpty()) {
+                // URI user info permits literal plus signs. URLDecoder treats them as form spaces.
+                userInfo = userInfo.replace("+", "%2B");
                 int colon = userInfo.indexOf(':');
                 if (colon >= 0) {
                     username = URLDecoder.decode(userInfo.substring(0, colon), StandardCharsets.UTF_8);
@@ -344,6 +360,20 @@ public final class AppEnvironmentConfig {
 
     public boolean seedDemoData() {
         return seedDemoData;
+    }
+
+    /** The first administrator's email in LocalJwt mode, or empty. */
+    public String firstAdminEmail() {
+        return firstAdminEmail;
+    }
+
+    public String firstAdminPassword() {
+        return firstAdminPassword;
+    }
+
+    /** The token subject of the first administrator in Oidc mode, or empty. */
+    public String firstAdminOidcSubject() {
+        return firstAdminOidcSubject;
     }
 
     public String authMode() {

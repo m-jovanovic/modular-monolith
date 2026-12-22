@@ -4,10 +4,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
@@ -36,7 +36,10 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         CurrencyRow[] currencies =
-            [.. await connection.QueryAsync<CurrencyRow>(Sql(SqlFilters.Where(customerFilter)), query)];
+        [
+            .. await connection.QueryAsync<CurrencyRow>(new CommandDefinition(
+                Sql(SqlFilters.Where(customerFilter)), query, cancellationToken: cancellationToken))
+        ];
 
         return new OrdersOverviewResponse(
             currencies.Sum(c => c.TotalOrders),

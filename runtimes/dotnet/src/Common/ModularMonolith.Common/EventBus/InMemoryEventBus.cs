@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.EventBus;
 
@@ -82,30 +83,62 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
     public ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_channels.TryGetValue(subscriptionName, out Channel<Delivery>? channel) ? channel.Reader.Count : 0);
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <summary>Always 0: a failed event stays in the publisher's outbox.</summary>
+    public ValueTask<int> GetDeadLetterCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(0);
+
+    /// <summary>Nothing to move, see <see cref="GetDeadLetterCountAsync"/>.</summary>
+    public Task<Result<int>> RedriveAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Result.Success(0));
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
             "In-memory event bus started with {SubscriptionCount} subscriptions, {ConsumerConcurrency} consumer(s) each.",
             _subscriptions.All.Length,
             _consumerConcurrency);
 
-        return Task.WhenAll(
-            from subscription in _subscriptions.All
-            from _ in Enumerable.Range(0, _consumerConcurrency)
-            select ConsumeAsync(subscription, stoppingToken));
+        try
+        {
+            await Task.WhenAll(
+                from subscription in _subscriptions.All
+                from _ in Enumerable.Range(0, _consumerConcurrency)
+                select ConsumeAsync(subscription, stoppingToken));
+        }
+        finally
+        {
+            // No readers remain. Release writers waiting for capacity, then every queued receipt.
+            foreach (Channel<Delivery> channel in _channels.Values)
+            {
+                channel.Writer.TryComplete(new OperationCanceledException(stoppingToken));
+                while (channel.Reader.TryRead(out Delivery? pending))
+                {
+                    pending.Receipt.TrySetCanceled(stoppingToken);
+                }
+            }
+        }
     }
 
     private async Task ConsumeAsync(EventBusSubscription subscription, CancellationToken stoppingToken)
     {
         await foreach (Delivery delivery in _channels[subscription.Name].Reader.ReadAllAsync(stoppingToken))
         {
-            bool delivered = await _dispatcher.DeliverAsync(
-                subscription,
-                delivery.Event,
-                delivery.ProducerContext,
-                TransportName,
-                stoppingToken);
-            delivery.Receipt.TrySetResult(delivered);
+            try
+            {
+                stoppingToken.ThrowIfCancellationRequested();
+                bool delivered = await _dispatcher.DeliverAsync(
+                    subscription,
+                    delivery.Event,
+                    delivery.ProducerContext,
+                    TransportName,
+                    stoppingToken);
+                delivery.Receipt.TrySetResult(delivered);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                delivery.Receipt.TrySetCanceled(stoppingToken);
+                throw;
+            }
         }
     }
 

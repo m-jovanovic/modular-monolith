@@ -18,8 +18,24 @@ impl UserErrors {
         )
     }
 
+    /// Somebody registered the configured email with another password.
+    pub fn first_admin_email_taken() -> AppError {
+        AppError::conflict(
+            "Users.FirstAdminEmailTaken",
+            "The first administrator's email is already registered with a different password.",
+        )
+    }
+
     pub fn invalid_credentials() -> AppError {
         AppError::problem("Users.InvalidCredentials", "Invalid email or password.")
+    }
+
+    /// The change would leave nobody who can manage users.
+    pub fn last_administrator() -> AppError {
+        AppError::conflict(
+            "Users.LastAdministrator",
+            "At least one active administrator must remain.",
+        )
     }
 
     pub fn deactivated() -> AppError {

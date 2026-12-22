@@ -22,9 +22,9 @@ export function validateChangeRole(cmd: ChangeUserRoleCommand): readonly DomainE
 export class ChangeUserRoleCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  cacheService: InMemoryCacheService;
-},
+      db: UsersDb;
+      cacheService: InMemoryCacheService;
+    },
   ) {}
 
   public async handle(command: ChangeUserRoleCommand): Promise<Result<void>> {
@@ -40,9 +40,13 @@ export class ChangeUserRoleCommandHandler {
 
     let targetIdentityId: string | null = null;
     const txResult = await this.deps.db.runInTransaction(async (tx) => {
+      const otherAdministrators = await tx.lockOtherAdministrators(command.userId);
       const user = await tx.getUser(command.userId);
       if (!user) {
         return Result.fail(UserErrors.notFound(command.userId));
+      }
+      if (role !== Role.Admin && user.isActiveAdministrator && !otherAdministrators) {
+        return Result.fail(UserErrors.lastAdministrator);
       }
       targetIdentityId = user.identityId;
       user.setSingleRole(role);

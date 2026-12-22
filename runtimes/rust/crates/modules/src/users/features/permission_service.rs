@@ -17,6 +17,11 @@ impl UsersPermissionService {
         GetUserPermissionsHandler::handle(&self.0.pool, identity_id).await
     }
 
+    /// Whether any active user has the `Admin` role.
+    pub async fn admin_exists(&self) -> AppResult<bool> {
+        self.0.db.admin_exists().await
+    }
+
     pub async fn get_or_provision_external_user(
         &self,
         ext: ExternalIdentityInfo,
@@ -29,6 +34,7 @@ impl UsersPermissionService {
                 email: ext.email,
                 first_name: ext.first_name,
                 last_name: ext.last_name,
+                first_admin: ext.first_admin,
             },
         )
         .await?;

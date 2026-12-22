@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -9,7 +10,7 @@ from fastapi import APIRouter, Depends
 from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider, InMemoryCacheService
 from modular_monolith.common.config import AppSettings
 from modular_monolith.common.database import PostgresQueryExecutor
-from modular_monolith.common.domain import Result
+from modular_monolith.common.domain import Result, ValidationError
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import Clock
 from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
@@ -25,6 +26,14 @@ from modular_monolith.modules.users.domain import (
 from modular_monolith.modules.users.features.change_user_role import (
     ChangeUserRoleCommandHandler,
     register_change_user_role_endpoint,
+)
+from modular_monolith.modules.users.features.change_user_status import (
+    ChangeUserStatusCommandHandler,
+    register_change_user_status_endpoint,
+)
+from modular_monolith.modules.users.features.create_first_admin import (
+    CreateFirstAdminCommand,
+    CreateFirstAdminCommandHandler,
 )
 from modular_monolith.modules.users.features.get_user import GetUserQueryHandler, register_get_current_user_endpoint
 from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
@@ -47,6 +56,8 @@ from modular_monolith.modules.users.features.update_user_profile import (
     register_update_user_profile_endpoint,
 )
 
+logger = logging.getLogger("modular_monolith.users")
+
 
 @dataclass(frozen=True)
 class UsersModule:
@@ -55,6 +66,7 @@ class UsersModule:
     outbox: OutboxProcessor
     permission_service: UsersPermissionService
     register_user: RegisterUserCommandHandler
+    create_first_admin: CreateFirstAdminCommandHandler
 
     async def seed_user(self, command: RegisterUserCommand, role_name: str) -> Result[UUID]:
         """Seeder-only: registers an account with a named role. Not reachable over HTTP."""
@@ -62,6 +74,20 @@ class UsersModule:
         if role is None:
             raise ValueError(f"Unknown role '{role_name}'.")
         return await self.register_user.handle_with_role(command, role)
+
+    async def ensure_first_admin(self, email: str, password: str) -> None:
+        """Gives the configured account the Admin role while there is no administrator. A refusal is logged and
+        does not stop the host, which would otherwise be unreachable over one setting."""
+        res = await self.create_first_admin.handle(CreateFirstAdminCommand(email, password))
+        if res.is_failure:
+            reasons = res.error.errors if isinstance(res.error, ValidationError) else (res.error,)
+            logger.error(
+                "The first administrator was not created: %s", "; ".join(f"{e.code}: {e.description}" for e in reasons)
+            )
+        elif res.value:
+            logger.info(
+                "Created the first administrator. FirstAdmin__Password can now be removed from the configuration."
+            )
 
 
 def build_users_module(
@@ -87,6 +113,7 @@ def build_users_module(
     login_h = LoginUserCommandHandler(hasher, jwt_provider, get_perms_q, db)
     update_profile_h = UpdateUserProfileCommandHandler(db)
     change_role_h = ChangeUserRoleCommandHandler(cache, db)
+    change_status_h = ChangeUserStatusCommandHandler(cache, db)
 
     db.on(
         UserRegisteredDomainEvent,
@@ -101,8 +128,9 @@ def build_users_module(
 
     router = APIRouter(tags=["Users"])
     limited = APIRouter(dependencies=[Depends(auth_rate_limit)])
-    # Register, role change and provisioning open their own transaction and login needs none: registration and
-    # login hash a password with no connection held, and the role change evicts the permission cache after commit.
+    # Register, role change, status change and provisioning open their own transaction and login needs none:
+    # registration and login hash a password with no connection held, and the two changes evict the permission
+    # cache after commit.
     register_register_user_endpoint(
         limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_REGISTER, register_h.handle
     )
@@ -112,13 +140,15 @@ def build_users_module(
     register_get_users_endpoint(router, get_users_q.handle)
     register_update_user_profile_endpoint(router, db.transactional(update_profile_h.handle))
     register_change_user_role_endpoint(router, change_role_h.handle)
+    register_change_user_status_endpoint(router, change_status_h.handle)
 
     return UsersModule(
         router=router,
         db=db,
         outbox=OutboxProcessor(db, outbox_options),
-        permission_service=UsersPermissionService(get_perms_q, provision_h.handle, cache),
+        permission_service=UsersPermissionService(get_perms_q, provision_h.handle, cache, db.admin_exists),
         register_user=register_h,
+        create_first_admin=CreateFirstAdminCommandHandler(hasher, register_h, db),
     )
 
 

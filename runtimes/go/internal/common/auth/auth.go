@@ -25,6 +25,8 @@ type ExternalIdentity struct {
 	Email      string
 	FirstName  string
 	LastName   string
+	// FirstAdmin asks for the Admin role while there is no administrator.
+	FirstAdmin bool
 }
 
 // TokenClaims represents validated bearer token claims attached to an HTTP request.
@@ -35,12 +37,16 @@ type TokenClaims struct {
 	IsOIDC     bool
 	FirstName  string
 	LastName   string
+	// FirstAdmin is true for the subject configured as the first administrator.
+	FirstAdmin bool
 }
 
 // PermissionService is the seam the Users module implements so the guard can resolve RBAC permissions
 // (and optionally provision OIDC users) without common importing a module.
 type PermissionService interface {
 	GetUserPermissions(ctx context.Context, identityID string) (domain.Result[UserPermissions], error)
+	// AdminExists tells whether any active user has the Admin role.
+	AdminExists(ctx context.Context) (bool, error)
 	GetOrProvisionExternalUser(ctx context.Context, ext ExternalIdentity) (domain.Result[UserPermissions], error)
 }
 

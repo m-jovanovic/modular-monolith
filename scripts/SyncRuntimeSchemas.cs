@@ -4,25 +4,40 @@
 
 // Every runtime creates the same PostgreSQL schema from one cumulative migration per module.
 // The .NET EF Core "InitialCreate" migrations are the source of truth; this script scripts them with
-// `dotnet ef migrations script` and turns each into a plain, re-runnable SQL file that the
-// Go, Rust, TypeScript, Python and Java runtimes embed. It also records the same row in
+// `dotnet ef migrations script` and turns each into a plain SQL file that the
+// Go, Rust, TypeScript, Python and Java runtimes embed as the module's baseline. It also records the same row in
 // <schema>."__EFMigrationsHistory", so any runtime can start on a database another runtime created.
+// Numbered migrations (0002_name) that a project adds next to a baseline are its own: this script never touches them.
 //
 //   dotnet run scripts/SyncRuntimeSchemas.cs            # regenerate the runtime copies
 //   dotnet run scripts/SyncRuntimeSchemas.cs -- --check # fail if any copy is out of date (CI)
+//   dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate Orders
+//       # after changing the module's entities or EF configurations: replace its InitialCreate migration first
 
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 
 bool check = args.Contains("--check");
-string root = FindRepositoryRoot();
-// Every .NET module with a Migrations folder; Database/Schemas.cs names its PostgreSQL schema.
-(string Folder, string Schema)[] modules = DiscoverModules(root);
+int regenerate = Array.IndexOf(args, "--regenerate");
+if (regenerate >= 0 && (check || regenerate + 1 >= args.Length))
+{
+    await Console.Error.WriteLineAsync("Usage: dotnet run scripts/SyncRuntimeSchemas.cs [-- --check | --regenerate <Module>]");
+    return 1;
+}
 
+string root = FindRepositoryRoot();
 // The .NET reference runtime (its solution, global.json and dotnet-ef tool manifest) lives under runtimes/dotnet.
 string dotnetRoot = Path.Combine(root, "runtimes", "dotnet");
 RunDotNet(dotnetRoot, "tool restore");
+if (regenerate >= 0)
+{
+    RegenerateMigration(dotnetRoot, args[regenerate + 1]);
+}
+
+// Every .NET module with a Migrations folder; Database/Schemas.cs names its PostgreSQL schema.
+(string Folder, string Schema)[] modules = DiscoverModules(root);
+
 // Restore and build once (a fresh checkout has no project.assets.json), then script every module without rebuilding.
 RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
 
@@ -76,6 +91,50 @@ if (stale.Count > 0)
 
 Console.WriteLine(check ? "Runtime schema files match the EF Core migrations." : "Runtime schema files are up to date.");
 return 0;
+
+static void RegenerateMigration(string dotnetRoot, string module)
+{
+    string api = Path.Combine(dotnetRoot, "src", "Api");
+    string database = Path.Combine(api, "Modules", module, "Database");
+    if (!File.Exists(Path.Combine(database, $"{module}DbContext.cs")))
+    {
+        throw new InvalidOperationException($"There is no {module}DbContext. Name the module as its folder is named, for example Orders.");
+    }
+
+    // Build before deleting anything, so a compile error leaves the old migration in place.
+    RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
+
+    string migrations = Path.Combine(database, "Migrations");
+    if (Directory.Exists(migrations))
+    {
+        foreach (string file in Directory.GetFiles(migrations, "*.cs"))
+        {
+            File.Delete(file);
+        }
+    }
+
+    // Build again without the old migration, or EF refuses the name InitialCreate.
+    RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
+    RunDotNet(
+        dotnetRoot,
+        "ef migrations add InitialCreate --no-build --project src/Api/ModularMonolith.Api.csproj " +
+        $"--context {module}DbContext --output-dir Modules/{module}/Database/Migrations " +
+        $"--namespace ModularMonolith.Modules.{module}.Database.Migrations");
+
+    // Without an older snapshot to replace, EF derives the snapshot's folder from the namespace instead of --output-dir.
+    string snapshot = $"{module}DbContextModelSnapshot.cs";
+    string stray = Path.Combine(api, "ModularMonolith", "Modules", module, "Database", "Migrations", snapshot);
+    if (File.Exists(stray))
+    {
+        File.Move(stray, Path.Combine(migrations, snapshot));
+        for (string? dir = Path.GetDirectoryName(stray); dir is not null && dir != api && !Directory.EnumerateFileSystemEntries(dir).Any(); dir = Path.GetDirectoryName(dir))
+        {
+            Directory.Delete(dir);
+        }
+    }
+
+    Console.WriteLine($"Replaced the InitialCreate migration of {module}.");
+}
 
 static (string Folder, string Schema)[] DiscoverModules(string root)
 {
@@ -224,17 +283,18 @@ static string Canonicalize(string module, string efScript)
     var sql = new StringBuilder();
     sql.Append(CultureInvariant($"""
         -- Generated by scripts/SyncRuntimeSchemas.cs out of EF Core migration {migrationId}. Do not edit.
-        -- One cumulative, re-runnable migration: every statement is idempotent and the whole file runs in one
-        -- transaction under a database-wide advisory lock.
+        -- This is the module's baseline. It runs once per database, in one transaction under a database-wide advisory
+        -- lock. Once a database holds data, change the schema with a numbered migration (0002_name) next to this file.
 
         DO $guard$
         BEGIN
             IF pg_catalog.to_regclass('{module}.schema_migrations') IS NOT NULL THEN
-                RAISE EXCEPTION 'Schema "{module}" was created by an older template version. Recreate the database (for example: docker compose down -v).';
+                RAISE EXCEPTION 'Schema "{module}" was created by an older template version, which this baseline cannot upgrade. Nothing was changed. Move its data to a new database, or, only if this is a disposable local database, recreate it.';
             END IF;
             IF pg_catalog.to_regclass('{module}."__EFMigrationsHistory"') IS NOT NULL THEN
-                IF EXISTS (SELECT 1 FROM {module}."__EFMigrationsHistory" WHERE migration_id <> '{migrationId}') THEN
-                    RAISE EXCEPTION 'Schema "{module}" was created by a different template version. Recreate the database (for example: docker compose down -v).';
+                IF EXISTS (SELECT 1 FROM {module}."__EFMigrationsHistory")
+                    AND NOT EXISTS (SELECT 1 FROM {module}."__EFMigrationsHistory" WHERE migration_id = '{migrationId}') THEN
+                    RAISE EXCEPTION 'Schema "{module}" was created by another baseline: its history does not hold {migrationId}. Nothing was changed. Restore the original baseline and add your change as a new numbered migration (0002_name), or, only if this is a disposable local database, recreate it.';
                 END IF;
             END IF;
         END

@@ -112,7 +112,7 @@ class ReserveOrderStockCommandHandler:
                 ReservedLineSnapshot(
                     product_id=line.product_id,
                     sku=stock_item.sku,
-                    product_name=stock_item.product_name,
+                    product_name=line.product_name,
                     quantity=line.quantity,
                 )
             )

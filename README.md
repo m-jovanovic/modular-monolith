@@ -50,12 +50,12 @@ npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
 
 Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and automated architectural guardrails**:
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `Argon2id` password hashes and schemas)
-- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
+- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans, so client URLs stay the same if a module later moves into its own service; [what that takes](./docs/service-extraction-gateway.md))
 - **Topic-Routed Event Bus with two transports in every runtime**: `O(1)` in-memory bounded channels per subscriber by default, or RabbitMQ (`EVENTBUS_TRANSPORT=RabbitMq`, `docker compose --profile rabbitmq`), paired with per-module **Transactional Outbox (`FOR UPDATE SKIP LOCKED`) & claim-first Idempotent Inbox** ([details](./docs/pluggable-event-bus.md))
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → event bus (in-memory or RabbitMQ) → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Warehouse workspace** (`web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
-- **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
+- **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
 
@@ -112,7 +112,7 @@ flowchart TB
    ```
    Without a `.env`, Compose runs with `ASPNETCORE_ENVIRONMENT=Production`, and every runtime then refuses to start with the built-in development JWT key: set `JWT_SECRET_KEY` to a random secret of at least 64 bytes, or use the `.env.example` defaults for local work.
 
-   Each module's schema comes from one cumulative migration that every runtime applies. A database volume created by an older version of the template is refused at startup with a clear message; recreate it with `docker compose down -v`.
+   Each module's schema comes from one baseline migration that every runtime applies. A project that already holds data changes its schema with [numbered migrations](docs/runtime-conformance-spec.md#changing-a-schema-that-already-holds-data) after it. A database created from a different baseline is refused at startup and left unchanged; if it is a local one whose data you do not need, recreate it with `docker compose down -v`.
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
    - **Traefik v3 Edge Gateway & OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus `/ping`, `/health`, `/ready`)
@@ -134,6 +134,8 @@ The receipt reference identifies one delivery on one purchase order. Submitting 
 ### Development accounts
 
 Demo seeding defaults to off. Existing installations should review seeded accounts and OIDC bindings using the [upgrade guide](docs/security-upgrade.md).
+
+Without demo data, name the first administrator with `FIRST_ADMIN_EMAIL` and `FIRST_ADMIN_PASSWORD` in `.env` (or `FIRST_ADMIN_OIDC_SUBJECT` with an identity provider). The API creates that account at startup while no administrator exists, and the administrator gives other users their roles.
 
 Use **Workspace account** in the sidebar to sign in with credentials or switch among seeded accounts. The available screens and actions follow the signed-in user's permissions.
 
@@ -196,28 +198,23 @@ benchmarks/run.sh --publish
 
 ## Universal AI Agent Support (`AGENTS.md` + `CLAUDE.md` + `.mcp.json` + `.agents/skills/`)
 
-The reference app works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
+- **[AGENTS.md](AGENTS.md)** has the commands, the rules that the tests can't fully check, and the traps. It is short on purpose: architecture tests, git hooks and CI enforce the rest. [`web/`](web/AGENTS.md) and the [.NET modules](runtimes/dotnet/src/Api/Modules/AGENTS.md) have their own, which agents load when they work there. Each has a one-line `CLAUDE.md` beside it for Claude Code.
+- **[.agents/skills/](.agents/skills/)** has a playbook for each multi-step job. Codex, Cursor and others find them there, and `.claude/skills/` points Claude Code to the same files:
+  - `scaffold-module`: add a module, with its wiring and test coverage.
+  - `domain-adaptation`: replace the sample shop with your own domain, or bring the boundaries to an existing codebase.
+  - `observe-telemetry`: query traces, logs and metrics from the local Grafana stack.
+- **[.mcp.json](.mcp.json)** connects agents that support MCP to the local Grafana.
 
-- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `runtimes/dotnet/src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `runtimes/dotnet/tests/AGENTS.md`, and `web/AGENTS.md`) define non-negotiable architectural invariants.
-- **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.
-- **[.agents/skills/](.agents/skills/)**:
-  - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
-  - `scaffold-module` — Scaffold a new module end-to-end across `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`.
-  - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
-  - `cross-module-messaging` — Wire Outbox -> event bus topic pub/sub -> idempotent Inbox flows.
-  - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
-  - `database-migrations` — Manage per-module PostgreSQL 18 schemas (one cumulative migration per module, synced to every runtime by `scripts/SyncRuntimeSchemas.cs`), `xmin` tokens, and `FOR UPDATE` locks.
-  - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
-  - `observe-telemetry` — Query live Tempo traces, Loki logs, and Prometheus metrics via `mcp/grafana` or zero-auth HTTP endpoints.
-  - `frontend-feature` — Extend the shared React + TailwindCSS console.
+To sign in with Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel or Keycloak, see [External identity providers](docs/external-identity-providers.md).
 
 ## Deep-Dive Documentation
 
 - [Field Guide & Interactive Docs (`modularmonolith.com`)](https://modularmonolith.com)
 - [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
 - [Event Bus: In-Memory Bounded Channels or RabbitMQ](docs/pluggable-event-bus.md)
-- [Zero-Downtime Module Extraction via Traefik v3 Gateway](docs/service-extraction-gateway.md)
+- [Moving a Module into Its Own Service](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
+- [Reports Across Modules](docs/cross-module-reports.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
 - [In-Memory Event Bus: Topic Pub/Sub over Bounded Channels](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)

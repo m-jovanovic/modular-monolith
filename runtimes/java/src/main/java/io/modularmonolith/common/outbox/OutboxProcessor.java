@@ -4,6 +4,7 @@ import io.modularmonolith.common.domain.IDomainEvent;
 import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
 import java.sql.Connection;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -54,6 +55,7 @@ public final class OutboxProcessor implements AutoCloseable {
     }
 
     private final String contextName;
+    private final String moduleName;
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
     private final OutboxWakeupSignal wakeupSignal;
@@ -79,6 +81,7 @@ public final class OutboxProcessor implements AutoCloseable {
             OutboxOptions options,
             List<IDomainEventHandler<?>> handlers) {
         this.contextName = contextName;
+        this.moduleName = contextName.replaceFirst("DbContext$", "");
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = transactionTemplate;
         this.wakeupSignal = wakeupSignal;
@@ -302,6 +305,7 @@ public final class OutboxProcessor implements AutoCloseable {
         Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
         int attempt = row.attemptCount() + 1;
         if (attempt >= options.maxAttempts()) {
+            Metrics.global().add(Metrics.OUTBOX_PARKED, 1, Map.of("context", contextName));
             LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",
                     row.id(), row.type(), contextName, attempt, error);
         } else {
@@ -312,6 +316,51 @@ public final class OutboxProcessor implements AutoCloseable {
                 "UPDATE " + messagesTable + " SET attempt_count = attempt_count + 1, error = ?,"
                         + " next_attempt_on_utc = now() + make_interval(secs => ?) WHERE id = ?",
                 error, (double) options.retryDelaySeconds(), row.id());
+    }
+
+    /** The module this outbox belongs to, e.g. {@code Orders}. */
+    String moduleName() {
+        return moduleName;
+    }
+
+    /** Unprocessed messages with at least one failed attempt: parked ones first, then newest first. */
+    List<FailedOutboxMessage> failedMessages(int limit) {
+        return jdbcTemplate.query(
+                "SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, COALESCE(error, '') AS error FROM "
+                        + messagesTable
+                        + " WHERE processed_on_utc IS NULL AND attempt_count > 0"
+                        + " ORDER BY (attempt_count >= ?) DESC, occurred_on_utc DESC, id DESC LIMIT ?",
+                (rs, n) -> {
+                    int attempts = rs.getInt("attempt_count");
+                    boolean parked = attempts >= options.maxAttempts();
+                    Timestamp nextAttempt = rs.getTimestamp("next_attempt_on_utc");
+                    return new FailedOutboxMessage(
+                            rs.getObject("id", UUID.class),
+                            moduleName,
+                            rs.getString("type"),
+                            rs.getTimestamp("occurred_on_utc").toInstant(),
+                            attempts,
+                            parked,
+                            parked || nextAttempt == null ? null : nextAttempt.toInstant(),
+                            rs.getString("error"));
+                },
+                options.maxAttempts(), limit);
+    }
+
+    /**
+     * Makes a failed message due now and wakes a worker; {@code false} when there is no such message. The attempt
+     * count stays above zero, so the handlers that already ran are still skipped.
+     */
+    boolean retry(UUID messageId) {
+        int updated = jdbcTemplate.update(
+                "UPDATE " + messagesTable + " SET attempt_count = LEAST(1, ? - 1), next_attempt_on_utc = NULL"
+                        + " WHERE id = ? AND processed_on_utc IS NULL AND attempt_count > 0",
+                options.maxAttempts(), messageId);
+        if (updated == 0) {
+            return false;
+        }
+        wakeupSignal.pulse();
+        return true;
     }
 
     /** Runs every handler that has not yet handled the row; the outcome carries the error text of one that failed. */

@@ -6,11 +6,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
+
+func TestPermissionCacheSweepsExpiredIdentities(t *testing.T) {
+	cache := NewCache()
+	cache.SetIfCurrent("former", UserPermissions{}, -time.Minute, 0)
+	cache.SetIfCurrent("active", UserPermissions{}, time.Minute, 0)
+	cache.nextSweep = time.Time{}
+	cache.SetIfCurrent("new", UserPermissions{}, time.Minute, 0)
+	if _, retained := cache.items["former"]; retained || len(cache.items) != 2 {
+		t.Fatalf("expected only current permissions, got %v", cache.items)
+	}
+}
 
 type stubVerifier struct {
 	claims TokenClaims
@@ -27,20 +39,52 @@ func newStubGuard(v stubVerifier, svc PermissionService, cache *Cache, autoProvi
 }
 
 type stubPermSvc struct {
-	getRes  domain.Result[UserPermissions]
-	getErr  error
-	provRes domain.Result[UserPermissions]
-	provErr error
-	provCnt int
+	getRes   domain.Result[UserPermissions]
+	getErr   error
+	provRes  domain.Result[UserPermissions]
+	provErr  error
+	provCnt  int
+	admin    bool
+	adminErr error
 }
 
 func (s *stubPermSvc) GetUserPermissions(_ context.Context, _ string) (domain.Result[UserPermissions], error) {
 	return s.getRes, s.getErr
 }
 
+func (s *stubPermSvc) AdminExists(context.Context) (bool, error) { return s.admin, s.adminErr }
+
 func (s *stubPermSvc) GetOrProvisionExternalUser(_ context.Context, _ ExternalIdentity) (domain.Result[UserPermissions], error) {
 	s.provCnt++
 	return s.provRes, s.provErr
+}
+
+type roleChangeDuringLookup struct {
+	stubPermSvc
+	cache *Cache
+}
+
+func (s *roleChangeDuringLookup) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[UserPermissions], error) {
+	result, err := s.stubPermSvc.GetUserPermissions(ctx, identityID)
+	// The role change commits after the permissions were read, before the guard can cache them.
+	s.cache.Remove("auth:permissions:" + identityID)
+	return result, err
+}
+
+func TestGuardDoesNotCachePermissionsReadBeforeRoleChange(t *testing.T) {
+	cache := NewCache()
+	claims := TokenClaims{IdentityID: "changing-role"}
+	before := UserPermissions{UserID: uuid.New(), Permissions: map[string]struct{}{"users:modify": {}}}
+	service := &roleChangeDuringLookup{stubPermSvc: stubPermSvc{getRes: domain.Success(before)}, cache: cache}
+	guard := newStubGuard(stubVerifier{}, service, cache, false)
+	if _, ok, err := guard.resolvePermissions(t.Context(), claims); !ok || err != nil {
+		t.Fatalf("initial lookup failed: %v", err)
+	}
+	service.getRes = domain.Success(UserPermissions{UserID: before.UserID})
+	perms, ok, err := guard.resolvePermissions(t.Context(), claims)
+	if err != nil || !ok || perms.Has("users:modify") {
+		t.Fatalf("unexpected permissions after role change: %+v, %v", perms, err)
+	}
 }
 
 func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
@@ -97,8 +141,8 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	)
 	w = httptest.NewRecorder()
 	g403.RequirePermission("orders:read", func(w http.ResponseWriter, _ *http.Request) {})(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when user has no permissions, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when no active user matches the token, got %d", w.Code)
 	}
 
 	// OIDC JIT error -> 500
@@ -151,5 +195,34 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	gOidc.RequirePermission("orders:manage", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 missing permission, got %d", w.Code)
+	}
+}
+
+func TestGuardFirstAdministratorIsOrdinaryOnceThereIsAnAdministrator(t *testing.T) {
+	status := func(svc *stubPermSvc) int {
+		claims := TokenClaims{IdentityID: "oidc-1", Email: "owner@example.com", IsOIDC: true, FirstAdmin: true}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer token")
+		w := httptest.NewRecorder()
+		newStubGuard(stubVerifier{claims: claims}, svc, NewCache(), false).RequirePermission("", func(http.ResponseWriter, *http.Request) {})(w, req)
+		return w.Code
+	}
+	perms := domain.Success(UserPermissions{UserID: uuid.New()})
+	unknown := domain.Failure[UserPermissions](domain.NewNotFound("NF", "nf"))
+
+	for _, tc := range []struct {
+		name         string
+		svc          *stubPermSvc
+		code         int
+		provisioning int
+	}{
+		{"no administrator", &stubPermSvc{getRes: perms, provRes: perms}, http.StatusOK, 1},
+		{"known, with an administrator", &stubPermSvc{getRes: perms, admin: true}, http.StatusOK, 0},
+		{"unknown, with an administrator", &stubPermSvc{getRes: unknown, admin: true}, http.StatusUnauthorized, 0},
+		{"the check fails", &stubPermSvc{getRes: perms, adminErr: errors.New("db")}, http.StatusInternalServerError, 0},
+	} {
+		if code := status(tc.svc); code != tc.code || tc.svc.provCnt != tc.provisioning {
+			t.Fatalf("%s: got %d after %d provisioning calls", tc.name, code, tc.svc.provCnt)
+		}
 	}
 }

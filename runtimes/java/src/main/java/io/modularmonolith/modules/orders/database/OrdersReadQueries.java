@@ -59,11 +59,15 @@ public final class OrdersReadQueries {
 
     private static final String HEAD_COLUMNS = "o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status, o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc";
 
-    public Optional<OrderRow> findOrderById(UUID orderId) {
+    public Optional<OrderRow> findOrderById(UUID orderId, UUID customerId) {
+        SqlFilters filters = new SqlFilters().and("o.id = ?", orderId);
+        if (customerId != null) {
+            filters.and("o.customer_id = ?", customerId);
+        }
         List<OrderRow> rows = jdbc.query(
-                "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + " WHERE o.id = ?",
+                "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + filters.where(),
                 (rs, n) -> toOrderRow(mapHead(rs), mapItems(rs)),
-                orderId);
+                filters.args());
         return rows.stream().findFirst();
     }
     public PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize) {

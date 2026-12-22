@@ -7,7 +7,7 @@ import platform
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -34,6 +34,7 @@ from modular_monolith.common.database import (
     create_async_pool,
     verify_zero_public_schema_tables,
 )
+from modular_monolith.common.domain import ErrorType
 from modular_monolith.common.event_bus import (
     EventBusConfig,
     EventBusDiagnostics,
@@ -43,15 +44,18 @@ from modular_monolith.common.event_bus import (
 )
 from modular_monolith.common.kernel import system_clock
 from modular_monolith.common.metrics import HTTP_SERVER_REQUEST_DURATION, metrics
-from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor, list_failed_messages, retry_failed_message
 from modular_monolith.common.telemetry import OtlpHttpExporter, trace_span
 from modular_monolith.common.web import (
     FixedWindowRateLimiter,
     RequestBodyLimitMiddleware,
     format_utc,
     no_content_response,
+    problem_response,
     register_exception_handlers,
     require_permission,
+    routing_problem_response,
+    service_unavailable_response,
 )
 from modular_monolith.modules.catalog import (
     CatalogModule,
@@ -283,18 +287,22 @@ def _build_auth_resolver(
         if payload is None:
             return None
 
+        first_admin = False
         raw_identity = str(payload.get("identity_id") or payload.get("sub") or payload.get("oid") or "").strip()
         if settings.is_oidc_mode:
             issuer, subject = payload.get("iss"), payload.get("sub")
             if not isinstance(issuer, str) or not issuer.strip() or not isinstance(subject, str) or not subject.strip():
                 return None
+            # An exact match on the verified subject, never on the email. With an administrator in place the
+            # configured subject is an ordinary one.
+            first_admin = subject == settings.first_admin_oidc_subject and not await permission_service.admin_exists()
             raw_identity = "oidc:" + hashlib.sha256((issuer + "\0" + subject).encode()).hexdigest()
         if not raw_identity:
             return None
 
         email = str(payload.get("email") or payload.get("preferred_username") or "").strip() or None
 
-        if settings.is_oidc_mode and settings.oidc_auto_provision_users:
+        if settings.is_oidc_mode and (settings.oidc_auto_provision_users or first_admin):
             resolved_email = email or f"{raw_identity.removeprefix('oidc:')}@external.idp.local"
             first_name = str(payload.get("given_name") or "").strip()
             last_name = str(payload.get("family_name") or "").strip()
@@ -314,6 +322,7 @@ def _build_auth_resolver(
                     email=resolved_email.lower(),
                     first_name=first_name,
                     last_name=last_name or "User",
+                    first_admin=first_admin,
                 )
             )
         else:
@@ -407,41 +416,42 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await pool.open(wait=True)
-        await otlp_exporter.start()
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(pool.close)
+            await pool.open(wait=True)
+            cleanup.push_async_callback(otlp_exporter.stop)
+            await otlp_exporter.start()
 
-        if cfg.apply_migrations_on_startup:
-            await apply_users_migrations(pool)
-            await apply_catalog_migrations(pool)
-            await apply_inventory_migrations(pool)
-            await apply_orders_migrations(pool)
-            await apply_shipments_migrations(pool)
-            await verify_zero_public_schema_tables(pool)
+            if cfg.apply_migrations_on_startup:
+                await apply_users_migrations(pool)
+                await apply_catalog_migrations(pool)
+                await apply_inventory_migrations(pool)
+                await apply_orders_migrations(pool)
+                await apply_shipments_migrations(pool)
+                await verify_zero_public_schema_tables(pool)
 
-        await event_bus.start()
-        for outbox in outboxes:
-            await outbox.start()
-
-        if cfg.seed_demo_data:
-            inventory.enable_demo_opening_stock()
-            await _seed_demo_workspace(users, catalog)
-            await _wait_for_seed_drain(outboxes, diagnostics)
-
-        # Everything loaded so far lives until the process ends. Frozen, it is left out of every later garbage
-        # collection, which then only looks at what requests allocate.
-        gc.collect()
-        gc.freeze()
-        gc.set_threshold(_GC_THRESHOLD)
-
-        try:
-            yield
-        finally:
-            gc.unfreeze()
+            cleanup.push_async_callback(event_bus.stop)
+            await event_bus.start()
             for outbox in outboxes:
-                await outbox.stop()
-            await event_bus.stop()
-            await otlp_exporter.stop()
-            await pool.close()
+                cleanup.push_async_callback(outbox.stop)
+                await outbox.start()
+
+            if cfg.seed_demo_data:
+                inventory.enable_demo_opening_stock()
+                await _seed_demo_workspace(users, catalog)
+                await _wait_for_seed_drain(outboxes, diagnostics)
+
+            if not cfg.is_oidc_mode and cfg.first_admin_email and cfg.first_admin_password:
+                await users.ensure_first_admin(cfg.first_admin_email, cfg.first_admin_password)
+
+            # Everything loaded so far lives until the process ends. Frozen, it is left out of every later garbage
+            # collection, which then only looks at what requests allocate.
+            gc.collect()
+            gc.freeze()
+            cleanup.callback(gc.unfreeze)
+            gc.set_threshold(_GC_THRESHOLD)
+
+            yield
 
     app = FastAPI(
         title="Modular Monolith",
@@ -465,7 +475,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     app.add_middleware(W3cTracingMiddleware)
 
-    # System Endpoints (6 total including /openapi/v1.json)
+    # System Endpoints (10 total including /openapi/v1.json)
     @app.get("/health", tags=["System"])
     async def get_health() -> dict[str, Any]:
         return {"status": "Healthy", "totalDurationMs": 0.05, "checks": []}
@@ -478,7 +488,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             content={
                 "status": "Healthy" if healthy else "Unhealthy",
                 "totalDurationMs": total_ms,
-                "checks": checks,
+                "checks": [
+                    {**check, "error": "Schema check failed." if check["error"] else None}
+                    for check in checks
+                ],
             },
         )
 
@@ -522,6 +535,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "deliveredCount": s.delivered_count,
                         "retriedCount": s.retried_count,
                         "deadLetteredCount": s.dead_lettered_count,
+                        "deadLetterQueueMessages": s.dead_letter_queue_messages,
                     }
                     for s in snap.subscriptions
                 ],
@@ -572,8 +586,52 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             parsed = UUID(dead_letter_id)
         except ValueError:
             return Response(status_code=404)
-        if not await diagnostics.replay_dead_letter(parsed):
+        replayed = await diagnostics.replay_dead_letter(parsed)
+        if replayed.is_success:
+            return no_content_response()
+        if replayed.error.error_type == ErrorType.NOT_FOUND:
             return Response(status_code=404)
+        return problem_response(replayed.error)
+
+    @app.post("/api/system/event-bus/subscriptions/{name}/redrive", tags=["System"], response_model=None)
+    async def redrive_dead_letters(
+        name: str,
+        _auth: AuthContext = Depends(require_permission("system:manage")),
+    ) -> dict[str, int] | JSONResponse:
+        try:
+            moved = await diagnostics.redrive(name)
+        except Exception:  # logged by the event bus
+            return service_unavailable_response(
+                "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue."
+            )
+        return routing_problem_response(404) if moved is None else {"moved": moved}
+
+    @app.get("/api/system/outbox/failed", tags=["System"])
+    async def get_failed_outbox_messages(
+        _auth: AuthContext = Depends(require_permission("system:read")),
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": str(m.id),
+                "module": m.module,
+                "type": m.type,
+                "occurredOnUtc": format_utc(m.occurred_on_utc),
+                "attempts": m.attempts,
+                "isParked": m.is_parked,
+                "nextAttemptOnUtc": format_utc(m.next_attempt_on_utc),
+                "error": m.error,
+            }
+            for m in await list_failed_messages(outboxes)
+        ]
+
+    @app.post("/api/system/outbox/{module}/{message_id}/retry", status_code=204, tags=["System"])
+    async def retry_failed_outbox_message(
+        module: str,
+        message_id: UUID,
+        _auth: AuthContext = Depends(require_permission("system:manage")),
+    ) -> Response:
+        if not await retry_failed_message(outboxes, module, message_id):
+            return routing_problem_response(404)
         return no_content_response()
 
     for module in (users, catalog, inventory, orders, shipments):

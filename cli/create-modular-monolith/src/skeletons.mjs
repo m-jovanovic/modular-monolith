@@ -1,4 +1,5 @@
 import {
+  alignGoConstants,
   COMMERCE_MODULES,
   COMMERCE_PERMISSION_RE,
   COMMERCE_RBAC_RE,
@@ -8,6 +9,7 @@ import {
   dropCommerceImports,
   dropEmptyPythonClasses,
   dropUnusedGoImports,
+  dropUnusedJavaImports,
   dropUnusedPythonImports,
   dropUnusedTsImports,
 } from "./skeleton-edits.mjs";
@@ -18,6 +20,16 @@ export { SkeletonRewriteError } from "./skeleton-edits.mjs";
 // commerce modules together with their roles (CatalogManager, WarehouseOperator), permissions
 // (catalog:*, inventory:*, orders:*, shipments:*), demo personas and tests. Every edit is checked:
 // if the template changes so that an edit no longer matches, scaffolding fails loudly.
+
+/**
+ * Line coverage gate of a generated skeleton, in percent: what its remaining tests reach, rounded down to a
+ * multiple of 5. The template's 95% gate relies on the commerce end-to-end suites that skeleton mode removes.
+ * Raise the gate in the generated project as your own modules bring their tests. .NET has no gate in verify.sh.
+ * Rust has a gate per script, and its verify.ps1 skips the RabbitMQ tests (it starts no broker), so that one gets
+ * RABBITMQ_SHARE less.
+ */
+export const SKELETON_COVERAGE = { rust: 60, go: 75, typescript: 75, python: 70, java: 55 };
+const RABBITMQ_SHARE = 5;
 
 const PASCAL = ["Catalog", "Inventory", "Orders", "Shipments"];
 const MOD_ALT = COMMERCE_MODULES.join("|");
@@ -39,6 +51,7 @@ const noTrailingCommaBefore = (closer) => (t) => t.replace(new RegExp(`,(\\s*\\n
 
 export function applySkeletonMode(targetDir, runtime) {
   const editor = createEditor(targetDir);
+  lowerCoverageGate(editor, runtime);
   switch (runtime) {
     case "dotnet":
       return applyDotnetSkeleton(editor);
@@ -57,10 +70,48 @@ export function applySkeletonMode(targetDir, runtime) {
   }
 }
 
-/** Removes test blocks that use a commerce module, then the commerce imports themselves. */
+function lowerCoverageGate(e, runtime) {
+  const min = SKELETON_COVERAGE[runtime];
+  const gate = (rel, re, value) => e.edit(rel, (s) => s.replace(re, `$1${value}`, "the coverage gate"));
+  switch (runtime) {
+    case "rust":
+      gate("verify.sh", /^(MIN_LINE_COVERAGE=)\d+$/m, min);
+      return gate("verify.ps1", /^(\$MinLineCoverage = )\d+$/m, min - RABBITMQ_SHARE);
+    case "go":
+      gate("verify.sh", /^(MIN_COVERAGE=)"[\d.]+"$/m, `"${min}.0"`);
+      return gate("verify.ps1", /^(\$MinCoverage = )[\d.]+$/m, `${min}.0`);
+    case "typescript":
+      return gate("package.json", /(--test-coverage-lines=)\d+/, min);
+    case "python":
+      return gate("pyproject.toml", /^(fail_under = )\d+$/m, min);
+    case "java":
+      return gate("pom.xml", /(<coverage\.minimum>)[\d.]+/, (min / 100).toFixed(2));
+  }
+}
+
+/**
+ * Removes test blocks that use a commerce module, then the commerce imports themselves. When `startRe` captures
+ * a name, the block is a method: a dropped helper takes the tests that call it along.
+ */
 function pruneCommerceTests(source, startRe, { python = false } = {}) {
   const refs = commerceReferences(source.text);
-  source.dropBlocks(startRe, { when: refs.mentions, python, what: "a test that uses a commerce module", min: 0 });
+  const dropped = new Set();
+  const usesCommerce = (block) =>
+    refs.mentions(block) || [...dropped].some((name) => new RegExp(`(?:self\\.|(?<![\\w.]))${name}\\(`).test(block));
+  for (let before = -1; before !== dropped.size; ) {
+    before = dropped.size;
+    source.dropBlocks(startRe, {
+      when: (block) => {
+        const hit = usesCommerce(block);
+        const name = hit && startRe.exec(block.split("\n")[0])?.[1];
+        if (name) dropped.add(name);
+        return hit;
+      },
+      python,
+      what: "a test that uses a commerce module",
+      min: 0,
+    });
+  }
   dropCommerceImports(source);
   return source;
 }
@@ -179,17 +230,17 @@ function pruneDotnetTests(source) {
 
 // ---------------------------------------------------------------------------------------------- Rust
 
+/** rustfmt style: the lists that lost their commerce entries fit on one line again. */
+const oneLineLists = (t) =>
+  t.replace(/(vec!|in )\[\n((?: +(?:\w+(?:\.|::)\w+\(\)|\(Role::\w+, "\w+"\)),\n)+) +\]/g, (_list, open, items) =>
+    `${open}[${items.trim().replace(/,$/, "").split(/,\n\s*/).join(", ")}]`,
+  );
+
 function applyRustSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`crates/modules/src/${mod}`);
   e.remove("crates/modular-monolith-api/tests");
 
   e.edit("crates/modules/src/lib.rs", (s) => s.dropLines(new RegExp(`^pub mod (?:${MOD_ALT});`), "commerce modules", 4));
-  e.edit("crates/architecture-tests/src/lib.rs", (s) =>
-    s.replace(
-      'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
-      'const MODULES: &[&str] = &["users"];',
-    ),
-  );
 
   e.edit("crates/modular-monolith-api/src/lib.rs", (s) =>
     s
@@ -202,7 +253,9 @@ function applyRustSkeleton(e) {
       .replace(/(\.merge\(users\.router\(\)\))(?:\s*\.merge\((?:catalog|inventory|orders|shipments)\.router\(\)\))+;/, "$1;", "commerce routers")
       .dropLines(new RegExp(`^\\s+(?:${MOD_ALT}),$`), "commerce app fields", 4)
       .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\);$/, "the demo opening stock")
-      .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, "),
+      .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
+      .replace("const OUTBOX_MODULE_COUNT: usize = 5;", "const OUTBOX_MODULE_COUNT: usize = 1;")
+      .tidy(oneLineLists),
   );
   e.edit("crates/modular-monolith-api/src/seed.rs", (s) =>
     s
@@ -219,7 +272,8 @@ function applyRustSkeleton(e) {
   e.edit("crates/modules/src/users/domain/users/user.rs", (s) =>
     s
       .dropLines(/\(Role::(?:CatalogManager|WarehouseOperator), "/, "commerce role names", 2)
-      .replace(/Role::(?:CatalogManager|WarehouseOperator)\b/g, "Role::Admin", "commerce roles"),
+      .replace(/Role::(?:CatalogManager|WarehouseOperator)\b/g, "Role::Admin", "commerce roles")
+      .tidy(oneLineLists),
   );
   dropCommerceSeedRows(e, "crates/modules/src/users/database/schema.sql");
 }
@@ -229,21 +283,16 @@ function applyRustSkeleton(e) {
 function applyGoSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`internal/modules/${mod}`);
   // The API-level suites drive the commerce endpoints end to end.
-  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go"]) {
+  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go", "first_admin_test.go"]) {
     e.remove(`cmd/modular-monolith-api/${suite}`);
   }
 
-  e.edit("tests/architecture/architecture_test.go", (s) =>
-    s.replace(
-      'var allModules = []string{"users", "catalog", "inventory", "orders", "shipments"}',
-      'var allModules = []string{"users"}',
-    ),
-  );
   e.edit("tests/unit/domain_invariants_test.go", (s) =>
     pruneCommerceTests(s, /^func Test\w*\(t \*testing\.T\) \{$/)
       .replace('"Admin", "CatalogManager", "WarehouseOperator", "Customer"', '"Admin", "Customer"')
       .tidy((t) => dropUnusedGoImports(new (s.constructor)(t, s.rel)).text)
-      .tidy((t) => t.replace(/\busersdomain\.Role(?:CatalogManager|WarehouseOperator)\b/g, "usersdomain.RoleAdmin")),
+      .tidy((t) => t.replace(/\busersdomain\.Role(?:CatalogManager|WarehouseOperator)\b/g, "usersdomain.RoleAdmin"))
+      .tidy((t) => t.replace(/\n{3,}/g, "\n\n").replace(/\n+$/, "\n")),
   );
 
   e.edit("cmd/modular-monolith-api/main.go", (s) =>
@@ -262,11 +311,18 @@ function applyGoSkeleton(e) {
       .replace(
         "schemas := []string{users.SchemaName, catalog.SchemaName, inventory.SchemaName, orders.SchemaName, shipments.SchemaName}",
         "schemas := []string{users.SchemaName}",
+      )
+      .replace(
+        /^\/\/ outboxModuleCount is [^\n]*\nconst outboxModuleCount = 5$/m,
+        "// outboxModuleCount is the number of modules that run an outbox. Raise it when you add a module.\nconst outboxModuleCount = 1",
+        "the outbox module count",
       ),
   );
 
-  e.edit("internal/modules/users/domain/role.go", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
-  e.edit("internal/modules/users/domain/permission.go", (s) => s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9));
+  e.edit("internal/modules/users/domain/role.go", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2).tidy(alignGoConstants));
+  e.edit("internal/modules/users/domain/permission.go", (s) =>
+    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9).tidy(alignGoConstants),
+  );
   dropCommerceSeedRows(e, "internal/modules/users/database/schema.sql");
 }
 
@@ -301,19 +357,6 @@ function applyTypeScriptSkeleton(e) {
       .dropBlocks(/^\s*if \(!existingCats\./, { what: "the demo catalog seed" }),
   );
 
-  e.edit("tests/architecture.test.ts", (s) =>
-    s
-      .dropLines(new RegExp(`from "\\.\\./src/modules/(?:${MOD_ALT})/`), "commerce schema imports", 4)
-      .dropLines(new RegExp(`folder: "(?:${MOD_ALT})"`), "commerce module descriptors", 4)
-      .dropBlocks(/^\s*assert\.ok\($/, {
-        when: (b) => b.includes("catalog-public-api.ts"),
-        what: "the catalog public API assertion",
-      })
-      .replace(/all 5 /g, "all ", "'all 5' test names")
-      .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
-      .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)"),
-  );
-
   e.edit("tests/unit.test.ts", (s) =>
     dropUnusedTsImports(
       pruneCommerceTests(s, /^\s*(?:it|describe)\(/).dropLines(/CatalogManager|WarehouseOperator/, "commerce role assertions", 0),
@@ -334,15 +377,9 @@ function applyPythonSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`modular_monolith/modules/${mod}`);
   e.remove("tests/test_integration.py");
 
-  e.edit("tests/test_architecture.py", (s) =>
-    s.replace(
-      'EXPECTED_MODULES: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
-      'EXPECTED_MODULES: tuple[str, ...] = ("users",)',
-    ),
-  );
   e.edit("tests/test_unit.py", (s) =>
     dropUnusedPythonImports(dropEmptyPythonClasses(
-      pruneCommerceTests(s, /^ {4}(?:async )?def test_\w+\(/, { python: true }).dropLines(
+      pruneCommerceTests(s, /^ {4}(?:async )?def ((?!__)\w+)\(/, { python: true }).dropLines(
         /CatalogManager|WarehouseOperator/,
         "commerce role assertions",
         0,
@@ -350,6 +387,13 @@ function applyPythonSkeleton(e) {
     )),
   );
 
+  e.edit("modular_monolith/common/config.py", (s) =>
+    s.replace(
+      "# Modules with an outbox: users, catalog, inventory, orders, shipments.\nOUTBOX_MODULE_COUNT = 5",
+      "# Modules with an outbox. Raise it when you add a module.\nOUTBOX_MODULE_COUNT = 1",
+      "the outbox module count",
+    ),
+  );
   e.edit("modular_monolith/api/main.py", (s) =>
     s
       .replace(
@@ -396,6 +440,7 @@ function applyJavaSkeleton(e) {
   e.remove(`${test}/integration`);
   e.remove(`${test}/unit/DomainAndFacadeUnitTests.java`);
   e.remove(`${test}/unit/CommerceHardeningUnitTests.java`);
+  e.remove(`${test}/unit/InputBoundsUnitTests.java`);
 
   e.edit(`${main}/api/ModularMonolithApplication.java`, (s) =>
     s
@@ -435,21 +480,15 @@ function applyJavaSkeleton(e) {
   );
 
   e.edit(`${test}/architecture/ArchitectureAndSchemaTests.java`, (s) =>
-    s
-      .replace(
-        /private static final Map<String, String> MODULE_SCHEMAS = Map\.of\([\s\S]*?\);/,
-        'private static final Map<String, String> MODULE_SCHEMAS = Map.of("users", "users");',
-        "the module schema map",
-      )
-      .replace(
-        /@ValueSource\(strings = \{"users", "catalog", "inventory", "orders", "shipments"\}\)/g,
-        '@ValueSource(strings = {"users"})',
-        "the per-module test sources",
-      ),
+    s.replace(/,\s*"catalog\.outbox_messages"/, "", "the catalog outbox the host reads after the demo seed"),
   );
-  e.edit(`${test}/unit/DomainAndEventBusTests.java`, (s) =>
-    pruneCommerceTests(s, /^ {4}void \w+\(\)(?: throws [\w, ]+)? \{$/),
-  );
+  for (const file of ["DomainAndEventBusTests.java", "ReviewFixesUnitTests.java"]) {
+    e.edit(`${test}/unit/${file}`, (s) =>
+      dropUnusedJavaImports(
+        pruneCommerceTests(s, /^ {4}(?:private static )?[\w<>.]+ (\w+)\([^()]*\)(?: throws [\w, ]+)? \{$/),
+      ).tidy((t) => t.replace(/\n{3,}/g, "\n\n").replace(/\n\n\}\n$/, "\n}\n")),
+    );
+  }
 
   const users = `${main}/modules/users`;
   e.edit(`${users}/domain/users/Role.java`, (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));

@@ -17,7 +17,12 @@ def _env(*names: str) -> str | None:
 def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None or not raw.strip():
         return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError("Expected a boolean setting (true/false, yes/no, on/off or 1/0).")
 
 
 def _parse_int(raw: str | None, default: int) -> int:
@@ -143,6 +148,10 @@ class AppSettings:
     auth_rate_limit_window_seconds: int = 60
     otel_metric_export_interval_ms: int = 60_000
     trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
+    # The first administrator, created or promoted only while no active user has the Admin role.
+    first_admin_email: str | None = None
+    first_admin_password: str | None = field(default=None, repr=False)
+    first_admin_oidc_subject: str | None = None
     # Server__Workers: uvicorn worker processes. One process runs on one core; production runs one per core.
     workers: int = 1
     # Server__AccessLog: uvicorn's per-request log line. Off by default: the gateway keeps the access log, and
@@ -213,6 +222,8 @@ class AppSettings:
         if auth_mode.lower() not in {"oidc", "localjwt"}:
             raise ValueError("Authentication__Mode must be LocalJwt or Oidc.")
         if auth_mode.lower() != "oidc":
+            if not jwt_issuer or not jwt_audience:
+                raise ValueError("Jwt__Issuer and Jwt__Audience cannot be blank in LocalJwt mode.")
             if len(jwt_secret.encode("utf-8")) < 64:
                 raise ValueError("Jwt__SecretKey must be at least 64 bytes for HS512 in LocalJwt mode.")
             if not is_dev and is_known_insecure_jwt_secret(jwt_secret):
@@ -222,6 +233,12 @@ class AppSettings:
 
         elif not oidc_audience:
             raise ValueError("Authentication__Oidc__Audience must be configured in Oidc mode.")
+
+        first_admin_email = (_env("FirstAdmin__Email", "FIRST_ADMIN_EMAIL") or "").strip() or None
+        # Not trimmed: login compares it as typed.
+        first_admin_password = _env("FirstAdmin__Password", "FIRST_ADMIN_PASSWORD")
+        if auth_mode.lower() == "localjwt" and (first_admin_email is None) != (first_admin_password is None):
+            raise ValueError("FirstAdmin__Email and FirstAdmin__Password must be configured together.")
 
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
@@ -303,4 +320,8 @@ class AppSettings:
             auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
             auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
             trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),
+            first_admin_email=first_admin_email,
+            first_admin_password=first_admin_password,
+            first_admin_oidc_subject=(_env("FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT") or "").strip()
+            or None,
         )

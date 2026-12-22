@@ -31,10 +31,21 @@ export interface DeadLetterItem {
   readonly failedAtUtc: string;
 }
 
+export interface ReplayOutcome {
+  /** False for an unknown dead-letter id. */
+  readonly found: boolean;
+  /** The handler's error when it used up its attempts again; null once it succeeded. */
+  readonly error: string | null;
+}
+
 interface StoredDeadLetter {
   readonly item: DeadLetterItem;
   readonly subscription: EventBusSubscription;
   readonly event: IIntegrationEvent;
+}
+
+function deadLetterKey(subscription: EventBusSubscription, event: IIntegrationEvent): string {
+  return `${subscription.name}:${event.id}`;
 }
 
 /**
@@ -85,13 +96,17 @@ export class SubscriptionDispatcher {
     return [...this.deadLetters.values()].map((d) => d.item);
   }
 
-  public async replay(deadLetterId: string, transportName: string): Promise<boolean> {
+  public async replay(deadLetterId: string, transportName: string): Promise<ReplayOutcome> {
     const stored = [...this.deadLetters.values()].find((d) => d.item.id.toLowerCase() === deadLetterId.toLowerCase());
     if (!stored) {
-      return false;
+      return { found: false, error: null };
     }
-    await this.deliver(stored.subscription, stored.event, null, transportName);
-    return true;
+    if (await this.deliver(stored.subscription, stored.event, null, transportName)) {
+      return { found: true, error: null };
+    }
+    // The failed replay replaced the stored item, so it carries the latest error.
+    const latest = this.deadLetters.get(deadLetterKey(stored.subscription, stored.event)) ?? stored;
+    return { found: true, error: latest.item.errorMessage };
   }
 
   private async deliverWithRetry(
@@ -100,7 +115,7 @@ export class SubscriptionDispatcher {
     traceParent: string | null,
     transportName: string,
   ): Promise<boolean> {
-    const key = `${subscription.name}:${event.id}`;
+    const key = deadLetterKey(subscription, event);
     const maxAttempts = this.options.maxDeliveryAttempts;
     for (let attempt = 1; ; attempt += 1) {
       try {

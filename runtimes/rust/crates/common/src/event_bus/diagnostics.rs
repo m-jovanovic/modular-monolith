@@ -6,6 +6,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{DeadLetterItem, EventBus, SubscriptionDispatcher, Subscriptions};
+use crate::domain::AppResult;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +19,8 @@ pub struct SubscriptionTelemetry {
     pub delivered_count: u64,
     pub retried_count: u64,
     pub dead_lettered_count: u64,
+    /// Depth of the broker dead-letter queue; zero in memory.
+    pub dead_letter_queue_messages: usize,
 }
 
 /// Counters only: dead-letter details (with their error text) are served separately to `system:read`.
@@ -33,7 +36,7 @@ pub struct EventBusSnapshot {
     pub subscriptions: Vec<SubscriptionTelemetry>,
 }
 
-/// Read side of the bus for the system endpoints and tests: counters, dead letters, replay, idle wait.
+/// Read side of the bus for the system endpoints and tests: counters, dead letters, replay, redrive, idle wait.
 pub struct EventBusDiagnostics {
     bus: Arc<dyn EventBus>,
     subscriptions: Arc<Subscriptions>,
@@ -69,6 +72,7 @@ impl EventBusDiagnostics {
                 delivered_count: sub.delivered.load(Ordering::SeqCst),
                 retried_count: sub.retried.load(Ordering::SeqCst),
                 dead_lettered_count: sub.dead_lettered.load(Ordering::SeqCst),
+                dead_letter_queue_messages: self.bus.dead_letter_count(&sub.name).await,
             });
         }
         subscriptions.sort_by(|a, b| {
@@ -91,10 +95,20 @@ impl EventBusDiagnostics {
         self.dispatcher.dead_letters()
     }
 
-    pub async fn replay_dead_letter(&self, dead_letter_id: Uuid) -> bool {
+    /// Runs a dead-lettered delivery's handler again in this process. `None` for an unknown id;
+    /// otherwise the handler's outcome, with its error when it used up its attempts again.
+    pub async fn replay_dead_letter(&self, dead_letter_id: Uuid) -> Option<Result<(), String>> {
         self.dispatcher
             .replay(dead_letter_id, self.transport_name())
             .await
+    }
+
+    /// Moves a subscription's broker dead letters back to its queue and returns how many it moved.
+    /// `None` for an unknown subscription.
+    pub async fn redrive(&self, subscription_name: &str) -> Option<AppResult<usize>> {
+        let subscriptions = self.subscriptions.all();
+        let sub = subscriptions.iter().find(|s| s.name == subscription_name)?;
+        Some(self.bus.redrive(&sub.name).await)
     }
 
     /// True once nothing is queued or running for a short settle window.

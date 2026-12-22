@@ -29,6 +29,15 @@ class EventBus(Protocol):
 
     async def pending_count(self, subscription_name: str) -> int: ...
 
+    async def dead_letter_count(self, subscription_name: str) -> int:
+        """How many messages wait in the subscription's broker dead-letter queue."""
+        ...
+
+    async def redrive(self, subscription_name: str) -> int:
+        """Moves the messages in the subscription's broker dead-letter queue back to its queue and returns
+        how many it moved. The in-memory transport has no such queue."""
+        ...
+
 
 def build_topic_name(event_type: type[IntegrationEvent] | str) -> str:
     raw = event_type if isinstance(event_type, str) else event_type.__name__

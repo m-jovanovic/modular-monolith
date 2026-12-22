@@ -48,11 +48,15 @@ impl ChangeUserRoleHandler {
         };
         let identity_id = db
             .in_tx(async {
+                let other_administrators = db.lock_other_administrators(cmd.user_id).await?;
                 // Locked, and only the roles are written: a concurrent profile update is never
                 // overwritten with the names read here.
                 let Some(mut user) = db.get_by_id_for_update(cmd.user_id).await? else {
                     return Err(UserErrors::not_found(cmd.user_id));
                 };
+                if role != Role::Admin && user.is_active_administrator() && !other_administrators {
+                    return Err(UserErrors::last_administrator());
+                }
                 user.set_single_role(role);
                 db.replace_roles(&user).await?;
                 Ok(user.identity_id)

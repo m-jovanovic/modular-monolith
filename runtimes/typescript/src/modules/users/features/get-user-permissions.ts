@@ -8,6 +8,7 @@ export interface GetUserPermissionsQuery {
 
 interface PermissionRow extends Record<string, unknown> {
   user_id: string;
+  email: string;
   permission: string;
 }
 
@@ -20,6 +21,7 @@ export class GetUserPermissionsQueryHandler {
     const sql = `
       SELECT DISTINCT
         u.id AS user_id,
+        u.email,
         rp.permission_code AS permission
       FROM users.users u
       JOIN users.user_roles ur ON ur.user_id = u.id
@@ -39,6 +41,7 @@ export class GetUserPermissionsQueryHandler {
 
     return Result.ok({
       userId: first.user_id,
+      email: first.email,
       permissions: new Set(rows.map((r) => r.permission)),
     });
   }

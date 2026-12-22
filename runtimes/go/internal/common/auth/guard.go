@@ -52,7 +52,7 @@ func NewGuard(
 	}
 }
 
-// RequirePermission wraps an http.HandlerFunc, returning 401 on missing/invalid Bearer token and 403 on missing RBAC permission.
+// RequirePermission wraps an http.HandlerFunc, returning 401 on a missing or invalid Bearer token or an unknown or deactivated user, and 403 on missing RBAC permission.
 func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -72,8 +72,9 @@ func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http
 			web.WriteUnexpectedError(w, err)
 			return
 		}
+		// An unknown or deactivated user holds no valid token, whatever its signature says.
 		if !ok {
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 
@@ -95,22 +96,32 @@ func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http
 
 func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (UserPermissions, bool, error) {
 	cacheKey := "auth:permissions:" + claims.IdentityID
-	if cached, found := g.cache.Get(cacheKey); found {
-		if up, ok := cached.(UserPermissions); ok {
-			return up, true, nil
-		}
+	cached, found, generation := g.cache.Get(cacheKey)
+	if found {
+		return cached, true, nil
 	}
 
 	res, err := g.permissionService.GetUserPermissions(ctx, claims.IdentityID)
 	if err != nil {
 		return UserPermissions{}, false, err
 	}
-	if res.IsFailure() && claims.IsOIDC && g.autoProvisionOIDC && claims.Email != "" {
+	// The configured first administrator is provisioned even without auto-provisioning, and promoted if already known.
+	// With an administrator in place that subject is an ordinary one.
+	firstAdmin := false
+	if claims.FirstAdmin {
+		adminExists, err := g.permissionService.AdminExists(ctx)
+		if err != nil {
+			return UserPermissions{}, false, err
+		}
+		firstAdmin = !adminExists
+	}
+	if claims.IsOIDC && claims.Email != "" && (firstAdmin || res.IsFailure() && g.autoProvisionOIDC) {
 		res, err = g.permissionService.GetOrProvisionExternalUser(ctx, ExternalIdentity{
 			IdentityID: claims.IdentityID,
 			Email:      claims.Email,
 			FirstName:  claims.FirstName,
 			LastName:   claims.LastName,
+			FirstAdmin: firstAdmin,
 		})
 		if err != nil {
 			return UserPermissions{}, false, err
@@ -120,7 +131,7 @@ func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (Use
 		return UserPermissions{}, false, nil
 	}
 
-	g.cache.Set(cacheKey, res.Value(), time.Minute)
+	g.cache.SetIfCurrent(cacheKey, res.Value(), time.Minute, generation)
 	return res.Value(), true, nil
 }
 

@@ -248,7 +248,7 @@ public final class Order extends Entity {
     }
 
     public void markShipped(String newCarrier, String newTrackingCode, Instant utcNow) {
-        if (status == OrderStatus.Cancelled || status == OrderStatus.StockRejected) {
+        if (status == OrderStatus.Shipped || status == OrderStatus.Cancelled || status == OrderStatus.StockRejected) {
             return;
         }
         if (status == OrderStatus.Delivered) {

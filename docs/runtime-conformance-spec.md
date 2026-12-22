@@ -27,11 +27,11 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - Freeze an `O(1)` topic routing map (`topicName -> [subscription queue]`) at startup.
    - Each `(topicName, subscriptionName)` gets its **own isolated bounded queue/channel** (`capacity = max(16, EventBus__ChannelCapacity)`, default `1024`) and `EventBus__ConsumerConcurrency` (default `4`, below `1` means `1`) background consumer tasks/goroutines/virtual-threads, which is also the RabbitMQ prefetch.
    - Retry transient handler failures up to `EventBus__MaxDeliveryAttempts` (default `3`) with exponential backoff `InitialRetryDelayMs * (1 << (attempt - 1))` (`75ms`, `150ms`), recording `retriedCount` per retry and storing a `DeadLetterItem` (replayable via `POST /api/system/event-bus/dead-letters/{id}/replay`) after exhausting attempts without impacting sibling subscribers.
-   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Each module runs `min(Outbox__Workers, max(1, floor(poolMax / (2 × modules))))` workers per process (`Outbox__Workers` default `4`): a pulse wakes one idle worker, a worker that claims a full batch wakes one more, a worker dispatches its batch in claim order with at most `EventBus__ConsumerConcurrency` messages in flight, and only one worker per module does the timed poll and the retention pass. Rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED` (only `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` NULL or due), so several workers or replicas never publish the same row twice. A failure increments `attempt_count`, stores `error` and sets `next_attempt_on_utc = now() + Outbox__RetryDelaySeconds` (default `30`); a row at the limit stays unprocessed as a dead letter. Only `.v1` wire types are dispatched; an unknown or unversioned type is parked the same way. New messages use the simple domain-event name with a `.v1` suffix. When the whole batch has been dispatched, one statement in the claiming transaction records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` for every `DomainEventHandler` that ran and sets `processed_on_utc` on every message that succeeded. A retried message skips the handlers already recorded for it. An hourly retention pass deletes processed outbox messages and inbox records older than `Outbox__RetentionDays` (default `7`; `0` or less disables it), with their consumer rows, in batches of 1,000.
+   - **Outbox**: Writing domain state and `<schema>.outbox_messages` (including W3C `trace_parent`) happens inside the **same PostgreSQL transaction**, pulsing a per-module bounded wakeup channel (`capacity = 1`) immediately after `COMMIT` (with a `2s` fallback poll, batch size `25`). Each module runs `min(Outbox__Workers, max(1, floor(poolMax / (2 × modules))))` workers per process (`Outbox__Workers` default `4`): a pulse wakes one idle worker, a worker that claims a full batch wakes one more, a worker dispatches its batch in claim order with at most `EventBus__ConsumerConcurrency` messages in flight, and only one worker per module does the timed poll and the retention pass. Rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED` (only `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` NULL or due), so several workers or replicas never publish the same row twice. A failure increments `attempt_count`, stores `error` and sets `next_attempt_on_utc = now() + Outbox__RetryDelaySeconds` (default `30`); a row at the limit stays unprocessed ("parked") until an operator retries it (`POST /api/system/outbox/{module}/{id}/retry`). Only `.v1` wire types are dispatched; an unknown or unversioned type is parked the same way. New messages use the simple domain-event name with a `.v1` suffix. When the whole batch has been dispatched, one statement in the claiming transaction records `(outbox_message_id, handler_name)` in `<schema>.outbox_message_consumers` for every `DomainEventHandler` that ran and sets `processed_on_utc` on every message that succeeded. A retried message skips the handlers already recorded for it. An hourly retention pass deletes processed outbox messages and inbox records older than `Outbox__RetentionDays` (default `7`; `0` or less disables it), with their consumer rows, in batches of 1,000.
    - **Inbox**: Every subscribed `IntegrationEventHandler` executes inside a consumer-schema DB transaction whose first statement is `INSERT INTO <consumer_schema>.inbox_message_consumers (inbox_message_id, name) VALUES (...) ON CONFLICT DO NOTHING`. If no row was inserted the message was already handled and the handler is skipped. Otherwise the handler runs and its writes commit with the claim. A concurrent duplicate blocks on the primary key until the first transaction ends, so there is no read-then-write race and no advisory lock. `<consumer_schema>.inbox_messages` is recorded by the same statement.
 5. **OpenTelemetry Distributed Tracing (`W3C traceparent`)**:
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
-   - **Metrics and logs** go to the same OTLP/HTTP collector (`/v1/metrics`, `/v1/logs`, OTLP JSON). Every runtime emits the same instruments: `http.server.request.duration` (histogram, seconds, semantic-convention buckets, attributes `http.request.method`, `http.response.status_code` and `http.route` as the route *template*, never the raw path), `outbox.dispatched` / `outbox.failed` (`context`), `eventbus.published` (`topic`), and `eventbus.delivered` / `eventbus.retried` / `eventbus.dead_lettered` (`topic`, `subscription`), all cumulative, exported every `OTEL_METRIC_EXPORT_INTERVAL` ms (default `60000`). Application log records carry the active `traceId`/`spanId`.
+   - **Metrics and logs** go to the same OTLP/HTTP collector (`/v1/metrics`, `/v1/logs`, OTLP JSON). Every runtime emits the same instruments: `http.server.request.duration` (histogram, seconds, semantic-convention buckets, attributes `http.request.method`, `http.response.status_code` and `http.route` as the route *template*, never the raw path), `outbox.dispatched` / `outbox.failed` / `outbox.parked` (`context`; `outbox.parked` counts messages that used up their attempts), `eventbus.published` (`topic`), and `eventbus.delivered` / `eventbus.retried` / `eventbus.dead_lettered` (`topic`, `subscription`), all cumulative, exported every `OTEL_METRIC_EXPORT_INTERVAL` ms (default `60000`). Application log records carry the active `traceId`/`spanId`.
 6. **Zero-Warning Build**:
    - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`).
 
@@ -47,6 +47,7 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 - **Startup Flags**:
   - `Database__ApplyMigrationsOnStartup` (or `DATABASE_APPLY_MIGRATIONS`, default `"true"`): Run all 5 module schema migrations + verify 0 tables in `public`.
   - Demo data is opt-in via `Database__SeedDemoData` or `DATABASE_SEED_DEMO_DATA`. Password personas and their credentials require Development, LocalJwt and explicit seeding.
+  - `FirstAdmin__Email` + `FirstAdmin__Password` (`FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD`; LocalJwt) or `FirstAdmin__OidcSubject` (`FIRST_ADMIN_OIDC_SUBJECT`; Oidc): the first administrator, see section 4.4. In LocalJwt, one of email and password without the other stops the start with an error. The password is not trimmed.
 - **Auth & JWT**:
   - `Authentication__Mode` (or `AUTH_MODE`, default `"LocalJwt"`, or `"Oidc"` case-insensitive).
   - `Authentication__Oidc__Authority` (`AUTH_OIDC_AUTHORITY`), `Authentication__Oidc__Audience` (`AUTH_OIDC_AUDIENCE`), `Authentication__Oidc__AutoProvisionUsers` (default `"true"`).
@@ -60,9 +61,9 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 
 ---
 
-## 3. PostgreSQL 18 Schema: One Cumulative Migration per Module
+## 3. PostgreSQL 18 Schema: One Baseline Migration per Module
 
-Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
+Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the baseline SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
 
 | Runtime | Generated schema file |
 | --- | --- |
@@ -72,7 +73,28 @@ Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `run
 | Python | `runtimes/python/modular_monolith/modules/<schema>/database/schema.sql` |
 | Java | `runtimes/java/src/main/resources/db/<schema>.sql` |
 
-Every file is re-runnable (`CREATE ... IF NOT EXISTS`, seed rows `ON CONFLICT DO NOTHING`) and records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. A runtime applies each file in one transaction under `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))`. A guard at the top refuses a schema that holds a different migration id (or the old `schema_migrations` table): recreate the database (`docker compose down -v`) after the template's schema changes. Schema changes are folded into `InitialCreate`; a module never gets a second migration.
+Each file records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. In this repository schema changes are folded into `InitialCreate`; the shipped modules never get a second migration.
+
+### Changing a schema that already holds data
+
+A project built from this template keeps its data, so it adds numbered migrations after the baseline. .NET uses ordinary EF Core migrations. The other runtimes use one SQL migration per change, named `NNNN_snake_case_name` and numbered from `0002` without gaps or duplicates:
+
+| Runtime | Where a numbered migration goes |
+| --- | --- |
+| Go | `internal/modules/<schema>/database/0002_name.sql`, embedded by `//go:embed *.sql` |
+| Python | `modular_monolith/modules/<schema>/database/0002_name.sql`, found at startup |
+| Java | `src/main/resources/db/<schema>/0002_name.sql`, found at startup |
+| Rust | `crates/modules/src/<schema>/database/0002_name.sql`, plus an entry in `MIGRATIONS` in `migrations.rs` next to it |
+| TypeScript | an `{ id: "0002_name", sql }` entry in `MIGRATIONS` in `src/modules/<schema>/database/migrations.ts` |
+
+At startup every runtime other than .NET does this for each module:
+
+1. It runs the baseline only when the history does not hold the baseline's id. The baseline refuses a schema whose history has rows but not that id, and one with the old `schema_migrations` table.
+2. It runs each numbered migration that the history does not hold, in order. Ids it does not know, such as later EF Core migrations, are ignored.
+3. Each migration runs in one transaction together with its history row, so a failing one leaves nothing behind and the earlier ones stay applied. Statements that cannot run in a transaction (`CREATE INDEX CONCURRENTLY`) do not work, and the SQL must not contain `BEGIN` or `COMMIT`.
+4. Every transaction takes `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))` and reads the history under it, so instances that start together apply each migration once.
+
+The runner adds a nullable `checksum` column to the history table: the SHA-256 of the SQL with LF line endings and without surrounding whitespace, in lowercase hex. Startup fails when an applied migration, the baseline included, no longer matches its checksum: restore the original and put the change in a new numbered migration. A row without a checksum (written by EF Core or by an older version) gets one on the next start of another runtime. Recreating the database is only an option for one whose data you can lose.
 
 Tables per schema (each schema also has `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers` and `"__EFMigrationsHistory"`):
 
@@ -118,9 +140,10 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
   - `iat`, `exp` (`now + ExpirationInMinutes * 60`)
 - On incoming `Authorization: Bearer <token>`:
   - Missing/invalid/expired token on protected endpoint -> `401 Unauthorized`
-  - Resolve permissions for `identity_id` (local subject in LocalJwt or a verified issuer-and-subject key in OIDC) from 5-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
+  - Resolve permissions for `identity_id` (local subject in LocalJwt or a verified issuer-and-subject key in OIDC) from 1-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
   - Missing required permission -> `403 Forbidden`.
-  - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role`!
+  - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role` and `PUT /api/users/{id}/status`, after the commit! Another replica keeps its own cached entry until it expires, up to 1 minute later.
+  - An identity with no active user -> `401 Unauthorized`, as for an invalid token.
 
 ### 4.3 Demo Personas & Catalog Seed (Idempotent)
 1. **4 Demo Personas** (register if email does not exist, in this exact order — `personas[0]` MUST be `Admin`):
@@ -141,9 +164,14 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
      - `EDG-NPU-MINI` | "Compact Vision Edge Unit (Draft)" | "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off." | `780.00` | `"USD"` | `950`g | `publishImmediately: false` (`Draft` — NOT in `inventory.stock_items` until published!)
    - Opening stock is Inventory's, not Catalog's. When the host seeds demo data, Inventory provisions these SKUs with opening stock (`Opening stock` movement): `SRV-BLADE-X2` 18 / reorder 5, `GPU-MOD-H200` 2 / 3 (starts low-stock), `SW-TOR-400G` 12 / 4, `OPT-QSFP-DD` 60 / 15, `EDG-GW-PRO` 24 / 6, `EDG-NPU-MINI` 15 / 5. Every other product is provisioned with 0 / 0 and stocked through adjustments, restocks and purchase orders.
 
+### 4.4 First Administrator
+Applies only while no active user has the `Admin` role, so the settings can stay in place. It never changes anything once there is an administrator.
+- **LocalJwt**: at startup, after migrations and demo seeding and before HTTP traffic. Registers the configured email through the same use case as `POST /api/users/register` (same validation, normalization and `UserRegisteredDomainEvent`), with the `Admin` role and the name `First Administrator`. If the email is already registered, that account's roles become `Admin` only when it is active and the configured password matches its hash: registration is open and emails are not verified, so the email alone proves nothing. Any refusal (`Users.FirstAdminEmailTaken`, a validation failure) is logged as an error and the host still starts. The log line names the reason (for a validation failure, the failed rules), never the email or the password.
+- **Oidc**: when a verified token's subject equals the configured one (exact match), permission resolution provisions the user with the `Admin` role, even when auto-provisioning is off, or replaces a known active user's roles with `Admin`. Every other subject behaves as before, and so does the configured one once there is an administrator: with auto-provisioning off, an unknown subject is refused and not stored.
+
 ---
 
-## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (42 Endpoints, `camelCase`)
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (46 Endpoints, `camelCase`)
 
 ### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
 - Validation (`400`):
@@ -175,7 +203,7 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
 - Money: prices are decimals rounded to 2 places with banker's rounding (half to even): `12.345` is stored as `12.34`, `12.355` as `12.36`. Runtimes MUST NOT do money arithmetic in binary floating point, and MUST read a JSON number exactly from its text (never through a binary double): `12.3450000000000001` is just above the midpoint and is stored as `12.35`, and `90071992547409.93` keeps its last cent. Every money column is `numeric(18,2)`, so the largest amount is `9999999999999999.99`: a unit price is validated **after** rounding (`UnitPrice.GreaterThan` when it rounds to `0.00`, `UnitPrice.LessThanOrEqual` when it rounds above the maximum) on create and on price update, and an order whose line total or total exceeds the maximum is refused with `400` `Orders.AmountTooLarge`. None of these is ever a `500`.
 - Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenueByCurrency[].amount` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
 
-### 5.2 System (7 Endpoints)
+### 5.2 System (10 Endpoints)
 1. `GET /health` (Anon) -> `200 OK` `{ "status": "Healthy", "totalDurationMs": 0.05, "checks": [] }`
 2. `GET /ready` (Anon) -> Executes `SELECT 1` + verifies schema exists for each of `users`, `catalog`, `inventory`, `orders`, `shipments` -> `200 OK`:
    ```json
@@ -199,13 +227,16 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
    - `authentication`: `{ "mode": authMode, "authorizationModel": "In-App RBAC", "oidcAuthority": ... }`
    - `openTelemetry`: `{ "otlpExporterEnabled": bool, "signals": ["Traces", "Metrics", "Logs"] }`
    - `modules`: sorted by `moduleName` ASC: `Catalog` (`catalog`), `Inventory` (`inventory`), `Orders` (`orders`), `Shipments` (`shipments`), `Users` (`users`) with `{ moduleName, schemaName, dbContext }`.
-   - `eventBus`: `{ transport, totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...] }`. The endpoint is anonymous, so it carries no dead-letter error text and no OTLP endpoint.
+   - `eventBus`: `{ transport, totalPublished, totalDelivered, totalRetried, totalDeadLettered, activeInFlight, subscriptions: [...10 active subscriptions sorted by topicName ASC, subscriptionName ASC...] }`. Each subscription also reports `deadLetterQueueMessages`, the depth of its RabbitMQ dead-letter queue (`0` in memory). The endpoint is anonymous, so it carries no dead-letter error text and no OTLP endpoint.
 4. `GET /api/system/demo-personas` (Anon) -> `200 OK` array of 4 `DemoPersona` objects only for an explicitly seeded LocalJwt development instance, otherwise an empty array.
 5. `GET /api/system/event-bus/dead-letters` (`system:read`) -> `200 OK` array of `{ id, eventId, topicName, subscriptionName, errorMessage, attempts, failedAtUtc }`, newest first.
-6. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`) -> `204 No Content`, or `404 Not Found` for an unknown or malformed id.
-7. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
+6. `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`) -> `204 No Content` once the handler has succeeded, `404 Not Found` for an unknown or malformed id, or `409 Conflict` (`EventBus.ReplayFailed`, detail `The handler failed again: <error>`) when it used up its attempts again. The dead letter then stays listed under the same id.
+7. `POST /api/system/event-bus/subscriptions/{name}/redrive` (`system:manage`) -> `200 OK` with `{ "moved": n }`: moves the messages that are in the subscription's RabbitMQ dead-letter queue when the call starts back to its queue, each acked only after the broker confirms the copy. The message id, type, `traceparent` header and body stay the same; the broker's own headers are dropped. In-memory transport: `{ "moved": 0 }`. Unknown subscription: `404`. Broker not connected: `503` ProblemDetails.
+8. `GET /api/system/outbox/failed` (`system:read`) -> `200 OK` array of unprocessed outbox messages with `attempt_count > 0`, from every module: `{ id, module, type, occurredOnUtc, attempts, isParked, nextAttemptOnUtc, error }`. `isParked` is `attempts >= Outbox__MaxAttempts`; `nextAttemptOnUtc` is `null` for a parked message. Parked first, then newest `occurredOnUtc`, then `id` descending, at most 100.
+9. `POST /api/system/outbox/{module}/{id}/retry` (`system:manage`) -> `204 No Content`: sets `attempt_count = LEAST(1, Outbox__MaxAttempts - 1)` (above zero, so handlers that already ran are still skipped; with a limit of 1 it is zero and they run again, which the inbox makes safe) and `next_attempt_on_utc = NULL` on a failed, unprocessed message, then wakes the module's outbox. `module` is the module name, case-insensitive. Unknown module, unknown or malformed id, or a message that is processed or has not failed: `404`.
+10. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
 
-### 5.3 Users (6 Endpoints)
+### 5.3 Users (7 Endpoints)
 Register and login share a fixed-window limit per client IP. The client IP is the TCP peer unless the peer is a trusted proxy (loopback, plus the comma-separated IPs or CIDR ranges in `ForwardedHeaders__TrustedProxies`); then it is the rightmost `X-Forwarded-For` hop that is not itself trusted, so a client cannot pick its own bucket by sending the header (`RateLimiting__AuthPermitLimit`, default `20`, per `RateLimiting__AuthWindowSeconds`, default `60`). Over the limit they return `429 Too Many Requests` as `ProblemDetails` with a `Retry-After` header. The conformance suite raises the limit.
 
 1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Always assigns the `"Customer"` role (the body has no role field), raises `UserRegisteredDomainEvent`.
@@ -213,7 +244,9 @@ Register and login share a fixed-window limit per client IP. The client IP is th
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
 4. `GET /api/users` (`users:modify`) -> `?page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`.
 5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed; the user row is read `FOR UPDATE` first, so the event's timestamp is taken under the row lock). The integration event carries `userId`, `email`, `firstName`, `lastName`.
-6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache).
+6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache; `409` `Users.LastAdministrator` when it takes `Admin` from the last active administrator).
+7. `PUT /api/users/{id}/status` (`users:modify`) -> `{ isActive }` -> `204 No Content` (`400` missing `isActive`, `404` missing user, `409` `Users.LastAdministrator`; writes only `is_active` and invalidates the permission cache). A deactivated user cannot log in (`400` `Users.Deactivated`), and a token they still hold gets `401`. With an external identity provider the account stays deactivated: signing in again does not provision or activate it. Raises no event.
+   - Both changes first lock the active administrators (`users.users` joined to `users.user_roles`, `ORDER BY u.id FOR UPDATE`) and then the user, so two administrators who remove each other at the same moment never leave none.
 
 ### 5.4 Catalog (9 Endpoints)
 1. `GET /api/catalog/categories` (Anon) -> `200 OK` `CategoryResponse[]` (`{ id, slug, name, description, productCount, createdAtUtc }`, ordered by `name ASC`).

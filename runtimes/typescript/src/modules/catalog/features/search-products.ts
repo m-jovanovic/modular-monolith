@@ -1,4 +1,4 @@
-import { createPagedList, isValidUuid, type PagedList } from "../../../common/kernel.js";
+import { createPagedList, isValidUuid, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { Errors, Result } from "../../../common/domain/index.js";
 import { mapProductRow, type ProductSqlRow } from "./product-row.js";
@@ -20,9 +20,7 @@ export class SearchProductsQueryHandler {
   ) {}
 
   public async handle(query: SearchProductsQuery): Promise<Result<PagedList<ProductResponse>>> {
-    const page = Math.max(1, Math.trunc(query.page ?? 1));
-    const pageSize = Math.min(100, Math.max(1, Math.trunc(query.pageSize ?? 25)));
-    const offset = (page - 1) * pageSize;
+    const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
 
     const categoryId =
       query.categoryId && query.categoryId.trim().length > 0 ? query.categoryId.trim() : null;
@@ -117,18 +115,12 @@ export function registerSearchProductsEndpoint(
     const search = c.req.query("search") ?? null;
     const categoryId = c.req.query("categoryId") ?? null;
     const status = c.req.query("status") ?? null;
-    const pageRaw = c.req.query("page");
-    const pageSizeRaw = c.req.query("pageSize");
-
-    const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
-    const pageSize = pageSizeRaw ? Number.parseInt(pageSizeRaw, 10) : 25;
 
     const result = await deps.searchProductsHandler.handle({
       searchTerm: search,
       categoryId,
       status,
-      page: Number.isFinite(page) ? page : 1,
-      pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+      ...pagingFromQuery((name) => c.req.query(name)),
     });
 
     if (result.isFailure) {

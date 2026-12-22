@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, FromRequest, Path, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::handler::Handler;
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
@@ -127,6 +127,46 @@ pub fn api_problem(error: AppError) -> Response {
         .into_response()
 }
 
+/// Use the same validation response for malformed query parameters and request bodies.
+pub struct ApiQuery<T>(pub T);
+
+impl<S, T> FromRequestParts<S> for ApiQuery<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Query(params)| Self(params))
+            .map_err(|_| {
+                api_problem(AppError::single_validation(
+                    "Request.InvalidQuery",
+                    "One or more query parameters are invalid.",
+                ))
+            })
+    }
+}
+
+fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        // A serde error can quote a submitted value, including credentials.
+        api_problem(AppError::single_validation(
+            "Request.InvalidJson",
+            format!(
+                "Invalid JSON payload at line {}, column {}.",
+                e.line(),
+                e.column()
+            ),
+        ))
+    })
+}
+
 pub struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
@@ -141,14 +181,7 @@ where
             .await
             .map_err(|e| api_problem(AppError::single_validation("Request.Body", e.to_string())))?;
 
-        serde_json::from_slice::<T>(&bytes)
-            .map(ApiJson)
-            .map_err(|e| {
-                api_problem(AppError::single_validation(
-                    "Request.InvalidJson",
-                    format!("Invalid JSON payload: {e}"),
-                ))
-            })
+        parse_json(&bytes).map(ApiJson)
     }
 }
 
@@ -166,22 +199,11 @@ where
             .await
             .map_err(|e| api_problem(AppError::single_validation("Request.Body", e.to_string())))?;
 
-        if bytes.is_empty() || bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Ok(OptionalJson(None));
         }
 
-        if bytes.as_ref() == b"null" {
-            return Ok(OptionalJson(None));
-        }
-
-        serde_json::from_slice::<T>(&bytes)
-            .map(|v| OptionalJson(Some(v)))
-            .map_err(|e| {
-                api_problem(AppError::single_validation(
-                    "Request.InvalidJson",
-                    format!("Invalid JSON payload: {e}"),
-                ))
-            })
+        parse_json::<Option<T>>(&bytes).map(OptionalJson)
     }
 }
 
@@ -205,6 +227,23 @@ pub fn routing_problem(status: StatusCode) -> Response {
         status,
         [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
         body.to_string(),
+    )
+        .into_response()
+}
+
+/// The 503 `General.ServiceUnavailable` body for a dependency that is unreachable right now.
+pub fn service_unavailable(detail: &str) -> Response {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(ProblemDetailsPayload {
+            problem_type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+            title: "General.ServiceUnavailable".into(),
+            status: status.as_u16(),
+            detail: detail.into(),
+            errors: None,
+        }),
     )
         .into_response()
 }
@@ -782,6 +821,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_query_uses_problem_details_for_bad_parameters() {
+        #[derive(serde::Deserialize)]
+        struct Params {
+            page: i32,
+        }
+        let parse = |uri: &'static str| async move {
+            let (mut parts, _) = Request::builder().uri(uri).body(()).unwrap().into_parts();
+            ApiQuery::<Params>::from_request_parts(&mut parts, &()).await
+        };
+        assert_eq!(parse("/?page=2").await.unwrap().0.page, 2);
+        let response = parse("/?page=abc").await.err().expect("invalid page");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["title"], "General.Validation");
+        assert_eq!(json["errors"][0]["code"], "Request.InvalidQuery");
+    }
+
+    #[tokio::test]
     async fn api_json_and_optional_json_extractors_handle_valid_empty_null_and_invalid() {
         let req_ok = Request::builder()
             .body(Body::from(r#"{"name":"modular_monolith"}"#))
@@ -798,6 +862,14 @@ mod tests {
             .expect("invalid json");
         assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
 
+        let response = parse_json::<SampleBody>(br#""secret-input""#).unwrap_err();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["errors"][0]["code"], "Request.InvalidJson");
+        assert!(!json.to_string().contains("secret-input"));
+
         let opt_empty = Request::builder().body(Body::from("   ")).unwrap();
         let OptionalJson(none_empty) = OptionalJson::<SampleBody>::from_request(opt_empty, &())
             .await
@@ -809,6 +881,12 @@ mod tests {
             .await
             .expect("null optional");
         assert!(none_null.is_none());
+
+        let padded_null = Request::builder().body(Body::from("  null\n")).unwrap();
+        let OptionalJson(none_padded) = OptionalJson::<SampleBody>::from_request(padded_null, &())
+            .await
+            .expect("null surrounded by whitespace");
+        assert!(none_padded.is_none());
 
         let opt_some = Request::builder()
             .body(Body::from(r#"{"name":"x"}"#))

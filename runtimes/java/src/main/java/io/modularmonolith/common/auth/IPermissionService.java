@@ -5,7 +5,9 @@ import java.util.Set;
 import java.util.UUID;
 
 public interface IPermissionService {
-    record ExternalIdentityInfo(String identityId, String email, String firstName, String lastName) {
+    /** {@code firstAdmin} asks for the Admin role while there is no administrator. */
+    record ExternalIdentityInfo(
+            String identityId, String email, String firstName, String lastName, boolean firstAdmin) {
     }
 
     record PermissionsResponse(UUID userId, Set<String> permissions) {
@@ -20,6 +22,9 @@ public interface IPermissionService {
     }
 
     Result<PermissionsResponse> getUserPermissions(String identityId);
+
+    /** Tells whether any active user has the Admin role. */
+    boolean adminExists();
 
     Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo externalIdentity);
 }

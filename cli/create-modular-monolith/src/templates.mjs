@@ -103,9 +103,16 @@ export function buildKeycloakRealmJson() {
   )}\n`;
 }
 
+/** The gateway's upstream variables: one per module, plus the shared system routes. */
+function upstreamNames(mode) {
+  const modules = mode === "skeleton" ? ["USERS"] : ["USERS", "CATALOG", "INVENTORY", "ORDERS", "SHIPMENTS"];
+  return [...modules, "SYSTEM"].map((name) => `${name}_UPSTREAM`);
+}
+
 export function buildDockerCompose({
   projectName,
   runtime,
+  mode = "reference",
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
@@ -118,7 +125,7 @@ export function buildDockerCompose({
   const keycloakBlock = useLocalKeycloak
     ? `
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: ${safeSlug}-keycloak
     restart: unless-stopped
     command: start-dev --import-realm
@@ -145,7 +152,7 @@ export function buildDockerCompose({
   const rabbitMqBlock = useRabbitMq
     ? `
   rabbitmq:
-    image: rabbitmq:4.2-management-alpine
+    image: rabbitmq:4.4-management-alpine
     container_name: ${safeSlug}-rabbitmq
     restart: unless-stopped
     ports:
@@ -242,10 +249,6 @@ ${keycloakBlock}${rabbitMqBlock}
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
-        VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
-        VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-api
     restart: unless-stopped
     depends_on:
@@ -254,18 +257,23 @@ ${keycloakBlock}${rabbitMqBlock}
       otel-lgtm:
         condition: service_started${keycloakDependency}${rabbitMqDependency}
     environment:
-      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
       DATABASE_URL: "postgres://\${POSTGRES_USER:-modular_monolith}:\${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/\${POSTGRES_DB:-modular_monolith}"
       ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-modular_monolith};Username=\${POSTGRES_USER:-modular_monolith};Password=\${POSTGRES_PASSWORD:-modular_monolith_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: \${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-false}
+      FirstAdmin__Email: \${FIRST_ADMIN_EMAIL:-}
+      FirstAdmin__Password: \${FIRST_ADMIN_PASSWORD:-}
+      FirstAdmin__OidcSubject: \${FIRST_ADMIN_OIDC_SUBJECT:-}
 ${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-modular-monolith-api}
       Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: \${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
-      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
+      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-60}
+      # Proxies whose X-Forwarded-For is believed when keying the login rate limit (nginx and Traefik on the compose network).
+      ForwardedHeaders__TrustedProxies: \${FORWARDED_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       EventBus__Transport: \${EVENTBUS_TRANSPORT:-${useRabbitMq ? "RabbitMq" : "InMemory"}}
       EventBus__RabbitMq__ConnectionString: \${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -293,12 +301,7 @@ ${authEnvBlock}
       otel-lgtm:
         condition: service_started
     environment:
-      USERS_UPSTREAM: \${USERS_UPSTREAM:-http://api:8080}
-      CATALOG_UPSTREAM: \${CATALOG_UPSTREAM:-http://api:8080}
-      INVENTORY_UPSTREAM: \${INVENTORY_UPSTREAM:-http://api:8080}
-      ORDERS_UPSTREAM: \${ORDERS_UPSTREAM:-http://api:8080}
-      SHIPMENTS_UPSTREAM: \${SHIPMENTS_UPSTREAM:-http://api:8080}
-      SYSTEM_UPSTREAM: \${SYSTEM_UPSTREAM:-http://api:8080}
+${upstreamNames(mode).map((name) => `      ${name}: \${${name}:-http://api:8080}`).join("\n")}
     volumes:
       - ./infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./infra/gateway/dynamic:/etc/traefik/dynamic:ro
@@ -320,17 +323,6 @@ export function buildEnvExample({ projectName, mode, authMode, oidcProvider = nu
   const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
 
-  const upstreams =
-    mode === "skeleton"
-      ? `USERS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`
-      : `USERS_UPSTREAM=http://api:8080
-CATALOG_UPSTREAM=http://api:8080
-INVENTORY_UPSTREAM=http://api:8080
-ORDERS_UPSTREAM=http://api:8080
-SHIPMENTS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`;
-
   const authBlock = isLocalKeycloak
     ? `# --- Authentication (Local Keycloak OIDC in Docker + In-App RBAC) ---
 # Keycloak boots automatically at http://localhost:8081 with the pre-imported 'modular-monolith' realm.
@@ -350,7 +342,7 @@ KEYCLOAK_ADMIN_PASSWORD=admin`
       ? `# --- Authentication (Manual OIDC Setup: ${provider.shortLabel} + In-App RBAC) ---
 # Replace the placeholder values below with your ${provider.shortLabel} tenant details.
 # Full recipes for Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel, and Keycloak:
-#   .agents/skills/configure-auth-idp/SKILL.md
+#   docs/external-identity-providers.md
 AUTH_MODE=Oidc
 AUTH_OIDC_AUTHORITY=${provider.authority}
 AUTH_OIDC_AUDIENCE=${provider.audience}
@@ -382,16 +374,37 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
-${upstreams}
+# Where Traefik v3 sends each module's routes. Changing one is the last step of moving a module out:
+# read docs/service-extraction-gateway.md first.
+${upstreamNames(mode).map((name) => `${name}=http://api:8080`).join("\n")}
+
+# Your first administrator. Read at startup, and ignored once an active user has the Admin role.
+# LocalJwt: an email and a password of at least 8 characters. Put the password in single quotes if it has a $ or a #.
+FIRST_ADMIN_EMAIL=
+FIRST_ADMIN_PASSWORD=
+# Oidc: the administrator's "sub" claim at the identity provider.
+FIRST_ADMIN_OIDC_SUBJECT=
 
 ${authBlock}
-
+${
+  includeUi
+    ? `
+# OIDC client of the web console, compiled into the web image. OIDC_RESOURCE is for providers that need a resource indicator.
+OIDC_CLIENT_ID=modular-monolith-web
+OIDC_SCOPE=openid profile email
+OIDC_RESOURCE=
+`
+    : ""
+}
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=modular-monolith-api
 JWT_AUDIENCE=modular-monolith-web
 JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
-JWT_EXPIRATION_MINUTES=480
+JWT_EXPIRATION_MINUTES=60
+
+# Proxies (IPs or CIDRs, comma-separated) allowed to set X-Forwarded-For. Loopback is always trusted.
+# Narrow this to your real load balancer addresses in production.
+FORWARDED_TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 # --- Event Bus: InMemory (bounded channels in the process) or RabbitMq (durable broker) ---
 EVENTBUS_TRANSPORT=${eventBus === "rabbitmq" ? "RabbitMq" : "InMemory"}
@@ -502,7 +515,7 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
   const rabbitMqService = useRabbitMq
     ? `
       rabbitmq:
-        image: rabbitmq:4.2-alpine
+        image: rabbitmq:4.4-alpine
         ports: ["5672:5672"]
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
@@ -561,11 +574,13 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".claude/**"
   pull_request:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
       - ".agents/**"
+      - ".claude/**"
   workflow_dispatch:
 
 concurrency:
@@ -584,71 +599,92 @@ ${verifyJob}
 ${webJob}`;
 }
 
+export const AGENT_SKILLS = ["domain-adaptation", "scaffold-module", "observe-telemetry"];
+
+const MODULE_LAYOUT = {
+  dotnet: { modules: "src/Api/Modules/<Module>/" },
+  rust: {
+    modules: "crates/modules/src/<module>/",
+    schema: "crates/modules/src/<module>/database/schema.sql",
+    migration: "`crates/modules/src/<module>/database/0002_<name>.sql`, plus a line for it in `MIGRATIONS` in `migrations.rs` next to it.",
+  },
+  go: {
+    modules: "internal/modules/<module>/",
+    schema: "internal/modules/<module>/database/schema.sql",
+    migration: "`internal/modules/<module>/database/0002_<name>.sql`.",
+  },
+  typescript: {
+    modules: "src/modules/<module>/",
+    schema: "src/modules/<module>/database/schema-sql.ts",
+    migration: "an entry `{ id: \"0002_<name>\", sql }` in `MIGRATIONS` in `src/modules/<module>/database/migrations.ts`.",
+  },
+  python: {
+    modules: "modular_monolith/modules/<module>/",
+    schema: "modular_monolith/modules/<module>/database/schema.sql",
+    migration: "`modular_monolith/modules/<module>/database/0002_<name>.sql`.",
+  },
+  java: {
+    modules: "src/main/java/io/modularmonolith/modules/<module>/",
+    schema: "src/main/resources/db/<module>.sql",
+    migration: "`src/main/resources/db/<module>/0002_<name>.sql`.",
+  },
+};
+
 export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi }) {
-  const uiLocation = "web";
-  const moduleTable =
+  const layout = MODULE_LAYOUT[runtimeDescriptor.id];
+  const modules =
     mode === "skeleton"
-      ? `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
-| :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
-| *(Your Domain Modules)* | \`<module_schema>\` | Define your Bounded Contexts in \`DOMAIN_BRIEF.md\` and scaffold via \`.agents/skills/domain-adaptation/SKILL.md\`. | \`<Module>.Contracts\` | — |`
-      : `| Module | PostgreSQL Schema | Responsibility | Published Seams | Subscribed Topics |
-| :--- | :--- | :--- | :--- | :--- |
-| **Users** | \`users\` | Accounts, \`Argon2id\` credentials, \`HS512\` JWT / OIDC JWKS JIT, RBAC permissions. | \`Users.Contracts\` | — |
-| **Catalog** | \`catalog\` | Categories, SKUs, pricing, lifecycle (\`Draft\` -> \`Active\` -> \`Discontinued\`). | \`Catalog.Contracts\` (events + \`ICatalogPublicApi\`) | — |
-| **Inventory** | \`inventory\` | Warehouse stock, \`FOR UPDATE\` order stock reservations, movements, low-stock alerts. | \`Inventory.Contracts\` | \`product-published\`, \`product-discontinued\`, \`order-placed\`, \`order-cancelled\`, \`shipment-dispatched\` |
-| **Orders** | \`orders\` | Local customer projection, purchase orders, stock confirmation / \`StockRejected\` saga compensation. | \`Orders.Contracts\` | \`user-registered\`, \`user-profile-updated\`, \`order-stock-reserved\`, \`order-stock-rejected\`, \`shipment-dispatched\`, \`shipment-delivered\` |
-| **Shipments** | \`shipments\` | Warehouse fulfillment (\`Pending\` -> \`Picking\` -> \`Packed\` -> \`Dispatched\` -> \`Delivered\`). | \`Shipments.Contracts\` | \`order-stock-reserved\`, \`order-cancelled\` |`;
-
-  const polyglotNote =
-    runtimeDescriptor.id !== "dotnet"
-      ? `\n> **Language Adapter Reference**: Also consult \`.agents/skills/polyglot-adapters.md\` for exact \`${runtimeDescriptor.label}\` naming, folder layout, and bounded-channel idioms.\n`
-      : "";
-
-  return `# ${projectName} — Modular Monolith Agent Playbook (${runtimeDescriptor.label})
-
-This repository is an **Agentic Modular Monolith Software Factory** scaffolded with \`create-modular-monolith\` targeting **${runtimeDescriptor.label}** (\`${runtimeDescriptor.stack}\`), **PostgreSQL 18** schema-per-module isolation, **Traefik v3** Strangler-Fig edge routing, and **Grafana OpenTelemetry (\`grafana/otel-lgtm\`)**.
-
-## 1. Golden Architectural Rules (Non-Negotiable)
-
-1. **Strict Module Isolation**: Every Bounded Context has a public \`Contracts\` surface (integration events + optional narrow read-only public API) and private \`Domain\`, \`Features\` (one file per use case), and \`Database\` parts. **Never** use another module's \`Domain\`, \`Features\`, or \`Database\`. Keep it simple: no handler, repository, or unit-of-work interfaces.
-2. **Schema-per-Module in PostgreSQL 18**: Every module owns an exclusive PostgreSQL schema (\`snake_case\`). **Zero tables are permitted in \`public\`.** Every SQL query MUST qualify \`<module_schema>.<table>\` and NEVER join or read another module's schema.
-3. **CQRS & Deterministic Concurrency**: Rich DDD aggregates on writes (with \`SELECT *, xmin ... ORDER BY <id> FOR UPDATE\` on contended resources) and fast read-only SQL projections strictly inside the owning schema.
-4. **Bounded-Channel Topic Pub/Sub + Outbox/Inbox**: Domain events persist atomically to \`<schema>.outbox_messages\` (with W3C \`trace_parent\`), route in \`O(1)\` to per-subscriber bounded queues (\`${runtimeDescriptor.channel}\`), and execute idempotently via \`<schema>.inbox_message_consumers\`.
-5. **Typed Result Pattern Over Exceptions**: Expected domain/validation errors return typed \`Result\` values mapped to RFC 9457 \`ProblemDetails\` (\`400\`/\`404\`/\`409\` + \`errors[]\`).
-6. **Zero-Warning Build & Architecture Guardrails**: Enforced by \`${runtimeDescriptor.guardrail}\`. Never weaken architecture or SQL tests to make a failing change pass.
-
-## 2. Module Ownership & Schema Map
-
-${moduleTable}
-
-## 3. Software Factory Skills Routing
-${polyglotNote}
-| Task / Goal | Skill to Read First |
-| :--- | :--- |
-| Adapt this repo to your **business domain** (\`DOMAIN_BRIEF.md\`) | \`.agents/skills/domain-adaptation/SKILL.md\` |
-| Scaffold a **new Bounded Context module** end-to-end | \`.agents/skills/scaffold-module/SKILL.md\` |
-| Implement a **Command, Query, Aggregate behavior, or HTTP Endpoint** | \`.agents/skills/add-vertical-slice/SKILL.md\` |
-| Wire **Integration Events** over Bounded Channels or expose a \`Contracts\` public API | \`.agents/skills/cross-module-messaging/SKILL.md\` |
-| Configure **External OIDC Identity Providers** (Clerk, Auth0, Entra, Cognito, Keycloak) | \`.agents/skills/configure-auth-idp/SKILL.md\` |
-| Add/modify **PostgreSQL schemas, migrations, \`FOR UPDATE\` locks, or SQL queries** | \`.agents/skills/database-migrations/SKILL.md\` |
-| Run quality gates & diagnose boundary/SQL guardrail violations | \`.agents/skills/verify-architecture/SKILL.md\` |
-| Query live **Grafana OpenTelemetry (\`otel-lgtm\`)** traces (Tempo), logs (Loki), or metrics | \`.agents/skills/observe-telemetry/SKILL.md\` |${
-    includeUi
-      ? `\n| Add or update views in the **React 19 + TailwindCSS** UI (\`${uiLocation}\`) | \`.agents/skills/frontend-feature/SKILL.md\` |`
-      : ""
-  }
-
-## 4. Verification & Local Stack Commands
+      ? "It starts with one module, `users` (accounts, roles, permissions). Describe your own in `DOMAIN_BRIEF.md`, then use the `domain-adaptation` skill."
+      : "It starts with a sample shop: `users`, `catalog`, `inventory`, `orders` and `shipments`. The `domain-adaptation` skill replaces it with your own domain.";
+  const example =
+    mode === "skeleton" ? "" : " The handlers that reserve stock for an order and create its shipment show how.";
+  const schemaChanges = layout.schema
+    ? `Each module starts from one SQL file, \`${layout.schema}\`. The app runs it once per database and refuses to start when a file it already applied has changed, so don't edit it after that. Put each later change in a new migration: ${layout.migration} Number them from \`0002\` without gaps. The app applies new ones at startup, each in its own transaction, so leave out \`BEGIN\` and \`COMMIT\`.`
+    : `Each module has its own EF Core migrations, which the app applies at startup. Change the entities or their configuration, then add one:
 
 \`\`\`sh
-# Fast inner-loop build, zero-warning linter, architecture/SQL guardrails & unit tests:
-./verify.sh          # or ./verify.ps1 on Windows PowerShell
+dotnet tool restore && dotnet restore
+dotnet ef migrations add <Name> --project src/Api/ModularMonolith.Api.csproj --context <Module>DbContext \\
+  --output-dir Modules/<Module>/Database/Migrations --namespace ModularMonolith.Modules.<Module>.Database.Migrations
+\`\`\``;
 
-# Boot PostgreSQL 18 + Monolith API + Traefik v3 (:5000) + Grafana OTel (:3001)${includeUi ? " + React UI (:3000)" : ""}:
-cp .env.example .env
-docker compose up -d --build
+  return `# ${projectName}
+
+A modular monolith in ${runtimeDescriptor.label} with PostgreSQL 18: one deployable, split into modules in \`${layout.modules}\`. ${modules}
+
+## Commands
+
+\`\`\`sh
+./verify.sh --fast               # build, lint, architecture and SQL rules, unit tests (verify.ps1 -Fast on Windows)
+./verify.sh                      # adds integration tests (Docker)
+docker compose up -d --build     # the whole stack; copy .env.example to .env first
 \`\`\`
+
+## Rules
+
+The architecture tests enforce these, and their failure messages name the fix. Never weaken a test to get a change through.
+
+- A module uses another module only through its \`contracts\`. The host uses only a module's root and \`contracts\`.
+- A module's SQL names its own schema on every table (\`users.users\`) and never touches another module's schema or \`public\`.
+
+Tests can't fully check these:
+
+- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in \`contracts\` only when a request must validate or snapshot something right now, and never to change its state. For a report that needs facts from several modules, follow \`docs/cross-module-reports.md\`.
+- **Event handlers**: events arrive more than once, at the same time, and out of order. Lock the aggregate's row, check its state, and give the right result when a later event comes first.${example}
+- **Publishing**: raise a domain event on the aggregate. It is written to the module's outbox in the same transaction as the change. Don't publish to the bus from a command handler.
+- **Locking**: load what you change with \`SELECT ... FOR UPDATE\`. Lock several rows in one sorted statement (\`ORDER BY id FOR UPDATE\`), or concurrent requests deadlock.
+- **Errors**: return a \`Result\` for an expected failure (it becomes RFC 9457 \`ProblemDetails\`). Exceptions are for infrastructure faults.
+- **Simplicity**: one file per use case, concrete classes, no interface with a single implementation. \`contracts\` is the exception.
+
+## Schema changes
+
+${schemaChanges}
+
+## Skills
+
+\`.agents/skills/\` has a playbook for each multi-step job: ${AGENT_SKILLS.map((skill) => `\`${skill}\``).join(", ")}. For anything else, copy the nearest existing use case.${
+    includeUi ? "\n\nThe React console is in `web/` and has its own `AGENTS.md`." : ""
+  }
 `;
 }
 
@@ -706,7 +742,7 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. Use a verified administrator to grant staff roles.
+This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. Your first administrator gives the others their roles.
 
 - \`admin@example.com\` / \`Demo!Admin123\`
 - \`catalog@example.com\` / \`Demo!Catalog123\`
@@ -717,9 +753,20 @@ This local Compose profile imports the [development realm](./infra/keycloak/modu
       ? `
 ## Manual OIDC Setup (${provider.shortLabel})
 
-Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options.
+Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`docs/external-identity-providers.md\`](./docs/external-identity-providers.md) for provider recipes and claim mapping options.
 `
       : "";
+  const firstAdministrator = provider
+    ? `
+## Your First Administrator
+
+A new project has no administrator, and everyone who signs in starts as a Customer. Set \`FIRST_ADMIN_OIDC_SUBJECT\` in \`.env\` to your own \`sub\` claim${isLocalKeycloak ? " (in Keycloak, the ID on the user's page in the admin console)" : ""}, run \`docker compose up -d\` and sign in. You are then the administrator and give the others their roles.
+`
+    : `
+## Your First Administrator
+
+A new project has no users. Set \`FIRST_ADMIN_EMAIL\` and \`FIRST_ADMIN_PASSWORD\` in \`.env\` before you start it, and the API creates that administrator. Everyone who registers starts as a Customer, and the administrator gives them their roles. If the account is missing, look for "first administrator" in \`docker compose logs api\`.
+`;
 
   const receivingQuickstart = mode === "reference" && includeUi ? `
 ### Receive a supplier delivery
@@ -738,7 +785,7 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 - **Strict Bounded Context Isolation** enforced on every build via \`${runtimeDescriptor.guardrail}\`
 - **PostgreSQL 18 Schema-per-Module** (\`0\` tables in \`public\`, static SQL \`<schema>.<table>\` scanner)
 ${eventBusBullet}
-- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — extract any hot module by flipping one \`*_UPSTREAM\` env var)
+- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — one route per module, so client URLs stay the same if a module later moves into its own service: [what that takes](docs/service-extraction-gateway.md))
 - **Grafana OpenTelemetry Stack (\`grafana/otel-lgtm\`)** on \`http://localhost:3001\` (Tempo distributed traces, Loki logs, Prometheus metrics) + pre-wired **Grafana MCP (\`.mcp.json\`)**
 - **Universal AI Agent Support** out of the box (\`AGENTS.md\`, \`CLAUDE.md\`, \`.mcp.json\`, and \`.agents/skills/\`)
 
@@ -756,7 +803,7 @@ docker compose up -d --build
 ### Local Endpoints
 ${includeUi ? "- **Operations Console (React 19)**: `http://localhost:3000`\n" : ""}- **Traefik v3 Edge Gateway & API**: \`http://localhost:5000\` (\`/health\`, \`/ready\`, \`/openapi/v1.json\`, \`/api/system/architecture\`)
 ${keycloakEndpointLine}${rabbitMqEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
-${authSection}${receivingQuickstart}${
+${authSection}${firstAdministrator}${receivingQuickstart}${
     mode === "skeleton"
       ? `
 ## Next Step: Adapt to Your Business Domain
@@ -809,6 +856,10 @@ ${
     ? `
     if ((-not $SkipWeb) -and (Test-Path "web/package.json")) {
         Write-Host "==> [Web] Building React 19 Operations UI..." -ForegroundColor Cyan
+        if (-not (Test-Path "web/node_modules")) {
+            npm --prefix web ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         npm --prefix web run build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -857,6 +908,7 @@ ${
     ? `
 if [[ "$SKIP_WEB" != "true" && -f "web/package.json" ]]; then
   echo "==> [Web] Building React 19 Operations UI..."
+  [[ -d "web/node_modules" ]] || npm --prefix web ci
   npm --prefix web run build
 fi
 `

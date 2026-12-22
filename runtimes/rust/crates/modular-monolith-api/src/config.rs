@@ -17,6 +17,9 @@ pub struct AppConfig {
     pub database_url: String,
     pub apply_migrations: bool,
     pub seed_demo_data: bool,
+    /// The first administrator (LocalJwt), created or promoted only while no active user is an `Admin`.
+    pub first_admin_email: Option<String>,
+    pub first_admin_password: Option<String>,
     pub auth_config: AuthConfig,
     pub event_bus: EventBusConfig,
     pub outbox: OutboxOptions,
@@ -87,9 +90,6 @@ impl AppConfig {
             .unwrap_or(false);
 
         let seed_demo_data = seed_demo_data && is_dev && auth_mode.eq_ignore_ascii_case("LocalJwt");
-        if auth_mode.eq_ignore_ascii_case("Oidc") && oidc_audience.is_none() {
-            return Err("Authentication:Oidc:Audience is required in OIDC mode".into());
-        }
 
         let oidc_require_https_metadata = read_bool(
             &lookup,
@@ -106,6 +106,18 @@ impl AppConfig {
                 "AUTH_OIDC_AUTO_PROVISION_USERS",
             ],
             true,
+        );
+
+        let first_admin_email =
+            read_non_empty(&lookup, &["FirstAdmin__Email", "FIRST_ADMIN_EMAIL"]);
+        // Not trimmed: login compares the password as typed.
+        let first_admin_password = ["FirstAdmin__Password", "FIRST_ADMIN_PASSWORD"]
+            .into_iter()
+            .filter_map(&lookup)
+            .find(|password| !password.is_empty());
+        let first_admin_oidc_subject = read_non_empty(
+            &lookup,
+            &["FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT"],
         );
 
         let jwt_issuer = read_non_empty(&lookup, &["Jwt__Issuer", "JWT_ISSUER"])
@@ -134,6 +146,7 @@ impl AppConfig {
             oidc_metadata_address,
             oidc_require_https_metadata,
             oidc_auto_provision_users: oidc_auto_provision,
+            first_admin_oidc_subject,
             jwt_issuer,
             jwt_audience,
             jwt_secret_key,
@@ -223,6 +236,8 @@ impl AppConfig {
             database_url,
             apply_migrations,
             seed_demo_data,
+            first_admin_email,
+            first_admin_password,
             auth_config,
             event_bus,
             outbox,
@@ -242,6 +257,9 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.auth_config.is_oidc_mode() {
+            if !self.auth_config.mode.eq_ignore_ascii_case("LocalJwt") {
+                return Err("Authentication:Mode must be LocalJwt or Oidc.".into());
+            }
             if self.auth_config.jwt_secret_key.len() < 64 {
                 return Err(
                     "Jwt:SecretKey must be at least 64 bytes for HS512 when Authentication:Mode is LocalJwt."
@@ -256,6 +274,22 @@ impl AppConfig {
                         .to_string(),
                 );
             }
+            if self.first_admin_email.is_some() != self.first_admin_password.is_some() {
+                return Err(
+                    "FirstAdmin:Email and FirstAdmin:Password must be configured together.".into(),
+                );
+            }
+        }
+        if self.auth_config.is_oidc_mode()
+            && self
+                .auth_config
+                .oidc_audience
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err("Authentication:Oidc:Audience is required in OIDC mode".into());
         }
         if self.auth_config.is_oidc_mode()
             && self
@@ -489,6 +523,11 @@ mod tests {
         ]));
         assert!(short_secret.is_err());
 
+        let typo = AppConfig::from_lookup(map_lookup(&[
+            ("APP_ENV", "Development"),
+            ("AUTH_MODE", "Odic"),
+        ]));
+        assert!(typo.unwrap_err().contains("Authentication:Mode"));
         let missing_oidc_auth = AppConfig::from_lookup(map_lookup(&[("AUTH_MODE", "Oidc")]));
         assert!(missing_oidc_auth.is_err());
 
@@ -502,6 +541,57 @@ mod tests {
         assert!(valid_oidc.auth_config.is_oidc_mode());
         assert!(valid_oidc.auth_config.oidc_auto_provision_users);
         assert!(valid_oidc.auth_config.oidc_require_https_metadata);
+        let mut missing_audience = valid_oidc;
+        missing_audience.auth_config.oidc_audience = None;
+        assert!(missing_audience
+            .validate()
+            .unwrap_err()
+            .contains("Audience"));
+    }
+
+    #[test]
+    fn first_administrator_needs_both_email_and_password_in_local_jwt_mode() {
+        let dev = ("APP_ENV", "Development");
+        for (key, value) in [
+            ("FirstAdmin__Email", "owner@example.com"),
+            ("FIRST_ADMIN_PASSWORD", "Owner!Passw0rd"),
+        ] {
+            // Compose passes the other settings as empty strings.
+            let one = [
+                dev,
+                ("FirstAdmin__Email", ""),
+                ("FirstAdmin__Password", ""),
+                (key, value),
+            ];
+            assert!(AppConfig::from_lookup(map_lookup(&one)).is_err());
+            let oidc = [
+                ("AUTH_MODE", "Oidc"),
+                ("AUTH_OIDC_AUTHORITY", "https://idp.example.com"),
+                ("AUTH_OIDC_AUDIENCE", "modular-monolith-api"),
+                ("FIRST_ADMIN_OIDC_SUBJECT", " auth0|owner "),
+                (key, value),
+            ];
+            let cfg = AppConfig::from_lookup(map_lookup(&oidc)).expect("ignored in Oidc mode");
+            assert_eq!(
+                cfg.auth_config.first_admin_oidc_subject.as_deref(),
+                Some("auth0|owner")
+            );
+        }
+
+        let cfg = AppConfig::from_lookup(map_lookup(&[
+            dev,
+            ("FirstAdmin__Email", " owner@example.com "),
+            ("FirstAdmin__Password", ""),
+            ("FIRST_ADMIN_PASSWORD", " spaced password "),
+            ("FirstAdmin__OidcSubject", ""),
+        ]))
+        .expect("valid config");
+        assert_eq!(cfg.first_admin_email.as_deref(), Some("owner@example.com"));
+        assert_eq!(
+            cfg.first_admin_password.as_deref(),
+            Some(" spaced password ")
+        );
+        assert_eq!(cfg.auth_config.first_admin_oidc_subject, None);
     }
 
     #[test]

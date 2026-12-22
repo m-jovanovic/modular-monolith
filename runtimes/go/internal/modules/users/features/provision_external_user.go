@@ -16,6 +16,8 @@ type ProvisionExternalUserCommand struct {
 	Email      string
 	FirstName  string
 	LastName   string
+	// FirstAdmin asks for the Admin role, which is granted only while there is no administrator.
+	FirstAdmin bool
 }
 
 type ProvisionExternalUserHandler struct {
@@ -28,58 +30,64 @@ func NewProvisionExternalUserHandler(db *database.DB, clock common.Clock) *Provi
 }
 
 func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd ProvisionExternalUserCommand) (domain.Result[uuid.UUID], error) {
-	if strings.TrimSpace(cmd.IdentityID) == "" || len(strings.TrimSpace(cmd.IdentityID)) > 128 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(
-			domain.NewValidationFieldError("IdentityId.NotEmpty", "IdentityId is required."),
-		)), nil
-	}
-	if strings.TrimSpace(cmd.Email) == "" || len(strings.TrimSpace(cmd.Email)) > 256 {
-		return domain.Failure[uuid.UUID](domain.NewValidation(
-			domain.NewValidationFieldError("Email.NotEmpty", "Email is required."),
-		)), nil
+	identity := strings.TrimSpace(cmd.IdentityID)
+	email := strings.ToLower(strings.TrimSpace(cmd.Email))
+	v := domain.NewValidator()
+	v.NotEmpty("IdentityId", identity).MaxLength("IdentityId", identity, 128)
+	v.NotEmpty("Email", email).MaxLength("Email", email, 256)
+	v.MaxLength("FirstName", strings.TrimSpace(cmd.FirstName), 100)
+	v.MaxLength("LastName", strings.TrimSpace(cmd.LastName), 100)
+	if verr, failed := v.Err(); failed {
+		return domain.Failure[uuid.UUID](verr), nil
 	}
 
-	byIdentity, err := h.db.GetByIdentityID(ctx, strings.TrimSpace(cmd.IdentityID))
+	byIdentity, err := h.db.GetByIdentityID(ctx, identity)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}
+	role := usersdomain.RoleCustomer
+	if cmd.FirstAdmin {
+		adminExists, err := h.db.AdminExists(ctx)
+		if err != nil {
+			return domain.Result[uuid.UUID]{}, err
+		}
+		if !adminExists {
+			role = usersdomain.RoleAdmin
+		}
+	}
 	if byIdentity != nil {
+		if role == usersdomain.RoleAdmin {
+			if err := promoteToAdmin(ctx, h.db, byIdentity.ID); err != nil {
+				return domain.Result[uuid.UUID]{}, err
+			}
+		}
 		return domain.Success(byIdentity.ID), nil
 	}
 
-	normalizedEmail := strings.ToLower(strings.TrimSpace(cmd.Email))
-	byEmail, err := h.db.GetByEmail(ctx, normalizedEmail)
-	if err != nil {
-		return domain.Result[uuid.UUID]{}, err
-	}
-	if byEmail != nil {
-		return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
-	}
-
 	created := usersdomain.CreateUserFromExternalIdentity(
-		cmd.IdentityID,
-		normalizedEmail,
+		identity,
+		email,
 		cmd.FirstName,
 		cmd.LastName,
-		usersdomain.RoleCustomer,
+		role,
 		h.clock.NowUTC(),
 	)
 	if created.IsFailure() {
 		return domain.Failure[uuid.UUID](created.Error()), nil
 	}
 	if err := h.db.InsertUser(ctx, created.Value()); err != nil {
-		switch {
-		case database.IsDuplicateIdentityID(err):
-			// A concurrent first sign-in of the same identity provisioned the user first.
-			winner, getErr := h.db.GetByIdentityID(ctx, created.Value().IdentityID)
+		// Concurrent first sign-ins can collide on either index. Only the identity can authorize reuse.
+		if database.IsDuplicateIdentityID(err) || database.IsDuplicateEmail(err) {
+			winner, getErr := h.db.GetByIdentityID(ctx, identity)
 			if getErr != nil {
 				return domain.Result[uuid.UUID]{}, getErr
 			}
 			if winner != nil {
 				return domain.Success(winner.ID), nil
 			}
-		case database.IsDuplicateEmail(err):
-			return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
+			if database.IsDuplicateEmail(err) {
+				return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
+			}
 		}
 		return domain.Result[uuid.UUID]{}, err
 	}

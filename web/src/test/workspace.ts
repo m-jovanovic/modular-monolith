@@ -10,7 +10,8 @@ import type {
   ReadinessReport,
   Shipment,
   StockItem,
-  StockMovement
+  StockMovement,
+  UserProfile
 } from '../api';
 
 
@@ -53,7 +54,7 @@ export const ADMIN_SESSION: AuthSession = {
   firstName: 'Elena',
   lastName: 'Vance',
   roles: ['Admin'],
-  permissions: ['catalog:modify','inventory:read','inventory:modify','orders:read','orders:create','shipments:read','shipments:manage','system:read']
+  permissions: ['catalog:modify','inventory:read','inventory:modify','orders:read','orders:create','shipments:read','shipments:manage','system:read','system:manage']
 };
 
 const WAREHOUSE_SESSION: AuthSession = {
@@ -75,6 +76,36 @@ const CUSTOMER_SESSION: AuthSession = {
   roles: ['Customer'],
   permissions: ['orders:read','orders:create']
 };
+
+const USERS: UserProfile[] = [
+  {
+    id: 'usr-admin',
+    email: 'admin@example.com',
+    firstName: 'Elena',
+    lastName: 'Vance',
+    isActive: true,
+    createdAtUtc: '2026-01-01T00:00:00Z',
+    roles: ['Admin']
+  },
+  {
+    id: 'usr-warehouse',
+    email: 'warehouse@example.com',
+    firstName: 'Marcus',
+    lastName: 'Cole',
+    isActive: true,
+    createdAtUtc: '2026-01-02T00:00:00Z',
+    roles: ['WarehouseOperator']
+  },
+  {
+    id: 'usr-former',
+    email: 'former@example.com',
+    firstName: 'Ada',
+    lastName: 'Byron',
+    isActive: false,
+    createdAtUtc: '2026-01-03T00:00:00Z',
+    roles: ['Customer']
+  }
+];
 
 const CATEGORIES: Category[] = [
   {
@@ -469,10 +500,10 @@ const ARCHITECTURE: ArchitectureSnapshot = {
         pendingMessages: 0,
         deliveredCount: 18,
         retriedCount: 0,
-        deadLetteredCount: 0
+        deadLetteredCount: 0,
+        deadLetterQueueMessages: 0
       }
-    ],
-    deadLetters: []
+    ]
   }
 };
 
@@ -521,6 +552,8 @@ export function installFetchMock(override?: RouteOverride) {
 
     if (url === '/api/system/demo-personas') return jsonResponse(DEMO_PERSONAS);
     if (url === '/api/system/architecture') return jsonResponse(ARCHITECTURE);
+    if (url === '/api/system/event-bus/dead-letters') return jsonResponse([]);
+    if (url === '/api/system/outbox/failed') return jsonResponse([]);
     if (url === '/ready') return jsonResponse(READINESS);
 
     if (url === '/api/users/login' && method === 'POST') {
@@ -529,6 +562,9 @@ export function installFetchMock(override?: RouteOverride) {
       if (body.email === CUSTOMER_SESSION.email) return jsonResponse(CUSTOMER_SESSION);
       return jsonResponse(ADMIN_SESSION);
     }
+
+    if (url.startsWith('/api/users?')) return pagedResponse(USERS);
+    if (url.match(/^\/api\/users\/[^/]+\/(role|status)$/) && method === 'PUT') return jsonResponse(null, 204);
 
     if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse([]);
     if (url === '/api/catalog/categories') return jsonResponse(CATEGORIES);

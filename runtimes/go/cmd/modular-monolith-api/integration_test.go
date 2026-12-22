@@ -25,6 +25,7 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	catfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
@@ -287,17 +288,63 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if len(deadLetters) != 1 {
 			t.Fatalf("expected 1 dead letter, got %d", len(deadLetters))
 		}
-		failOnce.Store(false)
-
 		dlRouter := web.NewRouter()
-		mapSystemEndpoints(dlRouter, pool, cfg, app.Tracer, dlBus, dlDiagnostics, app.Guard)
+		mapSystemEndpoints(dlRouter, pool, cfg, app.Tracer, dlBus, dlDiagnostics, app.outboxes, app.Guard)
 		if rec := doJSON(t, dlRouter, http.MethodGet, "/api/system/event-bus/dead-letters", adminAuth.AccessToken, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "boom") {
 			t.Fatalf("expected the dead-letter list, got %d: %s", rec.Code, rec.Body.String())
 		}
 		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", warehouseAuth.AccessToken, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("replay needs system:manage, got %d", rec.Code)
 		}
-		rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil)
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "The handler failed again: boom") {
+			t.Fatalf("expected 409 for a replay that fails again, got %d: %s", rec.Code, rec.Body.String())
+		}
+		failOnce.Store(false)
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/subscriptions/test.dl/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"moved":0}` {
+			t.Fatalf("expected nothing to redrive in memory, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/subscriptions/unknown/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for an unknown subscription, got %d", rec.Code)
+		}
+		offlineBus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: "amqp://guest:guest@127.0.0.1:1/", Exchange: "offline"}, dlSubs, dlDispatcher, nil)
+		offlineRouter := web.NewRouter()
+		mapSystemEndpoints(offlineRouter, pool, cfg, app.Tracer, offlineBus, eventbus.NewDiagnostics(offlineBus, dlSubs, dlDispatcher), nil, app.Guard)
+		if rec := doJSON(t, offlineRouter, http.MethodPost, "/api/system/event-bus/subscriptions/test.dl/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 while the broker is unreachable, got %d", rec.Code)
+		}
+
+		// A parked outbox message is listed before one that is still being retried, and can be retried.
+		waitingID, parkedID := uuid.New(), uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc, attempt_count, next_attempt_on_utc, error)
+			VALUES ($1, 'Unknown.v1', '{}', now(), 1, now() + interval '1 hour', 'not yet')`, waitingID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error)
+			VALUES ($1, 'Unknown.v1', '{}', now(), 100, 'broken')`, parkedID); err != nil {
+			t.Fatal(err)
+		}
+		var failed []outbox.FailedMessage
+		rec := doJSON(t, app.Handler, http.MethodGet, "/api/system/outbox/failed", adminAuth.AccessToken, nil)
+		if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil || len(failed) != 2 ||
+			failed[0].ID != parkedID || !failed[0].IsParked || failed[0].NextAttemptOnUTC != nil ||
+			failed[1].ID != waitingID || failed[1].IsParked || failed[1].NextAttemptOnUTC == nil {
+			t.Fatalf("expected the parked message, then the waiting one, got %d: %s", rec.Code, rec.Body.String())
+		}
+		for path, want := range map[string]int{
+			"/api/system/outbox/orders/" + parkedID.String() + "/retry":  http.StatusNoContent,
+			"/api/system/outbox/catalog/" + parkedID.String() + "/retry": http.StatusNotFound,
+			"/api/system/outbox/orders/not-a-uuid/retry":                 http.StatusNotFound,
+		} {
+			if rec := doJSON(t, app.Handler, http.MethodPost, path, adminAuth.AccessToken, nil); rec.Code != want {
+				t.Fatalf("POST %s: expected %d, got %d: %s", path, want, rec.Code, rec.Body.String())
+			}
+		}
+		for table, id := range map[string]uuid.UUID{"orders.outbox_messages": parkedID, "users.outbox_messages": waitingID} {
+			if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE id = $1", id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec = doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil)
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 dead-letter replay, got %d: %s", rec.Code, rec.Body.String())
 		}
@@ -420,6 +467,32 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			"slug": "promoted-cat", "name": "Promoted Category", "description": "Created after RBAC role promotion",
 		}); rec.Code != http.StatusCreated {
 			t.Fatalf("expected 201 after role promotion & cache eviction, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// PUT /api/users/{id}/status: a deactivated user loses access at once, also with a token that is still valid.
+		status := func(id, token string, body any) *httptest.ResponseRecorder {
+			return doJSON(t, app.Handler, http.MethodPut, "/api/users/"+id+"/status", token, body)
+		}
+		for _, tc := range []struct {
+			name string
+			rec  *httptest.ResponseRecorder
+			want int
+		}{
+			{"no permission", status(newUserID, buyerAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusForbidden},
+			{"bad uuid", status("bad-id", adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNotFound},
+			{"bad json", status(newUserID, adminAuth.AccessToken, "{bad"), http.StatusBadRequest},
+			{"missing isActive", status(newUserID, adminAuth.AccessToken, map[string]any{}), http.StatusBadRequest},
+			{"unknown user", status(uuid.NewString(), adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNotFound},
+			{"last administrator", status(adminAuth.UserID, adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusConflict},
+			{"last administrator's role", doJSON(t, app.Handler, http.MethodPut, "/api/users/"+adminAuth.UserID+"/role", adminAuth.AccessToken, map[string]string{"roleName": "Customer"}), http.StatusConflict},
+			{"deactivate", status(newUserID, adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNoContent},
+			{"token of a deactivated user", doJSON(t, app.Handler, http.MethodGet, "/api/users/me", newAuth.AccessToken, nil), http.StatusUnauthorized},
+			{"activate", status(newUserID, adminAuth.AccessToken, map[string]bool{"isActive": true}), http.StatusNoContent},
+			{"token of an activated user", doJSON(t, app.Handler, http.MethodGet, "/api/users/me", newAuth.AccessToken, nil), http.StatusOK},
+		} {
+			if tc.rec.Code != tc.want {
+				t.Fatalf("%s: expected %d, got %d: %s", tc.name, tc.want, tc.rec.Code, tc.rec.Body.String())
+			}
 		}
 	})
 
@@ -1201,8 +1274,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("OIDC nameless claims: %d %v", code, body)
 		}
 		// An identity the users module cannot accept is never provisioned.
-		if code, _ := me(signClaims(jwt.MapClaims{"sub": "auth0|long-email", "email": strings.Repeat("a", 260) + "@example.com"})); code != http.StatusForbidden {
-			t.Fatalf("OIDC token with an over-long email: expected 403, got %d", code)
+		if code, _ := me(signClaims(jwt.MapClaims{"sub": "auth0|long-email", "email": strings.Repeat("a", 260) + "@example.com"})); code != http.StatusUnauthorized {
+			t.Fatalf("OIDC token with an over-long email: expected 401, got %d", code)
 		}
 		// A token that names no subject at all is rejected.
 		if code, _ := me(signClaims(jwt.MapClaims{"email": "nobody@example.com"})); code != http.StatusUnauthorized {
@@ -1216,12 +1289,47 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		// An existing account cannot be claimed by an unrelated OIDC subject.
 		linkTok := signOidc("auth0|linked-buyer-1", "buyer@example.com")
-		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusForbidden {
+		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("OIDC email link /me failed: %d %s", rec.Code, rec.Body.String())
 		}
 		// Repeated JIT requests for the original external user remain idempotent.
 		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", jitTok, nil); rec.Code != http.StatusOK {
 			t.Fatalf("idempotent JIT lookup failed: %d", rec.Code)
+		}
+
+		// The configured first administrator is promoted on their next request, but only while there is no other one,
+		// and is provisioned even when auto-provisioning is off.
+		firstAdmin := func(sub, email string) int {
+			t.Helper()
+			cfg := oidcCfg
+			cfg.OidcAutoProvisionUsers = false
+			cfg.FirstAdminOidcSubject = sub
+			firstAdminApp, err := newApp(oidcCtx, pool, cfg)
+			if err != nil {
+				t.Fatalf("newApp(first administrator) failed: %v", err)
+			}
+			if code := doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users/me", signOidc("auth0|somebody-else", "else@example.com"), nil).Code; code != http.StatusUnauthorized {
+				t.Fatalf("another subject must not be provisioned: %d", code)
+			}
+			return doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users", signOidc(sub, email), nil).Code
+		}
+		if code := firstAdmin("auth0|brand-new-1", "jit.user@example.com"); code != http.StatusForbidden {
+			t.Fatalf("nobody is promoted while an administrator exists, got %d", code)
+		}
+		if code := firstAdmin("auth0|owner", "owner@example.com"); code != http.StatusUnauthorized {
+			t.Fatalf("nobody is provisioned while an administrator exists, got %d", code)
+		}
+		var owners int
+		if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM users.users WHERE email = 'owner@example.com'").Scan(&owners); err != nil || owners != 0 {
+			t.Fatalf("the refused subject must not be stored: %d, %v", owners, err)
+		}
+		for sub, email := range map[string]string{"auth0|brand-new-1": "jit.user@example.com", "auth0|owner": "owner@example.com"} {
+			if _, err := pool.Exec(ctx, "DELETE FROM users.user_roles WHERE role_name = 'Admin'"); err != nil {
+				t.Fatalf("removing the administrators failed: %v", err)
+			}
+			if code := firstAdmin(sub, email); code != http.StatusOK {
+				t.Fatalf("%s must be the first administrator, got %d", sub, code)
+			}
 		}
 	})
 
@@ -1234,6 +1342,9 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		rec := doJSON(t, app.Handler, http.MethodGet, "/ready", "", nil)
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 when shipments schema missing, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Schema readiness check failed.") || strings.Contains(rec.Body.String(), "does not exist") {
+			t.Fatalf("expected a generic readiness error, got %s", rec.Body.String())
 		}
 		// Restore migrations so DB ends clean
 		if err := applyMigrations(ctx, pool); err != nil {

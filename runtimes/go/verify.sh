@@ -41,7 +41,7 @@ RUN_ID="$(date +%s)-$$"
 PG_CONTAINER=""
 RMQ_CONTAINER=""
 DOCKER_NET=""
-COVERAGE_FILE="${GO_ROOT}/coverage.out"
+COVERAGE_FILE="${GO_ROOT}/coverage-${RUN_ID}.out"
 
 cleanup() {
     rm -f "${COVERAGE_FILE}" || true
@@ -74,7 +74,9 @@ wait_for_rabbitmq() {
     local container="$1"
     echo "==> Waiting for RabbitMQ container '${container}' to become ready..."
     for _ in $(seq 1 300); do
-        if docker exec "${container}" rabbitmq-diagnostics -q check_port_connectivity >/dev/null 2>&1; then
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if [[ "$(docker logs "${container}" 2>&1)" == *"Server startup complete"* ]]; then
             return 0
         fi
         sleep 0.5
@@ -173,6 +175,7 @@ else
         "${DOCKER_NET_ARGS[@]}" \
         -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
         -e "APP_TEST_RABBITMQ_URL=${CONTAINER_RMQ_URL}" \
+        -e "MIN_COVERAGE=${MIN_COVERAGE}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v modular-monolith-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \
@@ -184,8 +187,8 @@ go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
 echo "==> Go total statement coverage: ${TOTAL}%"
-awk -v t="$TOTAL" -v min="95.0" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
-  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 95.0% threshold!" >&2
+awk -v t="$TOTAL" -v min="$MIN_COVERAGE" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
+  echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
   exit 1
 }
 '

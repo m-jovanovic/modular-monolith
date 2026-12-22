@@ -55,6 +55,27 @@ internal static partial class ModuleSql
         WHERE id = @Id
         """;
 
+    /// <summary>Unprocessed messages whose last dispatch failed: parked ones first, then newest first.</summary>
+    public static string ListFailedOutbox(string schema, int limit) =>
+        $"""
+        SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, error
+        FROM {Schema(schema)}.outbox_messages
+        WHERE processed_on_utc IS NULL AND attempt_count > 0
+        ORDER BY (attempt_count >= @MaxAttempts) DESC, occurred_on_utc DESC, id DESC
+        LIMIT {limit}
+        """;
+
+    /// <summary>
+    /// Makes a failed message due now. The attempt count stays above zero, so the handlers that already ran are
+    /// still skipped.
+    /// </summary>
+    public static string RetryOutboxMessage(string schema) =>
+        $"""
+        UPDATE {Schema(schema)}.outbox_messages
+        SET attempt_count = LEAST(1, @MaxAttempts - 1), next_attempt_on_utc = NULL
+        WHERE id = @Id AND processed_on_utc IS NULL AND attempt_count > 0
+        """;
+
     /// <summary>
     /// Claims a delivery for one subscription and, only when the claim is new, records the message: one round trip
     /// for both. Returns 1 when this transaction owns the delivery and 0 for a duplicate.

@@ -112,6 +112,11 @@ class User(Entity):
         )
         return Result.success()
 
+    @property
+    def is_active_administrator(self) -> bool:
+        """Whether the user can sign in with the Admin role."""
+        return self.is_active and Role.ADMIN in self._roles
+
     def set_single_role(self, role: Role) -> None:
         self._roles.clear()
         self._roles.append(role)

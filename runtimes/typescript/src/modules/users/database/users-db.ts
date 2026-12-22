@@ -48,6 +48,10 @@ export function isEmailConflict(error: unknown): boolean {
   return isUniqueViolation(error, "ix_users_email");
 }
 
+export function isIdentityConflict(error: unknown): boolean {
+  return isUniqueViolation(error, "ix_users_identity_id");
+}
+
 const USER_BY_EMAIL_SQL = `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
        FROM users.users u
        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
@@ -68,6 +72,13 @@ export class UsersDb {
   public async findUserByEmail(email: string): Promise<User | null> {
     const res = await this.pool.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
     return hydrateUserFromRows(res.rows);
+  }
+
+  public async findUserIdByIdentity(identityId: string): Promise<string | null> {
+    const result = await this.pool.query<{ id: string }>(
+      "SELECT id FROM users.users WHERE identity_id = $1", [identityId],
+    );
+    return result.rows[0]?.id ?? null;
   }
 }
 
@@ -103,28 +114,43 @@ export class UsersTransaction {
     return hydrateUser(row, roles.rows.map((r) => r.role_name));
   }
 
-  public async getUserByIdentityId(identityId: string): Promise<User | null> {
-    const res = await this.tx.client.query<UserDbRow>(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
-       FROM users.users u
-       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-       WHERE u.identity_id = $1`,
-      [identityId],
-    );
-    return hydrateUserFromRows(res.rows);
-  }
-
-  public async getUserByEmail(email: string): Promise<User | null> {
-    const res = await this.tx.client.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
-    return hydrateUserFromRows(res.rows);
-  }
-
   public async userExistsByEmail(email: string): Promise<boolean> {
     const res = await this.tx.client.query(
       "SELECT 1 FROM users.users WHERE email = $1 LIMIT 1",
       [email],
     );
     return Boolean(res.rowCount && res.rowCount > 0);
+  }
+
+  /** Tells whether any active user has the Admin role. */
+  public async adminExists(): Promise<boolean> {
+    const res = await this.tx.client.query(
+      `SELECT 1
+       FROM users.user_roles ur
+       JOIN users.users u ON u.id = ur.user_id
+       WHERE ur.role_name = $1 AND u.is_active = TRUE
+       LIMIT 1`,
+      [Role.Admin.name],
+    );
+    return Boolean(res.rowCount && res.rowCount > 0);
+  }
+
+  /**
+   * Locks every active administrator until the transaction ends and tells whether one besides `userId` remains.
+   * Call it before `getUser`: every caller then takes the row locks in the same order, and two administrators who
+   * remove each other are handled one after the other.
+   */
+  public async lockOtherAdministrators(userId: string): Promise<boolean> {
+    const res = await this.tx.client.query<{ id: string }>(
+      `SELECT u.id
+       FROM users.users u
+       JOIN users.user_roles ur ON ur.user_id = u.id
+       WHERE ur.role_name = $1 AND u.is_active = TRUE
+       ORDER BY u.id
+       FOR UPDATE`,
+      [Role.Admin.name],
+    );
+    return res.rows.some((row) => row.id !== userId.toLowerCase());
   }
 
   public async insertUser(user: User): Promise<void> {
@@ -163,6 +189,11 @@ export class UsersTransaction {
     );
 
     await insertOutboxMessages(this.tx, this.schemaName, [user], this.wakeupSignal);
+  }
+
+  /** Writes only whether the user is active. */
+  public async updateStatus(user: User): Promise<void> {
+    await this.tx.client.query("UPDATE users.users SET is_active = $2 WHERE id = $1::uuid", [user.id, user.isActive]);
   }
 
   /** Rewrites only the user's roles; the user row itself is left untouched. */

@@ -1,10 +1,19 @@
 import { setTimeout as delay } from "node:timers/promises";
-import amqp, { type Channel, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
+import amqp, { type Channel, type ChannelModel, type ConfirmChannel, type ConsumeMessage, type Message } from "amqplib";
 import { runWithSpan } from "../telemetry.js";
 import type { SubscriptionDispatcher } from "./dispatcher.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "./events.js";
 import type { EventBusSubscription, EventBusSubscriptions } from "./subscriptions.js";
 import { logger } from "../logger.js";
+
+const NOT_CONNECTED = "RabbitMQ is not connected.";
+
+const deadLetterQueueOf = (subscriptionName: string): string => `${subscriptionName}.dead-letter`;
+
+function traceParentOf(msg: Message): string | null {
+  const header: unknown = msg.properties.headers?.["traceparent"];
+  return typeof header === "string" ? header : Buffer.isBuffer(header) ? header.toString("utf8") : null;
+}
 
 export interface RabbitMqOptions {
   readonly connectionString: string;
@@ -90,54 +99,129 @@ export class RabbitMqEventBus implements IEventBus {
 
   /** The subscription queue's ready messages plus the ones this process holds unacked. */
   public async pendingCount(subscriptionName: string): Promise<number> {
-    const unacked = this.unacked.get(subscriptionName) ?? 0;
+    return (this.unacked.get(subscriptionName) ?? 0) + (await this.queueDepth(subscriptionName));
+  }
+
+  public deadLetterCount(subscriptionName: string): Promise<number> {
+    return this.queueDepth(deadLetterQueueOf(subscriptionName));
+  }
+
+  /**
+   * Publishes each dead letter to the subscription's own queue (not to its topic, which would reach every
+   * subscriber) and acks it once the broker has the copy. If anything fails in between, the message is still
+   * in the dead-letter queue; at worst it is delivered twice, which the inbox ignores.
+   */
+  public async redrive(subscriptionName: string): Promise<number> {
+    if (this.connection === null) {
+      throw new Error(NOT_CONNECTED);
+    }
+    const channel = await this.connection.createConfirmChannel();
+    // The broker closing the channel also fails the pending call; without a listener the event would be thrown.
+    channel.on("error", () => undefined);
+    let moved = 0;
+    try {
+      const source = deadLetterQueueOf(subscriptionName);
+      const { messageCount } = await channel.checkQueue(source);
+      // A copy published to a missing queue would be confirmed and lost.
+      await channel.checkQueue(subscriptionName);
+      // Only what is there now: a message that fails again comes back to this queue.
+      while (moved < messageCount) {
+        const msg = await channel.get(source, { noAck: false });
+        if (msg === false) {
+          break;
+        }
+        await this.publishCopy(channel, subscriptionName, msg);
+        channel.ack(msg);
+        moved += 1;
+      }
+      return moved;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`The redrive stopped after ${moved} messages: ${reason}`, { cause: err });
+    } finally {
+      // Closing the channel returns a message that was not acked to the dead-letter queue.
+      await channel.close().catch(() => undefined);
+    }
+  }
+
+  /** Sends the message to one queue through the default exchange and resolves once the broker confirms it. */
+  private publishCopy(channel: ConfirmChannel, queue: string, msg: Message): Promise<void> {
+    const { messageId, type, contentType, timestamp } = msg.properties;
+    const traceParent = traceParentOf(msg);
+    return new Promise<void>((resolve, reject) => {
+      channel.publish(
+        "",
+        queue,
+        msg.content,
+        {
+          messageId,
+          type,
+          contentType,
+          timestamp,
+          persistent: true,
+          headers: traceParent === null ? {} : { traceparent: traceParent },
+        },
+        (err) => (err ? reject(err instanceof Error ? err : new Error(String(err))) : resolve()),
+      );
+    });
+  }
+
+  /** The queue's ready messages, or zero while the broker is unreachable. */
+  private async queueDepth(queue: string): Promise<number> {
     if (this.connection === null || this.publishChannel === null) {
-      return unacked;
+      return 0;
     }
     try {
       const inspect = await this.connection.createChannel();
+      inspect.on("error", () => undefined);
       try {
-        const queue = await inspect.checkQueue(subscriptionName);
-        return unacked + queue.messageCount;
+        return (await inspect.checkQueue(queue)).messageCount;
       } finally {
         await inspect.close().catch(() => undefined);
       }
     } catch {
-      return unacked;
+      return 0;
     }
   }
 
   private async supervise(): Promise<void> {
     while (!this.stopping) {
+      let connection: ChannelModel | null = null;
       try {
-        const connection = await amqp.connect(this.options.connectionString, { clientProperties: { connection_name: "modular-monolith" } });
+        const connected = await amqp.connect(this.options.connectionString, { clientProperties: { connection_name: "modular-monolith" } });
+        connection = connected;
+        connection.on("error", () => undefined);
         const closed = new Promise<void>((resolve) => {
-          connection.on("close", () => resolve());
-          connection.on("error", () => undefined);
+          connected.once("close", () => resolve());
         });
         const publishChannel = await connection.createConfirmChannel();
+        publishChannel.on("error", () => void connected.close().catch(() => undefined));
         // Publish only after every subscription queue exists, so no event is routed to nowhere.
         await this.declareTopology(publishChannel);
-        this.connection = connection;
-        this.publishChannel = publishChannel;
         for (const sub of this.subscriptions.all()) {
           await this.consume(connection, sub);
         }
+        this.connection = connection;
+        this.publishChannel = publishChannel;
         logger.info(`RabbitMQ event bus consuming ${this.subscriptions.all().length} subscriptions on exchange ${this.options.exchange}.`);
         // stop() found no connection to close when it ran while this was still connecting.
         if (this.stopping) {
           await connection.close().catch(() => undefined);
         }
         await closed;
-        this.connection = null;
-        this.publishChannel = null;
-        this.consumers = [];
         if (!this.stopping) {
           logger.warn("RabbitMQ connection closed; reconnecting.");
         }
       } catch (err) {
+        // Setup can fail after some consumers have started. Close them before retrying.
+        await connection?.close().catch(() => undefined);
+        if (this.stopping) return;
         logger.warn(`RabbitMQ is unreachable; retrying in 2s: ${err instanceof Error ? err.message : String(err)}`);
         await delay(2000);
+      } finally {
+        this.connection = null;
+        this.publishChannel = null;
+        this.consumers = [];
       }
     }
   }
@@ -146,7 +230,7 @@ export class RabbitMqEventBus implements IEventBus {
     await channel.assertExchange(this.options.exchange, "topic", { durable: true });
     await channel.assertExchange(this.deadLetterExchange, "direct", { durable: true });
     for (const sub of this.subscriptions.all()) {
-      const deadLetterQueue = `${sub.name}.dead-letter`;
+      const deadLetterQueue = deadLetterQueueOf(sub.name);
       await channel.assertQueue(deadLetterQueue, { durable: true });
       await channel.bindQueue(deadLetterQueue, this.deadLetterExchange, sub.name);
       await channel.assertQueue(sub.name, {
@@ -159,6 +243,7 @@ export class RabbitMqEventBus implements IEventBus {
 
   private async consume(connection: ChannelModel, sub: EventBusSubscription): Promise<void> {
     const channel = await connection.createChannel();
+    channel.on("error", () => void connection.close().catch(() => undefined));
     await channel.prefetch(this.dispatcher.options.consumerConcurrency);
     const { consumerTag } = await channel.consume(sub.name, (msg: ConsumeMessage | null) => {
       if (msg === null) {
@@ -186,13 +271,11 @@ export class RabbitMqEventBus implements IEventBus {
       let event: IIntegrationEvent;
       try {
         event = sub.decode(msg.content.toString("utf8"));
-      } catch (err) {
-        logger.error(`Subscription ${sub.name} received an unreadable message; dead-lettered: ${String(err)}`);
+      } catch {
+        logger.error(`Subscription ${sub.name} received an unreadable message and dead-lettered it.`);
         return false;
       }
-      const header: unknown = msg.properties.headers?.["traceparent"];
-      const traceParent = typeof header === "string" ? header : Buffer.isBuffer(header) ? header.toString("utf8") : null;
-      return await this.dispatcher.deliver(sub, event, traceParent, this.transportName);
+      return await this.dispatcher.deliver(sub, event, traceParentOf(msg), this.transportName);
     } finally {
       this.unacked.set(sub.name, (this.unacked.get(sub.name) ?? 1) - 1);
     }
@@ -202,7 +285,7 @@ export class RabbitMqEventBus implements IEventBus {
     const deadline = Date.now() + timeoutMs;
     while (this.publishChannel === null) {
       if (Date.now() > deadline || this.stopping) {
-        throw new Error("RabbitMQ is not connected.");
+        throw new Error(NOT_CONNECTED);
       }
       await delay(100);
     }
