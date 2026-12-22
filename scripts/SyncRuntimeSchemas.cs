@@ -10,19 +10,33 @@
 //
 //   dotnet run scripts/SyncRuntimeSchemas.cs            # regenerate the runtime copies
 //   dotnet run scripts/SyncRuntimeSchemas.cs -- --check # fail if any copy is out of date (CI)
+//   dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate Orders
+//       # after changing the module's entities or EF configurations: replace its InitialCreate migration first
 
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 
 bool check = args.Contains("--check");
-string root = FindRepositoryRoot();
-// Every .NET module with a Migrations folder; Database/Schemas.cs names its PostgreSQL schema.
-(string Folder, string Schema)[] modules = DiscoverModules(root);
+int regenerate = Array.IndexOf(args, "--regenerate");
+if (regenerate >= 0 && (check || regenerate + 1 >= args.Length))
+{
+    await Console.Error.WriteLineAsync("Usage: dotnet run scripts/SyncRuntimeSchemas.cs [-- --check | --regenerate <Module>]");
+    return 1;
+}
 
+string root = FindRepositoryRoot();
 // The .NET reference runtime (its solution, global.json and dotnet-ef tool manifest) lives under runtimes/dotnet.
 string dotnetRoot = Path.Combine(root, "runtimes", "dotnet");
 RunDotNet(dotnetRoot, "tool restore");
+if (regenerate >= 0)
+{
+    RegenerateMigration(dotnetRoot, args[regenerate + 1]);
+}
+
+// Every .NET module with a Migrations folder; Database/Schemas.cs names its PostgreSQL schema.
+(string Folder, string Schema)[] modules = DiscoverModules(root);
+
 // Restore and build once (a fresh checkout has no project.assets.json), then script every module without rebuilding.
 RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
 
@@ -76,6 +90,50 @@ if (stale.Count > 0)
 
 Console.WriteLine(check ? "Runtime schema files match the EF Core migrations." : "Runtime schema files are up to date.");
 return 0;
+
+static void RegenerateMigration(string dotnetRoot, string module)
+{
+    string api = Path.Combine(dotnetRoot, "src", "Api");
+    string database = Path.Combine(api, "Modules", module, "Database");
+    if (!File.Exists(Path.Combine(database, $"{module}DbContext.cs")))
+    {
+        throw new InvalidOperationException($"There is no {module}DbContext. Name the module as its folder is named, for example Orders.");
+    }
+
+    // Build before deleting anything, so a compile error leaves the old migration in place.
+    RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
+
+    string migrations = Path.Combine(database, "Migrations");
+    if (Directory.Exists(migrations))
+    {
+        foreach (string file in Directory.GetFiles(migrations, "*.cs"))
+        {
+            File.Delete(file);
+        }
+    }
+
+    // Build again without the old migration, or EF refuses the name InitialCreate.
+    RunDotNet(dotnetRoot, "build src/Api/ModularMonolith.Api.csproj --nologo -v q");
+    RunDotNet(
+        dotnetRoot,
+        "ef migrations add InitialCreate --no-build --project src/Api/ModularMonolith.Api.csproj " +
+        $"--context {module}DbContext --output-dir Modules/{module}/Database/Migrations " +
+        $"--namespace ModularMonolith.Modules.{module}.Database.Migrations");
+
+    // Without an older snapshot to replace, EF derives the snapshot's folder from the namespace instead of --output-dir.
+    string snapshot = $"{module}DbContextModelSnapshot.cs";
+    string stray = Path.Combine(api, "ModularMonolith", "Modules", module, "Database", "Migrations", snapshot);
+    if (File.Exists(stray))
+    {
+        File.Move(stray, Path.Combine(migrations, snapshot));
+        for (string? dir = Path.GetDirectoryName(stray); dir is not null && dir != api && !Directory.EnumerateFileSystemEntries(dir).Any(); dir = Path.GetDirectoryName(dir))
+        {
+            Directory.Delete(dir);
+        }
+    }
+
+    Console.WriteLine($"Replaced the InitialCreate migration of {module}.");
+}
 
 static (string Folder, string Schema)[] DiscoverModules(string root)
 {

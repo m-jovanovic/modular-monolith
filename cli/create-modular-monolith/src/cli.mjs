@@ -385,7 +385,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
   output.write(`    ${c.mint("Grafana OTel")}    http://localhost:3001  ${c.dim("(Tempo traces, Loki logs, Prometheus + .mcp.json)")}\n\n`);
   if (oidcProviderDescriptor && !oidcProviderDescriptor.localDocker) {
     output.write(
-      `  ${c.amber("Manual OIDC setup:")} Configure ${c.bold(oidcProviderDescriptor.shortLabel)} in ${c.cream(".env")} ${c.dim("(see .agents/skills/configure-auth-idp/SKILL.md)")}\n\n`,
+      `  ${c.amber("Manual OIDC setup:")} Configure ${c.bold(oidcProviderDescriptor.shortLabel)} in ${c.cream(".env")} ${c.dim("(see docs/external-identity-providers.md)")}\n\n`,
     );
   }
 
