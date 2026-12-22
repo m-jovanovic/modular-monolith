@@ -1,15 +1,14 @@
 package web
 
 import (
-	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
 // PagingFromQuery reads ?page= and ?pageSize=, defaulting to page 1 of DefaultPageSize.
-func PagingFromQuery(r *http.Request) (int, int) {
-	q := r.URL.Query()
+func PagingFromQuery(q url.Values) (int, int) {
 	page := 1
 	if p, err := strconv.Atoi(q.Get("page")); err == nil {
 		page = p
