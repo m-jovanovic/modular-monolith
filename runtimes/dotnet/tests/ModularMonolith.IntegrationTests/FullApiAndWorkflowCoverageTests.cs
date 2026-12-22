@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Catalog.Features.Categories;
@@ -23,6 +22,7 @@ using ModularMonolith.Modules.Users.Database;
 using ModularMonolith.Modules.Users.Domain.Users;
 using ModularMonolith.Modules.Users.Features.Authentication;
 using ModularMonolith.Modules.Users.Features.Users;
+using Npgsql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;

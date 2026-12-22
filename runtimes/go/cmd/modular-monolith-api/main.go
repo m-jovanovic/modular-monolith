@@ -402,7 +402,8 @@ func mapSystemEndpoints(
 			if err != nil {
 				overall = "Unhealthy"
 				httpStatus = http.StatusServiceUnavailable
-				msg := err.Error()
+				slog.WarnContext(r.Context(), "schema readiness check failed", "schema", sc, "error", err)
+				msg := "Schema readiness check failed."
 				check.Status = "Unhealthy"
 				check.Error = &msg
 			}

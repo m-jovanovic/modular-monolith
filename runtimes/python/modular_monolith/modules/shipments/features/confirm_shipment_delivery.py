@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
@@ -15,11 +14,6 @@ from modular_monolith.modules.shipments.contracts import ShipmentDeliveredIntegr
 from modular_monolith.modules.shipments.database.shipments_db import ShipmentsDb
 from modular_monolith.modules.shipments.domain import ShipmentDeliveredDomainEvent
 from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MANAGE
-
-
-@dataclass(frozen=True)
-class ConfirmShipmentDeliveryCommand:
-    shipment_id: UUID
 
 
 class ConfirmShipmentDeliveryCommandHandler:

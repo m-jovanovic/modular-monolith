@@ -28,6 +28,7 @@ class InMemoryEventBus:
         self._dispatcher = dispatcher
         self._queues: dict[str, asyncio.Queue[_Envelope]] | None = None
         self._tasks: list[asyncio.Task[None]] = []
+        self._blocked_puts: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         if self._queues is not None:
@@ -42,10 +43,16 @@ class InMemoryEventBus:
                 )
 
     async def stop(self) -> None:
-        for task in self._tasks:
+        queues, self._queues = self._queues, None
+        tasks, self._tasks = self._tasks, []
+        tasks.extend(self._blocked_puts)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
+        for queue in (queues or {}).values():
+            while not queue.empty():
+                queue.get_nowait().receipt.cancel()
+                queue.task_done()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def publish(self, integration_event: IntegrationEvent) -> None:
         queues = self._queues
@@ -70,7 +77,20 @@ class InMemoryEventBus:
             receipts: list[asyncio.Future[bool]] = []
             for sub in subscriptions:
                 receipt: asyncio.Future[bool] = loop.create_future()
-                await queues[sub.name].put(_Envelope(integration_event, span.to_traceparent(), receipt))
+                queue = queues[sub.name]
+                envelope = _Envelope(integration_event, span.to_traceparent(), receipt)
+                if queue.full():
+                    # Track blocked puts so stopping can release producers even on Python 3.11/3.12.
+                    put = asyncio.create_task(queue.put(envelope))
+                    self._blocked_puts.add(put)
+                    try:
+                        await put
+                    finally:
+                        self._blocked_puts.discard(put)
+                    if self._queues is not queues:
+                        raise asyncio.CancelledError
+                else:
+                    queue.put_nowait(envelope)
                 receipts.append(receipt)
             results = await asyncio.gather(*receipts)
         failed = sum(1 for delivered in results if not delivered)
@@ -91,4 +111,6 @@ class InMemoryEventBus:
                 if not envelope.receipt.done():
                     envelope.receipt.set_result(delivered)
             finally:
+                if not envelope.receipt.done():
+                    envelope.receipt.cancel()
                 queue.task_done()

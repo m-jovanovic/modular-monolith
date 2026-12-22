@@ -56,7 +56,7 @@ func (h *UpdateUserProfileHandler) Handle(ctx context.Context, cmd UpdateUserPro
 		if res.IsFailure() {
 			return nil
 		}
-		return h.db.SaveUser(txCtx, user)
+		return h.db.SaveProfile(txCtx, user)
 	})
 	if err != nil {
 		return domain.Result[struct{}]{}, err

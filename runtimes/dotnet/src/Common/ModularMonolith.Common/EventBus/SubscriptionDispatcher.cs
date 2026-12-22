@@ -125,7 +125,9 @@ public sealed class SubscriptionDispatcher(
                     return false;
                 }
 
-                int backoffMs = _options.InitialRetryDelayMs * (1 << (attempt - 1));
+                // Bound both the shift and the result so a large retry count cannot wrap to an invalid delay.
+                long delay = (long)_options.InitialRetryDelayMs << Math.Min(attempt - 1, 31);
+                int backoffMs = (int)Math.Clamp(delay, 0, int.MaxValue);
                 logger.LogWarning(
                     ex,
                     "Subscription {SubscriptionName} failed event {EventId} on attempt {Attempt}/{MaxAttempts}; retrying in {BackoffMs}ms.",

@@ -97,6 +97,9 @@ func TestInventoryEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 	})
 	expectStatus(t, mux, http.StatusBadRequest, []route{
 		{http.MethodPost, "/api/inventory/stock/" + id + "/restock", `{"quantity":0}`},
+		{http.MethodPost, "/api/inventory/stock/" + id + "/restock", `{"quantity":2147483648}`},
+		{http.MethodPut, "/api/inventory/stock/" + id + "/adjust", `{"quantityDelta":-2147483649,"reason":"count"}`},
+		{http.MethodPut, "/api/inventory/stock/" + id + "/adjust", `{"reorderThreshold":2147483648,"reason":"count"}`},
 		{http.MethodPost, "/api/inventory/purchase-orders", `{bad`},
 	})
 	expectStatus(t, mux, http.StatusNotFound, []route{

@@ -24,9 +24,9 @@ export function validateCancelOrder(cmd: CancelOrderCommand): readonly DomainErr
 export class CancelOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  clock: Clock;
-},
+      db: OrdersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CancelOrderCommand): Promise<Result<void>> {

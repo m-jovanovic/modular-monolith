@@ -156,15 +156,15 @@ class Hs512JwtProvider:
                 token,
                 self._secret_bytes,
                 algorithms=["HS512"],
-                issuer=self._issuer or None,
-                audience=self._audience or None,
+                issuer=self._issuer,
+                audience=self._audience,
                 leeway=30,
                 options={
                     "require": ["exp", "iss", "aud", "sub"],
                     "verify_exp": True,
                     "verify_nbf": True,
-                    "verify_iss": bool(self._issuer),
-                    "verify_aud": bool(self._audience),
+                    "verify_iss": True,
+                    "verify_aud": True,
                 },
             )
             return decoded if isinstance(decoded, dict) else None
@@ -320,6 +320,11 @@ class InMemoryCacheService:
     def __init__(self) -> None:
         self._entries: dict[str, tuple[float, Any]] = {}
         self._next_sweep_at = time.monotonic() + self.SWEEP_INTERVAL_SECONDS
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        return self._generation
 
     async def get(self, key: str) -> Any | None:
         entry = self._entries.get(key)
@@ -331,7 +336,10 @@ class InMemoryCacheService:
             return None
         return val
 
-    async def set(self, key: str, value: Any, ttl_seconds: int = 300) -> None:
+    async def set(self, key: str, value: Any, ttl_seconds: int = 300, *, generation: int | None = None) -> None:
+        # No await between the check and the write. An eviction during a lookup skips only its cache fill.
+        if generation is not None and generation != self._generation:
+            return
         now = time.monotonic()
         if now >= self._next_sweep_at:
             # An entry nobody reads again is otherwise only dropped when its key is read.
@@ -340,4 +348,5 @@ class InMemoryCacheService:
         self._entries[key] = (now + ttl_seconds, value)
 
     async def remove(self, key: str) -> None:
+        self._generation += 1
         self._entries.pop(key, None)

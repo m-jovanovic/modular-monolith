@@ -27,9 +27,9 @@ export function validateProvisionStockItem(cmd: ProvisionStockItemCommand): read
 export class ProvisionStockItemCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ProvisionStockItemCommand): Promise<Result<void>> {

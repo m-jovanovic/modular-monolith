@@ -16,8 +16,18 @@ import (
 
 // ParseW3CTraceParent parses "00-<32hex>-<16hex>-<2hex>" and returns (traceID, spanID, ok).
 func ParseW3CTraceParent(tp string) (string, string, bool) {
-	parts := strings.Split(strings.TrimSpace(tp), "-")
-	if len(parts) != 4 || len(parts[1]) != 32 || len(parts[2]) != 16 {
+	tp = strings.TrimSpace(tp)
+	if len(tp) != 55 {
+		return "", "", false
+	}
+	parts := strings.Split(tp, "-")
+	if len(parts) != 4 || len(parts[0]) != 2 || len(parts[1]) != 32 || len(parts[2]) != 16 || len(parts[3]) != 2 {
+		return "", "", false
+	}
+	if _, err := hex.DecodeString(parts[0]); err != nil || strings.EqualFold(parts[0], "ff") {
+		return "", "", false
+	}
+	if _, err := hex.DecodeString(parts[3]); err != nil {
 		return "", "", false
 	}
 	if _, err := hex.DecodeString(parts[1]); err != nil {

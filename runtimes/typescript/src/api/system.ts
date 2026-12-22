@@ -117,14 +117,14 @@ export function createSystemRouter(deps: {
             error: `Schema '${schemaName}' does not exist.`,
           });
         }
-      } catch (err) {
+      } catch {
         allHealthy = false;
         const durationMs = Math.round((performance.now() - checkStart) * 100) / 100;
         checks.push({
           name: `schema:${schemaName}`,
           status: "Unhealthy",
           durationMs,
-          error: err instanceof Error ? err.message : String(err),
+          error: "Database readiness check failed.",
         });
       }
     }

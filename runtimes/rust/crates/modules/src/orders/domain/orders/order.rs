@@ -199,21 +199,23 @@ impl Order {
         }
     }
 
-    pub fn confirm_stock(&mut self, utc_now: DateTime<Utc>) {
+    pub fn confirm_stock(&mut self, utc_now: DateTime<Utc>) -> bool {
         if self.status != OrderStatus::PendingStock {
-            return;
+            return false;
         }
         self.status = OrderStatus::Confirmed;
         self.updated_at_utc = utc_now;
+        true
     }
 
-    pub fn reject_no_stock(&mut self, reason: &str, utc_now: DateTime<Utc>) {
+    pub fn reject_no_stock(&mut self, reason: &str, utc_now: DateTime<Utc>) -> bool {
         if self.status != OrderStatus::PendingStock {
-            return;
+            return false;
         }
         self.status = OrderStatus::StockRejected;
         self.rejection_reason = Some(reason.to_string());
         self.updated_at_utc = utc_now;
+        true
     }
 
     /// Asks for the order to be cancelled. The order only becomes `Cancelled` once Shipments
@@ -253,18 +255,19 @@ impl Order {
     }
 
     /// Shipments accepted the cancellation: no shipment for this order will ever be picked.
-    pub fn confirm_cancellation(&mut self, utc_now: DateTime<Utc>) {
+    pub fn confirm_cancellation(&mut self, utc_now: DateTime<Utc>) -> bool {
         if self.status != OrderStatus::CancellationPending {
-            return;
+            return false;
         }
         self.status = OrderStatus::Cancelled;
         self.updated_at_utc = utc_now;
+        true
     }
 
     /// Records that the warehouse started picking, after which the order can no longer be cancelled.
-    pub fn mark_fulfilment_started(&mut self, utc_now: DateTime<Utc>) {
+    pub fn mark_fulfilment_started(&mut self, utc_now: DateTime<Utc>) -> bool {
         if self.fulfilment_started_at_utc.is_some() {
-            return;
+            return false;
         }
         // A shipment exists only after stock was reserved, so this event can overtake
         // order-stock-reserved and find the order still PendingStock. A pending cancellation
@@ -275,20 +278,28 @@ impl Order {
                 self.status = OrderStatus::Confirmed;
                 self.cancellation_reason = None;
             }
-            _ => return,
+            _ => return false,
         }
         self.fulfilment_started_at_utc = Some(utc_now);
         self.updated_at_utc = utc_now;
+        true
     }
 
-    pub fn mark_shipped(&mut self, carrier: &str, tracking_code: &str, utc_now: DateTime<Utc>) {
+    pub fn mark_shipped(
+        &mut self,
+        carrier: &str,
+        tracking_code: &str,
+        utc_now: DateTime<Utc>,
+    ) -> bool {
         match self.status {
-            OrderStatus::Cancelled | OrderStatus::StockRejected => return,
+            OrderStatus::Cancelled | OrderStatus::StockRejected | OrderStatus::Shipped => {
+                return false
+            }
             // shipment-delivered can overtake shipment-dispatched: the order stays Delivered and
             // only takes the carrier and tracking code it never got.
             OrderStatus::Delivered => {
                 if self.carrier.is_some() {
-                    return;
+                    return false;
                 }
             }
             // A dispatch while a cancellation is pending means Shipments refused it.
@@ -300,9 +311,10 @@ impl Order {
         self.carrier = Some(carrier.to_string());
         self.tracking_code = Some(tracking_code.to_string());
         self.updated_at_utc = utc_now;
+        true
     }
 
-    pub fn mark_delivered(&mut self, utc_now: DateTime<Utc>) {
+    pub fn mark_delivered(&mut self, utc_now: DateTime<Utc>) -> bool {
         // PendingStock is accepted because a shipment exists only after stock was reserved:
         // shipment-delivered can overtake order-stock-reserved.
         if !matches!(
@@ -312,11 +324,12 @@ impl Order {
                 | OrderStatus::Shipped
                 | OrderStatus::CancellationPending
         ) {
-            return;
+            return false;
         }
         self.status = OrderStatus::Delivered;
         self.cancellation_reason = None;
         self.updated_at_utc = utc_now;
+        true
     }
 
     pub fn take_domain_events(&mut self) -> Vec<DomainEventEnvelope> {
@@ -364,6 +377,8 @@ mod tests {
         assert_eq!(order.status, OrderStatus::Confirmed);
 
         order.mark_shipped("FedEx", "TRK-123", now);
+        assert!(!order.mark_shipped("Other", "NEW", now));
+        assert_eq!(order.tracking_code.as_deref(), Some("TRK-123"));
         assert_eq!(order.status, OrderStatus::Shipped);
         assert!(order.cancel("too late", now).is_err());
 

@@ -197,7 +197,8 @@ export class Order extends Entity {
       orderId: order.id,
       orderNumber: order.orderNumber,
       customerId: order.customerId,
-      customerName: effectiveRecipient,
+      customerName: order.customerName,
+      recipientName: effectiveRecipient,
       customerEmail: order.customerEmail,
       shippingStreet: order.shippingStreet,
       shippingCity: order.shippingCity,
@@ -294,7 +295,7 @@ export class Order extends Entity {
   }
 
   public markShipped(carrier: string, trackingCode: string, utcNow: Date): void {
-    if (this.props.status === "Cancelled" || this.props.status === "StockRejected") {
+    if (this.props.status === "Cancelled" || this.props.status === "StockRejected" || this.props.status === "Shipped") {
       return;
     }
     if (this.props.status === "Delivered") {

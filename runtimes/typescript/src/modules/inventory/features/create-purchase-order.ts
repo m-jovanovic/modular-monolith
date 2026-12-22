@@ -24,9 +24,9 @@ export function validateCreatePurchaseOrder(command: CreatePurchaseOrderCommand)
 export class CreatePurchaseOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CreatePurchaseOrderCommand): Promise<Result<string>> {

@@ -80,6 +80,9 @@ public final class StockItem extends Entity {
         if (quantity <= 0) {
             return Result.failure(InventoryErrors.INVALID_QUANTITY);
         }
+        if (quantityOnHand > Integer.MAX_VALUE - quantity) {
+            return Result.failure(InventoryErrors.STOCK_CAPACITY_EXCEEDED);
+        }
         quantityOnHand += quantity;
         updatedAtUtc = utcNow;
         String ref = (reference == null || reference.isBlank()) ? "Manual warehouse restock" : reference.trim();
@@ -87,11 +90,14 @@ public final class StockItem extends Entity {
     }
 
     public Result<StockMovement> adjust(int quantityDelta, Integer newReorderThreshold, String reason, Instant utcNow) {
-        int projected = quantityOnHand + quantityDelta;
+        long projected = (long) quantityOnHand + quantityDelta;
+        if (projected > Integer.MAX_VALUE) {
+            return Result.failure(InventoryErrors.STOCK_CAPACITY_EXCEEDED);
+        }
         if (projected < quantityReserved) {
             return Result.failure(InventoryErrors.NEGATIVE_ON_HAND);
         }
-        quantityOnHand = projected;
+        quantityOnHand = (int) projected;
         if (newReorderThreshold != null) {
             reorderThreshold = Math.max(0, newReorderThreshold);
         }

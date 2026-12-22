@@ -183,6 +183,11 @@ func TestSubscriptionDecodesBrokerBodiesIntoTheEventType(t *testing.T) {
 	if _, err := sub.Decode([]byte(`not json`)); err == nil {
 		t.Fatal("expected a decode error")
 	}
+	for _, invalid := range []string{"null", "{}", `{"id":"00000000-0000-0000-0000-000000000000"}`} {
+		if _, err := sub.Decode([]byte(invalid)); err == nil {
+			t.Fatalf("expected missing identity to fail decoding: %s", invalid)
+		}
+	}
 	if err := sub.Handle(context.Background(), userRegistered{}); err == nil {
 		t.Fatal("expected a type mismatch error")
 	}

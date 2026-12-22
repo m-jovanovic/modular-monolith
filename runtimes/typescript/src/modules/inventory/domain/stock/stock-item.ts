@@ -3,6 +3,8 @@ import { InventoryErrors } from "./inventory-errors.js";
 import type { LowStockDetectedDomainEvent } from "./low-stock-detected-domain-event.js";
 import { StockMovement } from "./stock-movement.js";
 
+const MAX_STOCK_QUANTITY = 2_147_483_647;
+
 export interface StockItemProps {
   readonly id: string;
   readonly productId: string;
@@ -107,6 +109,10 @@ export class StockItem extends Entity {
       return Result.fail<StockMovement>(InventoryErrors.invalidQuantity);
     }
 
+    if (this.props.quantityOnHand + quantity > MAX_STOCK_QUANTITY) {
+      return Result.fail<StockMovement>(InventoryErrors.stockCapacityExceeded);
+    }
+
     this.props.quantityOnHand += quantity;
     this.props.updatedAtUtc = utcNow;
 
@@ -133,6 +139,9 @@ export class StockItem extends Entity {
     const projectedOnHand = this.props.quantityOnHand + Math.trunc(quantityDelta);
     if (projectedOnHand < this.props.quantityReserved) {
       return Result.fail<StockMovement>(InventoryErrors.negativeOnHandResult);
+    }
+    if (projectedOnHand > MAX_STOCK_QUANTITY) {
+      return Result.fail<StockMovement>(InventoryErrors.stockCapacityExceeded);
     }
 
     this.props.quantityOnHand = projectedOnHand;

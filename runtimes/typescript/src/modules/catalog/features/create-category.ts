@@ -24,9 +24,9 @@ export function validateCreateCategory(cmd: CreateCategoryCommand): readonly Dom
 export class CreateCategoryCommandHandler {
   public constructor(
     private readonly deps: {
-  db: CatalogDb;
-  clock: Clock;
-},
+      db: CatalogDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CreateCategoryCommand): Promise<Result<string>> {
