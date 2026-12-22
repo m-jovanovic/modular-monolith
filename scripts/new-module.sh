@@ -106,7 +106,7 @@ public static class ${MODULE_NAME}Module
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        // Register every use case handler, validator, and domain event handler here (see the add-vertical-slice skill).
+        // Register every use case handler, validator, and domain event handler here.
 
         services.AddModuleDatabase<${MODULE_NAME}DbContext>(moduleName: "$MODULE_NAME", schemaName: Schemas.$MODULE_NAME);
 
