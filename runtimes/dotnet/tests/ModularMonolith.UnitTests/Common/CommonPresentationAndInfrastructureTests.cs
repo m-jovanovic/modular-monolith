@@ -17,6 +17,23 @@ namespace ModularMonolith.UnitTests.Common;
 
 public sealed class CommonPresentationAndInfrastructureTests
 {
+    [Fact]
+    public void AProviderSubject_IsNeverUsedAsTheLocalOwner()
+    {
+        Guid subject = Guid.NewGuid();
+        ClaimsIdentity identity = new([
+            new Claim(CustomClaims.Sub, subject.ToString()),
+            new Claim(ClaimTypes.NameIdentifier, subject.ToString())
+        ]);
+        ClaimsPrincipal principal = new(identity);
+        Assert.False(principal.TryGetInternalUserId(out _));
+
+        Guid owner = Guid.NewGuid();
+        identity.AddClaim(new Claim(CustomClaims.InternalUserId, owner.ToString()));
+        Assert.True(principal.TryGetInternalUserId(out Guid userId));
+        Assert.Equal(owner, userId);
+    }
+
     [Theory]
     [InlineData("UserRegisteredDomainEvent.v1")]
     public void OutboxReaderPreservesRowIdentityForVersionedTypes(string wireName)

@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Npgsql;
-using ModularMonolith.Common.Auth;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -209,10 +208,7 @@ internal static class PlaceOrderEndpoint
             PlaceOrderCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue(CustomClaims.InternalUserId)
-                ?? claims.FindFirstValue("sub")
-                ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!Guid.TryParse(sub, out Guid customerId))
+            if (!claims.TryGetInternalUserId(out Guid customerId))
             {
                 return Results.Unauthorized();
             }
