@@ -634,6 +634,9 @@ class FullStackIntegrationTests {
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
         assertCustomer(ghostCustId, "ghost@example.com", temporaryName, "", null);
+        OrdersReadQueries lookup = new OrdersReadQueries(jdbcTemplate);
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), ghostCustId).isPresent());
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), UUID.randomUUID()).isEmpty());
         assertEquals(recipient, jdbcTemplate.queryForObject(
                 "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, fallbackOrder.value()));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value(), HttpMethod.GET,
