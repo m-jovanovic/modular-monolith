@@ -2500,14 +2500,14 @@ describe(
           exp: nowSec + 300,
         });
 
-        const extMe = await reqJson<{ email: string; firstName: string }>(
-          oidcRuntime,
-          "GET",
-          "/api/users/me",
-          { token: extToken },
-        );
-        assert.equal(extMe.status, 200);
-        assert.equal(extMe.data.email, extEmail);
+        const firstRequests = await Promise.all(Array.from({ length: 4 }, () =>
+          reqJson<{ id: string; email: string }>(oidcRuntime, "GET", "/api/users/me", { token: extToken }),
+        ));
+        for (const me of firstRequests) {
+          assert.equal(me.status, 200);
+          assert.equal(me.data.email, extEmail);
+          assert.equal(me.data.id, firstRequests[0]!.data.id);
+        }
 
         // Place an order immediately BEFORE outbox syncs orders.customers -> exercises fallback customer creation!
         const activeProducts = await reqJson<{ items: Array<{ id: string }> }>(

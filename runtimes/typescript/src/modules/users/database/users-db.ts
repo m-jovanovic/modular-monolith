@@ -48,6 +48,10 @@ export function isEmailConflict(error: unknown): boolean {
   return isUniqueViolation(error, "ix_users_email");
 }
 
+export function isIdentityConflict(error: unknown): boolean {
+  return isUniqueViolation(error, "ix_users_identity_id");
+}
+
 const USER_BY_EMAIL_SQL = `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
        FROM users.users u
        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
@@ -68,6 +72,13 @@ export class UsersDb {
   public async findUserByEmail(email: string): Promise<User | null> {
     const res = await this.pool.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
     return hydrateUserFromRows(res.rows);
+  }
+
+  public async findUserIdByIdentity(identityId: string): Promise<string | null> {
+    const result = await this.pool.query<{ id: string }>(
+      "SELECT id FROM users.users WHERE identity_id = $1", [identityId],
+    );
+    return result.rows[0]?.id ?? null;
   }
 }
 
@@ -101,22 +112,6 @@ export class UsersTransaction {
       [id],
     );
     return hydrateUser(row, roles.rows.map((r) => r.role_name));
-  }
-
-  public async getUserByIdentityId(identityId: string): Promise<User | null> {
-    const res = await this.tx.client.query<UserDbRow>(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name
-       FROM users.users u
-       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-       WHERE u.identity_id = $1`,
-      [identityId],
-    );
-    return hydrateUserFromRows(res.rows);
-  }
-
-  public async getUserByEmail(email: string): Promise<User | null> {
-    const res = await this.tx.client.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
-    return hydrateUserFromRows(res.rows);
   }
 
   public async userExistsByEmail(email: string): Promise<boolean> {
