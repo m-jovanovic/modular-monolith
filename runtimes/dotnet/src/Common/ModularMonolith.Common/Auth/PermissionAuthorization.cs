@@ -18,10 +18,33 @@ public static class SystemPermissions
 public static class PermissionCache
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
+    private static readonly Lock Sync = new();
+    private static long _generation;
 
     public static string Key(string identityId) => $"auth:permissions:{identityId}";
 
-    public static void Evict(IMemoryCache cache, string identityId) => cache.Remove(Key(identityId));
+    internal static long Generation => Volatile.Read(ref _generation);
+
+    public static void Evict(IMemoryCache cache, string identityId)
+    {
+        lock (Sync)
+        {
+            _generation++;
+            cache.Remove(Key(identityId));
+        }
+    }
+
+    internal static void StoreIfCurrent(IMemoryCache cache, string key, PermissionsResponse permissions, long generation)
+    {
+        // A role change during any lookup skips that fill. Existing entries for other users stay cached.
+        lock (Sync)
+        {
+            if (generation == _generation)
+            {
+                cache.Set(key, permissions, Lifetime);
+            }
+        }
+    }
 }
 
 internal sealed class PermissionRequirement(string permission) : IAuthorizationRequirement
@@ -123,6 +146,7 @@ internal sealed class CustomClaimsTransformation(
         PermissionsResponse? permissions = memoryCache.Get<PermissionsResponse>(cacheKey);
         if (permissions is null)
         {
+            long generation = PermissionCache.Generation;
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             IPermissionService permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
 
@@ -144,7 +168,7 @@ internal sealed class CustomClaimsTransformation(
             }
 
             permissions = resolvedPermissions;
-            memoryCache.Set(cacheKey, permissions, PermissionCache.Lifetime);
+            PermissionCache.StoreIfCurrent(memoryCache, cacheKey, permissions, generation);
         }
 
         LocalPermissionsIdentity claimsIdentity = new();
