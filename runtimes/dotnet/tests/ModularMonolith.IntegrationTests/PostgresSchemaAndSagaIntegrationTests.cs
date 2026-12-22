@@ -230,6 +230,12 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         Assert.Equal(4, stockAfterPublish.QuantityOnHand);
         Assert.Equal(4, stockAfterPublish.AvailableQuantity);
 
+        // Inventory still has the name from publication. The pick list must match the order.
+        const string orderedName = "E2E Optical Switch Gen 2";
+        using HttpResponseMessage renamed = await adminClient.PutAsJsonAsync(
+            $"/api/catalog/products/{createdProduct.ProductId}", new { name = orderedName, weightGrams = 4500 });
+        Assert.Equal(HttpStatusCode.NoContent, renamed.StatusCode);
+
         // 2. Buyer places an order for 3 units -> Inventory reserves -> Orders confirms + Shipments creates pick-list!
         HttpResponseMessage placeOrderResp = await buyerClient.PostAsJsonAsync("/api/orders", new
         {
@@ -262,6 +268,8 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         ShipmentResponse createdShipment = Assert.Single(shipments, s => s.OrderId == placedOrder.OrderId);
         Assert.Equal("Pending", createdShipment.Status);
         Assert.Equal("Taylor at the receiving dock", createdShipment.RecipientName);
+        Assert.Equal(orderedName, Assert.Single(confirmedOrder.Items).ProductName);
+        Assert.Equal(orderedName, Assert.Single(createdShipment.Items).ProductName);
 
         using HttpClient anonymous = factory.CreateClient();
         string otherEmail = $"owner-{Guid.NewGuid():N}@example.test";
