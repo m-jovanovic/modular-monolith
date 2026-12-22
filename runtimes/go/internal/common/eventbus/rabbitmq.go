@@ -353,14 +353,17 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 		if !ok {
 			break
 		}
-		traceParent, _ := d.Headers["traceparent"].(string)
+		headers := amqp.Table{}
+		if traceParent, ok := d.Headers["traceparent"]; ok {
+			headers["traceparent"] = traceParent
+		}
 		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, false, false, amqp.Publishing{
 			MessageId:    d.MessageId,
 			Type:         d.Type,
 			ContentType:  d.ContentType,
 			DeliveryMode: amqp.Persistent,
 			Timestamp:    d.Timestamp,
-			Headers:      amqp.Table{"traceparent": traceParent},
+			Headers:      headers,
 			Body:         d.Body,
 		})
 		if err != nil {
