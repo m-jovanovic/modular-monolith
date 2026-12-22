@@ -136,6 +136,23 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	}
 
 	// Standalone RunInTx + error rollback
+	rollback := errors.New("rollback nested operation")
+	var nestedHook bool
+	err = common.RunInTx(ctx, pool, func(txCtx context.Context, outer pgx.Tx, _ func(func())) error {
+		if err := common.RunInTx(txCtx, pool, func(_ context.Context, inner pgx.Tx, afterCommit func(func())) error {
+			if inner != outer {
+				return errors.New("nested operation started a separate transaction")
+			}
+			afterCommit(func() { nestedHook = true })
+			return nil
+		}); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) || nestedHook {
+		t.Fatalf("expected nested rollback without a callback, got %v, callback=%v", err, nestedHook)
+	}
 	if err := common.RunInTx(ctx, pool, func(_ context.Context, _ pgx.Tx, _ func(func())) error {
 		return errors.New("intentional rollback")
 	}); err == nil {
