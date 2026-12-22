@@ -212,6 +212,7 @@ To sign in with Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel or Ke
 - [Event Bus: In-Memory Bounded Channels or RabbitMQ](docs/pluggable-event-bus.md)
 - [Moving a Module into Its Own Service](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
+- [Reports Across Modules](docs/cross-module-reports.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
 - [In-Memory Event Bus: Topic Pub/Sub over Bounded Channels](docs/messaging-and-channels-bus.md)
 - [Software Factory & Domain Adaptation Guide](docs/software-factory-guide.md)
