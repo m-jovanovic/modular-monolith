@@ -1342,7 +1342,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
   });
 });
 
-describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, cancel/dispatch race", () => {
+describe("Pooled random bytes and PostgreSQL timestamps", () => {
   it("pooled random bytes never repeat across refills and never change after they were handed out", () => {
     const seen = new Set<string>();
     const kept = pooledRandomBytes(16);
@@ -1369,7 +1369,9 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
       assert.equal(toIsoUtc(parse(text)), iso, text);
     }
   });
+});
 
+describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, cancel/dispatch race", () => {
   it("newUuid is a time-ordered UUIDv7", () => {
     const first = newUuid(1_700_000_000_000);
     const second = newUuid(1_700_000_000_001);
