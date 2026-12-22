@@ -181,12 +181,20 @@ static PASSWORD_WORK: LazyLock<Semaphore> = LazyLock::new(|| {
 
 /// Runs Argon2id on the blocking pool. On an async worker thread it would stall every request that
 /// worker serves, and the whole runtime while that worker is the one polling the sockets.
-async fn run_password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let _permit = PASSWORD_WORK
+async fn run_password_work<T: Send + 'static>(
+    slots: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let permit = slots
         .acquire()
         .await
         .expect("the password semaphore is never closed");
-    match tokio::task::spawn_blocking(work).await {
+    // Cancelling the request cannot stop a hash that has already started.
+    let job = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    });
+    match job.await {
         Ok(value) => value,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
@@ -194,12 +202,15 @@ async fn run_password_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 
 
 /// [`hash_password`] for async callers.
 pub async fn hash_password_async(password: String) -> String {
-    run_password_work(move || hash_password(&password)).await
+    run_password_work(&PASSWORD_WORK, move || hash_password(&password)).await
 }
 
 /// [`verify_password`] for async callers.
 pub async fn verify_password_async(password: String, encoded_hash: String) -> bool {
-    run_password_work(move || verify_password(&password, &encoded_hash)).await
+    run_password_work(&PASSWORD_WORK, move || {
+        verify_password(&password, &encoded_hash)
+    })
+    .await
 }
 
 pub fn is_known_insecure_jwt_secret(secret: &str) -> bool {
@@ -656,6 +667,23 @@ mod tests {
             .await
             .unwrap();
         assert!(!cache.entries.read().unwrap().by_key.contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_keeps_its_password_slot_until_the_worker_exits() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(run_password_work(&SLOTS, move || {
+            started.send(()).unwrap();
+            wait.blocking_recv().unwrap();
+        }));
+        ready.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert_eq!(SLOTS.available_permits(), 0);
+        finish.send(()).unwrap();
+        let _released = SLOTS.acquire().await.unwrap();
     }
 
     #[tokio::test]
