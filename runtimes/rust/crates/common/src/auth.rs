@@ -353,8 +353,10 @@ impl OidcJwtVerifier {
     pub fn new(authority: String, audience: Option<String>, require_https_metadata: bool) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // Apply the same transport requirement to every discovery and JWKS redirect.
+            .https_only(require_https_metadata)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("failed to build the OIDC metadata client");
         Self {
             authority: authority.trim().trim_end_matches('/').to_string(),
             audience: audience.filter(|a| !a.trim().is_empty()),
@@ -774,6 +776,13 @@ mod tests {
         assert!(verifier_error(&http_metadata)
             .await
             .contains("metadata URL must use HTTPS"));
+        assert!(http_metadata
+            .http
+            .get(&base)
+            .send()
+            .await
+            .unwrap_err()
+            .is_builder());
 
         let unreachable = OidcJwtVerifier::new("http://127.0.0.1:1".into(), None, false);
         assert!(verifier_error(&unreachable)
