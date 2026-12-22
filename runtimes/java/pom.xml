@@ -25,7 +25,7 @@
         <bouncycastle.version>1.87</bouncycastle.version>
         <jacoco.version>0.8.16</jacoco.version>
         <!-- Lowest line coverage ratio `mvn verify` accepts. -->
-        <coverage.minimum>0.95</coverage.minimum>
+        <coverage.minimum>0.96</coverage.minimum>
         <!-- Integration tests run on InMemory; APP_TEST_EVENT_BUS=rabbitmq (with APP_TEST_RABBITMQ_URL) switches to RabbitMq. -->
         <test.eventBus>InMemory</test.eventBus>
         <test.rabbitMqUrl>amqp://guest:guest@localhost:5672/</test.rabbitMqUrl>
