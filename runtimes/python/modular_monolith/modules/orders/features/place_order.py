@@ -28,6 +28,8 @@ from modular_monolith.modules.orders.features.permissions import ORDERS_CREATE
 MAX_ORDER_LINES = 100
 """The most lines one order may have. Every line costs work in the saga, and a stock rejection lists each one."""
 
+FALLBACK_NAME_LIMIT = 100  # orders.customers.first_name, not the shipping recipient.
+
 
 @dataclass(frozen=True)
 class PlaceOrderLineRequest:
@@ -108,16 +110,21 @@ class PlaceOrderCommandHandler:
             fallback_name = (
                 command.recipient_name.strip()
                 if command.recipient_name and command.recipient_name.strip()
-                else command.fallback_email.split("@")[0]
+                else command.fallback_email.partition("@")[0].strip()
             )
             customer = Customer.create(
                 customer_id=command.customer_id,
                 email=command.fallback_email,
-                first_name=fallback_name,
+                first_name=fallback_name[:FALLBACK_NAME_LIMIT],
                 last_name="",
                 created_at_utc=now,
             )
             self._db.insert_fallback_customer(customer)
+            await self._db.save_changes()
+            # A concurrent Users event can win the insert. Snapshot the profile that actually exists.
+            customer = await self._db.get_customer(command.customer_id)
+            if customer is None:
+                raise RuntimeError("Order customer missing after fallback insert.")
 
         # Consolidate duplicate product lines while preserving insertion order
         consolidated: dict[UUID, int] = {}

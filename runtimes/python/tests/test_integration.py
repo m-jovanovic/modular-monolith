@@ -2224,12 +2224,13 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
 
         self.db.on(OrderPlacedDomainEvent, "Test", _published)
         place = PlaceOrderCommandHandler(_OneProductCatalog(), system_clock, self.db)
+        recipient = "📦" * 200
         async with self.db.transaction_scope() as scope:
             placed = await place.handle(
                 PlaceOrderCommand(
                     customer_id=self.user_id,
                     fallback_email=self.email,
-                    recipient_name="A. Recipient",
+                    recipient_name=recipient,
                     shipping_street="1 Main",
                     shipping_city="London",
                     shipping_country="UK",
@@ -2239,12 +2240,15 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(placed.is_success)
             # No order-placed outbox row: the other modules must not start a saga for this order.
-            await scope.conn.execute(
-                "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s", (str(placed.value),)
+            cursor = await scope.conn.execute(
+                "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s "
+                "RETURNING content->>'customerName' AS recipient",
+                (str(placed.value),),
             )
+            self.assertEqual(recipient, (await cursor.fetchone())["recipient"])
         fallback = await self._row()
         assert fallback is not None
-        self.assertEqual((self.email, "A. Recipient", "", None), fallback[:4])
+        self.assertEqual((self.email, recipient[:100], "", None), fallback[:4])
 
         # Older than the fallback row itself, and still it replaces the placeholder name.
         registered = await self._handle(self._registered(self.T1, "Ada", "Byron"))
