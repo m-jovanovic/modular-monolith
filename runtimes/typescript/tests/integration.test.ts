@@ -1328,7 +1328,6 @@ describe(
             name: "Quantum Controller v1",
             description: "Initial draft",
             unitPrice: 1200,
-            currency: "USD",
             weightGrams: 2500,
             publishImmediately: false,
           },
@@ -1358,13 +1357,14 @@ describe(
       );
 
       // Search products with filters & invalid categoryId
-      const searchRes = await reqJson<{ items: Array<{ id: string }>; totalCount: number }>(
+      const searchRes = await reqJson<{ items: Array<{ id: string; currency: string }>; totalCount: number }>(
         runtime,
         "GET",
         `/api/catalog/products?search=${sku}&categoryId=${categoryId}&status=Draft&page=1&pageSize=10`,
       );
       assert.equal(searchRes.status, 200);
       assert.equal(searchRes.data.totalCount, 1);
+      assert.equal(searchRes.data.items[0]?.currency, "USD");
 
       assert.equal(
         (await reqJson(runtime, "GET", "/api/catalog/products?categoryId=invalid")).status,

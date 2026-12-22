@@ -128,7 +128,7 @@ export function registerCreateProductEndpoint(
       name: b.name ?? "",
       description: b.description ?? "",
       unitPrice: b.unitPrice ?? Money.zero,
-      currency: b.currency ?? "",
+      currency: b.currency ?? "USD",
       weightGrams: b.weightGrams ?? 0,
       publishImmediately: b.publishImmediately ?? true,
     });
