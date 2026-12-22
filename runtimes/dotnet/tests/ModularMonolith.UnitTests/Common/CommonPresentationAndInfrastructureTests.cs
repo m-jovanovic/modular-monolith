@@ -48,6 +48,10 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Equal(userId, ev.UserId);
         Assert.Equal(rowId, ev.Id);
         Assert.Equal(time, ev.OccurredOnUtc);
+        string conflictingPayload = JsonSerializer.Serialize(new { userId, id = Guid.NewGuid(), occurredOnUtc = time.AddDays(-1) });
+        var redelivered = registry.Deserialize(wireName, conflictingPayload, rowId, time);
+        Assert.Equal(rowId, redelivered.Id);
+        Assert.Equal(time, redelivered.OccurredOnUtc);
         Assert.Equal("UserRegisteredDomainEvent.v1", OutboxSerializerRegistry.WireName(ev.GetType()));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent.v2", payload, rowId, time));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent", payload, rowId, time));
