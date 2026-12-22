@@ -352,6 +352,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("Healthy", ready_body["status"])
         self.assertEqual(5, len(ready_body["checks"]))
 
+        failed = {"name": "schema:users", "status": "Unhealthy", "durationMs": 1, "error": "internal DB details"}
+        with patch("modular_monolith.api.main.check_schemas_readiness", return_value=(False, 1, [failed])):
+            unavailable = self.client.get("/ready")
+        self.assertEqual(503, unavailable.status_code)
+        self.assertEqual("schema:users", unavailable.json()["checks"][0]["name"])
+        self.assertNotIn("internal DB details", unavailable.text)
+
         r_openapi = self.client.get("/openapi/v1.json")
         self.assertEqual(200, r_openapi.status_code)
         self.assertIn("paths", r_openapi.json())

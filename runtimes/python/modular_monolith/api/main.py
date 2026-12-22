@@ -464,7 +464,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             content={
                 "status": "Healthy" if healthy else "Unhealthy",
                 "totalDurationMs": total_ms,
-                "checks": checks,
+                "checks": [
+                    {**check, "error": "Schema check failed." if check["error"] else None}
+                    for check in checks
+                ],
             },
         )
 
