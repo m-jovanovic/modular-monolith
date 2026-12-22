@@ -153,6 +153,20 @@ where
     }
 }
 
+fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        // A serde error can quote a submitted value, including credentials.
+        api_problem(AppError::single_validation(
+            "Request.InvalidJson",
+            format!(
+                "Invalid JSON payload at line {}, column {}.",
+                e.line(),
+                e.column()
+            ),
+        ))
+    })
+}
+
 pub struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
@@ -167,14 +181,7 @@ where
             .await
             .map_err(|e| api_problem(AppError::single_validation("Request.Body", e.to_string())))?;
 
-        serde_json::from_slice::<T>(&bytes)
-            .map(ApiJson)
-            .map_err(|e| {
-                api_problem(AppError::single_validation(
-                    "Request.InvalidJson",
-                    format!("Invalid JSON payload: {e}"),
-                ))
-            })
+        parse_json(&bytes).map(ApiJson)
     }
 }
 
@@ -192,22 +199,11 @@ where
             .await
             .map_err(|e| api_problem(AppError::single_validation("Request.Body", e.to_string())))?;
 
-        if bytes.is_empty() || bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Ok(OptionalJson(None));
         }
 
-        if bytes.as_ref() == b"null" {
-            return Ok(OptionalJson(None));
-        }
-
-        serde_json::from_slice::<T>(&bytes)
-            .map(|v| OptionalJson(Some(v)))
-            .map_err(|e| {
-                api_problem(AppError::single_validation(
-                    "Request.InvalidJson",
-                    format!("Invalid JSON payload: {e}"),
-                ))
-            })
+        parse_json::<Option<T>>(&bytes).map(OptionalJson)
     }
 }
 
@@ -849,6 +845,14 @@ mod tests {
             .expect("invalid json");
         assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
 
+        let response = parse_json::<SampleBody>(br#""secret-input""#).unwrap_err();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["errors"][0]["code"], "Request.InvalidJson");
+        assert!(!json.to_string().contains("secret-input"));
+
         let opt_empty = Request::builder().body(Body::from("   ")).unwrap();
         let OptionalJson(none_empty) = OptionalJson::<SampleBody>::from_request(opt_empty, &())
             .await
@@ -860,6 +864,12 @@ mod tests {
             .await
             .expect("null optional");
         assert!(none_null.is_none());
+
+        let padded_null = Request::builder().body(Body::from("  null\n")).unwrap();
+        let OptionalJson(none_padded) = OptionalJson::<SampleBody>::from_request(padded_null, &())
+            .await
+            .expect("null surrounded by whitespace");
+        assert!(none_padded.is_none());
 
         let opt_some = Request::builder()
             .body(Body::from(r#"{"name":"x"}"#))
