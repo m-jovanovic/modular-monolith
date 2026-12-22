@@ -811,6 +811,10 @@ ${
     ? `
     if ((-not $SkipWeb) -and (Test-Path "web/package.json")) {
         Write-Host "==> [Web] Building React 19 Operations UI..." -ForegroundColor Cyan
+        if (-not (Test-Path "web/node_modules")) {
+            npm --prefix web ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         npm --prefix web run build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -859,6 +863,7 @@ ${
     ? `
 if [[ "$SKIP_WEB" != "true" && -f "web/package.json" ]]; then
   echo "==> [Web] Building React 19 Operations UI..."
+  [[ -d "web/node_modules" ]] || npm --prefix web ci
   npm --prefix web run build
 fi
 `
