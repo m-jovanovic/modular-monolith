@@ -35,7 +35,8 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(Sql(customerFilter), query);
+        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(
+            new CommandDefinition(Sql(customerFilter), query, cancellationToken: cancellationToken));
         StatusCounts counts = await grid.ReadSingleAsync<StatusCounts>();
         CurrencyAmountResponse[] revenue = [.. await grid.ReadAsync<CurrencyAmountResponse>()];
 

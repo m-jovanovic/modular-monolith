@@ -96,7 +96,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             Sql(where),
             new
             {
@@ -104,7 +104,8 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
                 Status = status,
                 PageSize = pageSize,
                 Offset = offset
-            });
+            },
+            cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         ShipmentHeadRow[] heads = (await multi.ReadAsync<ShipmentHeadRow>()).ToArray();
 
@@ -129,7 +130,8 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
             """;
 
         IEnumerable<ShipmentItemWithParentRow> itemRows =
-            await connection.QueryAsync<ShipmentItemWithParentRow>(itemsSql, new { ShipmentIds = shipmentIds });
+            await connection.QueryAsync<ShipmentItemWithParentRow>(
+            new CommandDefinition(itemsSql, new { ShipmentIds = shipmentIds }, cancellationToken: cancellationToken));
 
         ILookup<Guid, ShipmentItemResponse> itemsByShipment = itemRows.ToLookup(
             r => r.ShipmentId,

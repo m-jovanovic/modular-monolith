@@ -100,7 +100,8 @@ internal sealed class GetOrderByIdQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(Sql(where), query);
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+            new CommandDefinition(Sql(where), query, cancellationToken: cancellationToken));
         OrderHeadRow? head = await multi.ReadSingleOrDefaultAsync<OrderHeadRow>();
         if (head is null)
         {

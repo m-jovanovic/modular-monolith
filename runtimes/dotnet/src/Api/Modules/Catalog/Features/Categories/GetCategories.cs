@@ -42,7 +42,8 @@ internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
             ORDER BY c.name ASC
             """;
 
-        CategoryResponse[] categories = (await connection.QueryAsync<CategoryResponse>(sql)).ToArray();
+        CategoryResponse[] categories = (await connection.QueryAsync<CategoryResponse>(
+            new CommandDefinition(sql, cancellationToken: cancellationToken))).ToArray();
         return Result.Success<IReadOnlyCollection<CategoryResponse>>(categories);
     }
 }

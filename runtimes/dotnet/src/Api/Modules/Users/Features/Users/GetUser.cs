@@ -43,7 +43,8 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
             WHERE u.id = @UserId
             """;
 
-        IEnumerable<UserRow> rows = await connection.QueryAsync<UserRow>(sql, query);
+        IEnumerable<UserRow> rows = await connection.QueryAsync<UserRow>(
+            new CommandDefinition(sql, query, cancellationToken: cancellationToken));
         UserRow[] materialized = rows.ToArray();
 
         if (materialized.Length == 0)
