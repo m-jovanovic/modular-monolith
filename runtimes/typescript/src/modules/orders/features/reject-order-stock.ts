@@ -12,9 +12,9 @@ export interface RejectOrderStockCommand {
 export class RejectOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  clock: Clock;
-},
+      db: OrdersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: RejectOrderStockCommand): Promise<Result<void>> {

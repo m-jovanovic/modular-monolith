@@ -12,7 +12,7 @@ COPY runtimes/python/pyproject.toml ./pyproject.toml
 COPY runtimes/python/modular_monolith ./modular_monolith
 COPY runtimes/python/tests ./tests
 
-RUN pip install "ruff>=0.8.0,<1.0.0" . \
+RUN pip install ".[dev]" \
     && ruff check modular_monolith tests \
     && python -m compileall -q modular_monolith tests \
     && python -B -m unittest discover -s tests -v
@@ -39,8 +39,7 @@ COPY runtimes/python/modular_monolith ./modular_monolith
 # would otherwise fall back to their pure-Python event loop, HTTP parser and libpq wrapper without a word.
 RUN pip install --no-deps --no-build-isolation . \
     && python -m compileall -q modular_monolith \
-    && python -c "import httptools, uvloop, psycopg; assert psycopg.pq.__impl__ != 'python', psycopg.pq.__impl__" \
-    && chown -R modular_monolith:modular_monolith /app
+    && python -c "import httptools, uvloop, psycopg; assert psycopg.pq.__impl__ != 'python', psycopg.pq.__impl__"
 
 USER modular_monolith
 

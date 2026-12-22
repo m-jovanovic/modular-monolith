@@ -17,9 +17,9 @@ export interface UpsertCustomerCommand {
 export class UpsertCustomerCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  clock: Clock;
-},
+      db: OrdersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: UpsertCustomerCommand): Promise<Result<void>> {

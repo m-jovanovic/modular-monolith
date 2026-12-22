@@ -180,73 +180,41 @@ impl ShipmentsDb {
         Ok(())
     }
 
-    /// Applies a warehouse transition with compare-and-set on the status read: the shipment is read
-    /// without a lock, and the write only lands if no other request moved it first. The loser gets
-    /// `Shipments.ChangedConcurrently` (409) without waiting on a row lock, and a transition the
-    /// domain refuses opens no transaction. The lines are not loaded: no transition reads them.
+    /// Read and transition under one row lock, joining the caller's transaction when present.
+    /// The items are immutable and no transition reads them.
     pub async fn change(
         &self,
         id: Uuid,
         transition: impl FnOnce(&mut Shipment) -> AppResult<()>,
     ) -> AppResult<()> {
-        let head = sqlx::query(
-            r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
-                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                      status, carrier, tracking_code, created_at_utc, updated_at_utc,
-                      dispatched_at_utc, delivered_at_utc
-               FROM shipments.shipments
-               WHERE id = $1"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-        let Some(head) = head else {
-            return Err(ShipmentErrors::not_found(id));
-        };
-        let mut shipment = map_shipment(&head, Vec::new());
-        let read_status = shipment.status;
-        transition(&mut shipment)?;
-        let events = shipment.take_domain_events();
-
-        let mut tx = self
-            .pool
-            .begin()
+        self.in_tx(async {
+            let shared = try_active_module_tx(SCHEMA)
+                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+            let mut guard = shared.tx.lock().await;
+            let tx = guard
+                .as_mut()
+                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+            let head = sqlx::query(
+                r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
+                          shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                          status, carrier, tracking_code, created_at_utc, updated_at_utc,
+                          dispatched_at_utc, delivered_at_utc
+                   FROM shipments.shipments WHERE id = $1 FOR UPDATE"#,
+            )
+            .bind(id)
+            .fetch_optional(&mut **tx)
             .await
-            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
-        let changed = sqlx::query(
-            r#"UPDATE shipments.shipments
-               SET status = $2,
-                   carrier = $3,
-                   tracking_code = $4,
-                   updated_at_utc = $5,
-                   dispatched_at_utc = $6,
-                   delivered_at_utc = $7
-               WHERE id = $1 AND status = $8"#,
-        )
-        .bind(shipment.id)
-        .bind(shipment.status.as_str())
-        .bind(&shipment.carrier)
-        .bind(&shipment.tracking_code)
-        .bind(shipment.updated_at_utc)
-        .bind(shipment.dispatched_at_utc)
-        .bind(shipment.delivered_at_utc)
-        .bind(read_status.as_str())
-        .execute(&mut *tx)
+            .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?
+            .ok_or_else(|| ShipmentErrors::not_found(id))?;
+            let mut shipment = map_shipment(&head, Vec::new());
+            transition(&mut shipment)?;
+            write_shipment_update(tx, &shipment).await?;
+            if insert_outbox_events(tx, SCHEMA, &shipment.take_domain_events()).await? {
+                shared.wrote_outbox.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        })
         .await
-        .map_err(|e| AppError::failure("Shipments.UpdateFailed", e.to_string()))?
-        .rows_affected();
-        if changed == 0 {
-            return Err(ShipmentErrors::changed_concurrently(id));
-        }
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, &events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
-        }
-        Ok(())
     }
 
     pub async fn update(

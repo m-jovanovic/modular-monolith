@@ -18,9 +18,9 @@ export function validateMarkShipmentPacked(cmd: MarkShipmentPackedCommand): read
 export class MarkShipmentPackedCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: MarkShipmentPackedCommand): Promise<Result<void>> {

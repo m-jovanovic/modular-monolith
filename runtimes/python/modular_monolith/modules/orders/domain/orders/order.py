@@ -211,7 +211,7 @@ class Order(Entity):
         self.updated_at_utc = utc_now
 
     def mark_shipped(self, carrier: str, tracking_code: str, utc_now: datetime) -> None:
-        if self.status in (OrderStatus.CANCELLED, OrderStatus.STOCK_REJECTED):
+        if self.status in (OrderStatus.CANCELLED, OrderStatus.STOCK_REJECTED, OrderStatus.SHIPPED):
             return
         if self.status == OrderStatus.DELIVERED:
             # Delivered was handled before dispatched: keep the status, but take the carrier and

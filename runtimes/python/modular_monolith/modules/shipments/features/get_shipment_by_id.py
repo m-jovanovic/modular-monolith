@@ -18,11 +18,6 @@ from modular_monolith.modules.shipments.features.permissions import SHIPMENTS_MA
 
 
 @dataclass(frozen=True)
-class GetShipmentByIdQuery:
-    shipment_id: UUID
-
-
-@dataclass(frozen=True)
 class ShipmentItemResponse:
     id: UUID
     product_id: UUID

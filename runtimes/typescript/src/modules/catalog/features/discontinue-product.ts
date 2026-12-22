@@ -21,9 +21,9 @@ export function validateDiscontinueProduct(cmd: DiscontinueProductCommand): read
 export class DiscontinueProductCommandHandler {
   public constructor(
     private readonly deps: {
-  db: CatalogDb;
-  clock: Clock;
-},
+      db: CatalogDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: DiscontinueProductCommand): Promise<Result<void>> {

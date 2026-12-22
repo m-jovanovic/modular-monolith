@@ -11,9 +11,9 @@ export interface ConfirmOrderStockCommand {
 export class ConfirmOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  clock: Clock;
-},
+      db: OrdersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ConfirmOrderStockCommand): Promise<Result<void>> {

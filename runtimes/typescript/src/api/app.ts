@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { getSpanExporter, runWithSpan, setSpanExporter } from "../common/telemetry.js";
-import { type IPermissionService, type PermissionsResponse } from "../common/auth/auth.js";
+import type { ExternalIdentityInfo, IPermissionService, PermissionsResponse } from "../common/auth/auth.js";
 import { createEventBus } from "../common/event-bus/create-event-bus.js";
 import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
@@ -303,8 +303,9 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       return;
     }
 
+    const external = config.isOidcMode ? extractExternalIdentity(verifiedClaims, config.oidc) : null;
     const identityId = config.isOidcMode
-      ? extractExternalIdentity(verifiedClaims, config.oidc)?.identityId
+      ? external?.identityId
       : readClaimString(verifiedClaims, "nameid") ?? readClaimString(verifiedClaims, "sub");
 
     if (!identityId) {
@@ -315,9 +316,14 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
     const permissions = await resolvePrincipalPermissions({
       identityId,
-      verifiedClaims,
-      config,
-      cacheService,
+      external,
+      autoProvision: config.oidc.autoProvisionUsers,
+      isFirstAdminSubject:
+        external !== null &&
+        config.firstAdmin.oidcSubject !== "" &&
+        readSubject(verifiedClaims, config.oidc.identityClaimType) === config.firstAdmin.oidcSubject,
+      // A role change in another cluster worker cannot evict this process's cache.
+      cacheService: config.workers === 1 ? cacheService : null,
       permissionService: usersModule.permissionService,
     });
 
@@ -325,7 +331,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       c.set("principal", {
         userId: permissions.userId,
         identityId,
-        email: readClaimString(verifiedClaims, "email"),
+        email: permissions.email,
         permissions: permissions.permissions,
       });
     }
@@ -372,39 +378,24 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
 async function resolvePrincipalPermissions(params: {
   identityId: string;
-  verifiedClaims: Record<string, unknown>;
-  config: AppConfig;
-  cacheService: InMemoryCacheService;
+  external: ExternalIdentityInfo | null;
+  autoProvision: boolean;
+  isFirstAdminSubject: boolean;
+  cacheService: InMemoryCacheService | null;
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
-  const cacheKey = `auth:permissions:${params.identityId}`;
-  const cached = params.cacheService.get<PermissionsResponse>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  let result = await params.permissionService.getUserPermissions(params.identityId);
-  // The configured first administrator is provisioned even without auto-provisioning, and promoted if already known.
-  // With an administrator in place that subject is an ordinary one.
-  const { isOidcMode, oidc, firstAdmin: { oidcSubject } } = params.config;
-  const firstAdmin =
-    isOidcMode &&
-    oidcSubject !== "" &&
-    readSubject(params.verifiedClaims, oidc.identityClaimType) === oidcSubject &&
-    !(await params.permissionService.adminExists());
-  if (isOidcMode && (firstAdmin || (result.isFailure && oidc.autoProvisionUsers))) {
-    const ext = extractExternalIdentity(params.verifiedClaims, oidc);
-    if (ext) {
-      result = await params.permissionService.getOrProvisionExternalUser({ ...ext, firstAdmin });
+  const load = async (): Promise<PermissionsResponse | null> => {
+    let result = await params.permissionService.getUserPermissions(params.identityId);
+    // The configured first administrator is provisioned even without auto-provisioning, and promoted if already
+    // known. With an administrator in place that subject is an ordinary one.
+    const firstAdmin = params.isFirstAdminSubject && !(await params.permissionService.adminExists());
+    if (params.external && (firstAdmin || (result.isFailure && params.autoProvision))) {
+      result = await params.permissionService.getOrProvisionExternalUser({ ...params.external, firstAdmin });
     }
-  }
-
-  if (result.isFailure) {
-    return null;
-  }
-
-  params.cacheService.set(cacheKey, result.value, PERMISSION_CACHE_TTL_MS);
-  return result.value;
+    return result.isFailure ? null : result.value;
+  };
+  if (!params.cacheService) return load();
+  return params.cacheService.getOrLoad(`auth:permissions:${params.identityId}`, PERMISSION_CACHE_TTL_MS, load);
 }
 
 async function seedDemoWorkspace(params: {

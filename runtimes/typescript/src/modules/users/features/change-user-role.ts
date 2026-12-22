@@ -22,9 +22,9 @@ export function validateChangeRole(cmd: ChangeUserRoleCommand): readonly DomainE
 export class ChangeUserRoleCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  cacheService: InMemoryCacheService;
-},
+      db: UsersDb;
+      cacheService: InMemoryCacheService;
+    },
   ) {}
 
   public async handle(command: ChangeUserRoleCommand): Promise<Result<void>> {

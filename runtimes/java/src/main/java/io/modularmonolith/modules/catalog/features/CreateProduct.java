@@ -59,7 +59,8 @@ public final class CreateProduct {
                     .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
                     .maxLength("Description", desc, 2000)
                     .money("UnitPrice", cmd.unitPrice())
-                    .notBlank("Currency", curr).exactLength("Currency", curr.toUpperCase(Locale.ROOT), 3)
+                    .notBlank("Currency", curr)
+                    .exactLength("Currency", curr.length() == 3 ? curr.trim().toUpperCase(Locale.ROOT) : curr, 3)
                     .greaterThanZero("WeightGrams", cmd.weightGrams())
                     .build();
             if (err.isPresent()) {

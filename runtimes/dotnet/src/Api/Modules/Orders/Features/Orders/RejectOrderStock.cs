@@ -3,7 +3,6 @@ using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Inventory.Contracts;
 using ModularMonolith.Modules.Orders.Database;
-using ModularMonolith.Modules.Orders.Domain.Orders;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 

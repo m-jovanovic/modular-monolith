@@ -19,15 +19,16 @@ export function validateDispatchShipment(cmd: DispatchShipmentCommand): readonly
   v.notEmptyUuid("ShipmentId", cmd.shipmentId);
   v.notEmpty("Carrier", cmd.carrier).maxLength("Carrier", cmd.carrier, 80);
   v.maxLength("TrackingCode", cmd.trackingCode, 80);
+  v.maxLength("TrackingCode", cmd.trackingCode?.trim().toUpperCase(), 80);
   return v.errors;
 }
 
 export class DispatchShipmentCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: DispatchShipmentCommand): Promise<Result<void>> {

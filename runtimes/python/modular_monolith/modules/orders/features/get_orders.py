@@ -11,7 +11,7 @@ from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import ExactJSONResponse, problem_response, require_permission
+from modular_monolith.common.web import ExactJSONResponse, QueryText, problem_response, require_permission
 from modular_monolith.modules.orders.features.get_order_by_id import (
     OrderItemResponse,
     OrderResponse,
@@ -122,7 +122,7 @@ def register_get_orders_endpoint(
     @router.get("/api/orders")
     async def get_orders(
         mineOnly: bool | None = None,
-        status: str | None = None,
+        status: QueryText | None = None,
         page: int = 1,
         pageSize: int = 25,
         auth: AuthContext = Depends(require_permission(ORDERS_READ)),
@@ -140,15 +140,4 @@ def register_get_orders_endpoint(
         )
         if res.is_failure:
             return problem_response(res.error)
-        paged = res.value
-        return ExactJSONResponse(
-            status_code=200,
-            content={
-                "items": [serialize_order(o) for o in paged.items],
-                "page": paged.page,
-                "pageSize": paged.page_size,
-                "totalCount": paged.total_count,
-                "hasNextPage": paged.has_next_page,
-                "hasPreviousPage": paged.has_previous_page,
-            },
-        )
+        return ExactJSONResponse(status_code=200, content=res.value.to_json(serialize_order))

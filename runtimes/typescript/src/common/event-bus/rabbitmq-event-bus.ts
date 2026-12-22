@@ -186,35 +186,42 @@ export class RabbitMqEventBus implements IEventBus {
 
   private async supervise(): Promise<void> {
     while (!this.stopping) {
+      let connection: ChannelModel | null = null;
       try {
-        const connection = await amqp.connect(this.options.connectionString, { clientProperties: { connection_name: "modular-monolith" } });
+        const connected = await amqp.connect(this.options.connectionString, { clientProperties: { connection_name: "modular-monolith" } });
+        connection = connected;
+        connection.on("error", () => undefined);
         const closed = new Promise<void>((resolve) => {
-          connection.on("close", () => resolve());
-          connection.on("error", () => undefined);
+          connected.once("close", () => resolve());
         });
         const publishChannel = await connection.createConfirmChannel();
+        publishChannel.on("error", () => void connected.close().catch(() => undefined));
         // Publish only after every subscription queue exists, so no event is routed to nowhere.
         await this.declareTopology(publishChannel);
-        this.connection = connection;
-        this.publishChannel = publishChannel;
         for (const sub of this.subscriptions.all()) {
           await this.consume(connection, sub);
         }
+        this.connection = connection;
+        this.publishChannel = publishChannel;
         logger.info(`RabbitMQ event bus consuming ${this.subscriptions.all().length} subscriptions on exchange ${this.options.exchange}.`);
         // stop() found no connection to close when it ran while this was still connecting.
         if (this.stopping) {
           await connection.close().catch(() => undefined);
         }
         await closed;
-        this.connection = null;
-        this.publishChannel = null;
-        this.consumers = [];
         if (!this.stopping) {
           logger.warn("RabbitMQ connection closed; reconnecting.");
         }
       } catch (err) {
+        // Setup can fail after some consumers have started. Close them before retrying.
+        await connection?.close().catch(() => undefined);
+        if (this.stopping) return;
         logger.warn(`RabbitMQ is unreachable; retrying in 2s: ${err instanceof Error ? err.message : String(err)}`);
         await delay(2000);
+      } finally {
+        this.connection = null;
+        this.publishChannel = null;
+        this.consumers = [];
       }
     }
   }
@@ -236,6 +243,7 @@ export class RabbitMqEventBus implements IEventBus {
 
   private async consume(connection: ChannelModel, sub: EventBusSubscription): Promise<void> {
     const channel = await connection.createChannel();
+    channel.on("error", () => void connection.close().catch(() => undefined));
     await channel.prefetch(this.dispatcher.options.consumerConcurrency);
     const { consumerTag } = await channel.consume(sub.name, (msg: ConsumeMessage | null) => {
       if (msg === null) {
@@ -263,8 +271,8 @@ export class RabbitMqEventBus implements IEventBus {
       let event: IIntegrationEvent;
       try {
         event = sub.decode(msg.content.toString("utf8"));
-      } catch (err) {
-        logger.error(`Subscription ${sub.name} received an unreadable message; dead-lettered: ${String(err)}`);
+      } catch {
+        logger.error(`Subscription ${sub.name} received an unreadable message and dead-lettered it.`);
         return false;
       }
       return await this.dispatcher.deliver(sub, event, traceParentOf(msg), this.transportName);

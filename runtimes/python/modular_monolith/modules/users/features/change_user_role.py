@@ -5,12 +5,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
 
 from modular_monolith.common.auth import AuthContext, InMemoryCacheService
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Validator
-from modular_monolith.common.web import no_content_response, problem_response, require_permission
+from modular_monolith.common.web import RequestModel, no_content_response, problem_response, require_permission
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import Role, UserErrors
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
@@ -60,8 +59,7 @@ class ChangeUserRoleCommandHandler:
         return Result.success()
 
 
-class ChangeRoleRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+class ChangeRoleRequest(RequestModel):
     roleName: str = ""
 
 

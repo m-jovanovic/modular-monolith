@@ -138,42 +138,36 @@ impl ShipmentsModule {
         );
         let subs = ctx.subscriptions.as_ref();
 
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "shipments.order-stock-reserved",
             "OrderStockReservedIntegrationEventHandler",
-            move |event: OrderStockReservedIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    // A late reservation never creates a shipment for an order that was already cancelled.
-                    if lock_order_and_track_cancellation(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?
-                    {
-                        return Ok(());
-                    }
-                    OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+            |m, event: OrderStockReservedIntegrationEvent| async move {
+                // A late reservation never creates a shipment for an order that was already cancelled.
+                if lock_order_and_track_cancellation(event.order_id, false)
+                    .await
+                    .map_err(lock_failed)?
+                {
+                    return Ok(());
                 }
+                OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
-        let m = Arc::clone(self);
         inbox.subscribe(
             subs,
+            self,
             "shipments.order-cancelled",
             "OrderCancelledIntegrationEventHandler",
-            move |event: OrderCancelledIntegrationEvent| {
-                let m = Arc::clone(&m);
-                async move {
-                    // Already decided: the acceptance was recorded with its tombstone.
-                    if lock_order_and_track_cancellation(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?
-                    {
-                        return Ok(());
-                    }
-                    OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
+            |m, event: OrderCancelledIntegrationEvent| async move {
+                // Already decided: the acceptance was recorded with its tombstone.
+                if lock_order_and_track_cancellation(event.order_id, false)
+                    .await
+                    .map_err(lock_failed)?
+                {
+                    return Ok(());
                 }
+                OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
             },
         );
     }

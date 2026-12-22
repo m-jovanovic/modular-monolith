@@ -18,11 +18,6 @@ from modular_monolith.modules.users.features.permissions import USERS_READ
 
 
 @dataclass(frozen=True)
-class GetUserQuery:
-    user_id: UUID
-
-
-@dataclass(frozen=True)
 class UserResponse:
     id: UUID
     email: str

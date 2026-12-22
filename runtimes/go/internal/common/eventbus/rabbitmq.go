@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -200,6 +201,10 @@ func (b *RabbitMQBus) handle(ctx context.Context, sub *Subscription, d amqp.Deli
 		slog.ErrorContext(ctx, "unreadable message; dead-lettered", "subscription", sub.Name, "error", err)
 	} else {
 		traceParent, _ := d.Headers["traceparent"].(string)
+		traceParent = strings.TrimSpace(traceParent)
+		if _, _, valid := common.ParseW3CTraceParent(traceParent); !valid {
+			traceParent = ""
+		}
 		delivered = b.dispatcher.Deliver(ctx, sub, evt, traceParent, b.TransportName())
 	}
 

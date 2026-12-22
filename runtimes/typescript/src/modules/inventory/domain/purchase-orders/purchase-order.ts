@@ -21,7 +21,6 @@ export const PurchaseOrderErrors = {
   closed: Errors.conflict("Inventory.PurchaseOrderClosed", "The purchase order is closed."),
   overReceipt: Errors.conflict("Inventory.OverReceipt", "Quantity exceeds the outstanding balance."),
   duplicateReference: Errors.conflict("Inventory.ReceiptConflict", "This receipt reference was used for a different quantity."),
-  stockCapacityExceeded: Errors.conflict("Inventory.StockCapacityExceeded", "Receipt would exceed stock capacity."),
 };
 
 export function validOrderQuantity(quantity: number): boolean {

@@ -154,14 +154,7 @@ func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 			cid := principal.UserID
 			customerID = &cid
 		}
-		page := 1
-		if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
-			page = p
-		}
-		pageSize := 25
-		if ps, err := strconv.Atoi(q.Get("pageSize")); err == nil {
-			pageSize = ps
-		}
+		page, pageSize := web.PagingFromQuery(q)
 
 		res, err := h.Handle(r.Context(), GetOrdersQuery{CustomerID: customerID, Status: q.Get("status"), Page: page, PageSize: pageSize})
 		if err != nil {

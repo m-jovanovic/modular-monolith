@@ -19,9 +19,9 @@ export interface CancelShipmentByOrderCommand {
 export class CancelShipmentByOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CancelShipmentByOrderCommand): Promise<Result<void>> {

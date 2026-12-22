@@ -146,9 +146,14 @@ class RabbitMqEventBusTests {
 
                     // An unreadable body never reaches the handler: it goes straight to the dead-letter queue.
                     String topic = EventBusSubscriptions.buildTopicName(RabbitProbeIntegrationEvent.class);
-                    channel.basicPublish(exchange, topic, MessageProperties.PERSISTENT_BASIC,
-                            "{not json".getBytes(StandardCharsets.UTF_8));
-                    awaitMessageCount(channel, prefix + ".ok.dead-letter", 1);
+                    var unreadable = List.of("{not json", "null", "{}",
+                            "{\"id\":\"" + UUID.randomUUID() + "\",\"payload\":\"no timestamp\"}");
+                    for (String body : unreadable) {
+                        channel.basicPublish(exchange, topic, MessageProperties.PERSISTENT_BASIC,
+                                body.getBytes(StandardCharsets.UTF_8));
+                    }
+                    awaitMessageCount(channel, prefix + ".ok.dead-letter", unreadable.size());
+                    awaitMessageCount(channel, prefix + ".fails.dead-letter", unreadable.size() + 1);
                     assertEquals(List.of("order-42"), delivered);
 
                     assertEquals(0, bus.pendingCount(prefix + ".ok"));
