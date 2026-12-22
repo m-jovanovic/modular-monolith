@@ -334,7 +334,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
-      - name: Run Web UI Tests (>= 90% Coverage), Production Build & Traefik v3 Validation in Parallel
+      - name: Run Web UI Tests (>= 98% Line Coverage), Production Build & Traefik v3 Validation in Parallel
         run: |
           set -euo pipefail
           LOG_DIR="$(mktemp -d)"
@@ -420,7 +420,7 @@ jobs:
           restore-keys: |
             nuget-${{ runner.os }}-
 
-      - name: Run CLI Test Suite (>= 90% Coverage) & Package Dry-Run
+      - name: Run CLI Test Suite (>= 98% Line Coverage) & Package Dry-Run
         working-directory: cli/create-modular-monolith
         run: |
           npm run test:coverage
