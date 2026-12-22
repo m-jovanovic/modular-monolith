@@ -17,6 +17,8 @@ from modular_monolith.common.telemetry import trace_span
 
 logger = logging.getLogger("modular_monolith.event_bus.rabbitmq")
 
+REDRIVE_CONFIRM_TIMEOUT_SECONDS = 10.0
+
 
 @dataclass(frozen=True)
 class RabbitMqOptions:
@@ -136,15 +138,58 @@ class RabbitMqEventBus:
 
     async def pending_count(self, subscription_name: str) -> int:
         """The subscription queue's ready messages plus the ones this process holds unacked."""
-        unacked = self._unacked.get(subscription_name, 0)
+        return self._unacked.get(subscription_name, 0) + await self._queue_depth(subscription_name)
+
+    async def dead_letter_count(self, subscription_name: str) -> int:
+        return await self._queue_depth(f"{subscription_name}.dead-letter")
+
+    async def redrive(self, subscription_name: str) -> int:
+        """Publishes each dead letter to the subscription's own queue (not to its topic, which would reach
+        every subscriber) and acks it once the broker has the copy. If anything fails in between, the message
+        is still in the dead-letter queue; at worst it is delivered twice, which the inbox ignores."""
+        moved = 0
+        try:
+            if self._connection is None:
+                raise RuntimeError("RabbitMQ is not connected.")
+            # A plain channel: a robust one would wait for a lost connection to come back instead of failing.
+            async with aio_pika.Channel(self._connection, on_return_raises=True) as channel:
+                source = await channel.declare_queue(f"{subscription_name}.dead-letter", passive=True)
+                await channel.declare_queue(subscription_name, passive=True)
+                # Only what is there now: a message that fails again comes back to this queue.
+                for _ in range(source.declaration_result.message_count or 0):
+                    message = await source.get(fail=False)
+                    if message is None:
+                        break
+                    copy = aio_pika.Message(
+                        body=message.body,
+                        message_id=message.message_id,
+                        type=message.type,
+                        content_type=message.content_type,
+                        delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                        timestamp=message.timestamp,
+                        headers={k: v for k, v in message.headers.items() if k == "traceparent"},
+                    )
+                    # Returns once the broker has confirmed the copy; raises if it refuses or cannot route it.
+                    await channel.default_exchange.publish(
+                        copy, routing_key=subscription_name, timeout=REDRIVE_CONFIRM_TIMEOUT_SECONDS
+                    )
+                    await message.ack()
+                    moved += 1
+        except Exception as exc:
+            logger.error("Redriving %s failed after %d messages: %s", subscription_name, moved, exc)
+            raise
+        return moved
+
+    async def _queue_depth(self, queue_name: str) -> int:
+        """The queue's ready messages, or zero while the broker is unreachable."""
         if self._connection is None:
-            return unacked
+            return 0
         try:
             async with self._connection.channel() as inspect:
-                queue = await inspect.declare_queue(subscription_name, passive=True)
-                return unacked + int(queue.declaration_result.message_count or 0)
+                queue = await inspect.declare_queue(queue_name, passive=True)
+                return int(queue.declaration_result.message_count or 0)
         except Exception:
-            return unacked
+            return 0
 
     async def _consume(self, sub: Subscription) -> None:
         assert self._connection is not None

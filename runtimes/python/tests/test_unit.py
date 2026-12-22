@@ -16,7 +16,13 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider, InMemoryCacheService, OidcJwtVerifier
+from modular_monolith.common.auth import (
+    Argon2idPasswordHasher,
+    AuthContext,
+    Hs512JwtProvider,
+    InMemoryCacheService,
+    OidcJwtVerifier,
+)
 from modular_monolith.common.config import (
     DATABASE_POOL_SIZE,
     OUTBOX_MODULE_COUNT,
@@ -30,7 +36,7 @@ from modular_monolith.common.config import (
 )
 from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
-from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
+from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
 from modular_monolith.common.metrics import (
@@ -2132,11 +2138,26 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
                 await bus.publish(event)
             self.assertEqual([dead_letters[0].id], [item.id for item in diagnostics.dead_letters()])
 
-            self.assertFalse(await diagnostics.replay_dead_letter(uuid4()))
+            unknown = await diagnostics.replay_dead_letter(uuid4())
+            self.assertEqual(ErrorType.NOT_FOUND, unknown.error.error_type)
+            with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
+                again = await diagnostics.replay_dead_letter(dead_letters[0].id)
+            self.assertEqual(
+                Error.conflict(
+                    "EventBus.ReplayFailed", "The handler failed again: Downstream schema unavailable"
+                ),
+                again.error,
+            )
+            # A failed replay keeps the dead letter and its id.
+            self.assertEqual([dead_letters[0].id], [item.id for item in diagnostics.dead_letters()])
             poison_fail = False
-            self.assertTrue(await diagnostics.replay_dead_letter(dead_letters[0].id))
+            self.assertTrue((await diagnostics.replay_dead_letter(dead_letters[0].id)).is_success)
             self.assertTrue(await diagnostics.wait_for_idle(3.0))
             self.assertEqual([], diagnostics.dead_letters())
+
+            # The in-memory bus has nothing to redrive.
+            self.assertEqual(0, await diagnostics.redrive("shipments.poison"))
+            self.assertIsNone(await diagnostics.redrive("nobody.listens"))
         finally:
             await bus.stop()
 
@@ -2261,6 +2282,89 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         finally:
             gate.set()
             await runtime.bus.stop()
+
+
+class DeadLetterEndpointTests(unittest.IsolatedAsyncioTestCase):
+    """The replay and redrive endpoints over a bus the test owns. They never touch the database."""
+
+    def _client(self, transport: str) -> tuple[Any, Any]:
+        import httpx
+
+        from modular_monolith.api.main import create_app
+
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport=transport,
+                options=EventBusOptions(max_delivery_attempts=1),
+                rabbitmq=RabbitMqOptions(connection_string="amqp://guest:guest@127.0.0.1:1/"),
+            )
+        )
+        with (
+            patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True),
+            patch("modular_monolith.api.main.create_event_bus", return_value=runtime),
+        ):
+            app = create_app()
+
+        async def _operator(_request: Any) -> AuthContext:
+            permissions = frozenset({"system:read", "system:manage"})
+            return AuthContext(user_id=uuid4(), identity_id="ops", email=None, permissions=permissions)
+
+        app.state.auth_resolver = _operator
+        return runtime, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    async def test_a_replay_that_fails_again_is_a_conflict_and_memory_has_nothing_to_redrive(self) -> None:
+        runtime, client = self._client("InMemory")
+        broken = True
+
+        async def _handler(_ev: SampleOrderPlacedIntegrationEvent) -> None:
+            if broken:
+                raise RuntimeError("boom")
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "test.dead-letter", "Handler", _handler)
+        await runtime.bus.start()
+        self.addAsyncCleanup(runtime.bus.stop)
+        async with client:
+            with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
+                with self.assertRaises(RuntimeError):
+                    await runtime.bus.publish(_sample_event("ORD-DL"))
+                listed = (await client.get("/api/system/event-bus/dead-letters")).json()
+                replay = f"/api/system/event-bus/dead-letters/{listed[0]['id']}/replay"
+                failed = await client.post(replay)
+            self.assertEqual(409, failed.status_code)
+            self.assertEqual("application/problem+json", failed.headers["content-type"])
+            self.assertEqual("EventBus.ReplayFailed", failed.json()["title"])
+            self.assertEqual("The handler failed again: boom", failed.json()["detail"])
+            still_listed = (await client.get("/api/system/event-bus/dead-letters")).json()
+            self.assertEqual([listed[0]["id"]], [d["id"] for d in still_listed])
+
+            broken = False
+            self.assertEqual(204, (await client.post(replay)).status_code)
+            self.assertEqual([], (await client.get("/api/system/event-bus/dead-letters")).json())
+            self.assertEqual(404, (await client.post(replay)).status_code)
+
+            redriven = await client.post("/api/system/event-bus/subscriptions/test.dead-letter/redrive")
+            self.assertEqual((200, {"moved": 0}), (redriven.status_code, redriven.json()))
+            unknown = await client.post("/api/system/event-bus/subscriptions/unknown/redrive")
+            self.assertEqual((404, "General.NotFound"), (unknown.status_code, unknown.json()["title"]))
+
+    async def test_redrive_is_service_unavailable_while_the_broker_is_unreachable(self) -> None:
+        runtime, client = self._client("RabbitMq")
+        name = "test.offline"
+
+        async def _handler(_ev: SampleOrderPlacedIntegrationEvent) -> None: ...
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, name, "Handler", _handler)
+        async with client:
+            with self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"):
+                offline = await client.post(f"/api/system/event-bus/subscriptions/{name}/redrive")
+            self.assertEqual(503, offline.status_code)
+            self.assertEqual("application/problem+json", offline.headers["content-type"])
+            self.assertEqual("General.ServiceUnavailable", offline.json()["title"])
+            self.assertEqual("https://tools.ietf.org/html/rfc7231#section-6.6.4", offline.json()["type"])
+            unknown = await client.post("/api/system/event-bus/subscriptions/unknown/redrive")
+            self.assertEqual(404, unknown.status_code)
+            subscriptions = (await client.get("/api/system/architecture")).json()["eventBus"]["subscriptions"]
+            self.assertEqual({0}, {s["deadLetterQueueMessages"] for s in subscriptions})
 
 
 class ReviewFixesTests(unittest.TestCase):

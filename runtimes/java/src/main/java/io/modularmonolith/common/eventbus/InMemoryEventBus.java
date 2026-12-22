@@ -189,6 +189,18 @@ public final class InMemoryEventBus implements IEventBus {
         return queue == null ? 0 : queue.size();
     }
 
+    /** Zero: a failed event stays in the publisher's outbox. */
+    @Override
+    public int deadLetterCount(String subscriptionName) {
+        return 0;
+    }
+
+    /** Has nothing to move, see {@link #deadLetterCount}. */
+    @Override
+    public int redrive(String subscriptionName) {
+        return 0;
+    }
+
     @Override
     public synchronized void close() {
         if (!stopped.compareAndSet(false, true)) {

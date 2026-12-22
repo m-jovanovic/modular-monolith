@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.EventBus;
 
@@ -10,7 +11,8 @@ public sealed record TopicSubscriptionTelemetry(
     int PendingMessages,
     long DeliveredCount,
     long RetriedCount,
-    long DeadLetteredCount);
+    long DeadLetteredCount,
+    int DeadLetterQueueMessages);
 
 public sealed record DeadLetterItem(
     Guid Id,
@@ -53,7 +55,8 @@ public sealed class EventBusDiagnostics(
                 await eventBus.GetPendingCountAsync(subscription.Name, cancellationToken),
                 metrics.Delivered,
                 metrics.Retried,
-                metrics.DeadLettered));
+                metrics.DeadLettered,
+                await eventBus.GetDeadLetterCountAsync(subscription.Name, cancellationToken)));
         }
 
         return new EventBusSnapshot(
@@ -69,8 +72,15 @@ public sealed class EventBusDiagnostics(
     public IReadOnlyCollection<DeadLetterItem> GetDeadLetters() =>
         dispatcher.DeadLetters.OrderByDescending(d => d.FailedAtUtc).ToArray();
 
-    public Task<bool> ReplayDeadLetterAsync(Guid deadLetterId, CancellationToken cancellationToken = default) =>
+    /// <summary>Runs the dead-lettered delivery's handler again in this process; succeeds only if the handler does.</summary>
+    public Task<Result> ReplayDeadLetterAsync(Guid deadLetterId, CancellationToken cancellationToken = default) =>
         dispatcher.ReplayAsync(deadLetterId, eventBus.TransportName, cancellationToken);
+
+    /// <summary>Moves a subscription's broker dead letters back to its queue and returns how many it moved.</summary>
+    public async Task<Result<int>> RedriveAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        subscriptions.All.Any(s => string.Equals(s.Name, subscriptionName, StringComparison.Ordinal))
+            ? await eventBus.RedriveAsync(subscriptionName, cancellationToken)
+            : Error.NotFound("General.NotFound", "There is no subscription with this name.");
 
     public async Task<bool> WaitForIdleAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {

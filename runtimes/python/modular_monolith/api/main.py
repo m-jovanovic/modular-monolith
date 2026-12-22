@@ -33,6 +33,7 @@ from modular_monolith.common.database import (
     create_async_pool,
     verify_zero_public_schema_tables,
 )
+from modular_monolith.common.domain import ErrorType
 from modular_monolith.common.event_bus import (
     EventBusConfig,
     EventBusDiagnostics,
@@ -42,15 +43,18 @@ from modular_monolith.common.event_bus import (
 )
 from modular_monolith.common.kernel import system_clock
 from modular_monolith.common.metrics import HTTP_SERVER_REQUEST_DURATION, metrics
-from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor, list_failed_messages, retry_failed_message
 from modular_monolith.common.telemetry import OtlpHttpExporter, trace_span
 from modular_monolith.common.web import (
     FixedWindowRateLimiter,
     RequestBodyLimitMiddleware,
     format_utc,
     no_content_response,
+    problem_response,
     register_exception_handlers,
     require_permission,
+    routing_problem_response,
+    service_unavailable_response,
 )
 from modular_monolith.modules.catalog import (
     CatalogModule,
@@ -449,7 +453,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     app.add_middleware(W3cTracingMiddleware)
 
-    # System Endpoints (6 total including /openapi/v1.json)
+    # System Endpoints (10 total including /openapi/v1.json)
     @app.get("/health", tags=["System"])
     async def get_health() -> dict[str, Any]:
         return {"status": "Healthy", "totalDurationMs": 0.05, "checks": []}
@@ -509,6 +513,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         "deliveredCount": s.delivered_count,
                         "retriedCount": s.retried_count,
                         "deadLetteredCount": s.dead_lettered_count,
+                        "deadLetterQueueMessages": s.dead_letter_queue_messages,
                     }
                     for s in snap.subscriptions
                 ],
@@ -559,8 +564,52 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             parsed = UUID(dead_letter_id)
         except ValueError:
             return Response(status_code=404)
-        if not await diagnostics.replay_dead_letter(parsed):
+        replayed = await diagnostics.replay_dead_letter(parsed)
+        if replayed.is_success:
+            return no_content_response()
+        if replayed.error.error_type == ErrorType.NOT_FOUND:
             return Response(status_code=404)
+        return problem_response(replayed.error)
+
+    @app.post("/api/system/event-bus/subscriptions/{name}/redrive", tags=["System"], response_model=None)
+    async def redrive_dead_letters(
+        name: str,
+        _auth: AuthContext = Depends(require_permission("system:manage")),
+    ) -> dict[str, int] | JSONResponse:
+        try:
+            moved = await diagnostics.redrive(name)
+        except Exception:  # logged by the event bus
+            return service_unavailable_response(
+                "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue."
+            )
+        return routing_problem_response(404) if moved is None else {"moved": moved}
+
+    @app.get("/api/system/outbox/failed", tags=["System"])
+    async def get_failed_outbox_messages(
+        _auth: AuthContext = Depends(require_permission("system:read")),
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": str(m.id),
+                "module": m.module,
+                "type": m.type,
+                "occurredOnUtc": format_utc(m.occurred_on_utc),
+                "attempts": m.attempts,
+                "isParked": m.is_parked,
+                "nextAttemptOnUtc": format_utc(m.next_attempt_on_utc),
+                "error": m.error,
+            }
+            for m in await list_failed_messages(outboxes)
+        ]
+
+    @app.post("/api/system/outbox/{module}/{message_id}/retry", status_code=204, tags=["System"])
+    async def retry_failed_outbox_message(
+        module: str,
+        message_id: UUID,
+        _auth: AuthContext = Depends(require_permission("system:manage")),
+    ) -> Response:
+        if not await retry_failed_message(outboxes, module, message_id):
+            return routing_problem_response(404)
         return no_content_response()
 
     for module in (users, catalog, inventory, orders, shipments):

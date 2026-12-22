@@ -8,5 +8,6 @@ public record TopicSubscriptionTelemetry(
         int pendingMessages,
         long deliveredCount,
         long retriedCount,
-        long deadLetteredCount) {
+        long deadLetteredCount,
+        int deadLetterQueueMessages) {
 }

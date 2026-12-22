@@ -18,6 +18,8 @@ type TopicSubscriptionTelemetry struct {
 	DeliveredCount    int64  `json:"deliveredCount"`
 	RetriedCount      int64  `json:"retriedCount"`
 	DeadLetteredCount int64  `json:"deadLetteredCount"`
+	// DeadLetterQueueMessages is the depth of the broker dead-letter queue; zero in memory.
+	DeadLetterQueueMessages int `json:"deadLetterQueueMessages"`
 }
 
 // Snapshot is the anonymous-safe view: counters and subscriptions, no error text.
@@ -59,6 +61,8 @@ func (d *Diagnostics) Snapshot(ctx context.Context) Snapshot {
 			DeliveredCount:    sub.delivered.Load(),
 			RetriedCount:      sub.retried.Load(),
 			DeadLetteredCount: sub.deadLettered.Load(),
+
+			DeadLetterQueueMessages: d.bus.DeadLetterCount(ctx, sub.Name),
 		}
 		snap.TotalDelivered += row.DeliveredCount
 		snap.TotalRetried += row.RetriedCount
@@ -75,9 +79,21 @@ func (d *Diagnostics) DeadLetters() []DeadLetterItem {
 	return items
 }
 
-// ReplayDeadLetter runs the dead-lettered delivery's handler again in this process.
-func (d *Diagnostics) ReplayDeadLetter(ctx context.Context, id uuid.UUID) bool {
+// ReplayDeadLetter runs the dead-lettered delivery's handler again in this process. found is false for an
+// unknown id; err is the handler's error when it used up its attempts again.
+func (d *Diagnostics) ReplayDeadLetter(ctx context.Context, id uuid.UUID) (found bool, err error) {
 	return d.dispatcher.replay(ctx, id, d.bus.TransportName())
+}
+
+// Redrive moves a subscription's broker dead letters back to its queue. found is false for an unknown name.
+func (d *Diagnostics) Redrive(ctx context.Context, subscription string) (moved int, found bool, err error) {
+	for _, sub := range d.subs.All() {
+		if sub.Name == subscription {
+			moved, err = d.bus.Redrive(ctx, subscription)
+			return moved, true, err
+		}
+	}
+	return 0, false, nil
 }
 
 // WaitForIdle waits until no handler runs and no subscription has pending messages.

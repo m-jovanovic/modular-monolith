@@ -184,6 +184,18 @@ export interface TopicSubscriptionTelemetry {
   deliveredCount: number;
   retriedCount: number;
   deadLetteredCount: number;
+  deadLetterQueueMessages: number;
+}
+
+export interface FailedOutboxMessage {
+  id: string;
+  module: string;
+  type: string;
+  occurredOnUtc: string;
+  attempts: number;
+  isParked: boolean;
+  nextAttemptOnUtc: string | null;
+  error: string;
 }
 
 export interface DeadLetterItem {
@@ -308,6 +320,16 @@ export const api = {
     request<DeadLetterItem[]>('/api/system/event-bus/dead-letters', {}, token),
   replayDeadLetter: (id: string, token: string) =>
     request<void>(`/api/system/event-bus/dead-letters/${id}/replay`, { method: 'POST' }, token),
+  redriveSubscription: (name: string, token: string) =>
+    request<{ moved: number }>(
+      `/api/system/event-bus/subscriptions/${encodeURIComponent(name)}/redrive`,
+      { method: 'POST' },
+      token
+    ),
+  getFailedOutbox: (token: string) =>
+    request<FailedOutboxMessage[]>('/api/system/outbox/failed', {}, token),
+  retryOutboxMessage: (module: string, id: string, token: string) =>
+    request<void>(`/api/system/outbox/${module}/${id}/retry`, { method: 'POST' }, token),
 
   login: (email: string, password: string) =>
     request<AuthSession>('/api/users/login', {

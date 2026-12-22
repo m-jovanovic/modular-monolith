@@ -102,14 +102,14 @@ impl SubscriptionDispatcher {
         self.in_flight.load(Ordering::SeqCst)
     }
 
-    /// Delivers `event` to one subscription. Returns `false` when every attempt failed; the event
-    /// is then kept as a dead letter.
+    /// Delivers `event` to one subscription. Returns the last error when every attempt failed; the
+    /// event is then kept as a dead letter.
     pub async fn deliver(
         &self,
         subscription: &Arc<Subscription>,
         event: RawIntegrationEvent,
         transport: &str,
-    ) -> bool {
+    ) -> Result<(), String> {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         let delivered = self
             .deliver_with_retry(subscription, &event, transport)
@@ -123,9 +123,10 @@ impl SubscriptionDispatcher {
         sub: &Arc<Subscription>,
         event: &RawIntegrationEvent,
         transport: &str,
-    ) -> bool {
+    ) -> Result<(), String> {
         let max_attempts = self.options.max_delivery_attempts.max(1);
-        for attempt in 1..=max_attempts {
+        let mut attempt = 1;
+        loop {
             let parent = event
                 .trace_parent
                 .as_deref()
@@ -162,7 +163,7 @@ impl SubscriptionDispatcher {
                     if let Ok(mut letters) = self.dead_letters.lock() {
                         letters.remove(&(sub.name.clone(), event.id));
                     }
-                    return true;
+                    return Ok(());
                 }
                 Err(error) if attempt < max_attempts => {
                     sub.retried.fetch_add(1, Ordering::SeqCst);
@@ -180,6 +181,7 @@ impl SubscriptionDispatcher {
                         "Subscription delivery failed; retrying"
                     );
                     tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    attempt += 1;
                 }
                 Err(error) => {
                     sub.dead_lettered.fetch_add(1, Ordering::SeqCst);
@@ -191,11 +193,11 @@ impl SubscriptionDispatcher {
                         %error,
                         "Subscription exhausted its delivery attempts; dead-lettered"
                     );
-                    self.store_dead_letter(sub, event, error, attempt);
+                    self.store_dead_letter(sub, event, error.clone(), attempt);
+                    return Err(error);
                 }
             }
         }
-        false
     }
 
     fn store_dead_letter(
@@ -242,22 +244,19 @@ impl SubscriptionDispatcher {
         items
     }
 
-    /// Runs a dead-lettered delivery again. The inbox makes this safe if the event was handled meanwhile.
-    pub async fn replay(&self, dead_letter_id: Uuid, transport: &str) -> bool {
-        let stored = self.dead_letters.lock().ok().and_then(|mut letters| {
-            let key = letters
-                .iter()
-                .find(|(_, entry)| entry.item.id == dead_letter_id)
-                .map(|(key, _)| key.clone())?;
-            letters.remove(&key)
-        });
-        match stored {
-            Some(entry) => {
-                self.deliver(&entry.subscription, entry.event, transport)
-                    .await;
-                true
-            }
-            None => false,
-        }
+    /// Runs a dead-lettered delivery again; `None` for an unknown id. The inbox makes this safe if the
+    /// event was handled meanwhile. A success removes the dead letter, a failure keeps it and its id.
+    pub async fn replay(
+        &self,
+        dead_letter_id: Uuid,
+        transport: &str,
+    ) -> Option<Result<(), String>> {
+        let (subscription, event) = self.dead_letters.lock().ok().and_then(|letters| {
+            letters
+                .values()
+                .find(|entry| entry.item.id == dead_letter_id)
+                .map(|entry| (Arc::clone(&entry.subscription), entry.event.clone()))
+        })?;
+        Some(self.deliver(&subscription, event, transport).await)
     }
 }

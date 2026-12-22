@@ -33,4 +33,8 @@ public record Error
 
     public static Error Conflict(string code, string description) =>
         new(code, description, ErrorType.Conflict);
+
+    /// <summary>A dependency the request needs is unreachable right now; the same request can succeed later.</summary>
+    public static Error Unavailable(string description) =>
+        new("General.ServiceUnavailable", description, ErrorType.Unavailable);
 }

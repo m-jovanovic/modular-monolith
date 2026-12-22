@@ -96,6 +96,7 @@ export function registerCatalogModule(deps: {
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Catalog",
     schemaName: CATALOG_SCHEMA,
     contextName: "CatalogDbContext",
     signal: wakeupSignal,

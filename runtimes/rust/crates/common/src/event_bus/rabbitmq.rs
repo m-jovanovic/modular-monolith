@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use lapin::message::Delivery;
 use lapin::options::{
-    BasicAckOptions, BasicCancelOptions, BasicConsumeOptions, BasicNackOptions,
+    BasicAckOptions, BasicCancelOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions,
     BasicPublishOptions, BasicQosOptions, ConfirmSelectOptions, ExchangeDeclareOptions,
     QueueBindOptions, QueueDeclareOptions,
 };
@@ -40,7 +40,7 @@ impl Default for RabbitMqOptions {
 }
 
 struct Connected {
-    connection: Connection,
+    connection: Arc<Connection>,
     publish: Channel,
     inspect: Channel,
     consumers: Vec<(Channel, ShortString)>,
@@ -199,7 +199,7 @@ impl Inner {
         }
 
         *self.state.lock().await = Some(Connected {
-            connection,
+            connection: Arc::new(connection),
             publish,
             inspect,
             consumers,
@@ -234,7 +234,7 @@ impl Inner {
             ..QueueDeclareOptions::default()
         };
         for sub in self.subs() {
-            let dead_letter_queue = format!("{}.dead-letter", sub.name);
+            let dead_letter_queue = dead_letter_queue(&sub.name);
             channel
                 .queue_declare(
                     dead_letter_queue.as_str().into(),
@@ -279,7 +279,7 @@ impl Inner {
     async fn handle(&self, sub: &Arc<Subscription>, delivery: Delivery) {
         self.unacked.fetch_add(1, Ordering::SeqCst);
         let delivered = match decode_delivery(sub, &delivery) {
-            Ok(event) => self.dispatcher.deliver(sub, event, TRANSPORT).await,
+            Ok(event) => self.dispatcher.deliver(sub, event, TRANSPORT).await.is_ok(),
             Err(error) => {
                 tracing::error!(subscription = %sub.name, %error, "Unreadable message; dead-lettered");
                 false
@@ -312,14 +312,129 @@ impl Inner {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(AppError::failure(
-                    "EventBus.Disconnected",
-                    "RabbitMQ is not connected.",
-                ));
+                return Err(not_connected());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+
+    /// The queue's ready messages, or zero while the broker is unreachable.
+    async fn queue_depth(&self, queue: &str) -> usize {
+        let inspect = match self.state.lock().await.as_ref() {
+            Some(state) => state.inspect.clone(),
+            None => return 0,
+        };
+        existing_queue_depth(&inspect, queue)
+            .await
+            .map_or(0, |depth| depth as usize)
+    }
+}
+
+fn not_connected() -> AppError {
+    AppError::failure("EventBus.Disconnected", "RabbitMQ is not connected.")
+}
+
+fn dead_letter_queue(subscription_name: &str) -> String {
+    format!("{subscription_name}.dead-letter")
+}
+
+/// The ready messages of a queue; a queue that does not exist is an error and closes the channel.
+async fn existing_queue_depth(channel: &Channel, queue: &str) -> Result<u32, lapin::Error> {
+    let passive = QueueDeclareOptions {
+        passive: true,
+        ..QueueDeclareOptions::default()
+    };
+    channel
+        .queue_declare(queue.into(), passive, FieldTable::default())
+        .await
+        .map(|q| q.message_count())
+}
+
+/// Publishes each dead letter to the subscription's own queue (not to its topic, which would reach
+/// every subscriber) and acks it once the broker has the copy, counting it in `moved`. If anything
+/// fails in between, the message is still in the dead-letter queue; at worst it is delivered twice,
+/// which the inbox ignores.
+async fn move_dead_letters(
+    channel: &Channel,
+    subscription_name: &str,
+    moved: &mut usize,
+) -> Result<(), String> {
+    channel
+        .confirm_select(ConfirmSelectOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let source = dead_letter_queue(subscription_name);
+    let depth = existing_queue_depth(channel, &source)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A copy published to a missing queue would be confirmed and lost.
+    existing_queue_depth(channel, subscription_name)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Only what is there now: a message that fails again comes back to this queue.
+    for _ in 0..depth {
+        let Some(message) = channel
+            .basic_get(source.as_str().into(), BasicGetOptions::default())
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            break;
+        };
+        let delivery = message.delivery;
+        let confirmation = channel
+            .basic_publish(
+                "".into(),
+                subscription_name.into(),
+                BasicPublishOptions::default(),
+                &delivery.data,
+                redriven_properties(&delivery.properties),
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| e.to_string())?;
+        if confirmation.is_nack() {
+            return Err("RabbitMQ rejected the copy of a dead letter.".into());
+        }
+        let acked = delivery
+            .acker
+            .ack(BasicAckOptions::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        if !acked {
+            return Err("The channel closed before a dead letter was acknowledged.".into());
+        }
+        *moved += 1;
+    }
+    Ok(())
+}
+
+/// What the publisher set, without the headers the broker added while dead-lettering.
+fn redriven_properties(original: &BasicProperties) -> BasicProperties {
+    let mut headers = FieldTable::default();
+    if let Some(trace_parent) = original
+        .headers()
+        .as_ref()
+        .and_then(|h| h.inner().get("traceparent"))
+    {
+        headers.insert("traceparent".into(), trace_parent.clone());
+    }
+    let mut properties = BasicProperties::default()
+        .with_delivery_mode(2)
+        .with_headers(headers);
+    if let Some(message_id) = original.message_id() {
+        properties = properties.with_message_id(message_id.clone());
+    }
+    if let Some(event_type) = original.kind() {
+        properties = properties.with_type(event_type.clone());
+    }
+    if let Some(content_type) = original.content_type() {
+        properties = properties.with_content_type(content_type.clone());
+    }
+    if let Some(timestamp) = original.timestamp() {
+        properties = properties.with_timestamp(*timestamp);
+    }
+    properties
 }
 
 fn decode_delivery(sub: &Subscription, delivery: &Delivery) -> Result<RawIntegrationEvent, String> {
@@ -462,19 +577,38 @@ impl EventBus for RabbitMqEventBus {
     }
 
     async fn pending_count(&self, subscription_name: &str) -> usize {
-        let inspect = match self.inner.state.lock().await.as_ref() {
-            Some(state) => state.inspect.clone(),
-            None => return 0,
-        };
-        let passive = QueueDeclareOptions {
-            passive: true,
-            ..QueueDeclareOptions::default()
-        };
         // Unacked deliveries are counted by the dispatcher's in-flight gauge.
-        inspect
-            .queue_declare(subscription_name.into(), passive, FieldTable::default())
+        self.inner.queue_depth(subscription_name).await
+    }
+
+    async fn dead_letter_count(&self, subscription_name: &str) -> usize {
+        self.inner
+            .queue_depth(&dead_letter_queue(subscription_name))
             .await
-            .map_or(0, |q| q.message_count() as usize)
+    }
+
+    async fn redrive(&self, subscription_name: &str) -> AppResult<usize> {
+        let connection = match self.inner.state.lock().await.as_ref() {
+            Some(state) => Arc::clone(&state.connection),
+            None => return Err(not_connected()),
+        };
+        let mut moved = 0;
+        // A channel of its own: closing it returns every message that was not acked to its queue.
+        // Dropping it does the same when the caller goes away in the middle.
+        let result = match connection.create_channel().await {
+            Ok(channel) => {
+                let result = move_dead_letters(&channel, subscription_name, &mut moved).await;
+                let _ = channel.close(200, "redrive finished".into()).await;
+                result
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        result.map(|()| moved).map_err(|error| {
+            AppError::failure(
+                "EventBus.RedriveFailed",
+                format!("Stopped after moving {moved} messages: {error}"),
+            )
+        })
     }
 }
 

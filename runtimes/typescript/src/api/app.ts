@@ -337,6 +337,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       config,
       schemaRegistry,
       eventBusDiagnostics: diagnostics,
+      outboxProcessors,
     }),
   );
   app.route("/", usersModule.router);

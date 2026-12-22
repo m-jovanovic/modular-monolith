@@ -40,6 +40,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Get, "/api/system/demo-personas", null, null),
             (HttpMethod.Get, "/api/system/event-bus/dead-letters", "system:read", null),
             (HttpMethod.Post, $"/api/system/event-bus/dead-letters/{id}/replay", "system:manage", null),
+            (HttpMethod.Post, "/api/system/event-bus/subscriptions/orders.unknown/redrive", "system:manage", null),
+            (HttpMethod.Get, "/api/system/outbox/failed", "system:read", null),
+            (HttpMethod.Post, $"/api/system/outbox/Orders/{id}/retry", "system:manage", null),
 
             (HttpMethod.Post, "/api/users/register", null, new { email = "", password = "", firstName = "", lastName = "" }),
             (HttpMethod.Post, "/api/users/login", null, new { email = "", password = "" }),

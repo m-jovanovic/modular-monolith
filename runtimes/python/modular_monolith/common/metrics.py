@@ -15,6 +15,7 @@ from typing import Any
 HTTP_SERVER_REQUEST_DURATION = "http.server.request.duration"
 OUTBOX_DISPATCHED = "outbox.dispatched"
 OUTBOX_FAILED = "outbox.failed"
+OUTBOX_PARKED = "outbox.parked"
 EVENT_BUS_PUBLISHED = "eventbus.published"
 EVENT_BUS_DELIVERED = "eventbus.delivered"
 EVENT_BUS_RETRIED = "eventbus.retried"
@@ -27,6 +28,7 @@ _UNITS = {
     HTTP_SERVER_REQUEST_DURATION: "s",
     OUTBOX_DISPATCHED: "{message}",
     OUTBOX_FAILED: "{message}",
+    OUTBOX_PARKED: "{message}",
     EVENT_BUS_PUBLISHED: "{event}",
 }
 

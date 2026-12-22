@@ -19,7 +19,9 @@ import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.RabbitMqEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxOptions;
+import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.OtlpHttpExporter;
@@ -176,6 +178,11 @@ public class CommonInfrastructureConfiguration {
             EventBusSubscriptions subscriptions,
             SubscriptionDispatcher dispatcher) {
         return new EventBusDiagnostics(eventBus, subscriptions, dispatcher);
+    }
+
+    @Bean
+    public OutboxDiagnostics outboxDiagnostics(List<OutboxProcessor> outboxWorkers) {
+        return new OutboxDiagnostics(outboxWorkers);
     }
 
     @Bean(destroyMethod = "close")

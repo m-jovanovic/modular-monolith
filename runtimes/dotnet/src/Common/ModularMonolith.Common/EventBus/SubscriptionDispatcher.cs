@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.EventBus;
 
@@ -52,16 +53,22 @@ public sealed class SubscriptionDispatcher(
         }
     }
 
-    internal async Task<bool> ReplayAsync(Guid deadLetterId, string transportName, CancellationToken cancellationToken)
+    internal async Task<Result> ReplayAsync(Guid deadLetterId, string transportName, CancellationToken cancellationToken)
     {
         StoredDeadLetter? stored = _deadLetters.Values.FirstOrDefault(d => d.Item.Id == deadLetterId);
         if (stored is null)
         {
-            return false;
+            return Error.NotFound("General.NotFound", "There is no dead letter with this id.");
         }
 
-        await DeliverAsync(stored.Subscription, stored.Event, default, transportName, cancellationToken);
-        return true;
+        if (await DeliverAsync(stored.Subscription, stored.Event, default, transportName, cancellationToken))
+        {
+            return Result.Success();
+        }
+
+        // The failed replay replaced the stored item, so it carries the latest error.
+        StoredDeadLetter latest = _deadLetters.GetValueOrDefault((stored.Event.Id, stored.Subscription.Name), stored);
+        return Error.Conflict("EventBus.ReplayFailed", $"The handler failed again: {latest.Item.ErrorMessage}");
     }
 
     private async Task<bool> DeliverWithRetryAsync(

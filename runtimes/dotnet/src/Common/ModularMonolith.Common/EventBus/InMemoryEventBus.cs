@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.EventBus;
 
@@ -81,6 +82,14 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
 
     public ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_channels.TryGetValue(subscriptionName, out Channel<Delivery>? channel) ? channel.Reader.Count : 0);
+
+    /// <summary>Always 0: a failed event stays in the publisher's outbox.</summary>
+    public ValueTask<int> GetDeadLetterCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(0);
+
+    /// <summary>Nothing to move, see <see cref="GetDeadLetterCountAsync"/>.</summary>
+    public Task<Result<int>> RedriveAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Result.Success(0));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

@@ -9,6 +9,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Features.Categories;
 using ModularMonolith.Modules.Catalog.Features.Products;
 using ModularMonolith.Modules.Inventory.Features.Movements;
@@ -71,6 +73,183 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             $"/api/system/event-bus/dead-letters/{Guid.NewGuid()}/replay",
             null);
         Assert.Equal(HttpStatusCode.NotFound, missingReplay.StatusCode);
+
+        // Subscriptions report their broker dead letters without error text.
+        using JsonDocument architecture = JsonDocument.Parse(archJson);
+        Assert.All(
+            architecture.RootElement.GetProperty("eventBus").GetProperty("subscriptions").EnumerateArray(),
+            subscription => Assert.Equal(0, subscription.GetProperty("deadLetterQueueMessages").GetInt32()));
+
+        using JsonDocument openApi = JsonDocument.Parse(await anonClient.GetStringAsync("/openapi/v1.json"));
+        JsonElement paths = openApi.RootElement.GetProperty("paths");
+        Assert.True(paths.GetProperty("/api/system/event-bus/subscriptions/{name}/redrive").TryGetProperty("post", out _));
+        Assert.True(paths.GetProperty("/api/system/outbox/failed").TryGetProperty("get", out _));
+        Assert.True(paths.GetProperty("/api/system/outbox/{module}/{id}/retry").TryGetProperty("post", out _));
+    }
+
+    [Fact]
+    public async Task FailedOutboxMessages_AreListedParkedFirst_AndRetriedByAnAdmin()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient anon = factory.CreateClient();
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient warehouse = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+
+        // Two messages of the same instant are ordered by id, across modules; the one with a next attempt is newest.
+        Guid lowId = Guid.Parse("10000000-0000-4000-8000-000000000001");
+        Guid highId = Guid.Parse("f0000000-0000-4000-8000-000000000001");
+        Guid waitingId = Guid.NewGuid();
+        await using DbConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error, next_attempt_on_utc)
+            VALUES (@lowId, 'NoSuchDomainEvent.v1', '{}', '2026-01-02T03:04:05Z', 10, 'broken', now());
+            INSERT INTO catalog.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error)
+            VALUES (@highId, 'NoSuchDomainEvent.v1', '{}', '2026-01-02T03:04:05Z', 10, NULL);
+            INSERT INTO shipments.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error, next_attempt_on_utc)
+            VALUES (@waitingId, 'NoSuchDomainEvent.v1', '{}', now(), 3, 'not yet', now() + interval '1 hour')
+            """,
+            new { lowId, highId, waitingId });
+        try
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await anon.GetAsync("/api/system/outbox/failed")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync("/api/system/outbox/failed")).StatusCode);
+            FailedOutboxMessage[] failed = (await warehouse.GetFromJsonAsync<FailedOutboxMessage[]>("/api/system/outbox/failed"))!;
+
+            DateTime occurred = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            Assert.Equal(3, failed.Length);
+            Assert.Equal(new FailedOutboxMessage(highId, "Catalog", "NoSuchDomainEvent.v1", occurred, 10, true, null, string.Empty), failed[0]);
+            Assert.Equal(new FailedOutboxMessage(lowId, "Orders", "NoSuchDomainEvent.v1", occurred, 10, true, null, "broken"), failed[1]);
+            Assert.Equal((waitingId, "Shipments", 3, false, "not yet"), (failed[2].Id, failed[2].Module, failed[2].Attempts, failed[2].IsParked, failed[2].Error));
+            Assert.True(failed[2].NextAttemptOnUtc > DateTime.UtcNow);
+
+            Assert.Equal(HttpStatusCode.Forbidden, (await warehouse.PostAsync($"/api/system/outbox/orders/{lowId}/retry", null)).StatusCode);
+            foreach (string path in new[] { $"catalog/{lowId}", $"unknown/{lowId}", $"orders/{Guid.NewGuid()}", "orders/not-a-uuid" })
+            {
+                HttpResponseMessage missing = await admin.PostAsync($"/api/system/outbox/{path}/retry", null);
+                await AssertProblemAsync(missing, HttpStatusCode.NotFound, "General.NotFound");
+            }
+
+            // The retry makes the message due now, so the outbox tries it once more and records a new error.
+            Assert.Equal(HttpStatusCode.NoContent, (await admin.PostAsync($"/api/system/outbox/oRDERS/{lowId}/retry", null)).StatusCode);
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+            while (!await connection.ExecuteScalarAsync<bool>(
+                "SELECT attempt_count = 2 AND error LIKE 'Unregistered%' FROM orders.outbox_messages WHERE id = @lowId", new { lowId }))
+            {
+                await Task.Delay(50, timeout.Token);
+            }
+        }
+        finally
+        {
+            await connection.ExecuteAsync(
+                """
+                DELETE FROM orders.outbox_messages WHERE id = @lowId;
+                DELETE FROM catalog.outbox_messages WHERE id = @highId;
+                DELETE FROM shipments.outbox_messages WHERE id = @waitingId
+                """,
+                new { lowId, highId, waitingId });
+        }
+    }
+
+    [Fact]
+    public async Task DeadLetterReplay_IsA409WhileTheHandlerFails_AndRedriveMovesNothingInMemory()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient warehouse = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
+        RepairableHandlerState state = new();
+        await using WebApplicationFactory<Program> app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("EventBus:Transport", "InMemory");
+            builder.UseSetting("EventBus:InitialRetryDelayMs", "1");
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton(state);
+                services.AddScoped<RepairableHandler>();
+                services.AddSingleton(EventBusSubscription.Create<RepairableIntegrationEvent, RepairableHandler>("tests.repairable"));
+            });
+        });
+        using HttpClient client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = admin.DefaultRequestHeaders.Authorization;
+
+        IEventBus bus = app.Services.GetRequiredService<IEventBus>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bus.PublishAsync(new RepairableIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow)));
+        DeadLetterItem deadLetter = Assert.Single((await client.GetFromJsonAsync<DeadLetterItem[]>("/api/system/event-bus/dead-letters"))!);
+
+        string replay = $"/api/system/event-bus/dead-letters/{deadLetter.Id}/replay";
+        string detail = await AssertProblemAsync(await client.PostAsync(replay, null), HttpStatusCode.Conflict, "EventBus.ReplayFailed");
+        Assert.Equal("The handler failed again: boom", detail);
+        Assert.Equal(deadLetter.Id, Assert.Single((await client.GetFromJsonAsync<DeadLetterItem[]>("/api/system/event-bus/dead-letters"))!).Id);
+
+        state.Repaired = true;
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync(replay, null)).StatusCode);
+        Assert.Empty((await client.GetFromJsonAsync<DeadLetterItem[]>("/api/system/event-bus/dead-letters"))!);
+
+        const string redrive = "/api/system/event-bus/subscriptions/tests.repairable/redrive";
+        Assert.Equal("""{"moved":0}""", await (await client.PostAsync(redrive, null)).Content.ReadAsStringAsync());
+        await AssertProblemAsync(
+            await client.PostAsync("/api/system/event-bus/subscriptions/unknown/redrive", null), HttpStatusCode.NotFound, "General.NotFound");
+        client.DefaultRequestHeaders.Authorization = warehouse.DefaultRequestHeaders.Authorization;
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(redrive, null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Redrive_WhileTheBrokerIsUnreachable_IsA503AndTheSnapshotStillAnswers()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        await using WebApplicationFactory<Program> app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("EventBus:Transport", "RabbitMq");
+            builder.UseSetting("EventBus:RabbitMq:ConnectionString", "amqp://guest:guest@127.0.0.1:1/");
+        });
+        using HttpClient client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = admin.DefaultRequestHeaders.Authorization;
+
+        HttpResponseMessage response = await client.PostAsync("/api/system/event-bus/subscriptions/orders.user-registered/redrive", null);
+        await AssertProblemAsync(response, HttpStatusCode.ServiceUnavailable, "General.ServiceUnavailable");
+
+        using JsonDocument architecture = JsonDocument.Parse(await client.GetStringAsync("/api/system/architecture"));
+        JsonElement eventBus = architecture.RootElement.GetProperty("eventBus");
+        Assert.Equal("rabbitmq", eventBus.GetProperty("transport").GetString());
+        Assert.All(eventBus.GetProperty("subscriptions").EnumerateArray(), s => Assert.Equal(0, s.GetProperty("deadLetterQueueMessages").GetInt32()));
+    }
+
+    public sealed record RepairableIntegrationEvent(Guid Id, DateTime OccurredOnUtc) : IntegrationEvent(Id, OccurredOnUtc);
+
+    public sealed class RepairableHandlerState
+    {
+        private volatile bool _repaired;
+
+        public bool Repaired
+        {
+            get => _repaired;
+            set => _repaired = value;
+        }
+    }
+
+    public sealed class RepairableHandler(RepairableHandlerState state) : IntegrationEventHandler<RepairableIntegrationEvent>
+    {
+        public override Task Handle(RepairableIntegrationEvent integrationEvent, CancellationToken cancellationToken = default) =>
+            state.Repaired ? Task.CompletedTask : throw new InvalidOperationException("boom");
+    }
+
+    /// <summary>Checks status, title and type of a ProblemDetails response and returns its detail.</summary>
+    private static async Task<string> AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status, string title)
+    {
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(title, problem.RootElement.GetProperty("title").GetString());
+        string section = status switch
+        {
+            HttpStatusCode.NotFound => "6.5.4",
+            HttpStatusCode.Conflict => "6.5.8",
+            _ => "6.6.4"
+        };
+        Assert.Equal($"https://tools.ietf.org/html/rfc7231#section-{section}", problem.RootElement.GetProperty("type").GetString());
+        return problem.RootElement.TryGetProperty("detail", out JsonElement detail) ? detail.GetString()! : string.Empty;
     }
 
     [Fact]

@@ -215,6 +215,18 @@ func ParsePathUUID(w http.ResponseWriter, r *http.Request, paramName string) (uu
 	return id, true
 }
 
+// WriteServiceUnavailable writes a 503 ProblemDetails for a dependency that is unreachable right now.
+func WriteServiceUnavailable(w http.ResponseWriter, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(ProblemDetails{
+		Type:   "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+		Title:  "General.ServiceUnavailable",
+		Status: http.StatusServiceUnavailable,
+		Detail: detail,
+	})
+}
+
 // WriteRoutingProblem writes the 404 General.NotFound or 405 General.MethodNotAllowed ProblemDetails body.
 func WriteRoutingProblem(w http.ResponseWriter, status int) {
 	problem := ProblemDetails{

@@ -25,6 +25,7 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 	catfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
@@ -287,17 +288,63 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if len(deadLetters) != 1 {
 			t.Fatalf("expected 1 dead letter, got %d", len(deadLetters))
 		}
-		failOnce.Store(false)
-
 		dlRouter := web.NewRouter()
-		mapSystemEndpoints(dlRouter, pool, cfg, app.Tracer, dlBus, dlDiagnostics, app.Guard)
+		mapSystemEndpoints(dlRouter, pool, cfg, app.Tracer, dlBus, dlDiagnostics, app.outboxes, app.Guard)
 		if rec := doJSON(t, dlRouter, http.MethodGet, "/api/system/event-bus/dead-letters", adminAuth.AccessToken, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "boom") {
 			t.Fatalf("expected the dead-letter list, got %d: %s", rec.Code, rec.Body.String())
 		}
 		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", warehouseAuth.AccessToken, nil); rec.Code != http.StatusForbidden {
 			t.Fatalf("replay needs system:manage, got %d", rec.Code)
 		}
-		rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil)
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "The handler failed again: boom") {
+			t.Fatalf("expected 409 for a replay that fails again, got %d: %s", rec.Code, rec.Body.String())
+		}
+		failOnce.Store(false)
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/subscriptions/test.dl/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"moved":0}` {
+			t.Fatalf("expected nothing to redrive in memory, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if rec := doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/subscriptions/unknown/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for an unknown subscription, got %d", rec.Code)
+		}
+		offlineBus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: "amqp://guest:guest@127.0.0.1:1/", Exchange: "offline"}, dlSubs, dlDispatcher, nil)
+		offlineRouter := web.NewRouter()
+		mapSystemEndpoints(offlineRouter, pool, cfg, app.Tracer, offlineBus, eventbus.NewDiagnostics(offlineBus, dlSubs, dlDispatcher), nil, app.Guard)
+		if rec := doJSON(t, offlineRouter, http.MethodPost, "/api/system/event-bus/subscriptions/test.dl/redrive", adminAuth.AccessToken, nil); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 while the broker is unreachable, got %d", rec.Code)
+		}
+
+		// A parked outbox message is listed before one that is still being retried, and can be retried.
+		waitingID, parkedID := uuid.New(), uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc, attempt_count, next_attempt_on_utc, error)
+			VALUES ($1, 'Unknown.v1', '{}', now(), 1, now() + interval '1 hour', 'not yet')`, waitingID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error)
+			VALUES ($1, 'Unknown.v1', '{}', now(), 100, 'broken')`, parkedID); err != nil {
+			t.Fatal(err)
+		}
+		var failed []outbox.FailedMessage
+		rec := doJSON(t, app.Handler, http.MethodGet, "/api/system/outbox/failed", adminAuth.AccessToken, nil)
+		if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil || len(failed) != 2 ||
+			failed[0].ID != parkedID || !failed[0].IsParked || failed[0].NextAttemptOnUTC != nil ||
+			failed[1].ID != waitingID || failed[1].IsParked || failed[1].NextAttemptOnUTC == nil {
+			t.Fatalf("expected the parked message, then the waiting one, got %d: %s", rec.Code, rec.Body.String())
+		}
+		for path, want := range map[string]int{
+			"/api/system/outbox/orders/" + parkedID.String() + "/retry":  http.StatusNoContent,
+			"/api/system/outbox/catalog/" + parkedID.String() + "/retry": http.StatusNotFound,
+			"/api/system/outbox/orders/not-a-uuid/retry":                 http.StatusNotFound,
+		} {
+			if rec := doJSON(t, app.Handler, http.MethodPost, path, adminAuth.AccessToken, nil); rec.Code != want {
+				t.Fatalf("POST %s: expected %d, got %d: %s", path, want, rec.Code, rec.Body.String())
+			}
+		}
+		for table, id := range map[string]uuid.UUID{"orders.outbox_messages": parkedID, "users.outbox_messages": waitingID} {
+			if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE id = $1", id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec = doJSON(t, dlRouter, http.MethodPost, "/api/system/event-bus/dead-letters/"+deadLetters[0].ID.String()+"/replay", adminAuth.AccessToken, nil)
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 dead-letter replay, got %d: %s", rec.Code, rec.Body.String())
 		}

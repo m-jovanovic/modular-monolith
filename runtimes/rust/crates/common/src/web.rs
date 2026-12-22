@@ -231,6 +231,23 @@ pub fn routing_problem(status: StatusCode) -> Response {
         .into_response()
 }
 
+/// The 503 `General.ServiceUnavailable` body for a dependency that is unreachable right now.
+pub fn service_unavailable(detail: &str) -> Response {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(ProblemDetailsPayload {
+            problem_type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+            title: "General.ServiceUnavailable".into(),
+            status: status.as_u16(),
+            detail: detail.into(),
+            errors: None,
+        }),
+    )
+        .into_response()
+}
+
 /// Spec 5.1: a JSON `null` for a string field means `""`. Use with `#[serde(default, deserialize_with = ...)]`.
 pub fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
 where

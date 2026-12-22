@@ -1,17 +1,25 @@
-//! System endpoints: health, readiness, architecture, event-bus dead letters, demo personas, OpenAPI.
+//! System endpoints: health, readiness, architecture, failed events (event-bus dead letters and outbox
+//! messages), demo personas, OpenAPI.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use modular_monolith_common::auth::AuthConfig;
 use modular_monolith_common::database::check_schema_health;
 use modular_monolith_common::database::RegisteredModuleSchema;
+use modular_monolith_common::domain::AppError;
 use modular_monolith_common::event_bus::EventBusDiagnostics;
+use modular_monolith_common::outbox::list_failed;
+use modular_monolith_common::outbox::retry_failed;
+use modular_monolith_common::outbox::OutboxProcessor;
+use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::routing_problem;
+use modular_monolith_common::web::service_unavailable;
 use modular_monolith_common::web::ApiRouter;
 use modular_monolith_common::web::AuthOutcome;
 use modular_monolith_common::web::RawIdPath;
@@ -30,6 +38,7 @@ pub(crate) struct SystemState {
     pub otlp_enabled: bool,
     pub modules: Vec<RegisteredModuleSchema>,
     pub diagnostics: Arc<EventBusDiagnostics>,
+    pub outboxes: Vec<Arc<OutboxProcessor>>,
     pub expose_demo_personas: bool,
 }
 
@@ -43,6 +52,15 @@ pub(crate) fn system_router(state: SystemState) -> ApiRouter {
         .post(
             "/api/system/event-bus/dead-letters/{id}/replay",
             replay_dead_letter_endpoint,
+        )
+        .post(
+            "/api/system/event-bus/subscriptions/{name}/redrive",
+            redrive_endpoint,
+        )
+        .get("/api/system/outbox/failed", failed_outbox_endpoint)
+        .post(
+            "/api/system/outbox/{module}/{id}/retry",
+            retry_outbox_message_endpoint,
         )
         .get("/api/system/demo-personas", demo_personas_endpoint)
         .with_state(state)
@@ -149,7 +167,7 @@ async fn dead_letters_endpoint(
 async fn replay_dead_letter_endpoint(
     State(state): State<SystemState>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
+    Path(raw_id): RawIdPath,
 ) -> Response {
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_SYSTEM_MANAGE) {
         return resp;
@@ -158,10 +176,64 @@ async fn replay_dead_letter_endpoint(
     let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if state.diagnostics.replay_dead_letter(id).await {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
+    match state.diagnostics.replay_dead_letter(id).await {
+        None => StatusCode::NOT_FOUND.into_response(),
+        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Some(Err(error)) => api_problem(AppError::conflict(
+            "EventBus.ReplayFailed",
+            format!("The handler failed again: {error}"),
+        )),
+    }
+}
+
+async fn redrive_endpoint(
+    State(state): State<SystemState>,
+    auth: Option<Extension<AuthOutcome>>,
+    Path(subscription): Path<String>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_SYSTEM_MANAGE) {
+        return resp;
+    }
+    match state.diagnostics.redrive(&subscription).await {
+        None => routing_problem(StatusCode::NOT_FOUND),
+        Some(Ok(moved)) => {
+            (StatusCode::OK, Json(serde_json::json!({ "moved": moved }))).into_response()
+        }
+        Some(Err(error)) => {
+            tracing::error!(%subscription, %error, "Redriving dead letters failed");
+            service_unavailable("The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.")
+        }
+    }
+}
+
+async fn failed_outbox_endpoint(
+    State(state): State<SystemState>,
+    auth: Option<Extension<AuthOutcome>>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_SYSTEM_READ) {
+        return resp;
+    }
+    match list_failed(&state.outboxes).await {
+        Ok(messages) => (StatusCode::OK, Json(messages)).into_response(),
+        Err(error) => api_problem(error),
+    }
+}
+
+async fn retry_outbox_message_endpoint(
+    State(state): State<SystemState>,
+    auth: Option<Extension<AuthOutcome>>,
+    Path((module, raw_id)): Path<(String, String)>,
+) -> Response {
+    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_SYSTEM_MANAGE) {
+        return resp;
+    }
+    let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
+        return routing_problem(StatusCode::NOT_FOUND);
+    };
+    match retry_failed(&state.outboxes, &module, id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => routing_problem(StatusCode::NOT_FOUND),
+        Err(error) => api_problem(error),
     }
 }
 

@@ -2,6 +2,7 @@ package eventbus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -175,19 +176,27 @@ func (d *Dispatcher) deadLetterList() []DeadLetterItem {
 	return items
 }
 
-func (d *Dispatcher) replay(ctx context.Context, id uuid.UUID, transport string) bool {
+func (d *Dispatcher) replay(ctx context.Context, id uuid.UUID, transport string) (found bool, err error) {
 	d.mu.Lock()
-	var found *storedDeadLetter
+	var stored *storedDeadLetter
 	for _, s := range d.deadLetters {
 		if s.item.ID == id {
-			found = &s
+			stored = &s
 			break
 		}
 	}
 	d.mu.Unlock()
-	if found == nil {
-		return false
+	if stored == nil {
+		return false, nil
 	}
-	d.Deliver(ctx, found.subscription, found.event, "", transport)
-	return true
+	if d.Deliver(ctx, stored.subscription, stored.event, "", transport) {
+		return true, nil
+	}
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	// The failed replay replaced the stored item, so it carries the latest error.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return true, errors.New(d.deadLetters[deadLetterKey{eventID: stored.item.EventID, subscription: stored.item.SubscriptionName}].item.ErrorMessage)
 }

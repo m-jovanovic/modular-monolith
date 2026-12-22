@@ -123,6 +123,20 @@ def routing_problem_response(status_code: int, headers: dict[str, str] | None = 
     return JSONResponse(status_code=status_code, content=body, media_type="application/problem+json", headers=headers)
 
 
+def service_unavailable_response(detail: str) -> JSONResponse:
+    """The 503 ``General.ServiceUnavailable`` body for a dependency that is unreachable right now."""
+    return JSONResponse(
+        status_code=503,
+        content={
+            "type": "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+            "title": "General.ServiceUnavailable",
+            "status": 503,
+            "detail": detail,
+        },
+        media_type="application/problem+json",
+    )
+
+
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 """The largest request body any endpoint accepts. The biggest real one, an order with its lines, is a few KB."""
 

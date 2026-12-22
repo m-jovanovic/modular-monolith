@@ -297,8 +297,9 @@ impl<'a> FaultWorkload<'a> {
             .unwrap_or_default()
             .to_string();
         let text = response.text().await.unwrap_or_default();
-        // The dead-letter list is the operators' view of handler failures, so it shows their messages by design.
-        let operator_view = path.starts_with("/api/system/event-bus/dead-letters");
+        // These lists are the operators' view of failures, so they show the messages by design.
+        let operator_view = path.starts_with("/api/system/event-bus/dead-letters")
+            || path == "/api/system/outbox/failed";
         if !operator_view
             && (text.contains(INJECTED_FAULT)
                 || text.contains("_unavailable")
@@ -612,6 +613,7 @@ impl<'a> FaultWorkload<'a> {
             "/api/orders/overview".to_string(),
             "/api/shipments".to_string(),
             "/api/system/event-bus/dead-letters".to_string(),
+            "/api/system/outbox/failed".to_string(),
             "/ready".to_string(),
         ] {
             self.call(Method::GET, &path, &admin, None).await;

@@ -15,6 +15,7 @@ public final class Metrics {
     public static final String HTTP_SERVER_REQUEST_DURATION = "http.server.request.duration";
     public static final String OUTBOX_DISPATCHED = "outbox.dispatched";
     public static final String OUTBOX_FAILED = "outbox.failed";
+    public static final String OUTBOX_PARKED = "outbox.parked";
     public static final String EVENT_BUS_PUBLISHED = "eventbus.published";
     public static final String EVENT_BUS_DELIVERED = "eventbus.delivered";
     public static final String EVENT_BUS_RETRIED = "eventbus.retried";
@@ -87,7 +88,7 @@ public final class Metrics {
     private static String unit(String name) {
         return switch (name) {
             case HTTP_SERVER_REQUEST_DURATION -> "s";
-            case OUTBOX_DISPATCHED, OUTBOX_FAILED -> "{message}";
+            case OUTBOX_DISPATCHED, OUTBOX_FAILED, OUTBOX_PARKED -> "{message}";
             case EVENT_BUS_PUBLISHED -> "{event}";
             default -> "{delivery}";
         };
