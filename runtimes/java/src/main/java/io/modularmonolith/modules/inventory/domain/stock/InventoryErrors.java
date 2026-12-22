@@ -10,6 +10,8 @@ public final class InventoryErrors {
             DomainError.problem("Inventory.DiscontinuedProduct", "Cannot restock a discontinued product.");
     public static final DomainError NEGATIVE_ON_HAND =
             DomainError.problem("Inventory.NegativeOnHand", "Stock adjustment cannot reduce available stock below zero.");
+    public static final DomainError STOCK_CAPACITY_EXCEEDED =
+            DomainError.conflict("Inventory.StockCapacityExceeded", "Stock on hand would exceed its capacity.");
 
     private InventoryErrors() {
     }

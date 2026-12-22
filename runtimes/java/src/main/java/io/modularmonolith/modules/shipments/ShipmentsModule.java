@@ -75,8 +75,8 @@ public final class ShipmentsModule {
         return confirmDeliveryHandler.handle(new ConfirmShipmentDeliveryCommand(shipmentId));
     }
 
-    public Result<Void> cancelByOrder(UUID orderId, String orderNumber) {
-        return cancelByOrderHandler.handle(new CancelShipmentByOrderCommand(orderId, orderNumber));
+    public Result<Void> cancelByOrder(CancelShipmentByOrderCommand command) {
+        return cancelByOrderHandler.handle(command);
     }
 
     public Result<PagedList<ShipmentResponse>> getShipments(String status) {
