@@ -136,7 +136,7 @@ impl EventBus for InMemoryEventBus {
                         };
                         queued.fetch_sub(1, Ordering::SeqCst);
                         let delivered = dispatcher.deliver(&sub, delivery.event, "in-memory").await;
-                        let _ = delivery.receipt.send(delivered);
+                        let _ = delivery.receipt.send(delivered.is_ok());
                     }
                 }));
             }
@@ -175,5 +175,14 @@ impl EventBus for InMemoryEventBus {
             .flat_map(|routes| routes.values().flatten())
             .find(|c| c.subscription.name == subscription_name)
             .map_or(0, |c| c.pending.load(Ordering::SeqCst))
+    }
+
+    /// Zero: a failed event stays in the publisher's outbox.
+    async fn dead_letter_count(&self, _subscription_name: &str) -> usize {
+        0
+    }
+
+    async fn redrive(&self, _subscription_name: &str) -> AppResult<usize> {
+        Ok(0)
     }
 }
