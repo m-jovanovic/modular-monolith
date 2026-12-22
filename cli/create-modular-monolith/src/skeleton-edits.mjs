@@ -232,6 +232,43 @@ export function dropUnusedGoImports(source) {
   });
 }
 
+/** Go: re-aligns the names, types and values of `const (...)` blocks the way gofmt does. */
+export function alignGoConstants(text) {
+  return text.replace(/^const \(\n([\s\S]*?)^\)/gm, (block, body) => {
+    const rows = body.split("\n").map((line) => /^\t(\w+)(?: +(\w+))? += (.*)$/.exec(line));
+    const width = (i) => Math.max(0, ...rows.map((row) => row?.[i]?.length ?? 0));
+    const [names, types] = [width(1), width(2)];
+    const lines = body.split("\n").map((line, i) => {
+      if (!rows[i]) return line;
+      const [, name, type = "", value] = rows[i];
+      return `\t${name.padEnd(names)}${types > 0 ? ` ${type.padEnd(types)}` : ""} = ${value}`;
+    });
+    return `const (\n${lines.join("\n")})`;
+  });
+}
+
+/** Go: sorts each group of imports by path the way gofmt does. A new module path changes the order. */
+export function sortGoImports(text) {
+  return text.replace(/^import \(\n([\s\S]*?)^\)/gm, (_, body) => {
+    const groups = body.trimEnd().split(/\n\s*\n/).map((group) => {
+      const rows = group.split("\n").map((line) => ({ line, path: /"([^"]+)"/.exec(line)?.[1] }));
+      // A comment line belongs to the import after it, so leave such a group alone.
+      if (rows.some((row) => row.path === undefined)) return group;
+      return rows.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((row) => row.line).join("\n");
+    });
+    return `import (\n${groups.join("\n\n")}\n)`;
+  });
+}
+
+/** Java: drops single-type and static imports the file no longer uses. */
+export function dropUnusedJavaImports(source) {
+  return source.tidy((t) => {
+    const importRe = /^import (?:static )?[\w.]+\.(\w+);\n/gm;
+    const body = t.replace(importRe, "");
+    return t.replace(importRe, (stmt, name) => (new RegExp(`\\b${name}\\b`).test(body) ? stmt : ""));
+  });
+}
+
 /** Python: drops classes left without a body after pruning, and collapses runs of blank lines. */
 export function dropEmptyPythonClasses(source) {
   return source.tidy((t) => {

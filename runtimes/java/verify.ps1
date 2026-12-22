@@ -40,7 +40,7 @@ if ($Fast) {
     exit 0
 }
 
-Write-Host "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo >= 90%)" -ForegroundColor Cyan
+Write-Host "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo line coverage gate)" -ForegroundColor Cyan
 
 $ExternalDbConfigured = (-not [string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) -or (-not [string]::IsNullOrWhiteSpace($env:SPRING_DATASOURCE_URL))
 $Suffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -225,4 +225,4 @@ if ($RunExitCode -ne 0) {
     exit $RunExitCode
 }
 
-Write-Host "==> Java 27 full verification passed with zero warnings and >= 90% JaCoCo line coverage!" -ForegroundColor Green
+Write-Host "==> Java 27 full verification passed with zero warnings and the JaCoCo line coverage gate (coverage.minimum in pom.xml)!" -ForegroundColor Green

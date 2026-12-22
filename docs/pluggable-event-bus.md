@@ -92,7 +92,7 @@ cp .env.example .env
 docker compose --profile rabbitmq up -d --build
 ```
 
-The `rabbitmq` profile starts `rabbitmq:4.2-management-alpine` (management UI on `http://localhost:15672`, `guest` / `guest`), and the API waits for it to be healthy. Without the profile the API starts without it, which is what the `InMemory` default wants.
+The `rabbitmq` profile starts `rabbitmq:4.4-management-alpine` (management UI on `http://localhost:15672`, `guest` / `guest`), and the API waits for it to be healthy. Without the profile the API starts without it, which is what the `InMemory` default wants.
 
 Projects generated with `npx create-modular-monolith --event-bus rabbitmq` get the broker in their Compose file and CI workflow from the start.
 

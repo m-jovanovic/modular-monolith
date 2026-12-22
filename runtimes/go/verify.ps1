@@ -60,9 +60,10 @@ function Wait-ForPostgresReady([string]$ContainerName) {
 
 function Wait-ForRabbitMQReady([string]$ContainerName) {
     Write-Host "==> Waiting for RabbitMQ container '$ContainerName' to become ready..."
-    for ($i = 0; $i -lt 60; $i++) {
-        docker exec $ContainerName rabbitmq-diagnostics -q check_port_connectivity *> $null
-        if ($LASTEXITCODE -eq 0) {
+    for ($i = 0; $i -lt 300; $i++) {
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if (docker logs $ContainerName 2>&1 | Select-String -SimpleMatch -Quiet "Server startup complete") {
             return
         }
         Start-Sleep -Milliseconds 500

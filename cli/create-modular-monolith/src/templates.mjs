@@ -103,9 +103,16 @@ export function buildKeycloakRealmJson() {
   )}\n`;
 }
 
+/** The gateway's upstream variables: one per module, plus the shared system routes. */
+function upstreamNames(mode) {
+  const modules = mode === "skeleton" ? ["USERS"] : ["USERS", "CATALOG", "INVENTORY", "ORDERS", "SHIPMENTS"];
+  return [...modules, "SYSTEM"].map((name) => `${name}_UPSTREAM`);
+}
+
 export function buildDockerCompose({
   projectName,
   runtime,
+  mode = "reference",
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
@@ -118,7 +125,7 @@ export function buildDockerCompose({
   const keycloakBlock = useLocalKeycloak
     ? `
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: ${safeSlug}-keycloak
     restart: unless-stopped
     command: start-dev --import-realm
@@ -145,7 +152,7 @@ export function buildDockerCompose({
   const rabbitMqBlock = useRabbitMq
     ? `
   rabbitmq:
-    image: rabbitmq:4.2-management-alpine
+    image: rabbitmq:4.4-management-alpine
     container_name: ${safeSlug}-rabbitmq
     restart: unless-stopped
     ports:
@@ -242,10 +249,6 @@ ${keycloakBlock}${rabbitMqBlock}
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
-        VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
-        VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-api
     restart: unless-stopped
     depends_on:
@@ -254,7 +257,7 @@ ${keycloakBlock}${rabbitMqBlock}
       otel-lgtm:
         condition: service_started${keycloakDependency}${rabbitMqDependency}
     environment:
-      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
       DATABASE_URL: "postgres://\${POSTGRES_USER:-modular_monolith}:\${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/\${POSTGRES_DB:-modular_monolith}"
@@ -265,7 +268,9 @@ ${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-modular-monolith-api}
       Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: \${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
-      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
+      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-60}
+      # Proxies whose X-Forwarded-For is believed when keying the login rate limit (nginx and Traefik on the compose network).
+      ForwardedHeaders__TrustedProxies: \${FORWARDED_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       EventBus__Transport: \${EVENTBUS_TRANSPORT:-${useRabbitMq ? "RabbitMq" : "InMemory"}}
       EventBus__RabbitMq__ConnectionString: \${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -293,12 +298,7 @@ ${authEnvBlock}
       otel-lgtm:
         condition: service_started
     environment:
-      USERS_UPSTREAM: \${USERS_UPSTREAM:-http://api:8080}
-      CATALOG_UPSTREAM: \${CATALOG_UPSTREAM:-http://api:8080}
-      INVENTORY_UPSTREAM: \${INVENTORY_UPSTREAM:-http://api:8080}
-      ORDERS_UPSTREAM: \${ORDERS_UPSTREAM:-http://api:8080}
-      SHIPMENTS_UPSTREAM: \${SHIPMENTS_UPSTREAM:-http://api:8080}
-      SYSTEM_UPSTREAM: \${SYSTEM_UPSTREAM:-http://api:8080}
+${upstreamNames(mode).map((name) => `      ${name}: \${${name}:-http://api:8080}`).join("\n")}
     volumes:
       - ./infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./infra/gateway/dynamic:/etc/traefik/dynamic:ro
@@ -319,17 +319,6 @@ export function buildEnvExample({ projectName, mode, authMode, oidcProvider = nu
   const isOidc = authMode === "oidc";
   const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
-
-  const upstreams =
-    mode === "skeleton"
-      ? `USERS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`
-      : `USERS_UPSTREAM=http://api:8080
-CATALOG_UPSTREAM=http://api:8080
-INVENTORY_UPSTREAM=http://api:8080
-ORDERS_UPSTREAM=http://api:8080
-SHIPMENTS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`;
 
   const authBlock = isLocalKeycloak
     ? `# --- Authentication (Local Keycloak OIDC in Docker + In-App RBAC) ---
@@ -382,16 +371,30 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
-${upstreams}
+# Where Traefik v3 sends each module's routes. Changing one is the last step of moving a module out:
+# read docs/service-extraction-gateway.md first.
+${upstreamNames(mode).map((name) => `${name}=http://api:8080`).join("\n")}
 
 ${authBlock}
-
+${
+  includeUi
+    ? `
+# OIDC client of the web console, compiled into the web image. OIDC_RESOURCE is for providers that need a resource indicator.
+OIDC_CLIENT_ID=modular-monolith-web
+OIDC_SCOPE=openid profile email
+OIDC_RESOURCE=
+`
+    : ""
+}
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=modular-monolith-api
 JWT_AUDIENCE=modular-monolith-web
 JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
-JWT_EXPIRATION_MINUTES=480
+JWT_EXPIRATION_MINUTES=60
+
+# Proxies (IPs or CIDRs, comma-separated) allowed to set X-Forwarded-For. Loopback is always trusted.
+# Narrow this to your real load balancer addresses in production.
+FORWARDED_TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 # --- Event Bus: InMemory (bounded channels in the process) or RabbitMq (durable broker) ---
 EVENTBUS_TRANSPORT=${eventBus === "rabbitmq" ? "RabbitMq" : "InMemory"}
@@ -502,7 +505,7 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
   const rabbitMqService = useRabbitMq
     ? `
       rabbitmq:
-        image: rabbitmq:4.2-alpine
+        image: rabbitmq:4.4-alpine
         ports: ["5672:5672"]
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
@@ -812,6 +815,10 @@ ${
     ? `
     if ((-not $SkipWeb) -and (Test-Path "web/package.json")) {
         Write-Host "==> [Web] Building React 19 Operations UI..." -ForegroundColor Cyan
+        if (-not (Test-Path "web/node_modules")) {
+            npm --prefix web ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         npm --prefix web run build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -860,6 +867,7 @@ ${
     ? `
 if [[ "$SKIP_WEB" != "true" && -f "web/package.json" ]]; then
   echo "==> [Web] Building React 19 Operations UI..."
+  [[ -d "web/node_modules" ]] || npm --prefix web ci
   npm --prefix web run build
 fi
 `

@@ -77,7 +77,7 @@ try {
             Write-Host "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
         }
 
-        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 95% line coverage gate..." -ForegroundColor Cyan
+        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with the line coverage gate (test:coverage in package.json)..." -ForegroundColor Cyan
         npm run test:coverage
         if ($LASTEXITCODE -ne 0) {
             throw "Coverage test suite (npm run test:coverage) failed with exit code $LASTEXITCODE"
