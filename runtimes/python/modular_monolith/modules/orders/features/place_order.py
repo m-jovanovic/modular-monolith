@@ -73,10 +73,11 @@ class PlaceOrderCommandHandler:
             .max_items("Items", command.items, MAX_ORDER_LINES)
             .max_length("IdempotencyKey", (command.idempotency_key or "").strip(), 100)
         )
-        for idx, line in enumerate(command.items):
-            v.not_empty_uuid(f"Items[{idx}].ProductId", line.product_id)
-            v.greater_than(f"Items[{idx}].Quantity", line.quantity, 0)
-            v.less_than_or_equal(f"Items[{idx}].Quantity", line.quantity, 10_000)
+        if len(command.items) <= MAX_ORDER_LINES:
+            for idx, line in enumerate(command.items):
+                v.not_empty_uuid(f"Items[{idx}].ProductId", line.product_id)
+                v.greater_than(f"Items[{idx}].Quantity", line.quantity, 0)
+                v.less_than_or_equal(f"Items[{idx}].Quantity", line.quantity, 10_000)
 
         err = v.build_error()
         if err is not None:
@@ -214,7 +215,7 @@ class PlaceOrderRequest(RequestModel):
     shippingCity: str = ""
     shippingCountry: str = ""
     shippingPostalCode: str = ""
-    items: list[OrderLineItemInput] = []
+    items: list[OrderLineItemInput | None] | None = None
 
 
 def register_place_order_endpoint(
@@ -226,7 +227,11 @@ def register_place_order_endpoint(
         auth: AuthContext = Depends(require_permission(ORDERS_CREATE)),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> Response:
-        lines = tuple(PlaceOrderLineRequest(product_id=i.productId, quantity=i.quantity) for i in body.items)
+        # One line beyond the limit is enough for the command to report Items.MaxLength.
+        lines = tuple(
+            PlaceOrderLineRequest(item.productId, item.quantity) if item else PlaceOrderLineRequest(EMPTY_UUID, 0)
+            for item in (body.items or [])[: MAX_ORDER_LINES + 1]
+        )
         res = await handler(
             PlaceOrderCommand(
                 customer_id=auth.user_id,

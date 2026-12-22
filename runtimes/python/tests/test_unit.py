@@ -859,10 +859,15 @@ class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(100, MAX_ORDER_LINES)
-        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES + 1))
+        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES - 1))
+        lines += (PlaceOrderLineRequest(UUID(int=0), 0), PlaceOrderLineRequest(uuid4(), 1))
         handler = PlaceOrderCommandHandler(None, system_clock, None)  # type: ignore[arg-type]
         res = await handler.handle(PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines))
         self.assertEqual(["Items.MaxLength"], self._codes(res))
+        at_limit = await handler.handle(
+            PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines[:MAX_ORDER_LINES])
+        )
+        self.assertEqual(["Items[99].ProductId.NotEmpty", "Items[99].Quantity.GreaterThan"], self._codes(at_limit))
         self.assertIsNone(Validator().max_items("Items", lines[:MAX_ORDER_LINES], MAX_ORDER_LINES).build_error())
 
     def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:

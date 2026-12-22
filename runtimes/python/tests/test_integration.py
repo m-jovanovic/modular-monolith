@@ -879,6 +879,17 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertTrue({"Restock", "Adjustment"}.issubset(mov_types))
         self.assertNotIn("InitialStock", mov_types)
 
+    def test_order_line_validation_uses_the_same_defaults_as_missing_fields(self) -> None:
+        address = dict(shippingStreet="1 Main", shippingCity="London", shippingCountry="UK", shippingPostalCode="N1")
+        for items, expected in (
+            (None, ["Items.NotEmpty"]),
+            ([None], ["Items[0].ProductId.NotEmpty", "Items[0].Quantity.GreaterThan"]),
+            ([None] * 1000, ["Items.MaxLength"]),
+        ):
+            response = self.client.post("/api/orders", headers=self.buyer_headers, json={**address, "items": items})
+            self.assertEqual(400, response.status_code, response.text)
+            self.assertEqual(expected, [error["code"] for error in response.json()["errors"]])
+
     def test_05_orders_happy_path_to_shipment_delivery_saga(self) -> None:
         product_id, _sku = self._create_active_product_and_wait_stock(
             sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price=125.00
