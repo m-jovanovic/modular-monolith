@@ -410,6 +410,12 @@ class FullStackIntegrationTests {
                         "currency", "US",
                         "weightGrams", 0)), JsonNode.class).getStatusCode());
 
+        for (String currency : List.of(" U ", " USD ", "ßD", "UßD")) {
+            assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products", HttpMethod.POST,
+                    authEntity(catalogToken, Map.of("categoryId", categoryId, "sku", sku, "name", "Smart PDU",
+                            "unitPrice", 450, "currency", currency, "weightGrams", 2500)), JsonNode.class).getStatusCode());
+        }
+
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
                         "categoryId", UUID.randomUUID(),
