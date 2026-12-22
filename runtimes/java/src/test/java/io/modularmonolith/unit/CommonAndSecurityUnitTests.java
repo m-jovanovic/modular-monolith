@@ -967,6 +967,16 @@ class CommonAndSecurityUnitTests {
         assertEquals(401, unauthRes.getStatus());
         interceptor.afterCompletion(unauthReq, unauthRes, ctrl, null);
 
+        when(mockAuth.authenticate("Bearer error")).thenThrow(new IllegalStateException("lookup failed"));
+        MockHttpServletRequest failedReq = new MockHttpServletRequest("GET", "/api/users/me");
+        failedReq.addHeader("Authorization", "Bearer error");
+        MockHttpServletResponse failedRes = new MockHttpServletResponse();
+        TraceContext previous = TraceContext.current();
+        assertThrows(IllegalStateException.class,
+                () -> interceptor.preHandle(failedReq, failedRes, new HandlerMethod(ctrl, protectedMethod)));
+        assertEquals(500, failedRes.getStatus());
+        assertEquals(previous, TraceContext.current());
+
         MockHttpServletRequest forbReq = new MockHttpServletRequest("GET", "/api/users/me");
         forbReq.addHeader("Authorization", "Bearer forbidden");
         MockHttpServletResponse forbRes = new MockHttpServletResponse();
