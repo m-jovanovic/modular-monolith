@@ -613,6 +613,13 @@ class CommonAndSecurityUnitTests {
         assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=19$m=1,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
 
         OutboxSerializer serializer = new OutboxSerializer();
+        record PriceChanged(UUID id, Instant occurredOnUtc, BigDecimal price)
+                implements io.modularmonolith.common.domain.IDomainEvent {
+        }
+        serializer.registerDomainEvent(PriceChanged.class);
+        var price = new PriceChanged(UUID.randomUUID(), Instant.now(), new BigDecimal("90071992547409.93"));
+        assertEquals(price, serializer.deserializeDomainEvent("PriceChanged.v1", serializer.serialize(price)));
+
         serializer.registerDomainEvent(UserRegisteredDomainEvent.class);
         UserRegisteredDomainEvent ev = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.parse("2026-12-03T10:00:00Z"));
         String json = serializer.serialize(ev);
