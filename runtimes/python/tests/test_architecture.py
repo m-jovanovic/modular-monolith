@@ -29,22 +29,82 @@ _SQL_STATEMENT_RE = re.compile(
     r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(?:UNIQUE\s+)?(?:SCHEMA|TABLE|INDEX))\b",
     re.IGNORECASE,
 )
-_SINGLE_QUOTED_RE = re.compile(r"'(?:''|[^'])*'")
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
-
-# Captures table references in DML, DQL, and DDL statements
-_TABLE_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bFROM\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
-    re.compile(r"\bJOIN\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
-    re.compile(r"\bINTO\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
-    re.compile(r"(?<!DO\s)\bUPDATE\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
-    re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
-    re.compile(
-        r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[a-zA-Z0-9_]+\s+ON\s+([a-zA-Z_][a-zA-Z0-9_.]*)",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\bREFERENCES\s+([a-zA-Z_][a-zA-Z0-9_.]*)", re.IGNORECASE),
+_IDENT = r"(?:\"[^\"]+\"|[a-zA-Z_]\w*)"
+_SQL_NOISE_RE = re.compile(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
+_DISTINCT_FROM_RE = re.compile(r"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b", re.IGNORECASE)
+_GROUP_RE = re.compile(r"(\b(?:FROM|JOIN|EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*)?\(([^()]*)\)", re.IGNORECASE)
+_SUBQUERY_RE = re.compile(r"\s*(?:SELECT|WITH|VALUES)\b", re.IGNORECASE)
+_CTE_RE = re.compile(
+    rf"(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)({_IDENT})\s*(?:\[\]\s*)?AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\[\]",
+    re.IGNORECASE,
 )
+_CLAUSE_END_RE = re.compile(
+    r"[\s\]'](?:WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|RETURNING|WINDOW|SET|VALUES|SELECT)\b"
+    r"|;",
+    re.IGNORECASE,
+)
+_CLAUSE_START_RE = re.compile(r"\b(?:FROM|JOIN|MERGE\s+INTO)\b", re.IGNORECASE)
+_SOURCE_RE = re.compile(
+    rf"(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?({_IDENT})(?:\s*\.\s*({_IDENT}))?(\s*\[\])?",
+    re.IGNORECASE,
+)
+_TARGET_RE = re.compile(
+    r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?"
+    r"|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?"
+    rf"|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?{_IDENT}\s+ON)"
+    rf"\s+(?:ONLY\s+)?({_IDENT})(?:\s*\.\s*({_IDENT}))?",
+    re.IGNORECASE,
+)
+_NOT_A_TABLE: frozenset[str] = frozenset({"set", "on", "or", "of", "only", "lateral"})
+
+
+def _without_strings_and_comments(sql: str) -> str:
+    return _SQL_NOISE_RE.sub(lambda noise: "''" if noise[0].startswith("'") else " ", sql)
+
+
+def _referenced_tables(sql: str) -> list[str]:
+    """Every table the SQL names, as `schema.table`, or `table` when it is unqualified.
+
+    Commas only separate tables inside a FROM list, so each parenthesised group is read on its own, innermost first,
+    and then replaced by `[]`: what is left is flat clauses. CTE names and unqualified function calls are not tables.
+    """
+    refs: list[str] = []
+    ctes: set[str] = set()
+
+    def add(first: str, table: str | None) -> None:
+        name = first.strip('"')
+        if table:
+            refs.append(name + "." + table.strip('"'))
+        elif name.lower() not in _NOT_A_TABLE:
+            refs.append(name)
+
+    def read_clauses(text: str) -> None:
+        ctes.update(m[1].strip('"').lower() for m in _CTE_RE.finditer(text))
+        for clause in _CLAUSE_END_RE.split(text):
+            start = _CLAUSE_START_RE.search(clause)
+            if start is None:
+                continue
+            for m in _SOURCE_RE.finditer(clause, start.start()):
+                if m[2] or not m[3]:
+                    add(m[1], m[2])
+        for m in _TARGET_RE.finditer(text):
+            if not m[1]:
+                add(m[2], m[3])
+
+    text = _DISTINCT_FROM_RE.sub("=", _without_strings_and_comments(sql)).replace("[", "(").replace("]", ")")
+    while group := _GROUP_RE.search(text):
+        before, body = group[1] or "", group[2]
+        lead = before.strip().upper()
+        if lead in ("FROM", "JOIN") and not _SUBQUERY_RE.match(body):
+            read_clauses(f"FROM {body}")  # FROM (a JOIN b ON ...) is a list of tables, not a subquery.
+        elif lead in ("", "FROM", "JOIN"):
+            read_clauses(body)  # A subquery, a CTE, a column list or call arguments.
+        # EXTRACT(field FROM source) and its kind name no table.
+        text = f"{text[: group.start()]}{before} [] {text[group.end() :]}"
+    # A parenthesis without its pair comes from SQL split over several strings.
+    read_clauses(text.replace("(", " [] ;").replace(")", ";"))
+
+    return [ref for ref in refs if ref.lower() not in ctes]
 
 
 def _discover_modules(modules_dir: Path) -> dict[str, str]:
@@ -127,11 +187,15 @@ def _extract_imports(py_file: Path, root: Path = ROOT_DIR) -> list[str]:
     tree = ast.parse(source, filename=str(py_file))
     current_pkg = _module_name_for_path(py_file.parent / "__init__.py", root)
     imports: list[str] = []
+    names: dict[str, str] = {}  # what each imported name stands for
+    inner = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imports.append(alias.name)
+                package = alias.name.split(".")[0]
+                names[alias.asname or package] = alias.name if alias.asname else package
         elif isinstance(node, ast.ImportFrom):
             base = node.module or ""
             if node.level > 0:
@@ -143,10 +207,30 @@ def _extract_imports(py_file: Path, root: Path = ROOT_DIR) -> list[str]:
                 imports.append(base)
                 for alias in node.names:
                     candidate = f"{base}.{alias.name}"
+                    names[alias.asname or alias.name] = candidate
                     candidate_file = root.joinpath(*candidate.split(".")).with_suffix(".py")
                     candidate_pkg = root.joinpath(*candidate.split("."), "__init__.py")
                     if candidate_file.exists() or candidate_pkg.exists():
                         imports.append(candidate)
+                    elif alias.name == "*" and base in ("modular_monolith", "modular_monolith.modules"):
+                        imports.append("modular_monolith.modules.*")
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if function in ("import_module", "__import__") and isinstance(node.args[0].value, str):
+                imports.append(node.args[0].value)
+
+    # A package reaches its submodules by attribute: `import modular_monolith` and `modular_monolith.modules.x.domain`.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and id(node) not in inner:
+            path: list[str] = []
+            while isinstance(node, ast.Attribute):
+                path.insert(0, node.attr)
+                node = node.value
+            if isinstance(node, ast.Name) and node.id in names:
+                dotted = ".".join([names[node.id], *path])
+                through_package = names[node.id] in ("modular_monolith", "modular_monolith.modules")
+                if through_package and _module_area(dotted) is not None:
+                    imports.append(dotted)
 
     return imports
 
@@ -383,6 +467,10 @@ def _scan_sql(modules_dir: Path, mod: str, modules: dict[str, str]) -> tuple[int
     """The number of SQL strings in the module, and every table reference outside the schema it owns."""
     owned_schema = modules[mod]
     foreign_schemas = [schema for schema in modules.values() if schema != owned_schema]
+    # A piece of a statement, as in "SELECT id " + "FROM orders.orders", counts when it names a module's table.
+    fragment_re = re.compile(
+        rf"\b(?:FROM|JOIN|USING|INTO|UPDATE)\s+\"?(?:{'|'.join(modules.values())})\"?\s*\.", re.IGNORECASE
+    )
     sql_count = 0
     violations: list[str] = []
     for py_file in sorted((modules_dir / mod).rglob("*.py")):
@@ -391,12 +479,12 @@ def _scan_sql(modules_dir: Path, mod: str, modules: dict[str, str]) -> tuple[int
             if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
                 continue
             raw = node.value
-            if not _SQL_STATEMENT_RE.search(raw):
+            if not _SQL_STATEMENT_RE.search(raw) and not fragment_re.search(raw):
                 continue
 
             sql_count += 1
             where = f"{mod}/{py_file.name}:{node.lineno}"
-            cleaned = _LINE_COMMENT_RE.sub("", _SINGLE_QUOTED_RE.sub("''", raw))
+            cleaned = _without_strings_and_comments(raw).replace('"', "")
 
             if re.search(r"\bpublic\.", cleaned, re.IGNORECASE):
                 violations.append(f"{where} references 'public.'")
@@ -413,13 +501,9 @@ def _scan_sql(modules_dir: Path, mod: str, modules: dict[str, str]) -> tuple[int
             if schema_match and schema_match.group(1).lower() != owned_schema:
                 violations.append(f"{where} creates foreign schema '{schema_match.group(1)}'")
 
-            # A row-lock clause has no target table after its UPDATE keyword.
-            cleaned = re.sub(r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\s+SKIP\s+LOCKED\b", "", cleaned, flags=re.I)
-            for pattern in _TABLE_REF_PATTERNS:
-                for match in pattern.finditer(cleaned):
-                    table_ref = match.group(1)
-                    if not table_ref.lower().startswith(f"{owned_schema}."):
-                        violations.append(f"{where} unqualified or foreign table '{table_ref}'")
+            for table_ref in _referenced_tables(raw):
+                if not table_ref.lower().startswith(f"{owned_schema}."):
+                    violations.append(f"{where} unqualified or foreign table '{table_ref}'")
     return sql_count, violations
 
 
@@ -446,12 +530,8 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
         for mod in MODULES:
             sql_count, violations = _scan_sql(MODULES_DIR, mod, MODULES)
             self.assertEqual([], violations, f"SQL schema-per-module violations: {violations}")
-            self.assertGreater(
-                sql_count,
-                0,
-                f"Found no SQL in module '{mod}': its queries and locks belong in its database/ or features/",
-            )
             total += sql_count
+        # A new module may have no SQL yet, but a scan that finds next to none is broken.
         self.assertGreaterEqual(total, 8, f"Expected SQL statements in the modules, found only {total}")
 
     def test_inventory_stock_reservation_uses_ordered_for_update_lock_and_xmin(self) -> None:
@@ -515,6 +595,87 @@ class UnregisteredModuleTests(unittest.TestCase):
             violations,
         )
         self.assertIn("billing/list_all.py:2 references foreign schema 'purchase_orders.'", violations)
+
+    def test_a_module_without_sql_or_use_cases_passes(self) -> None:
+        self._write_module("billing", "billing", "", "")
+        (self.modules_dir / "billing" / "features" / "list_all.py").unlink()
+        self.assertEqual([], self._violations())
+
+    def test_every_way_to_name_another_modules_internals_is_reported(self) -> None:
+        for imports in (
+            "from modular_monolith.modules import purchase_orders",
+            "from modular_monolith.modules import purchase_orders as po",
+            "from modular_monolith.modules import *",
+            "import modular_monolith.modules.purchase_orders.domain as po",
+            "from ...purchase_orders.domain import PurchaseOrder",
+            "from ... import purchase_orders",
+            "import modular_monolith\nmodular_monolith.modules.purchase_orders.domain.PurchaseOrder()",
+            "import modular_monolith.common.domain\nx: modular_monolith.modules.purchase_orders.domain.PurchaseOrder",
+            "from modular_monolith import modules as m\nm.purchase_orders.domain.PurchaseOrder()",
+            "import importlib\nimportlib.import_module('modular_monolith.modules.purchase_orders.domain')",
+        ):
+            with self.subTest(imports):
+                self._write_module("billing", "billing", imports, "")
+                self.assertRegex(
+                    "\n".join(self._violations()), r"^modular_monolith\.modules\.billing\.features\.list_all -> "
+                )
+
+        self._write_module(
+            "billing",
+            "billing",
+            "import modular_monolith.modules.purchase_orders.contracts as po\n"
+            "from ...purchase_orders.contracts import PurchaseOrderPlaced\n"
+            "from .. import database\n"
+            "from modular_monolith import modules\n"
+            "modules.purchase_orders.contracts.PurchaseOrderPlaced()\n"
+            "modules.billing.domain.Invoice()\n"
+            "purchase_orders = object()\n"
+            "purchase_orders.domain.anything()",
+            "",
+        )
+        self.assertEqual([], self._violations())
+
+    def test_every_table_in_a_from_list_is_read(self) -> None:
+        for sql in (
+            "SELECT 1 FROM billing.a x, purchase_orders.lines y",
+            "SELECT x.id,\n y.id\nFROM billing.a AS x,\n     purchase_orders.lines AS y\nWHERE x.id = y.id",
+            "SELECT 1 FROM billing.a x JOIN billing.b y ON y.id = x.id, purchase_orders.lines l",
+            "SELECT 1 FROM billing.a x, LATERAL (SELECT 1, 2 FROM billing.b) y, purchase_orders.lines l",
+            "SELECT 1 FROM billing.a x, unnest($1::int[], $2::int[]) u, purchase_orders.lines",
+            "SELECT (SELECT count(*) FROM billing.a x, purchase_orders.lines y), 2",
+            "SELECT 1 FROM (billing.a x CROSS JOIN purchase_orders.lines y)",
+            "DELETE FROM billing.a USING billing.b, purchase_orders.lines l",
+            "UPDATE billing.a AS x SET n = 1 FROM billing.b, purchase_orders.lines l",
+            'SELECT 1 FROM billing.a, "purchase_orders"."lines"',
+            "SELECT 1 FROM billing.a, -- it's here\n purchase_orders.lines",
+        ):
+            with self.subTest(sql):
+                foreign = [ref for ref in _referenced_tables(sql) if not ref.startswith("billing.")]
+                self.assertEqual(["purchase_orders.lines"], foreign)
+        self.assertEqual(["billing.a", "lines"], _referenced_tables("SELECT 1 FROM billing.a x, lines y"))
+        self.assertEqual(["lines"], _referenced_tables("INSERT INTO lines (id, n) VALUES ($1, $2)"))
+
+        for sql in (
+            "SELECT x.id, lower(x.m), y.n FROM billing.a x ORDER BY x.id, y.n",
+            "SELECT x.id FROM billing.a x JOIN billing.b y ON lower(x.m, y.m) = 1 WHERE x.id = 1 GROUP BY x.id, y.n",
+            "SELECT t.id FROM unnest(%s::uuid[], %s::int[]) AS t(id, n), billing.a",
+            "WITH a AS (SELECT 1 FROM billing.a), b (m, n) AS (SELECT 1, 2 FROM a) SELECT 1 FROM a, b",
+            "SELECT EXTRACT(EPOCH FROM x.created_at), x.id FROM billing.a x",
+            "UPDATE billing.a SET m = 1, n = 2 WHERE o IS DISTINCT FROM p RETURNING m, n",
+            "INSERT INTO billing.a (m, n) SELECT x.m, x.n FROM billing.b x ON CONFLICT (m) DO UPDATE SET n = 1, o = 2",
+            "SELECT 'FROM b, c', x.n FROM billing.a x FOR UPDATE OF x SKIP LOCKED",
+        ):
+            with self.subTest(sql):
+                self.assertEqual([], [ref for ref in _referenced_tables(sql) if not ref.startswith("billing.")])
+
+    def test_quoted_and_split_statements_are_reported(self) -> None:
+        for sql in (
+            'SELECT id FROM billing.invoices, \\"purchase_orders\\".\\"lines\\"',
+            'SELECT id " + " FROM purchase_orders.lines',
+        ):
+            with self.subTest(sql):
+                self._write_module("billing", "billing", "", sql)
+                self.assertRegex("\n".join(self._violations()), "foreign table 'purchase_orders.lines'")
 
     def test_a_missing_part_is_reported(self) -> None:
         (self.modules_dir / "purchase_orders" / "domain" / "__init__.py").unlink()
