@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Database;
@@ -48,6 +50,10 @@ public sealed partial class SchemaPerModuleTests
             using (context)
             {
                 Assert.Equal(expectedSchema, context.Model.GetDefaultSchema());
+                var migrations = context.GetService<IMigrationsAssembly>();
+                string expectedNamespace = $"{context.GetType().Namespace}.Migrations";
+                Assert.Equal(expectedNamespace, Assert.Single(migrations.Migrations).Value.Namespace);
+                Assert.Equal(expectedNamespace, migrations.ModelSnapshot?.GetType().Namespace);
 
                 IEntityType[] entityTypes = context.Model.GetEntityTypes().ToArray();
                 Assert.NotEmpty(entityTypes);
@@ -108,11 +114,6 @@ public sealed partial class SchemaPerModuleTests
         string moduleFolder = Path.Combine(root, "src", "Api", "Modules", moduleName);
         Assert.True(Directory.Exists(moduleFolder));
 
-        HashSet<string> allKnownSchemas = ModuleDescriptorCatalog.All
-            .Select(m => m.Schema)
-            .Append("public")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         string[] csFiles = Directory.GetFiles(moduleFolder, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}Migrations{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                            !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
@@ -144,12 +145,9 @@ public sealed partial class SchemaPerModuleTests
                         string.IsNullOrWhiteSpace(schemaToken),
                         $"Unqualified SQL table reference '{tableToken}' found in {Path.GetRelativePath(root, file)}. Always prefix tables with '{current.Schema}.'.");
 
-                    if (allKnownSchemas.Contains(schemaToken))
-                    {
-                        Assert.True(
-                            string.Equals(schemaToken, current.Schema, StringComparison.OrdinalIgnoreCase),
-                            $"Cross-schema SQL violation in module '{moduleName}' ({Path.GetRelativePath(root, file)}): referenced '{schemaToken}.{tableToken}', but module owns only '{current.Schema}'.");
-                    }
+                    Assert.True(
+                        string.Equals(schemaToken, current.Schema, StringComparison.OrdinalIgnoreCase),
+                        $"Cross-schema SQL violation in module '{moduleName}' ({Path.GetRelativePath(root, file)}): referenced '{schemaToken}.{tableToken}', but module owns only '{current.Schema}'.");
                 }
             }
         }
