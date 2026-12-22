@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
+import { sortGoImports } from "./skeleton-edits.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -195,6 +196,7 @@ function applyProjectIdentity(root, runtime, projectName) {
       replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${module}`);
       for (const file of walkFiles(root).filter((f) => /\.(go|sh|ps1|md|ya?ml)$|Dockerfile$/.test(f))) {
         replaceInFile(file, templateModule, module, { required: false });
+        if (file.endsWith(".go")) fs.writeFileSync(file, sortGoImports(fs.readFileSync(file, "utf8")), "utf8");
       }
       break;
     }

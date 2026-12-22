@@ -247,6 +247,19 @@ export function alignGoConstants(text) {
   });
 }
 
+/** Go: sorts each group of imports by path the way gofmt does. A new module path changes the order. */
+export function sortGoImports(text) {
+  return text.replace(/^import \(\n([\s\S]*?)^\)/gm, (_, body) => {
+    const groups = body.trimEnd().split(/\n\s*\n/).map((group) => {
+      const rows = group.split("\n").map((line) => ({ line, path: /"([^"]+)"/.exec(line)?.[1] }));
+      // A comment line belongs to the import after it, so leave such a group alone.
+      if (rows.some((row) => row.path === undefined)) return group;
+      return rows.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((row) => row.line).join("\n");
+    });
+    return `import (\n${groups.join("\n\n")}\n)`;
+  });
+}
+
 /** Java: drops single-type and static imports the file no longer uses. */
 export function dropUnusedJavaImports(source) {
   return source.tidy((t) => {
