@@ -257,9 +257,9 @@ class DomainAndFacadeUnitTests {
         when(db.existsByEmail("a@b.io")).thenReturn(true);
         var handler = new ProvisionExternalUserCommandHandler(Clock.fixed(NOW), db);
 
-        assertEquals(winner.id(), handler.handle(new ProvisionExternalUserCommand("first", "A@b.io", "A", "B")).value());
+        assertEquals(winner.id(), handler.handle(new ProvisionExternalUserCommand("first", "A@b.io", "A", "B", false)).value());
         assertEquals(UserErrors.EMAIL_ALREADY_IN_USE,
-                handler.handle(new ProvisionExternalUserCommand("other", "a@b.io", "A", "B")).error());
+                handler.handle(new ProvisionExternalUserCommand("other", "a@b.io", "A", "B", false)).error());
     }
 
     @Test
