@@ -345,6 +345,17 @@ public sealed class InMemoryEventBusTests
     }
 
     [Fact]
+    public void Subscriptions_RejectConflictingConsumersForTheSameQueue()
+    {
+        var first = EventBusSubscription.Create<AlphaTopicIntegrationEvent, AlphaConsumerOne>("shared");
+        var otherHandler = EventBusSubscription.Create<AlphaTopicIntegrationEvent, AlphaConsumerTwo>("SHARED");
+        var otherTopic = EventBusSubscription.Create<BetaTopicIntegrationEvent, BetaConsumer>("shared");
+
+        Assert.Throws<InvalidOperationException>(() => new EventBusSubscriptions([first, otherHandler]));
+        Assert.Throws<InvalidOperationException>(() => new EventBusSubscriptions([first, otherTopic]));
+    }
+
+    [Fact]
     public void AddEventBus_RejectsUnknownTransport()
     {
         ConfigurationBuilder configBuilder = new();

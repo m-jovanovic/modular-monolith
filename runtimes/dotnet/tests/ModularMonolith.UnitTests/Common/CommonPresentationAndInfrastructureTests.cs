@@ -218,6 +218,8 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         // Registering different DbContext on same schema throws
         Assert.Throws<InvalidOperationException>(() => registry.Register(modConflict));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta" }));
+        Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta", DbContextType = typeof(int) }));
     }
 
     [Fact]
