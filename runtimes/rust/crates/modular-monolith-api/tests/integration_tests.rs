@@ -2477,10 +2477,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .is_err());
 
     let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
+        let fixed =
+            modular_monolith_common::kernel::Clock::from_fn(|| chrono::DateTime::UNIX_EPOCH);
         let oid = PlaceOrderHandler::handle(
             &app.orders.db,
             app.orders.catalog_public_api.as_ref(),
-            &app.orders.clock,
+            &fixed,
             PlaceOrderCommand {
                 customer_id: direct_cust_id,
                 fallback_email: None,
@@ -2497,7 +2499,15 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             },
         )
         .await?;
-        ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, oid).await?;
+        ConfirmOrderStockHandler::handle(&app.orders.db, &fixed, oid).await?;
+        let stored = app
+            .orders
+            .db
+            .get_order_by_id_for_update(oid)
+            .await?
+            .unwrap();
+        assert_eq!(stored.status.as_str(), "Confirmed");
+        assert_eq!(stored.updated_at_utc, fixed.utc_now());
         Ok(oid)
     })
     .await
