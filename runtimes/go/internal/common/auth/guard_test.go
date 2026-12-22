@@ -43,6 +43,34 @@ func (s *stubPermSvc) GetOrProvisionExternalUser(_ context.Context, _ ExternalId
 	return s.provRes, s.provErr
 }
 
+type roleChangeDuringLookup struct {
+	stubPermSvc
+	cache *Cache
+}
+
+func (s *roleChangeDuringLookup) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[UserPermissions], error) {
+	result, err := s.stubPermSvc.GetUserPermissions(ctx, identityID)
+	// The role change commits after the permissions were read, before the guard can cache them.
+	s.cache.Remove("auth:permissions:" + identityID)
+	return result, err
+}
+
+func TestGuardDoesNotCachePermissionsReadBeforeRoleChange(t *testing.T) {
+	cache := NewCache()
+	claims := TokenClaims{IdentityID: "changing-role"}
+	before := UserPermissions{UserID: uuid.New(), Permissions: map[string]struct{}{"users:modify": {}}}
+	service := &roleChangeDuringLookup{stubPermSvc: stubPermSvc{getRes: domain.Success(before)}, cache: cache}
+	guard := newStubGuard(stubVerifier{}, service, cache, false)
+	if _, ok, err := guard.resolvePermissions(t.Context(), claims); !ok || err != nil {
+		t.Fatalf("initial lookup failed: %v", err)
+	}
+	service.getRes = domain.Success(UserPermissions{UserID: before.UserID})
+	perms, ok, err := guard.resolvePermissions(t.Context(), claims)
+	if err != nil || !ok || perms.Has("users:modify") {
+		t.Fatalf("unexpected permissions after role change: %+v, %v", perms, err)
+	}
+}
+
 func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	uid := uuid.New()
 	cache := NewCache()
