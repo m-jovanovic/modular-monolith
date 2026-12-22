@@ -894,6 +894,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         product_id, _sku = self._create_active_product_and_wait_stock(
             sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price=125.00
         )
+        renamed = self.client.put(
+            f"/api/catalog/products/{product_id}",
+            headers=self.catalog_headers,
+            json={"name": "Renamed after publication", "weightGrams": 120},
+        )
+        self.assertEqual(204, renamed.status_code, renamed.text)
 
         # Duplicate product lines in request are consolidated (1 + 2 = 3)
         r_order = self.client.post(
@@ -925,6 +931,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(confirmed)
         self.assertEqual(1, len(confirmed["items"]))
         self.assertEqual(3, confirmed["items"][0]["quantity"])
+        self.assertEqual("Renamed after publication", confirmed["items"][0]["productName"])
         self.assertEqual(375.0, confirmed["totalAmount"])
 
         # Orders list & overview & 404
@@ -958,6 +965,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(shipment)
+        self.assertEqual(confirmed["items"][0]["productName"], shipment["items"][0]["productName"])
         shipment_id = shipment["id"]
 
         other_email = f"other-{uuid4().hex}@example.test"
