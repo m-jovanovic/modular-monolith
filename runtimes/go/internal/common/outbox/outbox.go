@@ -135,7 +135,7 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, insertConsumer, markProcessed, markFailed, purgeOutbox, purgeInbox string
+	claim, consumers, insertConsumer, markProcessed, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
 }
 
 // purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
@@ -180,6 +180,15 @@ func queriesFor(schema string) queries {
 		markFailed: `UPDATE ` + messages + `
 			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
 			WHERE id = $1`,
+		listFailed: `SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, coalesce(error, '')
+			FROM ` + messages + `
+			WHERE processed_on_utc IS NULL AND attempt_count > 0
+			ORDER BY (attempt_count >= $1) DESC, occurred_on_utc DESC, id DESC
+			LIMIT $2`,
+		// The attempt count stays above zero, so the handlers that already ran are still skipped.
+		retry: `UPDATE ` + messages + `
+			SET attempt_count = LEAST(1, $2 - 1), next_attempt_on_utc = NULL
+			WHERE id = $1 AND processed_on_utc IS NULL AND attempt_count > 0`,
 	}
 }
 
@@ -346,6 +355,9 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 		} else {
 			failed++
 			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
+			if msg.attempts+1 >= p.opts.MaxAttempts {
+				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
+			}
 			p.logFailure(ctx, msg, dispatchErr)
 			_, err = tx.Exec(ctx, p.sql.markFailed, msg.id, truncate(dispatchErr.Error()), p.opts.RetryDelay)
 		}

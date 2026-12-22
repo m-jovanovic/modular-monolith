@@ -136,8 +136,8 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     let sink = SpanSink::in_memory();
     let runtime = create_event_bus(config(EventBusTransport::InMemory, 3), Some(sink.clone()));
     let healthy = counter(&runtime.subscriptions, "mod-a.sample-alpha", 0);
-    // Fails 3 times -> dead-lettered on the first publish, succeeds on replay (4th call).
-    let flaky = counter(&runtime.subscriptions, "mod-b.sample-alpha", 3);
+    // Fails 6 times -> dead-lettered on the first publish and on the first replay, then succeeds.
+    let flaky = counter(&runtime.subscriptions, "mod-b.sample-alpha", 6);
     let unrelated = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&unrelated);
     runtime
@@ -189,10 +189,41 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     assert_eq!(letters.len(), 1);
     assert_eq!(letters[0].subscription_name, "mod-b.sample-alpha");
     assert_eq!(letters[0].attempts, 3);
-    assert!(!runtime.diagnostics.replay_dead_letter(Uuid::now_v7()).await);
-    assert!(runtime.diagnostics.replay_dead_letter(letters[0].id).await);
+    assert!(runtime
+        .diagnostics
+        .replay_dead_letter(Uuid::now_v7())
+        .await
+        .is_none());
+    // A replay that fails again reports the handler's error and keeps the dead letter and its id.
+    assert_eq!(
+        runtime.diagnostics.replay_dead_letter(letters[0].id).await,
+        Some(Err("transient failure #6".into()))
+    );
+    let kept = runtime.diagnostics.dead_letters();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, letters[0].id);
+    assert_eq!(kept[0].error_message, "transient failure #6");
+    assert_eq!(
+        runtime.diagnostics.replay_dead_letter(letters[0].id).await,
+        Some(Ok(()))
+    );
     assert!(runtime.diagnostics.dead_letters().is_empty());
-    assert_eq!(flaky.load(Ordering::SeqCst), 4);
+    assert_eq!(flaky.load(Ordering::SeqCst), 7);
+
+    // The in-memory bus has no dead-letter queue, so there is nothing to redrive.
+    assert!(snap
+        .subscriptions
+        .iter()
+        .all(|s| s.dead_letter_queue_messages == 0));
+    assert_eq!(
+        runtime.diagnostics.redrive("mod-b.sample-alpha").await,
+        Some(Ok(0))
+    );
+    assert!(runtime
+        .diagnostics
+        .redrive("nobody.listens")
+        .await
+        .is_none());
 
     // No subscribers for a topic is fine; a malformed payload cannot be committed.
     runtime
@@ -459,6 +490,21 @@ async fn rabbitmq_handles_the_deliveries_of_one_queue_concurrently() {
     runtime.bus.stop().await;
 }
 
+#[tokio::test]
+async fn rabbitmq_without_a_broker_has_no_dead_letters_and_cannot_redrive() {
+    let mut cfg = config(EventBusTransport::RabbitMq, 1);
+    cfg.rabbitmq.connection_string = "amqp://guest:guest@127.0.0.1:1/".into();
+    let runtime = create_event_bus(cfg, None);
+    counter(&runtime.subscriptions, "offline.sample-alpha", 0);
+    runtime.bus.start().await.unwrap();
+
+    let snap = runtime.diagnostics.snapshot().await;
+    assert_eq!(snap.subscriptions[0].dead_letter_queue_messages, 0);
+    let redriven = runtime.diagnostics.redrive("offline.sample-alpha").await;
+    assert_eq!(redriven.unwrap().unwrap_err().code, "EventBus.Disconnected");
+    runtime.bus.stop().await;
+}
+
 /// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
 #[tokio::test]
 async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
@@ -468,12 +514,14 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
     {
         return;
     }
-    let runtime = create_event_bus(config(EventBusTransport::RabbitMq, 2), None);
+    let sink = SpanSink::in_memory();
+    let runtime = create_event_bus(config(EventBusTransport::RabbitMq, 2), Some(sink.clone()));
     let suffix = Uuid::now_v7().simple().to_string();
     let healthy_name: &'static str = Box::leak(format!("test-{suffix}.healthy").into_boxed_str());
     let poison_name: &'static str = Box::leak(format!("test-{suffix}.poison").into_boxed_str());
     let healthy = counter(&runtime.subscriptions, healthy_name, 0);
-    let poison = counter(&runtime.subscriptions, poison_name, u32::MAX);
+    // Two failures each for the delivery, the replay and the first redrive; then it succeeds.
+    let poison = counter(&runtime.subscriptions, poison_name, 6);
     runtime.bus.start().await.unwrap();
 
     // A publish is confirmed by the broker, not by the subscribers.
@@ -500,7 +548,73 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
     assert_eq!(snap.total_dead_lettered, 1);
     let letters = runtime.diagnostics.dead_letters();
     assert_eq!(letters.len(), 1);
-    assert!(runtime.diagnostics.replay_dead_letter(letters[0].id).await);
+    assert_eq!(
+        runtime.diagnostics.replay_dead_letter(letters[0].id).await,
+        Some(Err("transient failure #4".into()))
+    );
     assert_eq!(poison.load(Ordering::SeqCst), 4);
+
+    // Redriving moves the message once even though it fails again and comes back.
+    wait_for_dead_letter_queue(&runtime, poison_name, 1).await;
+    assert_eq!(runtime.diagnostics.redrive(poison_name).await, Some(Ok(1)));
+    wait_for_calls(&poison, 6).await;
+    wait_for_dead_letter_queue(&runtime, poison_name, 1).await;
+    let kept = runtime.diagnostics.dead_letters();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, letters[0].id, "the copy has the same event id");
+
+    // A queue that does not exist fails on the redrive's own channel; the bus keeps working.
+    let missing = runtime.bus.redrive("nobody.listens").await;
+    assert_eq!(missing.unwrap_err().code, "EventBus.RedriveFailed");
+
+    // Now the handler succeeds, and the other subscriber of the topic never got a second copy.
+    assert_eq!(runtime.diagnostics.redrive(poison_name).await, Some(Ok(1)));
+    wait_for_calls(&poison, 7).await;
+    assert!(runtime.diagnostics.wait_for_idle(WAIT).await);
+    wait_for_dead_letter_queue(&runtime, poison_name, 0).await;
+    assert!(runtime.diagnostics.dead_letters().is_empty());
+    assert_eq!(poison.load(Ordering::SeqCst), 7);
+    assert_eq!(healthy.load(Ordering::SeqCst), 1);
+    let spans = sink.recorded();
+    assert!(
+        spans.iter().all(|s| s.trace_id == spans[0].trace_id),
+        "a redriven message keeps its trace"
+    );
     runtime.bus.stop().await;
+}
+
+async fn wait_for_calls(calls: &AtomicU32, expected: u32) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while calls.load(Ordering::SeqCst) < expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the handler was not called {expected} times"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_for_dead_letter_queue(
+    runtime: &EventBusRuntime,
+    subscription: &str,
+    expected: usize,
+) {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let snap = runtime.diagnostics.snapshot().await;
+        let row = snap
+            .subscriptions
+            .iter()
+            .find(|s| s.subscription_name == subscription)
+            .expect("known subscription");
+        if row.dead_letter_queue_messages == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {expected} messages in the dead-letter queue, found {}",
+            row.dead_letter_queue_messages
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

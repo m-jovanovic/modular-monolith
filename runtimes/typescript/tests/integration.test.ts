@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
+import amqp from "amqplib";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
@@ -13,7 +14,8 @@ import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inb
 import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import type { IDomainEvent } from "../src/common/domain/index.js";
-import { ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { listFailedOutboxMessages, ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, retryFailedOutboxMessage } from "../src/common/outbox/outbox.js";
+import { MetricNames, metrics } from "../src/common/metrics.js";
 import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js";
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
 import { createShipmentDeliveredIntegrationEvent, createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
@@ -39,6 +41,8 @@ const TEST_TRANSPORT_ENV: Record<string, string> = {
   Outbox__RetryDelaySeconds: "0",
   RateLimiting__AuthPermitLimit: "10000",
 };
+const RABBITMQ_AVAILABLE =
+  Boolean(process.env["APP_TEST_RABBITMQ_URL"]?.trim()) || TEST_TRANSPORT_ENV["EventBus__Transport"]!.toLowerCase() === "rabbitmq";
 
 async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -735,7 +739,15 @@ describe(
       );
       assert.equal(openapi.status, 200);
       assert.equal(openapi.data.openapi, "3.1.0");
-      assert.ok(Object.keys(openapi.data.paths).length >= 25);
+      const operations = Object.values(openapi.data.paths).reduce<number>((sum, path) => sum + Object.keys(path as object).length, 0);
+      assert.equal(operations, 45, "all 46 endpoints except the OpenAPI document itself");
+      for (const [path, method] of [
+        ["/api/system/event-bus/subscriptions/{name}/redrive", "post"],
+        ["/api/system/outbox/failed", "get"],
+        ["/api/system/outbox/{module}/{id}/retry", "post"],
+      ] as const) {
+        assert.ok(method in (openapi.data.paths[path] as object), `${method} ${path} is documented`);
+      }
 
       // Dead-letter replay authorization & 404 paths
       assert.equal(
@@ -767,6 +779,38 @@ describe(
         ).status,
         404,
       );
+
+      // A parked outbox message is listed and can be retried once it is known.
+      const parkedId = newUuid();
+      await runtime.pool.query(
+        `INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error)
+         VALUES ($1, 'Unknown.v1', '{}'::jsonb, now(), 100, 'broken')`,
+        [parkedId],
+      );
+      try {
+        const failed = await reqJson<Array<Record<string, unknown>>>(runtime, "GET", "/api/system/outbox/failed", {
+          token: adminToken,
+        });
+        assert.equal(failed.status, 200);
+        const { occurredOnUtc, ...parked } = failed.data.find((m) => m["id"] === parkedId)!;
+        assert.match(String(occurredOnUtc), /^\d{4}-\d\d-\d\dT[\d:]+\.\d{6}Z$/);
+        assert.deepEqual(parked, {
+          id: parkedId, module: "Orders", type: "Unknown.v1", attempts: 100, isParked: true, nextAttemptOnUtc: null, error: "broken",
+        });
+        assert.equal((await reqJson(runtime, "GET", "/api/system/outbox/failed")).status, 401);
+        assert.equal((await reqJson(runtime, "GET", "/api/system/outbox/failed", { token: buyerToken })).status, 403);
+
+        const retryStatus = async (module: string, id: string, token: string): Promise<number> =>
+          (await reqJson(runtime, "POST", `/api/system/outbox/${module}/${id}/retry`, { token })).status;
+        assert.equal(await retryStatus("orders", parkedId, buyerToken), 403);
+        assert.equal(await retryStatus("catalog", parkedId, adminToken), 404);
+        assert.equal(await retryStatus("unknown", parkedId, adminToken), 404);
+        assert.equal(await retryStatus("orders", newUuid(), adminToken), 404);
+        assert.equal(await retryStatus("orders", "not-a-uuid", adminToken), 404);
+        assert.equal(await retryStatus("orders", parkedId, adminToken), 204);
+      } finally {
+        await runtime.pool.query("DELETE FROM orders.outbox_messages WHERE id = $1", [parkedId]);
+      }
 
       // Auth middleware edge cases: non-Bearer, invalid token, valid token for non-existent user
       assert.equal(
@@ -2803,6 +2847,7 @@ describe(
       }));
       return new ModuleOutboxProcessor({
         pool,
+        moduleName: "OutboxProbe",
         schemaName: SCHEMA,
         contextName: "OutboxProbe",
         signal,
@@ -2917,6 +2962,77 @@ describe(
       } finally {
         twoInFlight.open();
         await processor.stop();
+      }
+    });
+
+    it("failed messages are listed parked first, and a retry runs a parked one again", async () => {
+      await pool.query(`TRUNCATE ${SCHEMA}.outbox_messages, ${SCHEMA}.outbox_message_consumers`);
+      let calls = 0;
+      const signal = new OutboxWakeupSignal();
+      const processor = probeProcessor(signal, async (ev) => {
+        if (ev.seq === 0) {
+          calls += 1;
+          throw new Error("always fails");
+        }
+      });
+      const drain = async (): Promise<void> => {
+        while ((await processor.processBatch()) > 0) {
+          // until nothing is due
+        }
+      };
+      const parkedMetric = (): number => {
+        const metric = metrics.collect().find((m) => (m as { name: string }).name === MetricNames.outboxParked) as
+          | { sum: { dataPoints: Array<{ attributes: Array<{ value: { stringValue?: string } }>; asInt: string }> } }
+          | undefined;
+        const point = metric?.sum.dataPoints.find((p) => p.attributes[0]!.value.stringValue === "OutboxProbe");
+        return Number(point?.asInt ?? 0);
+      };
+      const wasRecording = metrics.recording;
+      metrics.setRecording(true);
+      try {
+        const [parkedId, processedId] = (await insertProbeMessages(2)) as [string, string];
+        await drain();
+        assert.equal(calls, 3, "the poison message uses up maxAttempts");
+        assert.equal(parkedMetric(), 1, "only the last failure parks the message");
+
+        // Two newer messages that still have attempts left, one microsecond apart, come after the parked one.
+        const [older, newer] = [newUuid(), newUuid()];
+        await pool.query(
+          `INSERT INTO ${SCHEMA}.outbox_messages (id, type, content, occurred_on_utc, attempt_count, next_attempt_on_utc, error)
+           VALUES ($1, 'Later.v1', '{}', '2099-01-01T00:00:00.000001Z', 1, '2099-01-02T00:00:00Z', NULL),
+                  ($2, 'Later.v1', '{}', '2099-01-01T00:00:00.000002Z', 2, NULL, 'x')`,
+          [older, newer],
+        );
+        const failed = await listFailedOutboxMessages([processor]);
+        assert.deepEqual(failed.map((m) => m.id), [parkedId, newer, older]);
+        const { occurredOnUtc: _, ...parked } = failed[0]!;
+        assert.deepEqual(parked, {
+          id: parkedId, module: "OutboxProbe", type: "OutboxProbeDomainEvent.v1", attempts: 3, isParked: true,
+          nextAttemptOnUtc: null, error: "always fails",
+        });
+        assert.deepEqual(failed[2], {
+          id: older, module: "OutboxProbe", type: "Later.v1", occurredOnUtc: "2099-01-01T00:00:00.000001Z", attempts: 1,
+          isParked: false, nextAttemptOnUtc: "2099-01-02T00:00:00.000000Z", error: "",
+        });
+        await pool.query(`DELETE FROM ${SCHEMA}.outbox_messages WHERE id = ANY($1::uuid[])`, [[older, newer]]);
+
+        // The module name is case-insensitive; the count stays above zero so finished handlers are still skipped.
+        assert.equal(await retryFailedOutboxMessage([processor], "outboxprobe", parkedId), true);
+        await within(signal.waitForSignalOrTimeout(60 * 60 * 1000), "the retry to wake the outbox");
+        const retried = await pool.query(
+          `SELECT attempt_count, next_attempt_on_utc FROM ${SCHEMA}.outbox_messages WHERE id = $1`,
+          [parkedId],
+        );
+        assert.deepEqual(retried.rows, [{ attempt_count: 1, next_attempt_on_utc: null }]);
+        await drain();
+        assert.equal(calls, 5, "a retried message gets maxAttempts - 1 more attempts");
+        assert.equal(parkedMetric(), 2);
+
+        for (const [module, id] of [["OutboxProbe", processedId], ["OutboxProbe", newUuid()], ["Unknown", parkedId]] as const) {
+          assert.equal(await retryFailedOutboxMessage([processor], module, id), false, `${module}/${id} must not be retried`);
+        }
+      } finally {
+        metrics.setRecording(wasRecording);
       }
     });
 
@@ -3086,3 +3202,110 @@ describe(
     });
   },
 );
+
+describe("RabbitMQ dead-letter redrive (integration)", { skip: !RABBITMQ_AVAILABLE }, () => {
+  interface RedriveEvent extends IIntegrationEvent {
+    readonly eventTypeName: "RedriveProbeIntegrationEvent";
+  }
+
+  it("moves a dead letter once, only to the subscription that failed, until its handler succeeds", async () => {
+    const url = TEST_TRANSPORT_ENV["EventBus__RabbitMq__ConnectionString"]!;
+    const prefix = `ts-test-${newUuid().slice(-12)}`;
+    const failingQueue = `${prefix}.fails`;
+    const { bus, subscriptions, diagnostics } = createEventBus({
+      transport: "RabbitMq",
+      rabbitMq: { connectionString: url, exchange: prefix },
+      channelCapacity: 16,
+      maxDeliveryAttempts: 2,
+      initialRetryDelayMs: 1,
+      consumerConcurrency: 1,
+    });
+    const delivered: string[] = [];
+    const recovered: string[] = [];
+    let fixed = false;
+    subscriptions.subscribe<RedriveEvent>({
+      eventTypeName: "RedriveProbeIntegrationEvent",
+      name: `${prefix}.ok`,
+      handler: { handlerTypeName: "OkHandler", async handle(ev) { delivered.push(ev.id); } },
+    });
+    subscriptions.subscribe<RedriveEvent>({
+      eventTypeName: "RedriveProbeIntegrationEvent",
+      name: failingQueue,
+      handler: {
+        handlerTypeName: "FailingHandler",
+        async handle(ev) {
+          if (!fixed) {
+            throw new Error("fails until it is fixed");
+          }
+          recovered.push(ev.id);
+        },
+      },
+    });
+    const until = async (condition: () => boolean | Promise<boolean>, what: string): Promise<void> => {
+      for (const deadline = Date.now() + 10_000; !(await condition()); ) {
+        assert.ok(Date.now() < deadline, `Timed out waiting for ${what}`);
+        await delay(20);
+      }
+    };
+    const deadLetterDepth = (depth: number) =>
+      until(async () => (await bus.deadLetterCount(failingQueue)) === depth, `${depth} messages in the dead-letter queue`);
+
+    const connection = await amqp.connect(url);
+    const broker = await connection.createChannel();
+    /** Reads the dead letter without removing it. */
+    const peek = async () => {
+      const msg = await broker.get(`${failingQueue}.dead-letter`);
+      assert.ok(msg !== false);
+      broker.nack(msg);
+      const { messageId, type, contentType, timestamp, deliveryMode, headers } = msg.properties;
+      return { messageId, type, contentType, timestamp, deliveryMode, traceParent: headers?.["traceparent"], body: msg.content.toString("utf8") };
+    };
+
+    bus.start();
+    try {
+      const event: RedriveEvent = { id: newUuid(), eventTypeName: "RedriveProbeIntegrationEvent", occurredOnUtc: new Date() };
+      await bus.publish(event);
+      await until(() => delivered.length === 1, "the healthy subscription");
+      await deadLetterDepth(1);
+      const row = (await diagnostics.getSnapshot()).subscriptions.find((s) => s.subscriptionName === failingQueue)!;
+      assert.equal(row.deadLetterQueueMessages, 1);
+      const original = await peek();
+      assert.equal(original.messageId, event.id);
+      assert.equal(original.deliveryMode, 2);
+      assert.match(String(original.traceParent), /^00-/);
+      await deadLetterDepth(1);
+
+      // It moves once although the handler fails again, and the copy is the same message.
+      assert.equal(await diagnostics.redrive(failingQueue), 1);
+      await until(() => subscriptions.byName(failingQueue)!.deadLettered === 2, "the second failure");
+      await deadLetterDepth(1);
+      assert.deepEqual(await peek(), original);
+      await deadLetterDepth(1);
+
+      fixed = true;
+      assert.equal(await diagnostics.redrive(failingQueue), 1);
+      await until(() => recovered.length === 1, "the redriven message");
+      assert.equal(await diagnostics.waitForIdle(10_000), true);
+      assert.deepEqual(recovered, [event.id]);
+      assert.deepEqual(delivered, [event.id], "other subscriptions get no second copy");
+      assert.equal(diagnostics.getDeadLetters().length, 0);
+      assert.equal(await diagnostics.redrive(failingQueue), 0);
+
+      // Without the subscription's queue nothing moves: a copy sent there would be lost.
+      broker.sendToQueue(`${failingQueue}.dead-letter`, Buffer.from("{}"));
+      await deadLetterDepth(1);
+      await broker.deleteQueue(failingQueue);
+      await assert.rejects(diagnostics.redrive(failingQueue), /stopped after 0 messages/);
+      await deadLetterDepth(1);
+    } finally {
+      await bus.stop();
+      for (const queue of [`${prefix}.ok`, failingQueue]) {
+        await broker.deleteQueue(queue);
+        await broker.deleteQueue(`${queue}.dead-letter`);
+      }
+      await broker.deleteExchange(prefix);
+      await broker.deleteExchange(`${prefix}.dead-letter`);
+      await connection.close();
+    }
+  });
+});

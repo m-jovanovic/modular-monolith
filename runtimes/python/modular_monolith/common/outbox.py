@@ -4,11 +4,14 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from modular_monolith.common.database import ModuleDatabase, qualified_table
-from modular_monolith.common.metrics import OUTBOX_DISPATCHED, OUTBOX_FAILED, metrics
+from modular_monolith.common.metrics import OUTBOX_DISPATCHED, OUTBOX_FAILED, OUTBOX_PARKED, metrics
 from modular_monolith.common.serialization import decode
 from modular_monolith.common.telemetry import trace_span
 
@@ -24,6 +27,22 @@ class OutboxOptions:
     workers: int = 4
 
 
+@dataclass(frozen=True)
+class FailedOutboxMessage:
+    """An unprocessed outbox message whose last dispatch failed."""
+
+    id: UUID
+    module: str
+    type: str
+    occurred_on_utc: datetime
+    attempts: int
+    # Every attempt is used up: the message stays until someone retries it.
+    is_parked: bool
+    next_attempt_on_utc: datetime | None
+    error: str
+
+
+MAX_FAILED_LISTED = 100
 RETENTION_BATCH_SIZE = 1000
 RETENTION_INTERVAL_SECONDS = 3600.0
 
@@ -67,6 +86,10 @@ class OutboxProcessor:
         )
         self._tasks: list[asyncio.Task[None]] = []
         self._busy = 0
+
+    @property
+    def module_name(self) -> str:
+        return self._db.module_name
 
     @property
     def is_busy(self) -> bool:
@@ -129,6 +152,8 @@ class OutboxProcessor:
                             )
                         else:
                             metrics.add(OUTBOX_FAILED, 1, {"context": self._db.db_context_name})
+                            if row["attempt_count"] + 1 >= self._options.max_attempts:
+                                metrics.add(OUTBOX_PARKED, 1, {"context": self._db.db_context_name})
                             self._log_failure(row, error)
                             await cur.execute(
                                 f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "
@@ -138,6 +163,48 @@ class OutboxProcessor:
                 return len(rows)
         finally:
             self._busy -= 1
+
+    async def list_failed(self) -> list[FailedOutboxMessage]:
+        """This module's failed messages, parked ones first, then newest first."""
+        async with self._db.pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, "
+                f"COALESCE(error, '') AS error FROM {self._messages} "
+                "WHERE processed_on_utc IS NULL AND attempt_count > 0 "
+                "ORDER BY (attempt_count >= %s) DESC, occurred_on_utc DESC, id DESC LIMIT %s",
+                (self._options.max_attempts, MAX_FAILED_LISTED),
+            )
+            rows = await cur.fetchall()
+        messages: list[FailedOutboxMessage] = []
+        for row in rows:
+            is_parked = row["attempt_count"] >= self._options.max_attempts
+            messages.append(
+                FailedOutboxMessage(
+                    id=row["id"],
+                    module=self.module_name,
+                    type=row["type"],
+                    occurred_on_utc=row["occurred_on_utc"],
+                    attempts=row["attempt_count"],
+                    is_parked=is_parked,
+                    next_attempt_on_utc=None if is_parked else row["next_attempt_on_utc"],
+                    error=row["error"],
+                )
+            )
+        return messages
+
+    async def retry_failed(self, message_id: UUID) -> bool:
+        """Makes a failed message due now and wakes a worker; False when it is not a failed, unprocessed one."""
+        async with self._db.pool.connection() as conn, conn.cursor() as cur:
+            # The attempt count stays above zero, so the handlers that already ran are still skipped.
+            await cur.execute(
+                f"UPDATE {self._messages} SET attempt_count = LEAST(1, %s - 1), next_attempt_on_utc = NULL "
+                "WHERE id = %s AND processed_on_utc IS NULL AND attempt_count > 0",
+                (self._options.max_attempts, message_id),
+            )
+            retried = cur.rowcount > 0
+        if retried:
+            self._db.wakeup.pulse()
+        return retried
 
     async def purge_expired(self) -> int:
         """Deletes processed outbox messages and inbox records older than `retention_days`, in batches."""
@@ -243,3 +310,16 @@ class OutboxProcessor:
             if polls:
                 next_purge = await self._purge_if_due(next_purge)
                 await self._db.wakeup.wait(self.FALLBACK_POLL_SECONDS)
+
+
+async def list_failed_messages(outboxes: Sequence[OutboxProcessor]) -> list[FailedOutboxMessage]:
+    """The failed messages of every module, parked ones first, then newest first."""
+    messages = [message for outbox in outboxes for message in await outbox.list_failed()]
+    messages.sort(key=lambda m: (m.is_parked, m.occurred_on_utc, m.id), reverse=True)
+    return messages[:MAX_FAILED_LISTED]
+
+
+async def retry_failed_message(outboxes: Sequence[OutboxProcessor], module_name: str, message_id: UUID) -> bool:
+    """Retries a failed message of the named module (case-insensitive); False when either is unknown."""
+    outbox = next((o for o in outboxes if o.module_name.lower() == module_name.lower()), None)
+    return outbox is not None and await outbox.retry_failed(message_id)

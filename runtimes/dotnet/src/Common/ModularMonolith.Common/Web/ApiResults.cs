@@ -34,6 +34,7 @@ public static class ApiResults
                 ErrorType.Problem => err.Code,
                 ErrorType.NotFound => err.Code,
                 ErrorType.Conflict => err.Code,
+                ErrorType.Unavailable => err.Code,
                 _ => "Server failure"
             };
 
@@ -44,6 +45,7 @@ public static class ApiResults
                 ErrorType.Problem => err.Description,
                 ErrorType.NotFound => err.Description,
                 ErrorType.Conflict => err.Description,
+                ErrorType.Unavailable => err.Description,
                 _ => "An unexpected error occurred."
             };
 
@@ -54,6 +56,7 @@ public static class ApiResults
                 ErrorType.Problem => "https://tools.ietf.org/html/rfc7231#section-6.5.1",
                 ErrorType.NotFound => "https://tools.ietf.org/html/rfc7231#section-6.5.4",
                 ErrorType.Conflict => "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+                ErrorType.Unavailable => "https://tools.ietf.org/html/rfc7231#section-6.6.4",
                 _ => "https://tools.ietf.org/html/rfc7231#section-6.6.1"
             };
 
@@ -64,6 +67,7 @@ public static class ApiResults
                 ErrorType.Problem => StatusCodes.Status400BadRequest,
                 ErrorType.NotFound => StatusCodes.Status404NotFound,
                 ErrorType.Conflict => StatusCodes.Status409Conflict,
+                ErrorType.Unavailable => StatusCodes.Status503ServiceUnavailable,
                 _ => StatusCodes.Status500InternalServerError
             };
 

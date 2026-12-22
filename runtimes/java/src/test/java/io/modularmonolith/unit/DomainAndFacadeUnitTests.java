@@ -12,6 +12,7 @@ import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
@@ -408,6 +409,7 @@ class DomainAndFacadeUnitTests {
                 unhealthyJdbc,
                 List.of(),
                 mock(EventBusDiagnostics.class),
+                new OutboxDiagnostics(List.of()),
                 mock(RequestMappingHandlerMapping.class));
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, system.ready().getStatusCode());
     }
