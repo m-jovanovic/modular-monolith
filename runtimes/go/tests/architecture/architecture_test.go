@@ -7,7 +7,6 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -186,26 +185,17 @@ func modulePackage(relPkg string) (module, kind string, ok bool) {
 	return module, kind, true
 }
 
-func layoutViolations(modules []module, pkgs map[string]*parsedPkg) (violations []string) {
+func layoutViolations(pkgs map[string]*parsedPkg) (violations []string) {
 	for relPkg := range pkgs {
 		if _, kind, ok := modulePackage(relPkg); ok && !modulePackageKinds[kind] {
 			violations = append(violations, fmt.Sprintf("package '%s' is not allowed: a module only has its root, contracts, domain, features and database packages", relPkg))
-		}
-	}
-	for _, m := range modules {
-		for kind := range modulePackageKinds {
-			dir := path.Join(modulesDir, m.name, kind)
-			if _, exists := pkgs[dir]; !exists {
-				violations = append(violations, fmt.Sprintf("module '%s' is incomplete: add a Go file to %s", m.name, dir))
-			}
 		}
 	}
 	return violations
 }
 
 func TestModulesOnlyContainTheirFixedPackages(t *testing.T) {
-	root := goRuntimeRoot(t)
-	report(t, layoutViolations(modulesOf(t, root), loadAllProductionPackages(t, root)))
+	report(t, layoutViolations(loadAllProductionPackages(t, goRuntimeRoot(t))))
 }
 
 func boundaryViolations(pkgs map[string]*parsedPkg) (violations []string) {
@@ -348,7 +338,7 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 	for _, mod := range modulesOf(t, root) {
 		dir := filepath.Join(root, modulesDir, mod.name, "features")
 		entries, err := os.ReadDir(dir)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("read %s: %v", dir, err)
 		}
 		for _, e := range entries {
@@ -427,19 +417,19 @@ func TestPackageDependencyGraphIsStrictlyAcyclic(t *testing.T) {
 	}
 }
 
-var (
-	// Matches FROM <ref>, JOIN <ref>, INSERT INTO <ref>, CREATE [UNIQUE] TABLE [IF NOT EXISTS] <ref>.
-	sqlTableClauseRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INSERT\s+INTO|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+([a-zA-Z_][a-zA-Z0-9_.]*)`)
-	// Matches UPDATE <ref> SET (avoiding "FOR UPDATE" and "DO UPDATE SET").
-	sqlUpdateTableRe = regexp.MustCompile(`(?i)(?:^|[\s;])UPDATE\s+([a-zA-Z_][a-zA-Z0-9_.]*)\s+SET\b`)
-	sqlIndicatorRe   = regexp.MustCompile(`(?i)\b(SELECT|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
-)
+var sqlIndicatorRe = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT\s+INTO|MERGE\s+INTO|UPDATE\s+[\w."]+(?:\s+(?:AS\s+)?\w+)?\s+SET|DELETE\s+FROM|TRUNCATE|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
 
 type sqlStatement struct{ file, text string }
 
-// moduleSQL returns every string literal in the module's production code that looks like SQL.
-func moduleSQL(t *testing.T, root string, mod module) []sqlStatement {
+// moduleSQL returns every string literal in the module's production code that looks like SQL, or like a piece of
+// it that names a table of any module ("SELECT id " + "FROM orders.orders").
+func moduleSQL(t *testing.T, root string, mod module, all []module) []sqlStatement {
 	t.Helper()
+	schemas := make([]string, len(all))
+	for i, m := range all {
+		schemas[i] = m.schema
+	}
+	fragmentRe := regexp.MustCompile(`(?i)\b(?:FROM|JOIN|USING|INTO|UPDATE)\s+"?(?:` + strings.Join(schemas, "|") + `)"?\s*\.`)
 	fset := token.NewFileSet()
 	var statements []sqlStatement
 	err := filepath.WalkDir(filepath.Join(root, modulesDir, mod.name), func(path string, d os.DirEntry, err error) error {
@@ -459,7 +449,7 @@ func moduleSQL(t *testing.T, root string, mod module) []sqlStatement {
 		}
 		ast.Inspect(fileAST, func(n ast.Node) bool {
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				if val, err := strconv.Unquote(lit.Value); err == nil && sqlIndicatorRe.MatchString(val) {
+				if val, err := strconv.Unquote(lit.Value); err == nil && (sqlIndicatorRe.MatchString(val) || fragmentRe.MatchString(val)) {
 					statements = append(statements, sqlStatement{file: filepath.ToSlash(relFile), text: val})
 				}
 			}
@@ -479,7 +469,7 @@ func sqlViolations(mod module, statements []sqlStatement) (violations []string) 
 		if !strings.Contains(stmt.file, "/database/") && !strings.Contains(stmt.file, "/features/") {
 			violations = append(violations, fmt.Sprintf("SQL statement found outside the database and features packages in %s: %q", stmt.file, stmt.text))
 		}
-		for _, ref := range extractSQLTableReferences(stmt.text) {
+		for _, ref := range referencedTables(stmt.text) {
 			schema, _, qualified := strings.Cut(strings.ToLower(ref), ".")
 			switch {
 			case schema == "public" && qualified:
@@ -499,11 +489,11 @@ func sqlViolations(mod module, statements []sqlStatement) (violations []string) 
 
 func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 	root := goRuntimeRoot(t)
-	for _, mod := range modulesOf(t, root) {
-		statements := moduleSQL(t, root, mod)
-		if len(statements) == 0 {
-			t.Errorf("found no SQL in module '%s': its queries and locks belong in %s/%s/database or features", mod.name, modulesDir, mod.name)
-		}
+	modules := modulesOf(t, root)
+	total := 0
+	for _, mod := range modules {
+		statements := moduleSQL(t, root, mod, modules)
+		total += len(statements)
 		report(t, sqlViolations(mod, statements))
 
 		if mod.name == "inventory" && !slices.ContainsFunc(statements, func(stmt sqlStatement) bool {
@@ -514,23 +504,137 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 			t.Errorf("expected inventory database to contain deadlock-free 'FROM inventory.stock_items ... ORDER BY product_id FOR UPDATE' lock")
 		}
 	}
+	// A new module may have no SQL yet, but a scan that finds next to none is broken.
+	if total < 3 {
+		t.Errorf("expected the modules' SQL statements, found only %d", total)
+	}
 }
 
-func extractSQLTableReferences(sql string) []string {
-	var out []string
-	for _, m := range sqlTableClauseRe.FindAllStringSubmatch(sql, -1) {
-		if len(m) > 1 {
-			out = append(out, m[1])
+const sqlIdent = `(?:"[^"]+"|[a-zA-Z_]\w*)`
+
+var (
+	sqlNoiseRe        = regexp.MustCompile(`(?s)'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/`)
+	sqlDistinctFromRe = regexp.MustCompile(`(?i)\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b`)
+	sqlGroupRe        = regexp.MustCompile(`(?i)(\b(?:FROM|JOIN|EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*)?\(([^()]*)\)`)
+	sqlSubqueryRe     = regexp.MustCompile(`(?i)^\s*(?:SELECT|WITH|VALUES)\b`)
+	sqlCTERe          = regexp.MustCompile(`(?i)(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)(` + sqlIdent + `)\s*(?:\[\]\s*)?AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\[\]`)
+	sqlClauseEndRe    = regexp.MustCompile(`(?i)[\s\]'](?:WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|RETURNING|WINDOW|SET|VALUES|SELECT)\b|;`)
+	sqlClauseStartRe  = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|MERGE\s+INTO)\b`)
+	sqlSourceRe       = regexp.MustCompile(`(?i)(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(` + sqlIdent + `)(?:\s*\.\s*(` + sqlIdent + `))?(\s*\[\])?`)
+	sqlTargetRe       = regexp.MustCompile(`(?i)(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?` + sqlIdent + `\s+ON)\s+(?:ONLY\s+)?(` + sqlIdent + `)(?:\s*\.\s*(` + sqlIdent + `))?`)
+	sqlKeywordRe      = regexp.MustCompile(`(?i)^(?:SET|ON|OR|OF|ONLY|LATERAL)$`)
+)
+
+// referencedTables returns every table the SQL names as `schema.table`, or `table` when it is unqualified. Commas
+// only separate tables inside a FROM list, so each parenthesised group is read on its own, innermost first, and
+// then replaced by `[]`: what is left is flat clauses. CTE names and unqualified function calls are not tables.
+func referencedTables(sql string) (refs []string) {
+	ctes := map[string]bool{}
+	add := func(schema, table string) {
+		schema, table = strings.Trim(schema, `"`), strings.Trim(table, `"`)
+		if table != "" {
+			refs = append(refs, schema+"."+table)
+		} else if !sqlKeywordRe.MatchString(schema) {
+			refs = append(refs, schema)
 		}
 	}
-	for _, m := range sqlUpdateTableRe.FindAllStringSubmatch(sql, -1) {
-		if len(m) > 1 {
-			if !strings.EqualFold(m[1], "SET") {
-				out = append(out, m[1])
+	readClauses := func(text string) {
+		for _, m := range sqlCTERe.FindAllStringSubmatch(text, -1) {
+			ctes[strings.ToLower(strings.Trim(m[1], `"`))] = true
+		}
+		for _, clause := range sqlClauseEndRe.Split(text, -1) {
+			start := sqlClauseStartRe.FindStringIndex(clause)
+			if start == nil {
+				continue
+			}
+			for _, m := range sqlSourceRe.FindAllStringSubmatch(clause[start[0]:], -1) {
+				if isCall := m[3] != ""; m[2] != "" || !isCall {
+					add(m[1], m[2])
+				}
+			}
+		}
+		for _, m := range sqlTargetRe.FindAllStringSubmatch(text, -1) {
+			if m[1] == "" {
+				add(m[2], m[3])
 			}
 		}
 	}
-	return out
+
+	text := sqlNoiseRe.ReplaceAllStringFunc(sql, func(noise string) string {
+		if noise[0] == '\'' {
+			return "''"
+		}
+		return " "
+	})
+	text = strings.NewReplacer("[", "(", "]", ")").Replace(sqlDistinctFromRe.ReplaceAllString(text, "="))
+	for {
+		group := sqlGroupRe.FindStringSubmatchIndex(text)
+		if group == nil {
+			break
+		}
+		before, body := "", text[group[4]:group[5]]
+		if group[2] >= 0 {
+			before = text[group[2]:group[3]]
+		}
+		switch strings.ToUpper(strings.TrimSpace(before)) {
+		case "FROM", "JOIN": // FROM (a JOIN b ON ...) is a list of tables, not a subquery.
+			if !sqlSubqueryRe.MatchString(body) {
+				body = "FROM " + body
+			}
+			readClauses(body)
+		case "": // Any other group: a subquery, a CTE, a column list or call arguments.
+			readClauses(body)
+		} // EXTRACT(field FROM source) and its kind name no table.
+		text = text[:group[0]] + before + " [] " + text[group[1]:]
+	}
+	// A parenthesis without its pair comes from SQL split over several literals.
+	readClauses(strings.NewReplacer("(", " [] ;", ")", ";").Replace(text))
+
+	return slices.DeleteFunc(refs, func(ref string) bool { return ctes[strings.ToLower(ref)] })
+}
+
+func TestTheSQLScannerReadsEveryTableInAFromList(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT 1 FROM billing.a x, purchase_orders.lines y",
+		"SELECT x.id,\n y.id\nFROM billing.a AS x,\n     purchase_orders.lines AS y\nWHERE x.id = y.id",
+		"SELECT 1 FROM billing.a x JOIN billing.b y ON y.id = x.id, purchase_orders.lines l",
+		"SELECT 1 FROM billing.a x, LATERAL (SELECT 1, 2 FROM billing.b) y, purchase_orders.lines l",
+		"SELECT 1 FROM billing.a x, unnest($1::int[], $2::int[]) u, purchase_orders.lines",
+		"SELECT (SELECT count(*) FROM billing.a x, purchase_orders.lines y), 2",
+		"SELECT 1 FROM (billing.a x CROSS JOIN purchase_orders.lines y)",
+		"DELETE FROM billing.a USING billing.b, purchase_orders.lines l",
+		"UPDATE billing.a AS x SET n = 1 FROM billing.b, purchase_orders.lines l",
+		`SELECT 1 FROM billing.a, "purchase_orders"."lines"`,
+		"SELECT 1 FROM billing.a, -- it's here\n purchase_orders.lines",
+	} {
+		refs := referencedTables(sql)
+		if foreign := slices.DeleteFunc(refs, func(ref string) bool { return strings.HasPrefix(ref, "billing.") }); !slices.Equal(foreign, []string{"purchase_orders.lines"}) {
+			t.Errorf("%s\nfound %v", sql, foreign)
+		}
+	}
+	if refs := referencedTables("SELECT 1 FROM billing.a x, lines y"); !slices.Equal(refs, []string{"billing.a", "lines"}) {
+		t.Errorf("an unqualified table in a list is still unqualified, got %v", refs)
+	}
+	if refs := referencedTables("INSERT INTO lines (id, n) VALUES ($1, $2)"); !slices.Equal(refs, []string{"lines"}) {
+		t.Errorf("a column list does not make a table a function, got %v", refs)
+	}
+
+	for _, sql := range []string{
+		"SELECT x.id, lower(x.m), y.n FROM billing.a x ORDER BY x.id, y.n",
+		"SELECT x.id FROM billing.a x JOIN billing.b y ON coalesce(x.m, y.m) = y.m WHERE x.id IN ($1, $2) GROUP BY x.id, y.n",
+		"SELECT t.id FROM unnest($1::uuid[], $2::int[]) AS t(id, n), billing.a",
+		"WITH a AS (SELECT 1 FROM billing.a), b (m, n) AS (SELECT 1, 2 FROM a) SELECT 1 FROM a, b",
+		"SELECT EXTRACT(EPOCH FROM x.created_at), x.id FROM billing.a x",
+		"UPDATE billing.a SET m = 1, n = 2 WHERE o IS DISTINCT FROM p RETURNING m, n",
+		"INSERT INTO billing.a (m, n) SELECT x.m, x.n FROM billing.b x ON CONFLICT (m) DO UPDATE SET n = 1, o = 2",
+		"SELECT 'FROM b, c', x.n FROM billing.a x FOR UPDATE OF x SKIP LOCKED",
+	} {
+		for _, ref := range referencedTables(sql) {
+			if !strings.HasPrefix(ref, "billing.") {
+				t.Errorf("%s\nreported '%s'", sql, ref)
+			}
+		}
+	}
 }
 
 // The rules above prove nothing about a module they never look at. These trees hold modules that no test names.
@@ -567,9 +671,9 @@ func allViolations(t *testing.T, root string) (violations []string) {
 	t.Helper()
 	modules := modulesOf(t, root)
 	pkgs := loadAllProductionPackages(t, root)
-	violations = append(layoutViolations(modules, pkgs), boundaryViolations(pkgs)...)
+	violations = append(layoutViolations(pkgs), boundaryViolations(pkgs)...)
 	for _, mod := range modules {
-		violations = append(violations, sqlViolations(mod, moduleSQL(t, root, mod))...)
+		violations = append(violations, sqlViolations(mod, moduleSQL(t, root, mod, modules))...)
 	}
 	return violations
 }
@@ -600,13 +704,24 @@ func TestUnregisteredModulesAreUnderEveryRule(t *testing.T) {
 		}
 	})
 
-	t.Run("a missing part is reported", func(t *testing.T) {
+	t.Run("a comma join and a join in a second literal are reported", func(t *testing.T) {
 		root := newRoot(t)
-		if err := os.RemoveAll(filepath.Join(root, modulesDir, "purchase_orders", "domain")); err != nil {
-			t.Fatal(err)
+		writeModule(t, root, "billing", "billing", "SELECT i.id FROM billing.invoices i, purchase_orders.lines l")
+		writeFile(t, filepath.Join(root, modulesDir, "billing", "features", "split.go"),
+			"package features\nconst columns = \"SELECT id \"\nconst split = columns + \" FROM purchase_orders.lines\"\n")
+		if v := allViolations(t, root); len(v) != 2 || strings.Count(strings.Join(v, "\n"), "referenced 'purchase_orders.lines'") != 2 {
+			t.Errorf("expected both queries, got %v", v)
 		}
-		if v := allViolations(t, root); len(v) != 1 || !strings.Contains(v[0], "add a Go file to internal/modules/purchase_orders/domain") {
-			t.Errorf("expected the missing domain package, got %v", v)
+	})
+
+	t.Run("an unfinished module is fine but an unknown folder is not", func(t *testing.T) {
+		root := newRoot(t)
+		writeFile(t, filepath.Join(root, modulesDir, "billing", "module.go"), "package billing\n\nconst SchemaName = \"billing\"\n")
+		report(t, allViolations(t, root))
+
+		writeFile(t, filepath.Join(root, modulesDir, "billing", "services", "service.go"), "package services\n")
+		if v := allViolations(t, root); len(v) != 1 || !strings.Contains(v[0], "internal/modules/billing/services' is not allowed") {
+			t.Errorf("expected the unknown folder, got %v", v)
 		}
 	})
 
