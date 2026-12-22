@@ -4,11 +4,11 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
@@ -33,7 +33,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             Sql(where),
             new
             {
@@ -41,7 +41,8 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
                 Status = status,
                 PageSize = pageSize,
                 Offset = offset
-            });
+            },
+            cancellationToken: cancellationToken));
 
         int totalCount = await multi.ReadSingleAsync<int>();
         OrderHeadRow[] heads = (await multi.ReadAsync<OrderHeadRow>()).ToArray();
@@ -69,7 +70,8 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
             """;
 
         IEnumerable<OrderItemWithParentRow> itemRows =
-            await connection.QueryAsync<OrderItemWithParentRow>(itemsSql, new { OrderIds = orderIds });
+            await connection.QueryAsync<OrderItemWithParentRow>(
+                new CommandDefinition(itemsSql, new { OrderIds = orderIds }, cancellationToken: cancellationToken));
 
         ILookup<Guid, OrderItemResponse> itemsByOrder = itemRows.ToLookup(
             r => r.OrderId,

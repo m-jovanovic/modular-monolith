@@ -4,10 +4,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
@@ -35,7 +35,8 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(Sql(customerFilter), query);
+        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(
+            new CommandDefinition(Sql(customerFilter), query, cancellationToken: cancellationToken));
         StatusCounts counts = await grid.ReadSingleAsync<StatusCounts>();
         CurrencyAmountResponse[] revenue = [.. await grid.ReadAsync<CurrencyAmountResponse>()];
 

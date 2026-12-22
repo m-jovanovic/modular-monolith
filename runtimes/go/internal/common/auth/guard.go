@@ -96,10 +96,9 @@ func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http
 
 func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (UserPermissions, bool, error) {
 	cacheKey := "auth:permissions:" + claims.IdentityID
-	if cached, found := g.cache.Get(cacheKey); found {
-		if up, ok := cached.(UserPermissions); ok {
-			return up, true, nil
-		}
+	cached, found, generation := g.cache.Get(cacheKey)
+	if found {
+		return cached, true, nil
 	}
 
 	res, err := g.permissionService.GetUserPermissions(ctx, claims.IdentityID)
@@ -132,7 +131,7 @@ func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (Use
 		return UserPermissions{}, false, nil
 	}
 
-	g.cache.Set(cacheKey, res.Value(), time.Minute)
+	g.cache.SetIfCurrent(cacheKey, res.Value(), time.Minute, generation)
 	return res.Value(), true, nil
 }
 

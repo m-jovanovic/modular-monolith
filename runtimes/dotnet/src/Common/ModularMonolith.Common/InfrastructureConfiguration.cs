@@ -13,11 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
-using Npgsql;
-using OpenTelemetry.Logs;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Trace;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
@@ -25,6 +20,11 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Common.Web;
+using Npgsql;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 namespace ModularMonolith.Common;
 
@@ -149,14 +149,14 @@ public static class InfrastructureConfiguration
             // workflow alone runs about 80, each module's outbox and inbox SQL counted once per schema, and every
             // combination of list filters is a statement of its own): a smaller one keeps evicting statements and
             // preparing them again.
-            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Max Auto Prepare"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 256;
             }
 
             // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
             // (Npgsql would otherwise allow 100). A connection string that sets its own pool size wins.
-            if (!databaseConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase))
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Maximum Pool Size"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
             }
@@ -371,7 +371,9 @@ public static class InfrastructureConfiguration
             .AddHealthChecks()
             .AddDbContextCheck<TDbContext>(
                 name: $"schema:{schemaName}",
-                tags: ["ready", "database", moduleName.ToLowerInvariant()]);
+                tags: ["ready", "database", moduleName.ToLowerInvariant()],
+                customTestQuery: (context, token) => context.Database.GetDbConnection().ExecuteScalarAsync<bool>(
+                    new CommandDefinition("SELECT to_regnamespace(@schemaName) IS NOT NULL", new { schemaName }, cancellationToken: token)));
 
         return services;
     }

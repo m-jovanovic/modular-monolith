@@ -96,11 +96,12 @@ async fn ready_endpoint(State(state): State<SystemState>) -> Response {
             }
             Err(err) => {
                 all_healthy = false;
+                tracing::warn!(schema, error = %err, "Schema readiness check failed");
                 checks.push(serde_json::json!({
                     "name": format!("schema:{schema}"),
                     "status": "Unhealthy",
                     "durationMs": 0.0,
-                    "error": err
+                    "error": "Schema check failed."
                 }));
             }
         }

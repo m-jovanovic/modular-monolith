@@ -55,6 +55,8 @@ import io.modularmonolith.modules.orders.OrdersModule;
 import io.modularmonolith.modules.orders.database.OrderRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
+import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommand;
+import io.modularmonolith.modules.orders.features.MarkOrderShipped.MarkOrderShippedCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
 import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
@@ -64,6 +66,7 @@ import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentRow;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
+import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommand;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
@@ -410,7 +413,7 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.OK,
                 exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), String.class).getStatusCode());
 
-        // External OIDC JIT provisioning (new user, repeat by identityId, link by existing email)
+        // External OIDC JIT provisioning (new user, repeat by identityId, reject email collision)
         String extSub = "oidc|user-" + UUID.randomUUID().toString().substring(0, 8);
         String extEmail = "oidc." + UUID.randomUUID().toString().substring(0, 8) + "@corp.io";
         Result<PermissionsResponse> ext1 = usersFacade.getOrProvisionExternalUser(
@@ -478,6 +481,12 @@ class FullStackIntegrationTests {
                         "unitPrice", 0,
                         "currency", "US",
                         "weightGrams", 0)), JsonNode.class).getStatusCode());
+
+        for (String currency : List.of(" U ", " USD ", "ßD", "UßD")) {
+            assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products", HttpMethod.POST,
+                    authEntity(catalogToken, Map.of("categoryId", categoryId, "sku", sku, "name", "Smart PDU",
+                            "unitPrice", 450, "currency", currency, "weightGrams", 2500)), JsonNode.class).getStatusCode());
+        }
 
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
@@ -684,21 +693,37 @@ class FullStackIntegrationTests {
                                 Map.of("productId", eurProdId, "quantity", 1)))),
                 JsonNode.class).getStatusCode());
 
+        // Inventory was provisioned with the original name. Fulfilment must use the order snapshot.
+        String orderedName = "Saga Blade Pro";
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + usdProdId, HttpMethod.PUT,
+                authEntity(catalogToken, Map.of("name", orderedName, "description", "Updated", "weightGrams", 2500)),
+                Void.class).getStatusCode());
+
         // Fallback customer auto-creation via OrdersModule when customer not yet projected
         UUID ghostCustId = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1)))).isFailure());
+        String temporaryName = "A".repeat(99) + "𠮷";
+        String recipient = temporaryName + "B".repeat(100);
         Result<UUID> fallbackOrder = ordersFacade.placeOrder(new PlaceOrderCommand(
-                ghostCustId, "ghost@example.com", "", "1 St", "NYC", "USA", "10001",
+                ghostCustId, "ghost@example.com", recipient, "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1))));
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
+        assertCustomer(ghostCustId, "ghost@example.com", temporaryName, "", null);
+        OrdersReadQueries lookup = new OrdersReadQueries(jdbcTemplate);
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), ghostCustId).isPresent());
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), UUID.randomUUID()).isEmpty());
+        assertEquals(recipient, jdbcTemplate.queryForObject(
+                "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, fallbackOrder.value()));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value(), HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value() + "/cancel", HttpMethod.POST,
                 authEntity(buyerToken, Map.of("reason", "Owner check")), JsonNode.class).getStatusCode());
         UUID otherShipmentId = jdbcTemplate.queryForObject("SELECT id FROM shipments.shipments WHERE order_id = ?", UUID.class, fallbackOrder.value());
+        assertEquals(orderedName, jdbcTemplate.queryForObject(
+                "SELECT product_name FROM shipments.shipment_items WHERE shipment_id = ?", String.class, otherShipmentId));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + otherShipmentId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         JsonNode visible = exchange("/api/shipments", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getBody();
@@ -982,7 +1007,7 @@ class FullStackIntegrationTests {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
         assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
-        assertTrue(shipmentsFacade.cancelByOrder(orderId, "ORD-TEST").isSuccess());
+        assertTrue(shipmentsFacade.cancelByOrder(new CancelShipmentByOrderCommand(orderId, "ORD-TEST")).isSuccess());
         assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
         assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",
@@ -1584,15 +1609,15 @@ class FullStackIntegrationTests {
         assertEquals("Confirmed", jdbcTemplate.queryForMap(orderSql, orderId).get("status"));
 
         // The two shipment events reach Orders swapped: delivered first, dispatched second.
-        assertTrue(ordersFacade.markDelivered(orderId).isSuccess());
+        assertTrue(ordersFacade.markDelivered(new MarkOrderDeliveredCommand(orderId)).isSuccess());
         Map<String, Object> delivered = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", delivered.get("status"));
         assertNull(delivered.get("carrier"));
         assertNull(delivered.get("tracking_code"));
 
-        assertTrue(ordersFacade.markShipped(orderId, "DHL Express", "DHL-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "DHL Express", "DHL-SWAP")).isSuccess());
         // A redelivered dispatch with other values changes nothing.
-        assertTrue(ordersFacade.markShipped(orderId, "FedEx", "FDX-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "FedEx", "FDX-SWAP")).isSuccess());
         Map<String, Object> shipped = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", shipped.get("status"));
         assertEquals("DHL Express", shipped.get("carrier"));

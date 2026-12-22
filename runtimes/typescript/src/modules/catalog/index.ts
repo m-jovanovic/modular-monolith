@@ -16,7 +16,6 @@ import { createProductPriceUpdatedDomainEventHandler, UpdateProductPriceCommandH
 import { createProductPublishedDomainEventHandler, PublishProductCommandHandler, registerPublishProductEndpoint } from "./features/publish-product.js";
 import { SearchProductsQueryHandler, registerSearchProductsEndpoint } from "./features/search-products.js";
 import { UpdateProductDetailsCommandHandler, registerUpdateProductDetailsEndpoint } from "./features/update-product-details.js";
-import type { ProductDiscontinuedDomainEvent, ProductPriceUpdatedDomainEvent, ProductPublishedDomainEvent } from "./domain/index.js";
 import type { ICatalogPublicApi } from "./contracts/catalog-public-api.js";
 
 import { migrateCatalogModule } from "./database/migrations.js";
@@ -86,13 +85,13 @@ export function registerCatalogModule(deps: {
   const domainHandlers: readonly DomainEventHandler[] = [
     createProductPublishedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ProductPublishedDomainEvent> as DomainEventHandler,
+    }),
     createProductPriceUpdatedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ProductPriceUpdatedDomainEvent> as DomainEventHandler,
+    }),
     createProductDiscontinuedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ProductDiscontinuedDomainEvent> as DomainEventHandler,
+    }),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({

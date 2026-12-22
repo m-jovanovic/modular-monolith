@@ -28,7 +28,7 @@ public final class ProvisionExternalUser {
     }
 
     public static final class ProvisionExternalUserCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final UsersDb uow;
 
         public ProvisionExternalUserCommandHandler(Clock clock, UsersDb uow) {
@@ -54,14 +54,15 @@ public final class ProvisionExternalUser {
                         && !UsersDb.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
                     throw e;
                 }
-                // A concurrent first sign-in of the same identity provisioned it first,
-                // or another account took the email.
-                Optional<User> provisioned = uow.getByIdentityId(cmd.identityId().trim());
-                if (provisioned.isPresent()) {
-                    return Result.success(provisioned.get().id());
-                }
-                return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
+                return resolveConflict(cmd);
             }
+        }
+
+        private Result<UUID> resolveConflict(ProvisionExternalUserCommand cmd) {
+            // A concurrent sign-in may have committed since the subject lookup. Never link by email.
+            return uow.getByIdentityId(cmd.identityId().trim())
+                    .map(user -> Result.success(user.id()))
+                    .orElseGet(() -> Result.failure(UserErrors.EMAIL_ALREADY_IN_USE));
         }
 
         private Result<UUID> provision(ProvisionExternalUserCommand cmd) {
@@ -75,9 +76,8 @@ public final class ProvisionExternalUser {
                     return Result.success(bySub.get().id());
                 }
                 String email = cmd.email().trim().toLowerCase(Locale.ROOT);
-                Optional<User> byEmail = uow.getByEmail(email);
-                if (byEmail.isPresent()) {
-                    return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
+                if (uow.existsByEmail(email)) {
+                    return resolveConflict(cmd);
                 }
                 Result<User> created = User.createFromExternalIdentity(
                         cmd.identityId(), email, cmd.firstName(), cmd.lastName(), role, clock.utcNow());

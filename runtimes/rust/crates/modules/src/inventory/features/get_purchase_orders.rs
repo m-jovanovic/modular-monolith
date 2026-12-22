@@ -1,7 +1,6 @@
 use crate::inventory::features::permissions::PERM_MODIFY_INVENTORY;
 use crate::inventory::InventoryModule;
 use axum::extract::Extension;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -14,6 +13,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
@@ -61,7 +61,7 @@ pub(crate) struct PurchaseOrdersQueryParams {
 pub(crate) async fn get_purchase_orders(
     State(module): State<Arc<InventoryModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    Query(params): Query<PurchaseOrdersQueryParams>,
+    ApiQuery(params): ApiQuery<PurchaseOrdersQueryParams>,
 ) -> Response {
     if let Err(resp) = require_permission(auth.as_ref().map(|ext| &ext.0), PERM_MODIFY_INVENTORY) {
         return resp;

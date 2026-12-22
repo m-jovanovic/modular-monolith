@@ -1343,6 +1343,9 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 when shipments schema missing, got %d: %s", rec.Code, rec.Body.String())
 		}
+		if !strings.Contains(rec.Body.String(), "Schema readiness check failed.") || strings.Contains(rec.Body.String(), "does not exist") {
+			t.Fatalf("expected a generic readiness error, got %s", rec.Body.String())
+		}
 		// Restore migrations so DB ends clean
 		if err := applyMigrations(ctx, pool); err != nil {
 			t.Fatalf("restore migrations failed: %v", err)

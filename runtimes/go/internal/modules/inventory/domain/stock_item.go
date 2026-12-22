@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -61,6 +62,9 @@ func (s *StockItem) Restock(quantity int, reference string, now time.Time) domai
 	if quantity <= 0 {
 		return domain.Failure[StockMovement](ErrInvalidQuantity)
 	}
+	if quantity > math.MaxInt32-s.QuantityOnHand {
+		return domain.Failure[StockMovement](ErrStockCapacityExceeded)
+	}
 	ts := now.UTC()
 	s.QuantityOnHand += quantity
 	s.UpdatedAtUTC = ts
@@ -73,6 +77,9 @@ func (s *StockItem) Restock(quantity int, reference string, now time.Time) domai
 }
 
 func (s *StockItem) Adjust(quantityDelta int, newReorderThreshold *int, reason string, now time.Time) domain.Result[StockMovement] {
+	if quantityDelta > math.MaxInt32-s.QuantityOnHand {
+		return domain.Failure[StockMovement](ErrStockCapacityExceeded)
+	}
 	projected := s.QuantityOnHand + quantityDelta
 	if projected < s.QuantityReserved {
 		return domain.Failure[StockMovement](ErrNegativeOnHandResult)

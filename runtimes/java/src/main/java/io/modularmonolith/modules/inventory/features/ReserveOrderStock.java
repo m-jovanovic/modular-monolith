@@ -160,7 +160,8 @@ public final class ReserveOrderStock {
                         return Result.failure(mov.error());
                     }
                     movements.add(mov.value());
-                    snapshots.add(new ReservedLineSnapshot(line.productId(), item.sku(), item.productName(), line.quantity()));
+                    // A catalog rename after publication is visible in the order snapshot, not the stock row.
+                    snapshots.add(new ReservedLineSnapshot(line.productId(), line.sku(), line.productName(), line.quantity()));
                 }
                 uow.saveStock(locked.values(), movements);
 

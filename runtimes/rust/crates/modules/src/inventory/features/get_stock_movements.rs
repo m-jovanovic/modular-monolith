@@ -1,7 +1,6 @@
 use crate::inventory::features::permissions::PERM_READ_INVENTORY;
 use crate::inventory::InventoryModule;
 use axum::extract::Extension;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -15,6 +14,7 @@ use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
@@ -59,7 +59,7 @@ pub(crate) struct MovementsQueryParams {
 pub(crate) async fn get_stock_movements(
     State(module): State<Arc<InventoryModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    Query(params): Query<MovementsQueryParams>,
+    ApiQuery(params): ApiQuery<MovementsQueryParams>,
 ) -> Response {
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_INVENTORY) {
         return resp;

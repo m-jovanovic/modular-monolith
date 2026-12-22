@@ -173,6 +173,9 @@ public final class RabbitMqEventBus implements IEventBus {
             IIntegrationEvent event;
             try {
                 event = mapper.readValue(delivery.getBody(), subscription.eventType());
+                if (event == null || event.id() == null || event.occurredOnUtc() == null) {
+                    throw new IllegalArgumentException("Integration events require id and occurredOnUtc.");
+                }
             } catch (RuntimeException ex) {
                 LOG.error("Subscription {} received an unreadable message; dead-lettered.", subscription.name(), ex);
                 channel.basicNack(tag, false, false);

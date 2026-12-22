@@ -36,7 +36,7 @@ public final class CancelOrder {
     }
 
     public static final class CancelOrderCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final OrdersDb uow;
 
         public CancelOrderCommandHandler(Clock clock, OrdersDb uow) {
@@ -53,8 +53,8 @@ public final class CancelOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                Optional<Order> opt = uow.getOrderForUpdate(cmd.orderId());
-                if (opt.isEmpty() || (cmd.customerId() != null && !cmd.customerId().equals(opt.get().customerId()))) {
+                Optional<Order> opt = uow.getOrderForUpdate(cmd.orderId(), cmd.customerId());
+                if (opt.isEmpty()) {
                     return Result.failure(OrderErrors.notFound(cmd.orderId()));
                 }
                 Order order = opt.get();

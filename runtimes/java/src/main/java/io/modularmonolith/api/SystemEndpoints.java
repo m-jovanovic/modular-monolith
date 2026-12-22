@@ -92,7 +92,7 @@ public class SystemEndpoints {
             } catch (RuntimeException ex) {
                 allHealthy = false;
                 double ms = round2((System.nanoTime() - start) / 1_000_000.0);
-                checks.add(new HealthCheckEntry("schema:" + schema, "Unhealthy", ms, ex.getMessage()));
+                checks.add(new HealthCheckEntry("schema:" + schema, "Unhealthy", ms, "Schema check failed"));
             }
         }
         double totalMs = round2((System.nanoTime() - totalStart) / 1_000_000.0);

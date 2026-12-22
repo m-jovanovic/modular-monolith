@@ -25,6 +25,7 @@ use modular_monolith_common::database::verify_zero_public_schema_tables;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::DomainEventEnvelope;
+use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::event_bus::create_event_bus;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBusConfig;
@@ -57,6 +58,7 @@ use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveO
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockHandler;
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockLine;
 use modular_monolith_modules::orders::features::confirm_order_stock::ConfirmOrderStockHandler;
+use modular_monolith_modules::orders::features::get_order_by_id::GetOrderByIdHandler;
 use modular_monolith_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
 use modular_monolith_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
 use modular_monolith_modules::orders::features::place_order::PlaceOrderCommand;
@@ -71,6 +73,7 @@ use modular_monolith_modules::shipments::features::create_shipment_for_order::{
 use modular_monolith_modules::shipments::features::dispatch_shipment::{
     DispatchShipmentCommand, DispatchShipmentHandler,
 };
+use modular_monolith_modules::shipments::features::get_shipment_by_id::GetShipmentByIdHandler;
 use modular_monolith_modules::shipments::features::start_shipment_picking::StartShipmentPickingHandler;
 use modular_monolith_modules::users::contracts::UserRegisteredIntegrationEvent;
 use modular_monolith_modules::users::features::get_user::GetUserHandler;
@@ -943,6 +946,25 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         StatusCode::CONFLICT
     );
 
+    for currency in [" U ", " USD "] {
+        let response = client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "BAD-CURRENCY",
+                "name": "NVMe",
+                "unitPrice": 100,
+                "currency": currency,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.text().await.unwrap().contains("Currency.Length"));
+    }
+
     // Create Draft product, update details, publish, update price, discontinue
     let draft_resp = client
         .post(format!("{base}/api/catalog/products"))
@@ -1413,6 +1435,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
 
     // Saga A: Happy path with duplicate product_id consolidation -> Confirmed -> Shipment -> Delivered
+    UpdateProductDetailsHandler::handle(
+        &app.catalog.db,
+        &app.catalog.clock,
+        UpdateProductDetailsCommand {
+            product_id: blade_product_id,
+            name: "Renamed Blade".into(),
+            description: "Updated after the warehouse received stock".into(),
+            weight_grams: 500,
+        },
+    )
+    .await
+    .expect("rename active product");
     let order_a_resp = client
         .post(format!("{base}/api/orders"))
         .bearer_auth(&buyer_token)
@@ -1442,6 +1476,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         poll_order_status(&client, &base, &buyer_token, order_a_id, "Confirmed").await;
     assert_eq!(confirmed_order["items"].as_array().unwrap().len(), 1);
     assert_eq!(confirmed_order["items"][0]["quantity"], 3);
+    assert_eq!(confirmed_order["items"][0]["productName"], "Renamed Blade");
 
     // Orders list, filters, overview, error paths
     assert_eq!(
@@ -1521,7 +1556,17 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .iter()
         .find(|s| s["orderId"].as_str() == Some(&order_a_id.to_string()))
         .expect("shipment created for order A");
+    assert_eq!(shipment_a["items"][0]["productName"], "Renamed Blade");
     let shipment_a_id = Uuid::parse_str(shipment_a["id"].as_str().unwrap()).unwrap();
+    let other_buyer = Uuid::now_v7();
+    let denied = GetOrderByIdHandler::handle(&app.pool, order_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's order must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
+    let denied = GetShipmentByIdHandler::handle(&app.pool, shipment_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's shipment must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
 
     // Shipment read + RBAC + error paths
     assert_eq!(
@@ -2100,14 +2145,21 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     };
     let oidc_jwt = sign_oidc(&oidc_claims);
 
-    let me_jit = client
-        .get(format!("{base}/api/users/me"))
-        .bearer_auth(&oidc_jwt)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(me_jit.status(), StatusCode::OK);
-    let me_jit_json: Value = me_jit.json().await.unwrap();
+    let first_sign_in = || async {
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&oidc_jwt)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (me_jit_json, concurrent) = tokio::join!(first_sign_in(), first_sign_in());
+    assert_eq!(me_jit_json, concurrent);
     assert_eq!(me_jit_json["email"], ext_email);
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
@@ -2282,6 +2334,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users insert tx");
+    // A role added by a deployment may not be in the built-in Role enum.
+    sqlx::query("INSERT INTO users.roles (name) VALUES ('CustomReader') ON CONFLICT DO NOTHING")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, 'CustomReader')")
+        .bind(tx_user_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
 
     run_in_module_tx(&app.pool, "users", &wakeup, async {
         run_in_module_tx(&app.pool, "users", &wakeup, async {
@@ -2300,9 +2362,11 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users update tx");
-    assert!(GetUserHandler::handle(&app.users.pool, tx_user_id)
+    let updated = GetUserHandler::handle(&app.users.pool, tx_user_id)
         .await
-        .is_ok());
+        .unwrap();
+    assert_eq!(updated.first_name, "TxUpdated");
+    assert_eq!(updated.roles, ["CustomReader", "Customer"]);
 
     // Rollback branch of run_in_module_tx
     let rollback_res: Result<(), AppError> = run_in_module_tx(&app.pool, "users", &wakeup, async {
@@ -2524,10 +2588,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .is_err());
 
     let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
+        let fixed =
+            modular_monolith_common::kernel::Clock::from_fn(|| chrono::DateTime::UNIX_EPOCH);
         let oid = PlaceOrderHandler::handle(
             &app.orders.db,
             app.orders.catalog_public_api.as_ref(),
-            &app.orders.clock,
+            &fixed,
             PlaceOrderCommand {
                 customer_id: direct_cust_id,
                 fallback_email: None,
@@ -2544,7 +2610,15 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             },
         )
         .await?;
-        ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, oid).await?;
+        ConfirmOrderStockHandler::handle(&app.orders.db, &fixed, oid).await?;
+        let stored = app
+            .orders
+            .db
+            .get_order_by_id_for_update(oid)
+            .await?
+            .unwrap();
+        assert_eq!(stored.status.as_str(), "Confirmed");
+        assert_eq!(stored.updated_at_utc, fixed.utc_now());
         Ok(oid)
     })
     .await
@@ -2609,6 +2683,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7(), "ORD-MISSING")
         .await
         .expect("cancel missing shipment noop");
+    let rollback: Result<(), AppError> = shp
+        .db
+        .in_tx(async {
+            StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
+            Err(AppError::problem("Test.Rollback", "force rollback"))
+        })
+        .await;
+    assert_eq!(rollback.unwrap_err().code, "Test.Rollback");
+    let unchanged = shp.db.get_shipment(direct_shp_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.status.as_str(), "Pending");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
         StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
         DispatchShipmentHandler::handle(
@@ -2858,6 +2942,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert_eq!(unhealthy_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     let unhealthy_json: Value = unhealthy_resp.json().await.unwrap();
     assert_eq!(unhealthy_json["status"], "Unhealthy");
+    let checks = unhealthy_json["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5);
+    for check in checks {
+        assert_eq!(check["status"], "Unhealthy");
+        assert_eq!(check["error"], "Schema check failed.");
+    }
     server_handle.abort();
 }
 
