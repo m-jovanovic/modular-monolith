@@ -1602,6 +1602,11 @@ class DomainInvariantsTests(unittest.TestCase):
 
         order.mark_shipped("DHL Express", "TRK-FIRST", dispatched_at)
         self.assertEqual(OrderStatus.SHIPPED, order.status)
+        order.mark_shipped("UPS", "TRK-SECOND", delivered_at)
+        self.assertEqual(
+            ("DHL Express", "TRK-FIRST", dispatched_at),
+            (order.carrier, order.tracking_code, order.updated_at_utc),
+        )
         order.mark_delivered(delivered_at)
         order.mark_shipped("UPS", "TRK-SECOND", placed + timedelta(minutes=3))
         order.mark_delivered(placed + timedelta(minutes=4))
