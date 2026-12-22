@@ -1393,7 +1393,7 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
       assert.equal(proxies.clientIp(peer, forwarded), expected, `peer ${peer}, X-Forwarded-For ${forwarded}`);
     }
     assert.equal(TrustedProxies.parse(undefined).clientIp("10.0.0.1", "203.0.113.9"), "10.0.0.1");
-    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x"]) {
+    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x", "10.0.0.1/", "::1/", "10.0.0.0/8/0", "10.0.0.0/0x0"]) {
       assert.throws(() => TrustedProxies.parse(bad), /ForwardedHeaders__TrustedProxies/);
     }
     assert.throws(() => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ForwardedHeaders__TrustedProxies: "nope" }));
