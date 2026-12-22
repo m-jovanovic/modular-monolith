@@ -421,6 +421,32 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		}); rec.Code != http.StatusCreated {
 			t.Fatalf("expected 201 after role promotion & cache eviction, got %d: %s", rec.Code, rec.Body.String())
 		}
+
+		// PUT /api/users/{id}/status: a deactivated user loses access at once, also with a token that is still valid.
+		status := func(id, token string, body any) *httptest.ResponseRecorder {
+			return doJSON(t, app.Handler, http.MethodPut, "/api/users/"+id+"/status", token, body)
+		}
+		for _, tc := range []struct {
+			name string
+			rec  *httptest.ResponseRecorder
+			want int
+		}{
+			{"no permission", status(newUserID, buyerAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusForbidden},
+			{"bad uuid", status("bad-id", adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNotFound},
+			{"bad json", status(newUserID, adminAuth.AccessToken, "{bad"), http.StatusBadRequest},
+			{"missing isActive", status(newUserID, adminAuth.AccessToken, map[string]any{}), http.StatusBadRequest},
+			{"unknown user", status(uuid.NewString(), adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNotFound},
+			{"last administrator", status(adminAuth.UserID, adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusConflict},
+			{"last administrator's role", doJSON(t, app.Handler, http.MethodPut, "/api/users/"+adminAuth.UserID+"/role", adminAuth.AccessToken, map[string]string{"roleName": "Customer"}), http.StatusConflict},
+			{"deactivate", status(newUserID, adminAuth.AccessToken, map[string]bool{"isActive": false}), http.StatusNoContent},
+			{"token of a deactivated user", doJSON(t, app.Handler, http.MethodGet, "/api/users/me", newAuth.AccessToken, nil), http.StatusUnauthorized},
+			{"activate", status(newUserID, adminAuth.AccessToken, map[string]bool{"isActive": true}), http.StatusNoContent},
+			{"token of an activated user", doJSON(t, app.Handler, http.MethodGet, "/api/users/me", newAuth.AccessToken, nil), http.StatusOK},
+		} {
+			if tc.rec.Code != tc.want {
+				t.Fatalf("%s: expected %d, got %d: %s", tc.name, tc.want, tc.rec.Code, tc.rec.Body.String())
+			}
+		}
 	})
 
 	// 4. Catalog + Inventory provisioning + price update + discontinue + PublicAPI
@@ -1201,8 +1227,8 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("OIDC nameless claims: %d %v", code, body)
 		}
 		// An identity the users module cannot accept is never provisioned.
-		if code, _ := me(signClaims(jwt.MapClaims{"sub": "auth0|long-email", "email": strings.Repeat("a", 260) + "@example.com"})); code != http.StatusForbidden {
-			t.Fatalf("OIDC token with an over-long email: expected 403, got %d", code)
+		if code, _ := me(signClaims(jwt.MapClaims{"sub": "auth0|long-email", "email": strings.Repeat("a", 260) + "@example.com"})); code != http.StatusUnauthorized {
+			t.Fatalf("OIDC token with an over-long email: expected 401, got %d", code)
 		}
 		// A token that names no subject at all is rejected.
 		if code, _ := me(signClaims(jwt.MapClaims{"email": "nobody@example.com"})); code != http.StatusUnauthorized {
@@ -1216,7 +1242,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		// An existing account cannot be claimed by an unrelated OIDC subject.
 		linkTok := signOidc("auth0|linked-buyer-1", "buyer@example.com")
-		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusForbidden {
+		if rec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/users/me", linkTok, nil); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("OIDC email link /me failed: %d %s", rec.Code, rec.Body.String())
 		}
 		// Repeated JIT requests for the original external user remain idempotent.
@@ -1235,7 +1261,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newApp(first administrator) failed: %v", err)
 			}
-			if code := doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users/me", signOidc("auth0|somebody-else", "else@example.com"), nil).Code; code != http.StatusForbidden {
+			if code := doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users/me", signOidc("auth0|somebody-else", "else@example.com"), nil).Code; code != http.StatusUnauthorized {
 				t.Fatalf("another subject must not be provisioned: %d", code)
 			}
 			return doJSON(t, firstAdminApp.Handler, http.MethodGet, "/api/users", signOidc(sub, email), nil).Code
@@ -1243,7 +1269,7 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		if code := firstAdmin("auth0|brand-new-1", "jit.user@example.com"); code != http.StatusForbidden {
 			t.Fatalf("nobody is promoted while an administrator exists, got %d", code)
 		}
-		if code := firstAdmin("auth0|owner", "owner@example.com"); code != http.StatusForbidden {
+		if code := firstAdmin("auth0|owner", "owner@example.com"); code != http.StatusUnauthorized {
 			t.Fatalf("nobody is provisioned while an administrator exists, got %d", code)
 		}
 		var owners int

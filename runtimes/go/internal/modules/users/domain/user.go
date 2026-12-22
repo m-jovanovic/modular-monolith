@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,11 @@ func (u *User) UpdateProfile(firstName, lastName string, now time.Time) domain.R
 	u.LastName = tl
 	u.Raise(NewUserProfileUpdatedDomainEvent(u.ID, u.Email, u.FirstName, u.LastName, now))
 	return domain.SuccessUnit()
+}
+
+// IsActiveAdministrator tells whether the user can sign in with the Admin role.
+func (u *User) IsActiveAdministrator() bool {
+	return u.IsActive && slices.Contains(u.Roles, RoleAdmin)
 }
 
 func (u *User) SetSingleRole(role Role) {

@@ -120,6 +120,15 @@ public final class User extends Entity {
         return Result.success();
     }
 
+    /** Whether the user can sign in with the Admin role. */
+    public boolean isActiveAdministrator() {
+        return active && roles.contains(Role.ADMIN);
+    }
+
+    public void setActive(boolean active) {
+        this.active = active;
+    }
+
     public void setSingleRole(Role role) {
         this.roles.clear();
         this.roles.add(role);

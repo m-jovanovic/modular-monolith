@@ -27,6 +27,10 @@ from modular_monolith.modules.users.features.change_user_role import (
     ChangeUserRoleCommandHandler,
     register_change_user_role_endpoint,
 )
+from modular_monolith.modules.users.features.change_user_status import (
+    ChangeUserStatusCommandHandler,
+    register_change_user_status_endpoint,
+)
 from modular_monolith.modules.users.features.create_first_admin import (
     CreateFirstAdminCommand,
     CreateFirstAdminCommandHandler,
@@ -109,6 +113,7 @@ def build_users_module(
     login_h = LoginUserCommandHandler(hasher, jwt_provider, get_perms_q, db)
     update_profile_h = UpdateUserProfileCommandHandler(db)
     change_role_h = ChangeUserRoleCommandHandler(cache, db)
+    change_status_h = ChangeUserStatusCommandHandler(cache, db)
 
     db.on(
         UserRegisteredDomainEvent,
@@ -123,8 +128,9 @@ def build_users_module(
 
     router = APIRouter(tags=["Users"])
     limited = APIRouter(dependencies=[Depends(auth_rate_limit)])
-    # Register, role change and provisioning open their own transaction and login needs none: registration and
-    # login hash a password with no connection held, and the role change evicts the permission cache after commit.
+    # Register, role change, status change and provisioning open their own transaction and login needs none:
+    # registration and login hash a password with no connection held, and the two changes evict the permission
+    # cache after commit.
     register_register_user_endpoint(
         limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_REGISTER, register_h.handle
     )
@@ -134,6 +140,7 @@ def build_users_module(
     register_get_users_endpoint(router, get_users_q.handle)
     register_update_user_profile_endpoint(router, db.transactional(update_profile_h.handle))
     register_change_user_role_endpoint(router, change_role_h.handle)
+    register_change_user_status_endpoint(router, change_status_h.handle)
 
     return UsersModule(
         router=router,

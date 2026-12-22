@@ -13,6 +13,7 @@ import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { type RegisterUserCommand, RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
 import { ChangeUserRoleCommandHandler, registerChangeUserRoleEndpoint } from "./features/change-user-role.js";
+import { ChangeUserStatusCommandHandler, registerChangeUserStatusEndpoint } from "./features/change-user-status.js";
 import { CreateFirstAdminCommandHandler } from "./features/create-first-admin.js";
 import { GetUserPermissionsQueryHandler } from "./features/get-user-permissions.js";
 import { GetUserQueryHandler, registerGetCurrentUserEndpoint } from "./features/get-user.js";
@@ -104,6 +105,11 @@ export function registerUsersModule(deps: {
     cacheService: deps.cacheService,
   });
 
+  const changeStatusHandler = new ChangeUserStatusCommandHandler({
+    db,
+    cacheService: deps.cacheService,
+  });
+
   const permissionService = createPermissionService({
     getUserPermissionsHandler,
     provisionExternalUserHandler,
@@ -141,6 +147,7 @@ export function registerUsersModule(deps: {
     getUsersHandler,
     updateProfileHandler,
     changeRoleHandler,
+    changeStatusHandler,
     authRateLimit: deps.authRateLimit,
   });
 
@@ -198,6 +205,7 @@ export interface UsersEndpointsDeps {
   readonly getUsersHandler: GetUsersQueryHandler;
   readonly updateProfileHandler: UpdateUserProfileCommandHandler;
   readonly changeRoleHandler: ChangeUserRoleCommandHandler;
+  readonly changeStatusHandler: ChangeUserStatusCommandHandler;
   readonly authRateLimit: MiddlewareHandler<AppHttpEnv>;
 }
 
@@ -212,6 +220,7 @@ export function createUsersRouter(deps: UsersEndpointsDeps): Hono<AppHttpEnv> {
   registerGetUsersEndpoint(router, deps);
   registerUpdateUserProfileEndpoint(router, deps);
   registerChangeUserRoleEndpoint(router, deps);
+  registerChangeUserStatusEndpoint(router, deps);
 
   return router;
 }

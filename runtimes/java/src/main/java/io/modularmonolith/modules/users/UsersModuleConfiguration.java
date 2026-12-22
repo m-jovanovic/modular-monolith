@@ -19,6 +19,7 @@ import io.modularmonolith.modules.users.database.UsersSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.UserProfileUpdatedDomainEvent;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
+import io.modularmonolith.modules.users.features.ChangeUserStatus.ChangeUserStatusCommandHandler;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQueryHandler;
 import io.modularmonolith.modules.users.features.GetUsers.GetUsersQueryHandler;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommandHandler;
@@ -98,6 +99,11 @@ public class UsersModuleConfiguration {
     @Bean
     public ChangeUserRoleCommandHandler usersChangeRoleHandler(UsersModule module) {
         return module.changeRoleHandler();
+    }
+
+    @Bean
+    public ChangeUserStatusCommandHandler usersChangeStatusHandler(UsersModule module) {
+        return module.changeStatusHandler();
     }
 
     @Bean

@@ -39,6 +39,27 @@ internal sealed class UsersDb(DbSession session, ModuleOutbox<UsersDbContext> ou
             new { RoleName = Role.Admin.Name },
             cancellationToken);
 
+    /// <summary>
+    /// Locks every active administrator until the transaction ends and tells whether one besides
+    /// <paramref name="userId"/> remains. Call it before <see cref="GetForUpdateAsync"/>: every caller then takes the row
+    /// locks in the same order, and two administrators who remove each other are handled one after the other.
+    /// </summary>
+    public async Task<bool> LockOtherAdministratorsAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        List<Guid> administrators = await session.QueryAsync<Guid>(
+            """
+            SELECT u.id
+            FROM users.users u
+            JOIN users.user_roles ur ON ur.user_id = u.id
+            WHERE ur.role_name = @RoleName AND u.is_active
+            ORDER BY u.id
+            FOR UPDATE
+            """,
+            new { RoleName = Role.Admin.Name },
+            cancellationToken);
+        return administrators.Exists(id => id != userId);
+    }
+
     public async Task InsertAsync(User user, CancellationToken cancellationToken)
     {
         await session.ExecuteAsync(
@@ -62,6 +83,12 @@ internal sealed class UsersDb(DbSession session, ModuleOutbox<UsersDbContext> ou
 
         await outbox.AddAsync(session, cancellationToken, user);
     }
+
+    public async Task UpdateStatusAsync(User user, CancellationToken cancellationToken) =>
+        await session.ExecuteAsync(
+            "UPDATE users.users SET is_active = @IsActive WHERE id = @Id",
+            new { user.Id, user.IsActive },
+            cancellationToken);
 
     public async Task ReplaceRolesAsync(User user, CancellationToken cancellationToken)
     {

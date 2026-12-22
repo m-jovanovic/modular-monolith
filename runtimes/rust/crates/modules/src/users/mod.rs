@@ -16,6 +16,7 @@ use axum::middleware::from_fn_with_state;
 use database::UsersDb;
 use database::SCHEMA;
 use features::change_user_role::change_role;
+use features::change_user_status::change_status;
 use features::create_first_admin::CreateFirstAdminCommand;
 use features::create_first_admin::CreateFirstAdminHandler;
 use features::get_user::get_current_user;
@@ -162,6 +163,7 @@ impl UsersModule {
             .get("/api/users", get_users)
             .put("/api/users/me/profile", update_profile)
             .put("/api/users/{id}/role", change_role)
+            .put("/api/users/{id}/status", change_status)
             .with_state(Arc::clone(self))
     }
 

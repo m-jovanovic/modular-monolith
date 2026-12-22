@@ -103,6 +103,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -211,7 +212,7 @@ class FullStackIntegrationTests {
         for (JsonNode pathItem : openapi.getBody().get("paths")) {
             operations += pathItem.size();
         }
-        assertEquals(42, operations, "35 module routes + 6 system routes + the OpenAPI document");
+        assertEquals(43, operations, "36 module routes + 6 system routes + the OpenAPI document");
 
         // Dead letters: listing needs system:read, replay needs system:manage; 401 -> 403 -> 404
         assertEquals(HttpStatus.UNAUTHORIZED,
@@ -358,6 +359,22 @@ class FullStackIntegrationTests {
                 exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "CatalogManager")), Void.class).getStatusCode());
 
+        // /api/users/{id}/status: a deactivated user loses access at once, also with a token that is still valid
+        JsonNode adminMe = exchange("/api/users/me", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getBody();
+        String adminId = adminMe.get("id").asString();
+        assertEquals(HttpStatus.FORBIDDEN, putUser(aliceId + "/status", aliceToken, Map.of("isActive", false)));
+        assertEquals(HttpStatus.NOT_FOUND, putUser("not-a-uuid/status", adminToken, Map.of("isActive", false)));
+        assertEquals(HttpStatus.BAD_REQUEST, putUser(aliceId + "/status", adminToken, Map.of()));
+        assertEquals(HttpStatus.NOT_FOUND, putUser(UUID.randomUUID() + "/status", adminToken, Map.of("isActive", false)));
+        assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/status", adminToken, Map.of("isActive", false)));
+        assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/role", adminToken, Map.of("roleName", "Customer")));
+        assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", false)));
+        assertEquals(HttpStatus.UNAUTHORIZED,
+                exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), String.class).getStatusCode());
+        assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", true)));
+        assertEquals(HttpStatus.OK,
+                exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), String.class).getStatusCode());
+
         // External OIDC JIT provisioning (new user, repeat by identityId, link by existing email)
         String extSub = "oidc|user-" + UUID.randomUUID().toString().substring(0, 8);
         String extEmail = "oidc." + UUID.randomUUID().toString().substring(0, 8) + "@corp.io";
@@ -384,6 +401,10 @@ class FullStackIntegrationTests {
                 new ExternalIdentityInfo("", "", "", "", false));
         assertTrue(extBad.isFailure());
         awaitAllMessagingIdle();
+    }
+
+    private HttpStatusCode putUser(String path, String token, Map<String, Object> body) {
+        return exchange("/api/users/" + path, HttpMethod.PUT, authEntity(token, body), String.class).getStatusCode();
     }
 
     @Test

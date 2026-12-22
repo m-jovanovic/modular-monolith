@@ -49,11 +49,15 @@ public final class ChangeUserRole {
             }
 
             Result<String> changed = uow.inTransaction(() -> {
+                boolean otherAdministrators = uow.lockOtherAdministrators(cmd.userId());
                 Optional<User> opt = uow.getById(cmd.userId());
                 if (opt.isEmpty()) {
                     return Result.<String>failure(UserErrors.notFound(cmd.userId()));
                 }
                 User user = opt.get();
+                if (role != Role.ADMIN && user.isActiveAdministrator() && !otherAdministrators) {
+                    return Result.<String>failure(UserErrors.LAST_ADMINISTRATOR);
+                }
                 user.setSingleRole(role);
                 uow.update(user);
                 return Result.success(user.identityId());

@@ -969,6 +969,22 @@ describe(
         404,
       );
 
+      // PUT /api/users/:id/status: a deactivated user loses access at once, also with a token that is still valid.
+      const put = async (path: string, body: unknown, token = adminToken): Promise<number> =>
+        (await reqJson(runtime, "PUT", path, { token, body })).status;
+      const adminId = (await reqJson<{ id: string }>(runtime, "GET", "/api/users/me", { token: adminToken })).data.id;
+      assert.equal(await put(`/api/users/${newUserId}/status`, { isActive: false }, userToken), 403);
+      assert.equal(await put("/api/users/not-a-uuid/status", { isActive: false }), 404);
+      assert.equal(await put(`/api/users/${newUserId}/status`, {}), 400);
+      assert.equal(await put(`/api/users/${newUserId}/status`, { isActive: "no" }), 400);
+      assert.equal(await put(`/api/users/${newUuid()}/status`, { isActive: false }), 404);
+      assert.equal(await put(`/api/users/${adminId}/status`, { isActive: false }), 409);
+      assert.equal(await put(`/api/users/${adminId}/role`, { roleName: "Customer" }), 409);
+      assert.equal(await put(`/api/users/${newUserId}/status`, { isActive: false }), 204);
+      assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: userToken })).status, 401);
+      assert.equal(await put(`/api/users/${newUserId}/status`, { isActive: true }), 204);
+      assert.equal((await reqJson(runtime, "GET", "/api/users/me", { token: userToken })).status, 200);
+
       // Before promotion, user cannot list all users; after promotion to Admin, cache is evicted and same token works!
       assert.equal(
         (

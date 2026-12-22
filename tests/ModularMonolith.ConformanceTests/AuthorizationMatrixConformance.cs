@@ -47,6 +47,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Put, "/api/users/me/profile", "users:read", new { firstName = "", lastName = "" }),
             (HttpMethod.Get, "/api/users", "users:modify", null),
             (HttpMethod.Put, $"/api/users/{id}/role", "users:modify", new { roleName = "Admin" }),
+            (HttpMethod.Put, $"/api/users/{id}/status", "users:modify", new { isActive = false }),
 
             (HttpMethod.Get, "/api/catalog/categories", null, null),
             (HttpMethod.Post, "/api/catalog/categories", "catalog:modify", new { slug = "", name = "", description = (string?)null }),

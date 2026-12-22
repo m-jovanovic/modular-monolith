@@ -185,6 +185,28 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             HttpStatusCode.NoContent,
             (await adminClient.PutAsJsonAsync($"/api/users/{createdUser.UserId}/role", new { roleName = "WarehouseOperator" })).StatusCode);
 
+        // A deactivated user loses access at once, also with a token that is still valid
+        Guid adminId = (await adminClient.GetFromJsonAsync<UserResponse>("/api/users/me"))!.Id;
+        foreach ((string path, object body, HttpStatusCode expected) in new (string, object, HttpStatusCode)[]
+        {
+            ("not-a-guid/status", new { isActive = false }, HttpStatusCode.NotFound),
+            ($"{createdUser.UserId}/status", new { }, HttpStatusCode.BadRequest),
+            ($"{Guid.NewGuid()}/status", new { isActive = false }, HttpStatusCode.NotFound),
+            ($"{adminId}/status", new { isActive = false }, HttpStatusCode.Conflict),
+            ($"{adminId}/role", new { roleName = "Customer" }, HttpStatusCode.Conflict),
+            ($"{createdUser.UserId}/status", new { isActive = false }, HttpStatusCode.NoContent)
+        })
+        {
+            using HttpResponseMessage response = await adminClient.PutAsJsonAsync($"/api/users/{path}", body);
+            Assert.True(expected == response.StatusCode, $"PUT /api/users/{path}: expected {expected}, got {response.StatusCode}");
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await userClient.GetAsync("/api/users/me")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NoContent,
+            (await adminClient.PutAsJsonAsync($"/api/users/{createdUser.UserId}/status", new { isActive = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await userClient.GetAsync("/api/users/me")).StatusCode);
+
         // 7. Scoped handler edge cases: duplicate registration, unknown user query, unknown permissions,
         //    external identity linking by existing email, idempotent external identity lookup, deactivated login
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();

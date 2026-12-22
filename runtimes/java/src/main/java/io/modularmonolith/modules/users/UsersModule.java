@@ -14,6 +14,7 @@ import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommand;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
+import io.modularmonolith.modules.users.features.ChangeUserStatus.ChangeUserStatusCommandHandler;
 import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommand;
 import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommandHandler;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQuery;
@@ -48,6 +49,7 @@ public final class UsersModule implements IPermissionService {
     private final LoginUserCommandHandler loginHandler;
     private final UpdateUserProfileCommandHandler updateProfileHandler;
     private final ChangeUserRoleCommandHandler changeRoleHandler;
+    private final ChangeUserStatusCommandHandler changeStatusHandler;
     private final GetUserQueryHandler getUserHandler;
     private final GetUsersQueryHandler getUsersHandler;
     private final GetUserPermissionsQueryHandler getUserPermissionsHandler;
@@ -68,6 +70,7 @@ public final class UsersModule implements IPermissionService {
         this.loginHandler = new LoginUserCommandHandler(hasher, jwtProvider, uow);
         this.updateProfileHandler = new UpdateUserProfileCommandHandler(clock, uow);
         this.changeRoleHandler = new ChangeUserRoleCommandHandler(cache, uow);
+        this.changeStatusHandler = new ChangeUserStatusCommandHandler(cache, uow);
         this.getUserHandler = new GetUserQueryHandler(uow);
         this.getUsersHandler = new GetUsersQueryHandler(uow);
         this.getUserPermissionsHandler = new GetUserPermissionsQueryHandler(uow);
@@ -134,6 +137,10 @@ public final class UsersModule implements IPermissionService {
 
     public List<IDomainEventHandler<?>> domainEventHandlers() {
         return domainEventHandlers;
+    }
+
+    public ChangeUserStatusCommandHandler changeStatusHandler() {
+        return changeStatusHandler;
     }
 
     public ChangeUserRoleCommandHandler changeRoleHandler() {

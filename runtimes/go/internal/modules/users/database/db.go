@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,30 @@ func (s *DB) AdminExists(ctx context.Context) (bool, error) {
 	var exists bool
 	err := s.pool.QueryRow(ctx, sql, string(usersdomain.RoleAdmin)).Scan(&exists)
 	return exists, err
+}
+
+// LockOtherAdministrators locks every active administrator until the ambient transaction ends and tells whether one
+// besides userID remains. Call it before GetByID: every caller then takes the row locks in the same order, and two
+// administrators who remove each other are handled one after the other.
+func (s *DB) LockOtherAdministrators(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var others bool
+	err := common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		const sql = `
+			SELECT u.id
+			FROM users.users u
+			JOIN users.user_roles r ON r.user_id = u.id
+			WHERE r.role_name = $1 AND u.is_active
+			ORDER BY u.id
+			FOR UPDATE`
+		rows, err := tx.Query(ctx, sql, string(usersdomain.RoleAdmin))
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		others = slices.ContainsFunc(ids, func(id uuid.UUID) bool { return id != userID })
+		return err
+	})
+	return others, err
 }
 
 func (s *DB) GetByID(ctx context.Context, id uuid.UUID) (*usersdomain.User, error) {
@@ -178,6 +203,14 @@ func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
 		s.signal.Notify()
 	}
 	return nil
+}
+
+// UpdateStatus writes only whether the user is active, inside the ambient transaction when there is one.
+func (s *DB) UpdateStatus(ctx context.Context, user *usersdomain.User) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		_, err := tx.Exec(ctx, `UPDATE users.users SET is_active = $2 WHERE id = $1`, user.ID, user.IsActive)
+		return err
+	})
 }
 
 // ReplaceRoles writes only the user's roles, inside the ambient transaction when there is one.

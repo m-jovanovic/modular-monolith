@@ -52,7 +52,7 @@ func NewGuard(
 	}
 }
 
-// RequirePermission wraps an http.HandlerFunc, returning 401 on missing/invalid Bearer token and 403 on missing RBAC permission.
+// RequirePermission wraps an http.HandlerFunc, returning 401 on a missing or invalid Bearer token or an unknown or deactivated user, and 403 on missing RBAC permission.
 func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -72,8 +72,9 @@ func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http
 			web.WriteUnexpectedError(w, err)
 			return
 		}
+		// An unknown or deactivated user holds no valid token, whatever its signature says.
 		if !ok {
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 

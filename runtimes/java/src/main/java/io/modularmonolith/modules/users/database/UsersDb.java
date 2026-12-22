@@ -116,6 +116,18 @@ public final class UsersDb {
                 Role.ADMIN.name());
         return Boolean.TRUE.equals(exists);
     }
+    /**
+     * Locks every active administrator until the transaction ends and tells whether one besides {@code userId}
+     * remains. Call it before {@link #getById}: every caller then takes the row locks in the same order, and two
+     * administrators who remove each other are handled one after the other.
+     */
+    public boolean lockOtherAdministrators(UUID userId) {
+        return jdbc.queryForList(
+                "SELECT u.id FROM users.users u JOIN users.user_roles r ON r.user_id = u.id "
+                        + "WHERE r.role_name = ? AND u.is_active ORDER BY u.id FOR UPDATE",
+                UUID.class,
+                Role.ADMIN.name()).stream().anyMatch(id -> !id.equals(userId));
+    }
     public void insert(User user) {
         jdbc.update(
                 "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

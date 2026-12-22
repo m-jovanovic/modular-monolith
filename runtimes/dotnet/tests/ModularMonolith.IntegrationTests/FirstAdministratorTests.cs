@@ -97,13 +97,13 @@ public sealed class FirstAdministratorTests(ModularMonolithWebAppFactory factory
             """);
         Assert.Equal(1, await CountAdministratorsAsync());
         Assert.Equal(HttpStatusCode.Forbidden, await ListUsersAsFirstAdminAsync(known));
-        Assert.Equal(HttpStatusCode.Forbidden, await ListUsersAsFirstAdminAsync("auth0|brand-new"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await ListUsersAsFirstAdminAsync("auth0|brand-new"));
         Assert.Equal(0, await CountUsersAsync("brand-new@example.test"));
 
         // A deactivated account stays without access.
         await RemoveAdministratorsAsync();
         await ExecuteAsync("UPDATE users.users SET is_active = FALSE WHERE email = 'known@example.test'");
-        Assert.Equal(HttpStatusCode.Forbidden, await ListUsersAsFirstAdminAsync(known));
+        Assert.Equal(HttpStatusCode.Unauthorized, await ListUsersAsFirstAdminAsync(known));
         Assert.Equal(0, await CountAdministratorsAsync());
         await ExecuteAsync("UPDATE users.users SET is_active = TRUE WHERE email = 'known@example.test'");
 
@@ -119,8 +119,8 @@ public sealed class FirstAdministratorTests(ModularMonolithWebAppFactory factory
             await using WebApplicationFactory<Program> app = StartOidc(key, subject, autoProvision: false);
 
             // Another subject is refused as before, also when only its case differs or it carries the operator's email.
-            Assert.Equal(HttpStatusCode.Forbidden, await GetAsync(app, "/api/users/me", Token(key, "auth0|somebody-else")));
-            Assert.Equal(HttpStatusCode.Forbidden, await GetAsync(app, "/api/users/me", Token(key, subject.ToUpperInvariant())));
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetAsync(app, "/api/users/me", Token(key, "auth0|somebody-else")));
+            Assert.Equal(HttpStatusCode.Unauthorized, await GetAsync(app, "/api/users/me", Token(key, subject.ToUpperInvariant())));
             return await GetAsync(app, "/api/users", Token(key, subject));
         }
     }

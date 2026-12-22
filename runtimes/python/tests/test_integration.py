@@ -552,6 +552,26 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(201, r_cat_create.status_code)
 
+        # A deactivated user loses access at once, also with a token that is still valid
+        def set_status(target: object, body: object, headers: dict[str, str] = self.admin_headers) -> int:
+            return self.client.put(f"/api/users/{target}/status", headers=headers, json=body).status_code
+
+        admin_id = self.client.get("/api/users/me", headers=self.admin_headers).json()["id"]
+        self.assertEqual(403, set_status(user_id, {"isActive": False}, user_headers))
+        self.assertEqual(404, set_status("not-a-uuid", {"isActive": False}))
+        self.assertEqual(400, set_status(user_id, {}))
+        self.assertEqual(400, set_status(user_id, {"isActive": "no"}))
+        self.assertEqual(404, set_status(uuid4(), {"isActive": False}))
+        self.assertEqual(409, set_status(admin_id, {"isActive": False}))
+        r_last_admin = self.client.put(
+            f"/api/users/{admin_id}/role", headers=self.admin_headers, json={"roleName": "Customer"}
+        )
+        self.assertEqual((409, "Users.LastAdministrator"), (r_last_admin.status_code, r_last_admin.json()["title"]))
+        self.assertEqual(204, set_status(user_id, {"isActive": False}))
+        self.assertEqual(401, self.client.get("/api/users/me", headers=user_headers).status_code)
+        self.assertEqual(204, set_status(user_id, {"isActive": True}))
+        self.assertEqual(200, self.client.get("/api/users/me", headers=user_headers).status_code)
+
         # Invalid UUID triggers FastAPI RequestValidationError -> 400 ProblemDetails
         r_bad_uuid = self.client.put(
             "/api/users/not-a-uuid/role",

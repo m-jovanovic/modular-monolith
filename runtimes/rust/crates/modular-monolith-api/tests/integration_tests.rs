@@ -328,7 +328,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .values()
         .map(|item| item.as_object().unwrap().len())
         .sum();
-    assert_eq!(documented, 42);
+    assert_eq!(documented, 43);
 
     let arch_resp = client
         .get(format!("{base}/api/system/architecture"))
@@ -672,12 +672,72 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // Deactivated user login & token rejection
     let (new_ops_token, _) = login(&client, &base, "new.ops@example.com", "Demo!NewOps123").await;
-    sqlx::query("UPDATE users.users SET is_active = FALSE WHERE id = $1")
-        .bind(new_user_id)
-        .execute(&app.pool)
+    let admin_id = client
+        .get(format!("{base}/api/users/me"))
+        .bearer_auth(&admin_token)
+        .send()
         .await
-        .expect("deactivate user");
-    app.cache.remove(&format!("auth:permissions:{new_user_id}"));
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (token, path, body, expected) in [
+        (
+            &buyer_token,
+            format!("{new_user_id}/status"),
+            json!({ "isActive": false }),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &admin_token,
+            "bad-uuid/status".to_string(),
+            json!({ "isActive": false }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &admin_token,
+            format!("{new_user_id}/status"),
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            &admin_token,
+            format!("{}/status", Uuid::now_v7()),
+            json!({ "isActive": false }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &admin_token,
+            format!("{admin_id}/status"),
+            json!({ "isActive": false }),
+            StatusCode::CONFLICT,
+        ),
+        (
+            &admin_token,
+            format!("{admin_id}/role"),
+            json!({ "roleName": "Customer" }),
+            StatusCode::CONFLICT,
+        ),
+        (
+            &admin_token,
+            format!("{new_user_id}/status"),
+            json!({ "isActive": false }),
+            StatusCode::NO_CONTENT,
+        ),
+    ] {
+        let status = client
+            .put(format!("{base}/api/users/{path}"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, expected, "PUT /api/users/{path} {body}");
+    }
     assert_eq!(
         client
             .post(format!("{base}/api/users/login"))

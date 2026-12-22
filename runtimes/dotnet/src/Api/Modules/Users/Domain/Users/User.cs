@@ -125,6 +125,11 @@ public sealed class User : Entity
         _roles.AddRange(roles);
     }
 
+    /// <summary>Whether the user can sign in with the Admin role.</summary>
+    public bool IsActiveAdministrator => IsActive && _roles.Contains(Role.Admin);
+
+    public void SetActive(bool isActive) => IsActive = isActive;
+
     public void SetSingleRole(Role role)
     {
         _roles.Clear();

@@ -166,6 +166,32 @@ impl UsersDb {
         .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
     }
 
+    /// Locks every active administrator until the transaction ends and tells whether one besides
+    /// `user_id` remains. Call it before [`UsersDb::get_by_id_for_update`]: every caller then takes
+    /// the row locks in the same order, and two administrators who remove each other are handled
+    /// one after the other. Only meaningful inside [`UsersDb::in_tx`].
+    pub async fn lock_other_administrators(&self, user_id: Uuid) -> AppResult<bool> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT u.id
+               FROM users.users u
+               JOIN users.user_roles r ON r.user_id = u.id
+               WHERE r.role_name = $1 AND u.is_active
+               ORDER BY u.id
+               FOR UPDATE"#,
+        )
+        .bind(Role::Admin.as_str())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+        Ok(ids.iter().any(|id| *id != user_id))
+    }
+
     pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;
@@ -192,6 +218,24 @@ impl UsersDb {
         if wrote {
             self.wakeup.pulse();
         }
+        Ok(())
+    }
+
+    /// Writes only whether the user is active. Only meaningful inside [`UsersDb::in_tx`], after
+    /// [`UsersDb::get_by_id_for_update`].
+    pub async fn update_status(&self, user: &User) -> AppResult<()> {
+        let shared = try_active_module_tx("users")
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
+        sqlx::query("UPDATE users.users SET is_active = $2 WHERE id = $1")
+            .bind(user.id)
+            .bind(user.is_active)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Users.UpdateFailed", e.to_string()))?;
         Ok(())
     }
 

@@ -15,6 +15,10 @@ public final class UserErrors {
             "Users.FirstAdminEmailTaken",
             "The first administrator's email is already registered with a different password.");
 
+    /** The change would leave nobody who can manage users. */
+    public static final DomainError LAST_ADMINISTRATOR =
+            DomainError.conflict("Users.LastAdministrator", "At least one active administrator must remain.");
+
     public static final DomainError DEACTIVATED =
             DomainError.problem("Users.Deactivated", "This user account has been deactivated.");
 
