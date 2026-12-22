@@ -71,7 +71,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
 
         IEnumerable<OrderItemWithParentRow> itemRows =
             await connection.QueryAsync<OrderItemWithParentRow>(
-            new CommandDefinition(itemsSql, new { OrderIds = orderIds }, cancellationToken: cancellationToken));
+                new CommandDefinition(itemsSql, new { OrderIds = orderIds }, cancellationToken: cancellationToken));
 
         ILookup<Guid, OrderItemResponse> itemsByOrder = itemRows.ToLookup(
             r => r.OrderId,

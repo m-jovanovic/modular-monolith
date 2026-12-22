@@ -131,7 +131,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 
         IEnumerable<ShipmentItemWithParentRow> itemRows =
             await connection.QueryAsync<ShipmentItemWithParentRow>(
-            new CommandDefinition(itemsSql, new { ShipmentIds = shipmentIds }, cancellationToken: cancellationToken));
+                new CommandDefinition(itemsSql, new { ShipmentIds = shipmentIds }, cancellationToken: cancellationToken));
 
         ILookup<Guid, ShipmentItemResponse> itemsByShipment = itemRows.ToLookup(
             r => r.ShipmentId,
