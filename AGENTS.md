@@ -27,7 +27,7 @@ Architecture tests in every runtime enforce these, and their failure messages na
 
 Tests can't fully check these:
 
-- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in `contracts` only when a request must validate or snapshot something right now, and never to change its state.
+- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in `contracts` only when a request must validate or snapshot something right now, and never to change its state. For a report that needs facts from several modules, follow `docs/cross-module-reports.md`.
 - **Event handlers**: events arrive more than once, at the same time, and out of order. Lock the aggregate's row, check its state, and give the right result when a later event comes first. `ReserveOrderStock` and `CreateShipmentForOrder` show how.
 - **Publishing**: raise a domain event on the aggregate. It is written to the module's outbox in the same transaction as the change. Don't publish to the bus from a command handler.
 - **Locking**: load what you change with `SELECT ... FOR UPDATE`. Lock several rows in one sorted statement (`ORDER BY product_id FOR UPDATE`), or concurrent orders deadlock.
