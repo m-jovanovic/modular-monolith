@@ -5,6 +5,7 @@ The app can leave sign-in to any OpenID Connect provider. It validates the provi
 - **Sign-in**: with `AUTH_MODE=Oidc`, the API accepts the provider's access tokens, and `/api/users/login` and `/api/users/register` are turned off.
 - **First request**: the app creates a local user from the token's `iss`, `sub`, `email`, `given_name` and `family_name`, with the `Customer` role, and publishes `user-registered` like a normal registration does.
 - **Permissions**: roles and permissions live in the `users` schema. An admin changes a role with `PUT /api/users/{id}/role` (`Admin`, `CatalogManager`, `WarehouseOperator` or `Customer`).
+- **First administrator**: set `FIRST_ADMIN_OIDC_SUBJECT` to that person's `sub` claim. They become an administrator when they sign in, as long as no active user is one yet.
 
 ## Settings
 
