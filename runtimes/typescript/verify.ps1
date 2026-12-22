@@ -9,6 +9,8 @@ Push-Location $ScriptDir
 
 $ContainerId = $null
 $SetTempDbUrl = $false
+$RabbitContainerId = $null
+$SetTempRabbitUrl = $false
 
 try {
     if (-not (Test-Path "node_modules")) {
@@ -77,7 +79,39 @@ try {
             Write-Host "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:$hostPort" -ForegroundColor DarkCyan
         }
 
-        Write-Host "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with the line coverage gate (test:coverage in package.json)..." -ForegroundColor Cyan
+        # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
+        if (-not $env:APP_TEST_RABBITMQ_URL) {
+            Write-Host "==> [TypeScript] Starting ephemeral rabbitmq:4.2-alpine container for the broker tests..." -ForegroundColor Cyan
+            $RabbitContainerId = (docker run -d -p 127.0.0.1::5672 rabbitmq:4.2-alpine).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $RabbitContainerId) {
+                throw "Failed to start ephemeral rabbitmq:4.2-alpine Docker container."
+            }
+
+            $ready = $false
+            for ($i = 0; $i -lt 300; $i++) {
+                # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+                # cookie the broker then cannot read, and the broker exits.
+                if (docker logs $RabbitContainerId 2>&1 | Select-String -SimpleMatch -Quiet "Server startup complete") {
+                    $ready = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 500
+            }
+
+            if (-not $ready) {
+                throw "Timed out waiting for RabbitMQ container ($RabbitContainerId) to become ready."
+            }
+
+            $portMapping = (docker port $RabbitContainerId 5672/tcp | Select-Object -First 1).Trim()
+            if ($LASTEXITCODE -ne 0 -or $portMapping -notmatch ':(\d+)$') {
+                throw "Failed to determine mapped RabbitMQ host port from '$portMapping'."
+            }
+            $env:APP_TEST_RABBITMQ_URL = "amqp://guest:guest@127.0.0.1:$($Matches[1])/"
+            $SetTempRabbitUrl = $true
+            Write-Host "==> [TypeScript] RabbitMQ ready on 127.0.0.1:$($Matches[1])" -ForegroundColor DarkCyan
+        }
+
+        Write-Host "==> [TypeScript] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration tests with the line coverage gate (test:coverage in package.json)..." -ForegroundColor Cyan
         npm run test:coverage
         if ($LASTEXITCODE -ne 0) {
             throw "Coverage test suite (npm run test:coverage) failed with exit code $LASTEXITCODE"
@@ -89,6 +123,13 @@ try {
 finally {
     if ($SetTempDbUrl) {
         Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+    }
+    if ($SetTempRabbitUrl) {
+        Remove-Item Env:APP_TEST_RABBITMQ_URL -ErrorAction SilentlyContinue
+    }
+    if ($RabbitContainerId) {
+        Write-Host "==> [TypeScript] Cleaning up ephemeral RabbitMQ container..." -ForegroundColor DarkGray
+        docker rm -f $RabbitContainerId 2>$null | Out-Null
     }
     if ($ContainerId) {
         Write-Host "==> [TypeScript] Cleaning up ephemeral PostgreSQL container..." -ForegroundColor DarkGray

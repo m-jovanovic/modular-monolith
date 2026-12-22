@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
-import amqp from "amqplib";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
@@ -23,11 +22,21 @@ import { createProductDiscontinuedIntegrationEvent, createProductPublishedIntegr
 import { InventoryDb } from "../src/modules/inventory/database/inventory-db.js";
 import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/features/mark-stock-discontinued.js";
 import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
+import { CommitDispatchedStockCommandHandler } from "../src/modules/inventory/features/commit-dispatched-stock.js";
+import { ReleaseOrderStockCommandHandler } from "../src/modules/inventory/features/release-order-stock.js";
+import { ReserveOrderStockCommandHandler } from "../src/modules/inventory/features/reserve-order-stock.js";
 import { OrdersDb } from "../src/modules/orders/database/orders-db.js";
 import { Customer } from "../src/modules/orders/domain/index.js";
 import { PlaceOrderCommandHandler } from "../src/modules/orders/features/place-order.js";
+import { MarkOrderDeliveredCommandHandler } from "../src/modules/orders/features/mark-order-delivered.js";
+import { MarkOrderFulfilmentStartedCommandHandler } from "../src/modules/orders/features/mark-order-fulfilment-started.js";
+import { MarkOrderShippedCommandHandler } from "../src/modules/orders/features/mark-order-shipped.js";
+import { RejectOrderStockCommandHandler } from "../src/modules/orders/features/reject-order-stock.js";
 import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "../src/modules/orders/features/update-customer-profile.js";
 import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "../src/modules/orders/features/upsert-customer.js";
+import { ShipmentsDb } from "../src/modules/shipments/database/shipments-db.js";
+import { CancelShipmentByOrderCommandHandler } from "../src/modules/shipments/features/cancel-shipment-by-order.js";
+import { CreateShipmentForOrderCommandHandler } from "../src/modules/shipments/features/create-shipment-for-order.js";
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
 import { UsersDb } from "../src/modules/users/database/users-db.js";
 import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
@@ -42,8 +51,6 @@ const TEST_TRANSPORT_ENV: Record<string, string> = {
   Outbox__RetryDelaySeconds: "0",
   RateLimiting__AuthPermitLimit: "10000",
 };
-const RABBITMQ_AVAILABLE =
-  Boolean(process.env["APP_TEST_RABBITMQ_URL"]?.trim()) || TEST_TRANSPORT_ENV["EventBus__Transport"]!.toLowerCase() === "rabbitmq";
 
 async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -727,6 +734,223 @@ describe(
       assert.equal(partial?.receivedQuantity, 3);
       const updated = await reqJson<{ quantityOnHand: number }>(runtime, "GET", `/api/inventory/stock/${item.productId}`);
       assert.equal(updated.data.quantityOnHand, item.quantityOnHand + 5);
+    });
+
+    /** Publishes a product through the API and stocks it once Inventory has its stock item. */
+    async function stockedProduct(quantity: number): Promise<string> {
+      const suffix = newUuid().slice(-12);
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken, body: { slug: `stocked-${suffix}`, name: "Stocked" },
+      });
+      const product = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+        token: catalogToken,
+        body: {
+          categoryId: category.data.categoryId, sku: `STK-${suffix.toUpperCase()}`, name: "Stocked", unitPrice: 10,
+          currency: "USD", weightGrams: 100, publishImmediately: true,
+        },
+      });
+      assert.equal(product.status, 201);
+      await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, product.data.productId, quantity, 0);
+      return product.data.productId;
+    }
+    const stockOf = async (productId: string) => {
+      const { rows } = await runtime.pool.query<{ on_hand: number; reserved: number; movements: number }>(
+        `SELECT s.quantity_on_hand AS on_hand, s.quantity_reserved AS reserved,
+                (SELECT COUNT(*)::int FROM inventory.stock_movements m WHERE m.product_id = s.product_id) AS movements
+         FROM inventory.stock_items s WHERE s.product_id = $1::uuid`,
+        [productId],
+      );
+      return rows[0];
+    };
+
+    it("a purchase order that cannot be received stays open and moves no stock", async () => {
+      const path = "/api/inventory/purchase-orders";
+      const token = warehouseToken;
+      const productId = await stockedProduct(1);
+      const create = () => reqJson<{ purchaseOrderId: string; title: string }>(runtime, "POST", path, {
+        token, body: { productId, supplier: "Northline", quantity: 5 },
+      });
+      const id = (await create()).data.purchaseOrderId;
+      const receive = () => reqJson<{ title: string }>(runtime, "POST", `${path}/${id}/receive`, {
+        token, body: { quantity: 5, receiptReference: "R1" },
+      });
+      const setOnHand = (quantity: number) =>
+        runtime.pool.query("UPDATE inventory.stock_items SET quantity_on_hand = $2 WHERE product_id = $1::uuid", [productId, quantity]);
+
+      // One unit more than the column holds.
+      await setOnHand(2_147_483_647 - 4);
+      const full = await receive();
+      assert.deepEqual([full.status, full.data.title], [409, "Inventory.StockCapacityExceeded"]);
+      await setOnHand(1);
+
+      assert.equal((await reqJson(runtime, "POST", `/api/catalog/products/${productId}/discontinue`, { token: catalogToken })).status, 204);
+      await drainAsyncPipeline(runtime);
+      for (const refused of [await receive(), await create()]) {
+        assert.deepEqual([refused.status, refused.data.title], [409, "Inventory.ProductDiscontinued"]);
+      }
+
+      const { rows } = await runtime.pool.query(
+        "SELECT status, received_quantity FROM inventory.purchase_orders WHERE product_id = $1::uuid", [productId],
+      );
+      assert.deepEqual(rows, [{ status: "Open", received_quantity: 0 }]);
+      assert.equal((await stockOf(productId))?.on_hand, 1);
+    });
+
+    it("saga events delivered twice, or for an order that is not there, change nothing the second time", async () => {
+      const clock = () => new Date();
+      const inventory = new InventoryDb(runtime.pool, new OutboxWakeupSignal());
+      const reserve = new ReserveOrderStockCommandHandler({ db: inventory, clock });
+      const release = new ReleaseOrderStockCommandHandler({ db: inventory, clock });
+      const commit = new CommitDispatchedStockCommandHandler({ db: inventory, clock });
+      const orderNumber = "ORD-TWICE";
+      const address = { recipientName: "Ada", shippingStreet: "1 Main", shippingCity: "London", shippingCountry: "UK", shippingPostalCode: "N1" };
+      const reserved = async () => {
+        const productId = await stockedProduct(10);
+        const orderId = newUuid();
+        const command = {
+          orderId, orderNumber, ...address, lines: [{ productId, sku: "TWICE", productName: "Twice", quantity: 3 }],
+        };
+        assert.ok((await reserve.handle(command)).isSuccess);
+        assert.deepEqual(await stockOf(productId), { on_hand: 10, reserved: 3, movements: 2 });
+        return { orderId, productId };
+      };
+
+      const dispatched = await reserved();
+      await commit.handle({ orderId: dispatched.orderId, shipmentNumber: "SHP-1" });
+      await commit.handle({ orderId: dispatched.orderId, shipmentNumber: "SHP-1" });
+      await release.handle({ orderId: dispatched.orderId, orderNumber });
+      assert.deepEqual(await stockOf(dispatched.productId), { on_hand: 7, reserved: 0, movements: 3 });
+
+      const cancelled = await reserved();
+      await release.handle({ orderId: cancelled.orderId, orderNumber });
+      await release.handle({ orderId: cancelled.orderId, orderNumber });
+      assert.deepEqual(await stockOf(cancelled.productId), { on_hand: 10, reserved: 0, movements: 3 });
+
+      const shipments = new ShipmentsDb(runtime.pool, new OutboxWakeupSignal());
+      const ship = new CreateShipmentForOrderCommandHandler({ db: shipments, clock });
+      const cancelShipment = new CancelShipmentByOrderCommandHandler({ db: shipments, clock });
+      const shipmentCommand = {
+        orderId: newUuid(), orderNumber, ...address, items: [{ productId: newUuid(), sku: "TWICE", productName: "Twice", quantity: 1 }],
+      };
+      const [first, second] = [await ship.handle(shipmentCommand), await ship.handle(shipmentCommand)];
+      assert.ok(first.isSuccess && second.isSuccess);
+      assert.equal(second.value, first.value, "the second delivery finds the first one's shipment");
+      await cancelShipment.handle({ orderId: shipmentCommand.orderId, orderNumber });
+      await cancelShipment.handle({ orderId: shipmentCommand.orderId, orderNumber });
+      const accepted = await runtime.pool.query(
+        "SELECT 1 FROM shipments.outbox_messages WHERE type = 'OrderCancellationAcceptedDomainEvent.v1' AND content->>'orderId' = $1",
+        [shipmentCommand.orderId],
+      );
+      assert.equal(accepted.rowCount, 1, "the cancellation is accepted once");
+
+      const orders = new OrdersDb(runtime.pool, new OutboxWakeupSignal());
+      const missing = newUuid();
+      for (const outcome of [
+        await new RejectOrderStockCommandHandler({ db: orders, clock }).handle({ orderId: missing, reason: "None left" }),
+        await new MarkOrderFulfilmentStartedCommandHandler({ db: orders, clock }).handle({ orderId: missing }),
+        await new MarkOrderShippedCommandHandler({ db: orders, clock }).handle({ orderId: missing, carrier: "DHL", trackingCode: "T1" }),
+        await new MarkOrderDeliveredCommandHandler({ db: orders, clock }).handle({ orderId: missing }),
+      ]) {
+        assert.ok(outcome.isSuccess);
+      }
+    });
+
+    it("concurrent requests with one Idempotency-Key place one order", async () => {
+      const productId = await stockedProduct(20);
+      const place = () => reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        headers: { "Idempotency-Key": key },
+        body: {
+          shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA", shippingPostalCode: "78701",
+          items: [{ productId, quantity: 1 }],
+        },
+      });
+      const key = `race-${newUuid()}`;
+      const responses = await Promise.all(Array.from({ length: 8 }, place));
+      responses.push(await place());
+      assert.deepEqual([...new Set(responses.map((r) => r.status))], [201]);
+      assert.equal(new Set(responses.map((r) => r.data.orderId)).size, 1);
+    });
+
+    it("an order is refused for an unknown customer without an email and for a total beyond the column", async () => {
+      const place = (fallbackEmail: string, unitPrice: string) =>
+        new PlaceOrderCommandHandler({
+          db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()),
+          clock: () => new Date(),
+          catalogPublicApi: {
+            getActiveProductsByIds: async (ids) => new Map(ids.map((productId) => [productId, {
+              productId, sku: "BIG", name: "Big", unitPrice: Money.of(unitPrice), currency: "USD", weightGrams: 100,
+            }])),
+          },
+        }).handle({
+          customerId: newUuid(), fallbackEmail, fallbackCustomerName: "Ada", shippingStreet: "1 Main", shippingCity: "Austin",
+          shippingCountry: "USA", shippingPostalCode: "78701", items: [{ productId: newUuid(), quantity: 10_000 }],
+        });
+      const unknown = await place("  ", "1");
+      const huge = await place("big@example.com", "9999999999999999.99");
+      assert.deepEqual(
+        [unknown, huge].map((r) => (r.isFailure ? r.error.code : "placed")),
+        ["Orders.CustomerNotFound", "Orders.AmountTooLarge"],
+      );
+    });
+
+    it("of two warehouse requests that read the same shipment, the slower one gets a conflict", async () => {
+      const db = new ShipmentsDb(runtime.pool, new OutboxWakeupSignal());
+      const created = await new CreateShipmentForOrderCommandHandler({ db, clock: () => new Date() }).handle({
+        orderId: newUuid(), orderNumber: "ORD-CAS", recipientName: "Ada", shippingStreet: "1 Main", shippingCity: "London",
+        shippingCountry: "UK", shippingPostalCode: "N1", items: [{ productId: newUuid(), sku: "CAS", productName: "Cas", quantity: 1 }],
+      });
+      assert.ok(created.isSuccess);
+      const id = created.value;
+      const pick = () => db.changeShipment(id, (shipment) => shipment.startPicking(new Date()));
+      const results = await Promise.all([pick(), pick()]);
+      assert.deepEqual(results.map((r) => (r.isFailure ? r.error.code : "changed")).sort(), ["Shipments.ChangedConcurrently", "changed"]);
+    });
+
+    it("an unexpected error answers with a 500 problem that says nothing about it", async (t) => {
+      t.mock.method(runtime.pool, "query", async () => {
+        throw new Error("secret connection string");
+      });
+      const res = await reqJson(runtime, "GET", "/api/catalog/categories");
+      assert.equal(res.status, 500);
+      assert.match(res.headers.get("content-type") ?? "", /^application\/problem\+json/);
+      assert.deepEqual(res.data, {
+        type: "https://datatracker.ietf.org/doc/html/rfc9110#section-15.6.1",
+        title: "Server failure",
+        status: 500,
+        detail: "An unexpected error occurred while processing your request.",
+      });
+    });
+
+    it("readiness names the schema that is missing", async (t) => {
+      const query = runtime.pool.query.bind(runtime.pool) as (sql: string, params: unknown[]) => Promise<unknown>;
+      t.mock.method(runtime.pool, "query", async (sql: string, params: unknown[]) =>
+        params[0] === "orders" ? { rows: [] } : query(sql, params),
+      );
+      const res = await reqJson<{ status: string; checks: { name: string; status: string; error: string | null }[] }>(runtime, "GET", "/ready");
+      assert.deepEqual([res.status, res.data.status], [503, "Unhealthy"]);
+      assert.deepEqual(
+        res.data.checks.filter((c) => c.status !== "Healthy").map((c) => [c.name, c.error]),
+        [["schema:orders", "Schema 'orders' does not exist."]],
+      );
+    });
+
+    it("startup refuses a database with tables in the public schema", async () => {
+      // Not committed: the other test files start applications on this database at the same time.
+      const client = await runtime.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("CREATE TABLE public.leaked_orders (id int)");
+        await assert.rejects(
+          verifyZeroPublicSchemaTables(client as unknown as PgPool),
+          /tables found in 'public' schema: leaked_orders/,
+        );
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      await verifyZeroPublicSchemaTables(runtime.pool);
     });
 
     it("clamps oversized catalog and order offsets before querying PostgreSQL", async () => {
@@ -3119,6 +3343,35 @@ describe(
       }
     });
 
+    it("a retried message skips the handlers that already ran", async () => {
+      const ran: string[] = [];
+      const serializer = new OutboxSerializerRegistry();
+      serializer.register("Test.OutboxProbeDomainEvent", (raw) => ({
+        id: String(raw["id"]), eventType: "Test.OutboxProbeDomainEvent", occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+      }));
+      const processor = new ModuleOutboxProcessor({
+        pool, moduleName: "OutboxProbe", schemaName: SCHEMA, contextName: "OutboxProbe", signal: new OutboxWakeupSignal(), serializer,
+        activityTracker: new OutboxActivityTracker(),
+        handlers: ["First", "Second"].map((name) => ({
+          handlerName: name,
+          eventType: "Test.OutboxProbeDomainEvent",
+          async handle() {
+            ran.push(name);
+            if (name === "Second" && ran.length === 2) {
+              throw new Error("fails once");
+            }
+          },
+        })),
+        options: { maxAttempts: 3, retryDelaySeconds: 0, retentionDays: 0, dispatchConcurrency: 1 },
+      });
+      await insertProbeMessages(1);
+      await processor.processBatch();
+      assert.deepEqual(ran, ["First", "Second"]);
+      await processor.processBatch();
+      assert.deepEqual(ran, ["First", "Second", "Second"]);
+      assert.equal(await processor.processBatch(), 0);
+    });
+
     it("failed messages are listed parked first, and a retry runs a parked one again", async () => {
       await pool.query(`TRUNCATE ${SCHEMA}.outbox_messages, ${SCHEMA}.outbox_message_consumers`);
       let calls = 0;
@@ -3254,79 +3507,6 @@ describe(
       }
     });
 
-    it(
-      "a RabbitMQ queue hands ConsumerConcurrency deliveries to the handler at a time",
-      { skip: TEST_TRANSPORT_ENV["EventBus__Transport"]!.toLowerCase() !== "rabbitmq" },
-      async () => {
-        const concurrency = 3;
-        const messages = concurrency + 2;
-        const runId = newUuid().slice(-12);
-        const subscriptionName = `outbox-probe.prefetch-${runId}`;
-        const { bus, subscriptions, diagnostics } = createEventBus({
-          transport: "RabbitMq",
-          rabbitMq: {
-            connectionString: TEST_TRANSPORT_ENV["EventBus__RabbitMq__ConnectionString"]!,
-            exchange: `outbox-probe-${runId}`,
-          },
-          channelCapacity: 16,
-          maxDeliveryAttempts: 1,
-          initialRetryDelayMs: 0,
-          consumerConcurrency: concurrency,
-        });
-        const slotsBusy = gate();
-        const release = gate();
-        const allHandled = gate();
-        let inFlight = 0;
-        let maxInFlight = 0;
-        let handled = 0;
-        subscriptions.subscribe<ProbeIntegrationEvent>({
-          eventTypeName: "OutboxProbeIntegrationEvent",
-          name: subscriptionName,
-          handler: {
-            handlerTypeName: "PrefetchProbeConsumer",
-            async handle() {
-              inFlight += 1;
-              maxInFlight = Math.max(maxInFlight, inFlight);
-              if (inFlight === concurrency) {
-                slotsBusy.open();
-              }
-              await release.promise;
-              inFlight -= 1;
-              handled += 1;
-              if (handled === messages) {
-                allHandled.open();
-              }
-            },
-          },
-        });
-
-        await bus.start();
-        try {
-          for (let seq = 0; seq < messages; seq += 1) {
-            await bus.publish<ProbeIntegrationEvent>({
-              id: newUuid(),
-              eventTypeName: "OutboxProbeIntegrationEvent",
-              occurredOnUtc: new Date(),
-              seq,
-            });
-          }
-          await within(slotsBusy.promise, `${concurrency} deliveries of one queue in flight together`);
-          // The broker holds back the rest: unacked deliveries here plus the messages still ready in the queue.
-          assert.equal(inFlight, concurrency);
-          assert.equal(await bus.pendingCount(subscriptionName), messages);
-
-          release.open();
-          await within(allHandled.promise, "every delivery to be handled");
-          assert.equal(maxInFlight, concurrency);
-          assert.equal(await diagnostics.waitForIdle(5000), true);
-          assert.equal(await bus.pendingCount(subscriptionName), 0, "every delivery was acked on its own");
-        } finally {
-          release.open();
-          await bus.stop();
-        }
-      },
-    );
-
     it("the pool guard follows the connections of this process", async () => {
       const env = {
         ...TEST_TRANSPORT_ENV,
@@ -3356,110 +3536,3 @@ describe(
     });
   },
 );
-
-describe("RabbitMQ dead-letter redrive (integration)", { skip: !RABBITMQ_AVAILABLE }, () => {
-  interface RedriveEvent extends IIntegrationEvent {
-    readonly eventTypeName: "RedriveProbeIntegrationEvent";
-  }
-
-  it("moves a dead letter once, only to the subscription that failed, until its handler succeeds", async () => {
-    const url = TEST_TRANSPORT_ENV["EventBus__RabbitMq__ConnectionString"]!;
-    const prefix = `ts-test-${newUuid().slice(-12)}`;
-    const failingQueue = `${prefix}.fails`;
-    const { bus, subscriptions, diagnostics } = createEventBus({
-      transport: "RabbitMq",
-      rabbitMq: { connectionString: url, exchange: prefix },
-      channelCapacity: 16,
-      maxDeliveryAttempts: 2,
-      initialRetryDelayMs: 1,
-      consumerConcurrency: 1,
-    });
-    const delivered: string[] = [];
-    const recovered: string[] = [];
-    let fixed = false;
-    subscriptions.subscribe<RedriveEvent>({
-      eventTypeName: "RedriveProbeIntegrationEvent",
-      name: `${prefix}.ok`,
-      handler: { handlerTypeName: "OkHandler", async handle(ev) { delivered.push(ev.id); } },
-    });
-    subscriptions.subscribe<RedriveEvent>({
-      eventTypeName: "RedriveProbeIntegrationEvent",
-      name: failingQueue,
-      handler: {
-        handlerTypeName: "FailingHandler",
-        async handle(ev) {
-          if (!fixed) {
-            throw new Error("fails until it is fixed");
-          }
-          recovered.push(ev.id);
-        },
-      },
-    });
-    const until = async (condition: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-      for (const deadline = Date.now() + 10_000; !(await condition()); ) {
-        assert.ok(Date.now() < deadline, `Timed out waiting for ${what}`);
-        await delay(20);
-      }
-    };
-    const deadLetterDepth = (depth: number) =>
-      until(async () => (await bus.deadLetterCount(failingQueue)) === depth, `${depth} messages in the dead-letter queue`);
-
-    const connection = await amqp.connect(url);
-    const broker = await connection.createChannel();
-    /** Reads the dead letter without removing it. */
-    const peek = async () => {
-      const msg = await broker.get(`${failingQueue}.dead-letter`);
-      assert.ok(msg !== false);
-      broker.nack(msg);
-      const { messageId, type, contentType, timestamp, deliveryMode, headers } = msg.properties;
-      return { messageId, type, contentType, timestamp, deliveryMode, traceParent: headers?.["traceparent"], body: msg.content.toString("utf8") };
-    };
-
-    bus.start();
-    try {
-      const event: RedriveEvent = { id: newUuid(), eventTypeName: "RedriveProbeIntegrationEvent", occurredOnUtc: new Date() };
-      await bus.publish(event);
-      await until(() => delivered.length === 1, "the healthy subscription");
-      await deadLetterDepth(1);
-      const row = (await diagnostics.getSnapshot()).subscriptions.find((s) => s.subscriptionName === failingQueue)!;
-      assert.equal(row.deadLetterQueueMessages, 1);
-      const original = await peek();
-      assert.equal(original.messageId, event.id);
-      assert.equal(original.deliveryMode, 2);
-      assert.match(String(original.traceParent), /^00-/);
-      await deadLetterDepth(1);
-
-      // It moves once although the handler fails again, and the copy is the same message.
-      assert.equal(await diagnostics.redrive(failingQueue), 1);
-      await until(() => subscriptions.byName(failingQueue)!.deadLettered === 2, "the second failure");
-      await deadLetterDepth(1);
-      assert.deepEqual(await peek(), original);
-      await deadLetterDepth(1);
-
-      fixed = true;
-      assert.equal(await diagnostics.redrive(failingQueue), 1);
-      await until(() => recovered.length === 1, "the redriven message");
-      assert.equal(await diagnostics.waitForIdle(10_000), true);
-      assert.deepEqual(recovered, [event.id]);
-      assert.deepEqual(delivered, [event.id], "other subscriptions get no second copy");
-      assert.equal(diagnostics.getDeadLetters().length, 0);
-      assert.equal(await diagnostics.redrive(failingQueue), 0);
-
-      // Without the subscription's queue nothing moves: a copy sent there would be lost.
-      broker.sendToQueue(`${failingQueue}.dead-letter`, Buffer.from("{}"));
-      await deadLetterDepth(1);
-      await broker.deleteQueue(failingQueue);
-      await assert.rejects(diagnostics.redrive(failingQueue), /stopped after 0 messages/);
-      await deadLetterDepth(1);
-    } finally {
-      await bus.stop();
-      for (const queue of [`${prefix}.ok`, failingQueue]) {
-        await broker.deleteQueue(queue);
-        await broker.deleteQueue(`${queue}.dead-letter`);
-      }
-      await broker.deleteExchange(prefix);
-      await broker.deleteExchange(`${prefix}.dead-letter`);
-      await connection.close();
-    }
-  });
-});

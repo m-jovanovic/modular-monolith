@@ -18,11 +18,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
 CONTAINER_NAME=""
+RMQ_CONTAINER_NAME=""
 PG_START_PID=""
+RMQ_START_PID=""
 cleanup() {
   if [ -n "${CONTAINER_NAME}" ]; then
     echo "==> [TypeScript] Cleaning up ephemeral PostgreSQL container..."
     docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${RMQ_CONTAINER_NAME}" ]; then
+    echo "==> [TypeScript] Cleaning up ephemeral RabbitMQ container..."
+    docker rm -f "${RMQ_CONTAINER_NAME}" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -39,6 +45,14 @@ if [ "${FAST}" != true ] && [ -z "${APP_TEST_DATABASE_URL:-}" ]; then
     postgres:18-alpine \
     postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
   PG_START_PID=$!
+fi
+
+# The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
+if [ "${FAST}" != true ] && [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
+  RMQ_CONTAINER_NAME="modular-monolith-ts-rmq-$(date +%s)-$$"
+  echo "==> [TypeScript] Starting ephemeral rabbitmq:4.2-alpine container (${RMQ_CONTAINER_NAME}) in background..."
+  docker run -d --name "${RMQ_CONTAINER_NAME}" -p 127.0.0.1::5672 rabbitmq:4.2-alpine >/dev/null &
+  RMQ_START_PID=$!
 fi
 
 if [ ! -d "node_modules" ]; then
@@ -81,7 +95,30 @@ else
     echo "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:${HOST_PORT}"
   fi
 
-  echo "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with the line coverage gate (test:coverage in package.json)..."
+  if [ -n "${RMQ_START_PID}" ]; then
+    wait "${RMQ_START_PID}"
+    READY=false
+    for _ in $(seq 1 300); do
+      # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+      # cookie the broker then cannot read, and the broker exits.
+      if [[ "$(docker logs "${RMQ_CONTAINER_NAME}" 2>&1)" == *"Server startup complete"* ]]; then
+        READY=true
+        break
+      fi
+      sleep 0.5
+    done
+
+    if [ "${READY}" != true ]; then
+      echo "Timed out waiting for RabbitMQ container (${RMQ_CONTAINER_NAME}) to become ready." >&2
+      exit 1
+    fi
+
+    PORT_MAPPING="$(docker port "${RMQ_CONTAINER_NAME}" 5672/tcp | head -n 1)"
+    export APP_TEST_RABBITMQ_URL="amqp://guest:guest@127.0.0.1:${PORT_MAPPING##*:}/"
+    echo "==> [TypeScript] RabbitMQ ready on 127.0.0.1:${PORT_MAPPING##*:}"
+  fi
+
+  echo "==> [TypeScript] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration tests with the line coverage gate (test:coverage in package.json)..."
   npm run test:coverage
 fi
 

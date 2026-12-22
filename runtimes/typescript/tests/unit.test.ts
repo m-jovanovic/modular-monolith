@@ -486,6 +486,46 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
   });
 });
 
+describe("Settings and identity providers that are refused", () => {
+  it("startup refuses an unknown authentication mode", () => {
+    assert.throws(
+      () => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Authentication__Mode: "Saml" }),
+      /Authentication:Mode must be LocalJwt or Oidc/,
+    );
+  });
+
+  it("OIDC fetches nothing over plain HTTP and verifies no token without an issuer and keys", async (t) => {
+    let document: Record<string, string> = {};
+    const requested: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+      requested.push(String(url));
+      return Response.json(document);
+    });
+    const token = [{ alg: "RS256", typ: "JWT", kid: "k1" }, { sub: "ext-1" }]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .join(".") + ".c2ln";
+    const verify = (authority: string, metadataAddress?: string) =>
+      new OidcJwtVerifier({
+        ...loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" }).oidc,
+        authority, audience: "web", requireHttpsMetadata: true,
+        ...(metadataAddress === undefined ? {} : { metadataAddress }),
+      }).verifyToken(token);
+
+    assert.equal(await verify("http://idp.test"), null);
+    assert.equal(await verify("https://idp.test", "http://idp.test/metadata"), null);
+    assert.deepEqual(requested, []);
+    for (document of [
+      { issuer: "https://idp.test", jwks_uri: "http://idp.test/jwks" },
+      { issuer: "https://idp.test" },
+      { jwks_uri: "https://idp.test/jwks" },
+    ]) {
+      requested.length = 0;
+      assert.equal(await verify("https://idp.test"), null);
+      assert.deepEqual(requested, ["https://idp.test/.well-known/openid-configuration"], "no key set was fetched");
+    }
+  });
+});
+
 describe("First administrator configuration", () => {
   it("the first administrator needs both an email and a password, and the password is not trimmed", () => {
     const load = (env: Record<string, string>) => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ...env }).firstAdmin;
