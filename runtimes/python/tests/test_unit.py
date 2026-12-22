@@ -1986,6 +1986,34 @@ def _sample_event(order_number: str) -> SampleOrderPlacedIntegrationEvent:
 
 
 class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_releases_active_queued_and_blocked_publishers_and_allows_restart(self) -> None:
+        runtime = _in_memory_bus(consumer_concurrency=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+        delivered: list[str] = []
+
+        async def consume(event: SampleOrderPlacedIntegrationEvent) -> None:
+            entered.set()
+            await release.wait()
+            delivered.append(event.order_number)
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", consume)
+        bus = runtime.bus
+        await bus.start()
+        self.addAsyncCleanup(bus.stop)
+        publishers = [asyncio.create_task(bus.publish(_sample_event(str(i)))) for i in range(40)]
+        async with asyncio.timeout(5):
+            await entered.wait()
+            self.assertEqual(32, await bus.pending_count("orders"))
+            await bus.stop()
+            await asyncio.gather(*publishers, return_exceptions=True)
+            self.assertTrue(all(task.cancelled() for task in publishers))
+            with self.assertRaisesRegex(RuntimeError, "has not started"):
+                await bus.publish(_sample_event("stopped"))
+            await bus.start()
+            release.set()
+            await bus.publish(_sample_event("restarted"))
+        self.assertEqual(["restarted"], delivered)
+
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
