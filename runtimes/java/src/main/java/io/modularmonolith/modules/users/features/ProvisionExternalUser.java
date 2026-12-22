@@ -18,11 +18,13 @@ public final class ProvisionExternalUser {
     private ProvisionExternalUser() {
     }
 
+    /** {@code firstAdmin} asks for the Admin role, which is granted only while there is no administrator. */
     public static record ProvisionExternalUserCommand(
             String identityId,
             String email,
             String firstName,
-            String lastName) {
+            String lastName,
+            boolean firstAdmin) {
     }
 
     public static final class ProvisionExternalUserCommandHandler {
@@ -65,7 +67,11 @@ public final class ProvisionExternalUser {
         private Result<UUID> provision(ProvisionExternalUserCommand cmd) {
             return uow.inTransaction(() -> {
                 Optional<User> bySub = uow.getByIdentityId(cmd.identityId().trim());
+                Role role = cmd.firstAdmin() && !uow.adminExists() ? Role.ADMIN : Role.CUSTOMER;
                 if (bySub.isPresent()) {
+                    if (role == Role.ADMIN) {
+                        CreateFirstAdmin.promoteToAdmin(uow, bySub.get().id());
+                    }
                     return Result.success(bySub.get().id());
                 }
                 String email = cmd.email().trim().toLowerCase(Locale.ROOT);
@@ -74,7 +80,7 @@ public final class ProvisionExternalUser {
                     return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE);
                 }
                 Result<User> created = User.createFromExternalIdentity(
-                        cmd.identityId(), email, cmd.firstName(), cmd.lastName(), Role.CUSTOMER, clock.utcNow());
+                        cmd.identityId(), email, cmd.firstName(), cmd.lastName(), role, clock.utcNow());
                 if (created.isFailure()) {
                     return Result.failure(created.error());
                 }

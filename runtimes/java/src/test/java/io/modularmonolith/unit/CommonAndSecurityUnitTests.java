@@ -338,6 +338,34 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void theFirstAdministratorNeedsBothAnEmailAndAPassword() {
+        AppEnvironmentConfig unset = new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "FirstAdmin__Email", "", "FirstAdmin__Password", ""));
+        assertEquals("", unset.firstAdminEmail());
+        assertThrows(IllegalStateException.class, () -> new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "FirstAdmin__Email", "owner@example.com", "FirstAdmin__Password", "")));
+        assertThrows(IllegalStateException.class, () -> new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "FIRST_ADMIN_PASSWORD", "Owner!Passw0rd")));
+
+        AppEnvironmentConfig cfg = new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET,
+                "FirstAdmin__Email", " owner@example.com ",
+                "FirstAdmin__Password", " spaced password "));
+        assertEquals("owner@example.com", cfg.firstAdminEmail());
+        assertEquals(" spaced password ", cfg.firstAdminPassword());
+
+        AppEnvironmentConfig aliases = new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET,
+                "FirstAdmin__Password", "",
+                "FIRST_ADMIN_EMAIL", "owner@example.com",
+                "FIRST_ADMIN_PASSWORD", "Owner!Passw0rd",
+                "FIRST_ADMIN_OIDC_SUBJECT", "auth0|owner"));
+        assertEquals("owner@example.com", aliases.firstAdminEmail());
+        assertEquals("Owner!Passw0rd", aliases.firstAdminPassword());
+        assertEquals("auth0|owner", aliases.firstAdminOidcSubject());
+    }
+
+    @Test
     void jwtCodecAndAuthenticatorCoverLocalAndOidcFlows() throws Exception {
         AppEnvironmentConfig localCfg = new AppEnvironmentConfig(Map.of(
                 "Jwt__SecretKey", TEST_SECRET,
@@ -520,6 +548,11 @@ class CommonAndSecurityUnitTests {
                 }
 
                 @Override
+                public boolean adminExists() {
+                    return false;
+                }
+
+                @Override
                 public Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo info) {
                     provisioned.add(info);
                     if ("no-at-sign".equals(info.email())) {
@@ -565,6 +598,25 @@ class CommonAndSecurityUnitTests {
                     .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                     .build(), oidcSigningKey);
             assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, oidcAuth.authenticate("Bearer " + oidcFailJwt).status());
+            assertTrue(provisioned.stream().noneMatch(ExternalIdentityInfo::firstAdmin));
+
+            // Only the configured subject asks to be the first administrator, also without auto-provisioning.
+            AppEnvironmentConfig firstAdminCfg = new AppEnvironmentConfig(Map.of(
+                    "AUTH_MODE", "Oidc",
+                    "AUTH_OIDC_AUTHORITY", authority,
+                    "AUTH_OIDC_AUDIENCE", "modular-monolith-aud",
+                    "AUTH_OIDC_REQUIRE_HTTPS", "false",
+                    "AUTH_OIDC_AUTO_PROVISION_USERS", "false",
+                    "FirstAdmin__OidcSubject", "oidc-sub-1"));
+            RequestAuthenticator firstAdminAuth =
+                    new RequestAuthenticator(firstAdminCfg, oidcCodec, new InMemoryCache(), () -> mockPerms);
+            provisioned.clear();
+            assertEquals(RequestAuthenticator.Status.UNAUTHORIZED,
+                    firstAdminAuth.authenticate("Bearer " + oidcSingleNameJwt).status());
+            assertEquals(RequestAuthenticator.Status.AUTHORIZED,
+                    firstAdminAuth.authenticate("Bearer " + oidcFullNameJwt).status());
+            assertEquals(1, provisioned.size());
+            assertTrue(provisioned.get(0).firstAdmin());
         } finally {
             oidcServer.stop(0);
         }

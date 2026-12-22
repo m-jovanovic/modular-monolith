@@ -55,7 +55,7 @@ public final class RegisterUser {
             return handle(cmd, Role.CUSTOMER);
         }
 
-        /** Registers an account with an explicit role; used only by demo seeding. */
+        /** Registers an account with an explicit role; used only by demo seeding and the first administrator. */
         public Result<UUID> handle(RegisterUserCommand cmd, Role role) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notBlank("Email", cmd.email()).email("Email", cmd.email())

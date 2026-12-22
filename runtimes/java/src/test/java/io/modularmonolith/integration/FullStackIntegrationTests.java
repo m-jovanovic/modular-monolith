@@ -5,13 +5,17 @@ import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.PagedList;
+import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
 import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
+import io.modularmonolith.common.auth.InMemoryCache;
+import io.modularmonolith.common.auth.RequestAuthenticator;
 import io.modularmonolith.common.domain.ErrorType;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.eventbus.IIntegrationEvent;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
@@ -24,6 +28,7 @@ import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
+import io.modularmonolith.modules.catalog.CatalogModule;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
@@ -69,8 +74,11 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -89,6 +97,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -106,6 +116,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(DatabaseConfiguredCondition.class)
 @SpringBootTest(classes = ModularMonolithApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -145,6 +157,9 @@ class FullStackIntegrationTests {
 
     @Autowired
     private UsersModule usersFacade;
+
+    @Autowired
+    private CatalogModule catalogFacade;
 
     @Autowired
     private OrdersModule ordersFacade;
@@ -347,26 +362,26 @@ class FullStackIntegrationTests {
         String extSub = "oidc|user-" + UUID.randomUUID().toString().substring(0, 8);
         String extEmail = "oidc." + UUID.randomUUID().toString().substring(0, 8) + "@corp.io";
         Result<PermissionsResponse> ext1 = usersFacade.getOrProvisionExternalUser(
-                new ExternalIdentityInfo(extSub, extEmail, "Oidc", "Member"));
+                new ExternalIdentityInfo(extSub, extEmail, "Oidc", "Member", false));
         assertTrue(ext1.isSuccess());
         assertTrue(ext1.value().permissions().contains("orders:create"));
 
         // Second call hits existing by identityId
         Result<PermissionsResponse> ext2 = usersFacade.getOrProvisionExternalUser(
-                new ExternalIdentityInfo(extSub, extEmail, "Oidc", "Member"));
+                new ExternalIdentityInfo(extSub, extEmail, "Oidc", "Member", false));
         assertTrue(ext2.isSuccess());
         assertEquals(ext1.value().userId(), ext2.value().userId());
 
         // An email collision must leave the local account owned by its original identity.
         String linkedSub = "oidc|linked-" + UUID.randomUUID().toString().substring(0, 8);
         Result<PermissionsResponse> extLinked = usersFacade.getOrProvisionExternalUser(
-                new ExternalIdentityInfo(linkedSub, uniqueEmail, "Alicia", "Vega"));
+                new ExternalIdentityInfo(linkedSub, uniqueEmail, "Alicia", "Vega", false));
         assertTrue(extLinked.isFailure());
         assertTrue(usersFacade.getUserPermissions(linkedSub).isFailure());
 
         // Validation failure on external provision
         Result<PermissionsResponse> extBad = usersFacade.getOrProvisionExternalUser(
-                new ExternalIdentityInfo("", "", "", ""));
+                new ExternalIdentityInfo("", "", "", "", false));
         assertTrue(extBad.isFailure());
         awaitAllMessagingIdle();
     }
@@ -1480,7 +1495,7 @@ class FullStackIntegrationTests {
                 () -> exchange("/api/catalog/categories", HttpMethod.POST,
                         authEntity(catalog, Map.of("slug", slug, "name", "Race", "description", "")), String.class)));
 
-        String sku = "RACE-" + token.toUpperCase(java.util.Locale.ROOT);
+        String sku = "RACE-" + token.toUpperCase(Locale.ROOT);
         assertEquals(HttpStatus.CONFLICT.value(), whileCompetingRowIsUncommitted(
                 () -> jdbcTemplate.update("INSERT INTO catalog.products (id, category_id, sku, name, description,"
                         + " unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)"
@@ -1560,6 +1575,145 @@ class FullStackIntegrationTests {
         assertEquals("Renamed", jdbcTemplate.queryForObject(
                 "SELECT first_name FROM users.users WHERE id = ?", String.class, userId));
         awaitAllMessagingIdle();
+    }
+
+    @Test
+    @Order(21)
+    @ExtendWith(OutputCaptureExtension.class)
+    void theFirstAdministratorComesFromTheConfigurationWhileThereIsNone(CapturedOutput output) {
+        List<UUID> administrators = removeAdministrators();
+        try {
+            String suffix = UUID.randomUUID().toString().substring(0, 8) + "@example.com";
+            String owner = "owner-" + suffix;
+            String squatter = "squatter-" + suffix;
+            String ada = "ada-" + suffix;
+
+            // Nothing configured: nobody is an administrator.
+            startHost("", "");
+            register(squatter, "Squatter!Passw0rd");
+            register(ada, "Ada!Passw0rd");
+            assertEquals(0, administratorCount(), "Registration must never create an administrator.");
+
+            // Somebody else registered the configured email, or the password is too weak: no administrator, the host
+            // still starts.
+            startHost(squatter, "Owner!Passw0rd");
+            assertEquals(0, administratorCount(), "An account with another password must not be promoted.");
+            assertTrue(output.getAll().contains("Users.FirstAdminEmailTaken"), output.getAll());
+            startHost(owner, "short");
+            assertEquals(0, administratorCount(), "A weak password must be refused.");
+            assertTrue(output.getAll().contains("The first administrator was not created: [Password.MinLength"),
+                    output.getAll());
+
+            // The operator's own account is promoted when the configured password is its password.
+            startHost(" " + ada.toUpperCase(Locale.ROOT) + " ", "Ada!Passw0rd");
+            JsonNode adaLogin = login(ada, "Ada!Passw0rd");
+            assertEquals(1, adaLogin.get("roles").size());
+            assertEquals("Admin", adaLogin.get("roles").get(0).asString());
+
+            // With an administrator in place the setting does nothing.
+            startHost(owner, "Owner!Passw0rd");
+            assertEquals(1, administratorCount());
+
+            // On a database without one, the account is created and can use an administrator's endpoint.
+            removeAdministrators();
+            startHost(owner, "Owner!Passw0rd");
+            assertEquals(1, administratorCount());
+            String token = login(owner, "Owner!Passw0rd").get("accessToken").asString();
+            assertEquals(HttpStatus.OK,
+                    exchange("/api/users", HttpMethod.GET, authEntity(token, null), JsonNode.class).getStatusCode());
+
+            for (String secret : List.of("Owner!Passw0rd", "Ada!Passw0rd", owner, squatter, ada)) {
+                assertFalse(output.getAll().contains(secret), "The configured account must not be logged.");
+            }
+        } finally {
+            restoreAdministrators(administrators);
+        }
+        awaitAllMessagingIdle();
+    }
+
+    @Test
+    @Order(22)
+    void theConfiguredOidcSubjectBecomesAdministratorOnlyWhileThereIsNone() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String known = "auth0|known-" + suffix;
+        assertTrue(usersFacade.getOrProvisionExternalUser(new ExternalIdentityInfo(
+                "oidc:" + known, "known-" + suffix + "@corp.io", "Known", "User", false)).isSuccess());
+
+        assertFalse(signsInAsFirstAdministrator(known, "known-" + suffix + "@corp.io"),
+                "Nobody is promoted while an administrator exists.");
+        assertFalse(signsInAsFirstAdministrator("auth0|owner-" + suffix, "owner-" + suffix + "@corp.io"),
+                "Nobody is provisioned while an administrator exists.");
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*)::int FROM users.users WHERE email = ?", Integer.class, "owner-" + suffix + "@corp.io"));
+        List<UUID> administrators = removeAdministrators();
+        try {
+            assertTrue(signsInAsFirstAdministrator(known, "known-" + suffix + "@corp.io"));
+            assertEquals(1, administratorCount());
+            removeAdministrators();
+            assertTrue(signsInAsFirstAdministrator("auth0|owner-" + suffix, "owner-" + suffix + "@corp.io"),
+                    "The first administrator is provisioned even when auto-provisioning is off.");
+            assertEquals(1, administratorCount());
+        } finally {
+            restoreAdministrators(administrators);
+        }
+        awaitAllMessagingIdle();
+    }
+
+    /** Runs the host's startup work on this test's database with the given first administrator. */
+    private void startHost(String email, String password) {
+        Map<String, String> env = new HashMap<>(System.getenv());
+        env.put("DATABASE_SEED_DEMO_DATA", "false");
+        env.put("FirstAdmin__Email", email);
+        env.put("FirstAdmin__Password", password);
+        new WorkspaceBootstrap(new AppEnvironmentConfig(env), jdbcTemplate, migrations, mock(IEventBus.class),
+                eventBus, List.of(), outboxTracker, usersFacade, catalogFacade, inventoryFacade)
+                .afterSingletonsInstantiated();
+    }
+
+    /** Signs in with auto-provisioning off and {@code subject} configured; true when it may manage users. */
+    private boolean signsInAsFirstAdministrator(String subject, String email) {
+        AppEnvironmentConfig config = new AppEnvironmentConfig(Map.of(
+                "AUTH_MODE", "Oidc",
+                "AUTH_OIDC_AUTHORITY", "https://idp.example.com",
+                "AUTH_OIDC_AUDIENCE", "modular-monolith-api",
+                "AUTH_OIDC_AUTO_PROVISION_USERS", "false",
+                "FirstAdmin__OidcSubject", subject));
+        AppJwtCodec codec = mock(AppJwtCodec.class);
+        when(codec.verifyToken("configured")).thenReturn(Optional.of(new AppJwtCodec.VerifiedClaims(
+                subject, "oidc:" + subject, email, "Olive", "Owner", null, Set.of())));
+        when(codec.verifyToken("another")).thenReturn(Optional.of(new AppJwtCodec.VerifiedClaims(
+                "auth0|somebody-else", "oidc:auth0|somebody-else", "else@corp.io", "Some", "Body", null, Set.of())));
+        RequestAuthenticator authenticator =
+                new RequestAuthenticator(config, codec, new InMemoryCache(), () -> usersFacade);
+        assertEquals(RequestAuthenticator.Status.UNAUTHORIZED, authenticator.authenticate("Bearer another").status(),
+                "Another subject must not be provisioned.");
+
+        RequestAuthenticator.AuthResult signedIn = authenticator.authenticate("Bearer configured");
+        return signedIn.status() == RequestAuthenticator.Status.AUTHORIZED
+                && signedIn.user().permissions().contains("users:modify");
+    }
+
+    private void register(String email, String password) {
+        assertEquals(HttpStatus.CREATED, postForEntity("/api/users/register", Map.of(
+                "email", email, "password", password, "firstName", "Ada", "lastName", "Lovelace"),
+                JsonNode.class).getStatusCode());
+    }
+
+    private int administratorCount() {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*)::int FROM users.user_roles WHERE role_name = 'Admin'", Integer.class);
+    }
+
+    private List<UUID> removeAdministrators() {
+        return jdbcTemplate.queryForList(
+                "DELETE FROM users.user_roles WHERE role_name = 'Admin' RETURNING user_id", UUID.class);
+    }
+
+    private void restoreAdministrators(List<UUID> userIds) {
+        removeAdministrators();
+        for (UUID userId : userIds) {
+            jdbcTemplate.update("INSERT INTO users.user_roles (user_id, role_name) VALUES (?, 'Admin')", userId);
+        }
     }
 
     @Test
