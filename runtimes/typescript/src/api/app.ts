@@ -313,7 +313,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     const permissions = await resolvePrincipalPermissions({
       identityId,
       provision: config.oidc.autoProvisionUsers ? external : null,
-      cacheService,
+      // A role change in another cluster worker cannot evict this process's cache.
+      cacheService: config.workers === 1 ? cacheService : null,
       permissionService: usersModule.permissionService,
     });
 
@@ -368,17 +369,18 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 async function resolvePrincipalPermissions(params: {
   identityId: string;
   provision: ExternalIdentityInfo | null;
-  cacheService: InMemoryCacheService;
+  cacheService: InMemoryCacheService | null;
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
-  const cacheKey = `auth:permissions:${params.identityId}`;
-  return params.cacheService.getOrLoad(cacheKey, PERMISSION_CACHE_TTL_MS, async () => {
+  const load = async (): Promise<PermissionsResponse | null> => {
     let result = await params.permissionService.getUserPermissions(params.identityId);
     if (result.isFailure && params.provision) {
       result = await params.permissionService.getOrProvisionExternalUser(params.provision);
     }
     return result.isFailure ? null : result.value;
-  });
+  };
+  if (!params.cacheService) return load();
+  return params.cacheService.getOrLoad(`auth:permissions:${params.identityId}`, PERMISSION_CACHE_TTL_MS, load);
 }
 
 async function seedDemoWorkspace(params: {

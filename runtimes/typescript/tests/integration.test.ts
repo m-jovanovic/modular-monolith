@@ -191,9 +191,10 @@ describe(
     let warehouseToken: string;
     let buyerToken: string;
     let buyerUserId: string;
+    let config: ReturnType<typeof loadAppConfig>;
 
     before(async () => {
-      const config = loadAppConfig({
+      config = loadAppConfig({
         ...TEST_TRANSPORT_ENV,
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "true",
@@ -903,7 +904,7 @@ describe(
       const newUserAuth = await login(runtime, uniqueEmail, "Demo!User123");
       const userToken = newUserAuth.accessToken;
 
-      // GET /api/users/me twice (second request hits 5-min permission cache)
+      // GET /api/users/me twice (second request hits the permission cache)
       const me1 = await reqJson<{ id: string; firstName: string }>(runtime, "GET", "/api/users/me", {
         token: userToken,
       });
@@ -1033,6 +1034,22 @@ describe(
         204,
       );
       assert.equal((await reqJson(runtime, "GET", "/api/users", { token: userToken })).status, 200);
+
+      // A sibling process cannot evict this worker's in-memory cache after demoting the account.
+      const worker = await bootstrapModularMonolithApp({
+        ...config, workers: 2, seedDemoData: false, applyMigrationsOnStartup: false,
+      });
+      try {
+        const list = () => reqJson(worker, "GET", "/api/users", { token: userToken });
+        assert.equal((await list()).status, 200);
+        const demotion = await reqJson(runtime, "PUT", `/api/users/${newUserId}/role`, {
+          token: adminToken, body: { roleName: "Customer" },
+        });
+        assert.equal(demotion.status, 204);
+        assert.equal((await list()).status, 403);
+      } finally {
+        await worker.shutdown();
+      }
     });
 
     it("a profile update reads the clock for its event under the user's row lock", async () => {
