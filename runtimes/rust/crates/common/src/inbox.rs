@@ -1,8 +1,9 @@
 //! Idempotent integration event consumers.
 //!
 //! Claim-first: the handler's transaction first inserts the consumer receipt into
-//! `<schema>.inbox_message_consumers` with `ON CONFLICT DO NOTHING`. Zero rows means another delivery
-//! already handled (or is handling) the event, so it is skipped. The primary key is the lock: a
+//! `<schema>.inbox_message_consumers` with `ON CONFLICT DO NOTHING`, and records the message in the same
+//! statement when the receipt is new. No new receipt means another delivery already handled the event,
+//! so it is skipped. The primary key is the lock: a
 //! concurrent duplicate blocks on the insert until the first transaction commits (then skips) or
 //! rolls back (then runs). The handler's writes and outbox rows commit in the same transaction.
 
@@ -10,7 +11,6 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use chrono::Utc;
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::Mutex;
 
@@ -136,33 +136,31 @@ impl Inbox {
         Fut: Future<Output = AppResult<()>>,
     {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
-        let claimed = sqlx::query(AssertSqlSafe(format!(
-            "INSERT INTO {} (inbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            qualified_table(self.schema, "inbox_message_consumers")
-        )))
-        .bind(event.event_id())
-        .bind(consumer)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-        if claimed.rows_affected() == 0 {
-            let _ = tx.rollback().await;
-            return Ok(false);
-        }
-
         let content = serde_json::to_value(&event).map_err(|e| e.to_string())?;
-        sqlx::query(AssertSqlSafe(format!(
-            "INSERT INTO {} (id, type, content, occurred_on_utc, processed_on_utc) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING",
+        let claimed: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "WITH claim AS ( \
+               INSERT INTO {} (inbox_message_id, name) VALUES ($1, $2) \
+               ON CONFLICT DO NOTHING RETURNING inbox_message_id \
+             ), record AS ( \
+               INSERT INTO {} (id, type, content, occurred_on_utc, processed_on_utc) \
+               SELECT inbox_message_id, $3::text, $4::jsonb, $5::timestamptz, now() FROM claim \
+               ON CONFLICT (id) DO NOTHING) \
+             SELECT EXISTS (SELECT 1 FROM claim)",
+            qualified_table(self.schema, "inbox_message_consumers"),
             qualified_table(self.schema, "inbox_messages")
         )))
         .bind(event.event_id())
+        .bind(consumer)
         .bind(crate::event_bus::build_topic_name(E::EVENT_TYPE_NAME))
         .bind(&content)
         .bind(event.occurred_on_utc())
-        .bind(Utc::now())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        if !claimed {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
 
         let shared = Arc::new(SharedModuleTx {
             schema: self.schema,

@@ -81,49 +81,43 @@ pub(crate) async fn query_get_overview(
         &[]
     };
     let filter = where_clause(filters);
+    // One row per currency, so the counts and the revenue come out of one pass over the orders.
     let sql = format!(
         r#"SELECT
+            currency,
             COUNT(*)::int AS total_orders,
             COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_stock_count,
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
-            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count
-        FROM orders.orders {filter}"#
-    );
-    let mut revenue_filters = filters.to_vec();
-    revenue_filters.push("status IN ('Confirmed', 'Shipped', 'Delivered')");
-    let revenue_filter = where_clause(&revenue_filters);
-    let revenue_sql = format!(
-        r#"SELECT currency, SUM(total_amount) AS amount
-        FROM orders.orders {revenue_filter}
+            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count,
+            SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')) AS confirmed_revenue
+        FROM orders.orders {filter}
         GROUP BY currency
         ORDER BY currency"#
     );
-    let row = sqlx::query(AssertSqlSafe(sql))
-        .bind(customer_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;
-    let revenue = sqlx::query(AssertSqlSafe(revenue_sql))
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(customer_id)
         .fetch_all(pool)
         .await
-        .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?
-        .iter()
-        .map(|r| CurrencyAmountResponse {
-            currency: r.get("currency"),
-            amount: r.get("amount"),
-        })
-        .collect();
+        .map_err(|e| AppError::failure("Orders.OverviewQueryError", e.to_string()))?;
+    let total = |column: &str| rows.iter().map(|r| r.get::<i32, _>(column)).sum();
 
     Ok(OrdersOverviewResponse {
-        total_orders: row.get("total_orders"),
-        pending_stock_count: row.get("pending_stock_count"),
-        confirmed_count: row.get("confirmed_count"),
-        shipped_count: row.get("shipped_count"),
-        delivered_count: row.get("delivered_count"),
-        rejected_or_cancelled_count: row.get("rejected_or_cancelled_count"),
-        confirmed_revenue_by_currency: revenue,
+        total_orders: total("total_orders"),
+        pending_stock_count: total("pending_stock_count"),
+        confirmed_count: total("confirmed_count"),
+        shipped_count: total("shipped_count"),
+        delivered_count: total("delivered_count"),
+        rejected_or_cancelled_count: total("rejected_or_cancelled_count"),
+        confirmed_revenue_by_currency: rows
+            .iter()
+            .filter_map(|r| {
+                Some(CurrencyAmountResponse {
+                    currency: r.get("currency"),
+                    amount: r.get::<Option<Decimal>, _>("confirmed_revenue")?,
+                })
+            })
+            .collect(),
     })
 }

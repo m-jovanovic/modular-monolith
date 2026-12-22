@@ -51,11 +51,14 @@ pub(crate) async fn query_get_categories(pool: &PgPool) -> AppResult<Vec<Categor
             c.slug,
             c.name,
             c.description,
-            COUNT(p.id)::int AS product_count,
+            COALESCE(p.product_count, 0) AS product_count,
             c.created_at_utc
         FROM catalog.categories c
-        LEFT JOIN catalog.products p ON p.category_id = c.id
-        GROUP BY c.id, c.slug, c.name, c.description, c.created_at_utc
+        LEFT JOIN (
+            SELECT category_id, COUNT(*)::int AS product_count
+            FROM catalog.products
+            GROUP BY category_id
+        ) p ON p.category_id = c.id
         ORDER BY c.name ASC"#,
     )
     .fetch_all(pool)

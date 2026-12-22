@@ -160,7 +160,8 @@ public final class AppEnvironmentConfig {
         }
         this.outboxOptions = new OutboxOptions(
                 outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7),
-                parseInt(firstNonBlank(env, "Outbox__Workers"), OutboxOptions.DEFAULT_WORKERS));
+                parseInt(firstNonBlank(env, "Outbox__Workers"), OutboxOptions.DEFAULT_WORKERS),
+                eventBusOptions.consumerConcurrency());
         this.authRateLimitPermits = parseInt(firstNonBlank(env, "RateLimiting__AuthPermitLimit"), 20);
         this.authRateLimitWindowSeconds = parseInt(firstNonBlank(env, "RateLimiting__AuthWindowSeconds"), 60);
         this.trustedProxies = TrustedProxies.parse(firstNonBlank(env, "ForwardedHeaders__TrustedProxies"));

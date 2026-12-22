@@ -196,10 +196,10 @@ public partial class _20261208151235_InitialCreate : Migration
             unique: true);
 
         migrationBuilder.CreateIndex(
-            name: "ix_shipments_status",
+            name: "ix_shipments_status_customer_id_created_at_utc",
             schema: "shipments",
             table: "shipments",
-            column: "status");
+            columns: new[] { "status", "customer_id", "created_at_utc" });
     }
 
     /// <inheritdoc />

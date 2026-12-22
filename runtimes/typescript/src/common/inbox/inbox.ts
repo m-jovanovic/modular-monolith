@@ -11,7 +11,7 @@ const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
  * It claims the delivery first: the insert into inbox_message_consumers either adds the row or, if it
  * already exists, affects none, and the duplicate is skipped. The primary key is the lock: a concurrent
  * duplicate blocks on it until the first transaction commits (then skips) or rolls back (then runs).
- * The inbox message, the claim and the handler's writes commit together.
+ * The same statement records the inbox message when the claim is new. Both commit with the handler's writes.
  */
 export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrationEvent>(params: {
   pool: PgPool;
@@ -34,24 +34,28 @@ export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrat
         () =>
           runInSchemaTransaction(pool, schemaName, async (tx) => {
             const claim = await tx.client.query(
-              `INSERT INTO ${schemaName}.inbox_message_consumers (inbox_message_id, name)
-               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-              [integrationEvent.id, consumerName],
-            );
-            if (claim.rowCount !== 1) {
-              return;
-            }
-            await tx.client.query(
-              `INSERT INTO ${schemaName}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
-               VALUES ($1, $2, $3::jsonb, $4, now())
-               ON CONFLICT (id) DO NOTHING`,
+              `WITH claim AS (
+                 INSERT INTO ${schemaName}.inbox_message_consumers (inbox_message_id, name)
+                 VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING
+                 RETURNING inbox_message_id
+               ), record AS (
+                 INSERT INTO ${schemaName}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
+                 SELECT inbox_message_id, $3::text, $4::jsonb, $5::timestamptz, now() FROM claim
+                 ON CONFLICT (id) DO NOTHING
+               )
+               SELECT inbox_message_id FROM claim`,
               [
                 integrationEvent.id,
+                consumerName,
                 buildTopicName(integrationEvent.eventTypeName),
                 JSON.stringify(integrationEvent),
                 integrationEvent.occurredOnUtc,
               ],
             );
+            if (claim.rows.length === 0) {
+              return;
+            }
             await innerHandler.handle(integrationEvent);
           }),
       );

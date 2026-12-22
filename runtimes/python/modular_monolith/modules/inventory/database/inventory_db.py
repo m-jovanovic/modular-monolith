@@ -129,14 +129,26 @@ class InventoryDb(ModuleDatabase):
         self.require_scope().track(item)
         return item
 
+    _LOCK_ORDER = "SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))"
+
     async def lock_order(self, order_id: UUID) -> None:
         async with self.require_scope().conn.cursor() as cur:
-            await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
+            await cur.execute(self._LOCK_ORDER, (order_id,))
 
-    async def is_order_cancelled(self, order_id: UUID) -> bool:
-        async with self.require_scope().conn.cursor() as cur:
-            await cur.execute("SELECT 1 FROM inventory.cancelled_orders WHERE order_id = %s", (order_id,))
-            return await cur.fetchone() is not None
+    async def lock_unreserved_order(self, order_id: UUID) -> bool:
+        """Takes the lock of `lock_order` and returns whether the order still needs its reservation: it was not
+        cancelled first and has none yet. Both statements travel in one round trip. They stay two statements
+        because a statement sees only what was committed when it started, which for the locking one is before
+        the lock was granted."""
+        conn = self.require_scope().conn
+        async with conn.pipeline():
+            await conn.execute(self._LOCK_ORDER, (order_id,))
+            cur = await conn.execute(
+                "SELECT NOT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = %s) "
+                "AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = %s) AS unreserved",
+                (order_id, order_id),
+            )
+            return bool((await cur.fetchone())["unreserved"])
 
     async def record_cancellation(self, order_id: UUID) -> None:
         async with self.require_scope().conn.cursor() as cur:

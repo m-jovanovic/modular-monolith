@@ -44,21 +44,27 @@ pub async fn insert_outbox_events(
         return Ok(false);
     }
     let sql = format!(
-        "INSERT INTO {} (id, type, content, trace_parent, occurred_on_utc) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO {} (id, type, content, trace_parent, occurred_on_utc) \
+         SELECT m.id, m.type, m.content, $4::text, m.occurred_on_utc \
+         FROM unnest($1::uuid[], $2::text[], $3::jsonb[], $5::timestamptz[]) \
+           AS m(id, type, content, occurred_on_utc)",
         qualified_table(schema, "outbox_messages")
     );
-    let trace_parent = current_trace_parent();
-    for ev in events {
-        sqlx::query(AssertSqlSafe(sql.as_str()))
-            .bind(ev.id)
-            .bind(outbox_wire_name(&ev.event_type))
-            .bind(&ev.content)
-            .bind(&trace_parent)
-            .bind(ev.occurred_on_utc)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| AppError::failure("Outbox.InsertFailed", e.to_string()))?;
-    }
+    // All events in one statement: one round trip whatever the number of them.
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(events.iter().map(|e| e.id).collect::<Vec<_>>())
+        .bind(
+            events
+                .iter()
+                .map(|e| outbox_wire_name(&e.event_type))
+                .collect::<Vec<_>>(),
+        )
+        .bind(events.iter().map(|e| &e.content).collect::<Vec<_>>())
+        .bind(current_trace_parent())
+        .bind(events.iter().map(|e| e.occurred_on_utc).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Outbox.InsertFailed", e.to_string()))?;
     Ok(true)
 }
 

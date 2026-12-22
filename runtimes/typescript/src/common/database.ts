@@ -112,8 +112,23 @@ function prepareStatements(client: PgPoolClient): void {
     if (typeof text === "string" && Array.isArray(values) && values.length > 0) {
       const name = preparedStatementName(text);
       if (name !== undefined) {
-        const config = { name, text, values };
-        return typeof callback === "function" ? query(config, callback) : query(config);
+        // Built from the text rather than a config object, which node-postgres copies on every call.
+        const prepared = new pg.Query(text, values);
+        Object.assign(prepared, { name });
+        if (typeof callback === "function") {
+          return query(prepared, callback);
+        }
+        return new Promise((resolve, reject) => {
+          query(prepared, (err: Error | null, result: unknown) => {
+            if (err) {
+              // Point the stack at the caller instead of the socket read that delivered the error.
+              Error.captureStackTrace(err);
+              reject(err);
+            } else {
+              resolve(result);
+            }
+          });
+        });
       }
     }
     return query(...args);

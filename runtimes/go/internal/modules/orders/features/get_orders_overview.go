@@ -46,46 +46,54 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 	if query.CustomerID != nil {
 		filter.AddValue("customer_id = $?", *query.CustomerID)
 	}
+	// One row per currency, so the counts and the revenue come out of one pass over the orders.
 	sql := `
 		SELECT
+			currency,
 			COUNT(*)::int,
 			COUNT(*) FILTER (WHERE status = 'PendingStock')::int,
 			COUNT(*) FILTER (WHERE status = 'Confirmed')::int,
 			COUNT(*) FILTER (WHERE status = 'Shipped')::int,
 			COUNT(*) FILTER (WHERE status = 'Delivered')::int,
-			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int
-		FROM orders.orders ` + filter.Where()
-	var ov OrdersOverviewResponse
-	if err := h.pool.QueryRow(ctx, sql, filter.Args()...).Scan(
-		&ov.TotalOrders,
-		&ov.PendingStockCount,
-		&ov.ConfirmedCount,
-		&ov.ShippedCount,
-		&ov.DeliveredCount,
-		&ov.RejectedOrCancelledCount,
-	); err != nil {
-		return domain.Result[OrdersOverviewResponse]{}, err
-	}
-
-	filter.Add("status IN ('Confirmed', 'Shipped', 'Delivered')")
-	revenueSQL := `
-		SELECT currency, SUM(total_amount)
+			COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int,
+			SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered'))
 		FROM orders.orders ` + filter.Where() + `
 		GROUP BY currency
 		ORDER BY currency`
-	rows, err := h.pool.Query(ctx, revenueSQL, filter.Args()...)
+	rows, err := h.pool.Query(ctx, sql, filter.Args()...)
 	if err != nil {
 		return domain.Result[OrdersOverviewResponse]{}, err
 	}
 	defer rows.Close()
-	ov.ConfirmedRevenueByCurrency = make([]CurrencyAmountResponse, 0)
+	ov := OrdersOverviewResponse{ConfirmedRevenueByCurrency: make([]CurrencyAmountResponse, 0)}
 	for rows.Next() {
-		var revenue CurrencyAmountResponse
-		if err := rows.Scan(&revenue.Currency, &revenue.Amount); err != nil {
+		var currency string
+		var counts OrdersOverviewResponse
+		var revenue *domain.Money
+		if err := rows.Scan(
+			&currency,
+			&counts.TotalOrders,
+			&counts.PendingStockCount,
+			&counts.ConfirmedCount,
+			&counts.ShippedCount,
+			&counts.DeliveredCount,
+			&counts.RejectedOrCancelledCount,
+			&revenue,
+		); err != nil {
 			return domain.Result[OrdersOverviewResponse]{}, err
 		}
-		revenue.Amount = domain.RoundMoney(revenue.Amount)
-		ov.ConfirmedRevenueByCurrency = append(ov.ConfirmedRevenueByCurrency, revenue)
+		ov.TotalOrders += counts.TotalOrders
+		ov.PendingStockCount += counts.PendingStockCount
+		ov.ConfirmedCount += counts.ConfirmedCount
+		ov.ShippedCount += counts.ShippedCount
+		ov.DeliveredCount += counts.DeliveredCount
+		ov.RejectedOrCancelledCount += counts.RejectedOrCancelledCount
+		if revenue != nil {
+			ov.ConfirmedRevenueByCurrency = append(ov.ConfirmedRevenueByCurrency, CurrencyAmountResponse{
+				Currency: currency,
+				Amount:   domain.RoundMoney(*revenue),
+			})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return domain.Result[OrdersOverviewResponse]{}, err

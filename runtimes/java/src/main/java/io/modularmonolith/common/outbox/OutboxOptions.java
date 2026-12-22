@@ -6,14 +6,22 @@ package io.modularmonolith.common.outbox;
  * {@code Outbox__RetentionDays}: processed outbox and inbox rows older than this are purged hourly; 0 or less
  * keeps them forever.
  * {@code Outbox__Workers}: outbox workers per module in this process, limited by {@link #effectiveWorkers}.
+ * {@code dispatchConcurrency}: messages of its batch one worker has in flight. It follows
+ * {@code EventBus__ConsumerConcurrency}, the number of them one subscription handles at the same time.
  */
-public record OutboxOptions(int maxAttempts, int retryDelaySeconds, int retentionDays, int workers) {
+public record OutboxOptions(
+        int maxAttempts, int retryDelaySeconds, int retentionDays, int workers, int dispatchConcurrency) {
     public static final int DEFAULT_WORKERS = 4;
 
     public OutboxOptions {
         maxAttempts = Math.max(1, maxAttempts);
         retryDelaySeconds = Math.max(0, retryDelaySeconds);
         workers = Math.max(1, workers);
+        dispatchConcurrency = Math.max(1, dispatchConcurrency);
+    }
+
+    public OutboxOptions(int maxAttempts, int retryDelaySeconds, int retentionDays, int workers) {
+        this(maxAttempts, retryDelaySeconds, retentionDays, workers, 1);
     }
 
     public OutboxOptions(int maxAttempts, int retryDelaySeconds, int retentionDays) {
@@ -29,7 +37,7 @@ public record OutboxOptions(int maxAttempts, int retryDelaySeconds, int retentio
     }
 
     public OutboxOptions withWorkers(int effectiveWorkers) {
-        return new OutboxOptions(maxAttempts, retryDelaySeconds, retentionDays, effectiveWorkers);
+        return new OutboxOptions(maxAttempts, retryDelaySeconds, retentionDays, effectiveWorkers, dispatchConcurrency);
     }
 
     /**

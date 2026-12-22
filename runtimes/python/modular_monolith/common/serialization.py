@@ -21,10 +21,16 @@ def _camel(name: str) -> str:
     return first + "".join(word.capitalize() for word in rest)
 
 
+@cache
+def _wire_fields(cls: type) -> tuple[tuple[str, str], ...]:
+    """Each field of a dataclass with its camelCase key, worked out once per class."""
+    return tuple((f.name, _camel(f.name)) for f in dataclasses.fields(cls))
+
+
 def encode(value: Any) -> Any:
     """Turns an event dataclass (and nested contracts) into JSON-ready data with camelCase keys."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {_camel(f.name): encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        return {key: encode(getattr(value, name)) for name, key in _wire_fields(type(value))}
     if isinstance(value, (list, tuple)):
         return [encode(item) for item in value]
     if isinstance(value, Enum):
@@ -71,8 +77,7 @@ def decode(cls: type[T], data: dict[str, Any]) -> T:
     """Rebuilds an event dataclass from data produced by `encode`."""
     hints = _hints(cls)
     kwargs: dict[str, Any] = {}
-    for f in dataclasses.fields(cls):
-        key = _camel(f.name)
+    for name, key in _wire_fields(cls):
         if key in data:
-            kwargs[f.name] = _decode(hints[f.name], data[key])
+            kwargs[name] = _decode(hints[name], data[key])
     return cls(**kwargs)

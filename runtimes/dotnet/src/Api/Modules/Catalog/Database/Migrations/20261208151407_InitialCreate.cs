@@ -161,10 +161,10 @@ public partial class _20261208151407_InitialCreate : Migration
             column: "category_id");
 
         migrationBuilder.CreateIndex(
-            name: "ix_products_created_at_utc",
+            name: "ix_products_created_at_utc_id",
             schema: "catalog",
             table: "products",
-            column: "created_at_utc");
+            columns: new[] { "created_at_utc", "id" });
 
         migrationBuilder.CreateIndex(
             name: "ix_products_name_trgm",

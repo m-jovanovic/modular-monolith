@@ -3,17 +3,29 @@ package io.modularmonolith.common.outbox;
 import io.modularmonolith.common.domain.IDomainEvent;
 import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.common.telemetry.TraceContext;
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -38,6 +50,10 @@ public final class OutboxProcessor implements AutoCloseable {
             int attemptCount) {
     }
 
+    /** What one dispatched message writes back: the handlers that ran, and the error when one failed. */
+    private record DispatchOutcome(OutboxRow row, List<String> handlersThatRan, String error) {
+    }
+
     private final String contextName;
     private final String moduleName;
     private final JdbcTemplate jdbcTemplate;
@@ -49,6 +65,7 @@ public final class OutboxProcessor implements AutoCloseable {
     private final List<IDomainEventHandler<?>> handlers;
     private final String messagesTable;
     private final String consumersTable;
+    private final String completeSql;
     private final List<String> purgeStatements;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final List<Thread> workerThreads = new ArrayList<>();
@@ -74,6 +91,10 @@ public final class OutboxProcessor implements AutoCloseable {
         this.handlers = List.copyOf(handlers);
         this.messagesTable = ModuleSql.table(schema, "outbox_messages");
         this.consumersTable = ModuleSql.table(schema, "outbox_message_consumers");
+        this.completeSql = "WITH handled AS (INSERT INTO " + consumersTable + " (outbox_message_id, name)"
+                + " SELECT * FROM unnest(?, ?) ON CONFLICT (outbox_message_id, name) DO NOTHING)"
+                + " UPDATE " + messagesTable + " SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL"
+                + " WHERE id = ANY(?)";
         this.purgeStatements = List.of(
                 purgeSql(messagesTable, consumersTable, "outbox_message_id"),
                 purgeSql(ModuleSql.table(schema, "inbox_messages"), ModuleSql.table(schema, "inbox_message_consumers"),
@@ -192,32 +213,109 @@ public final class OutboxProcessor implements AutoCloseable {
             // More rows are probably waiting: let one more idle worker claim the next batch meanwhile.
             wakeupSignal.pulse();
         }
-        for (OutboxRow row : rows) {
-            String error = dispatch(row);
-            if (error == null) {
-                Metrics.global().add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", contextName));
-                jdbcTemplate.update(
-                        "UPDATE " + messagesTable
-                                + " SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ?",
-                        row.id());
+        completeBatch(dispatchAll(rows, handledBefore(rows)));
+        return rows.size();
+    }
+
+    /**
+     * The handlers an earlier attempt already ran, per message. Only a retried message can have any: each handler
+     * is recorded once it succeeds.
+     */
+    private Map<UUID, Set<String>> handledBefore(List<OutboxRow> rows) {
+        Object[] retried = rows.stream().filter(row -> row.attemptCount() > 0).map(OutboxRow::id).toArray();
+        if (retried.length == 0) {
+            return Map.of();
+        }
+        Map<UUID, Set<String>> handled = new HashMap<>();
+        jdbcTemplate.query(
+                "SELECT outbox_message_id, name FROM " + consumersTable + " WHERE outbox_message_id = ANY(?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", retried)),
+                (RowCallbackHandler) rs -> handled
+                        .computeIfAbsent(rs.getObject("outbox_message_id", UUID.class), id -> new HashSet<>())
+                        .add(rs.getString("name")));
+        return handled;
+    }
+
+    /**
+     * Starts the messages in claim order with at most {@code dispatchConcurrency} of them in flight, so 1 finishes
+     * each message before it starts the next. The handlers run on their own virtual threads, outside this batch's
+     * transaction.
+     */
+    private List<DispatchOutcome> dispatchAll(List<OutboxRow> rows, Map<UUID, Set<String>> handledBefore) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        AtomicInteger next = new AtomicInteger();
+        Callable<List<DispatchOutcome>> lane = () -> {
+            List<DispatchOutcome> outcomes = new ArrayList<>();
+            for (int index = next.getAndIncrement(); index < rows.size(); index = next.getAndIncrement()) {
+                OutboxRow row = rows.get(index);
+                outcomes.add(dispatch(row, handledBefore.getOrDefault(row.id(), Set.of())));
+            }
+            return outcomes;
+        };
+        List<DispatchOutcome> outcomes = new ArrayList<>(rows.size());
+        try (ExecutorService lanes = Executors.newVirtualThreadPerTaskExecutor()) {
+            int count = Math.min(rows.size(), options.dispatchConcurrency());
+            for (Future<List<DispatchOutcome>> done : lanes.invokeAll(Collections.nCopies(count, lane))) {
+                outcomes.addAll(done.get());
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Outbox dispatch for " + contextName + " was interrupted.", ex);
+        } catch (ExecutionException ex) {
+            throw new IllegalStateException("Outbox dispatch for " + contextName + " failed.", ex.getCause());
+        }
+        return outcomes;
+    }
+
+    /**
+     * The batch commits or rolls back as one transaction, so what its messages have to write back (the handlers
+     * that ran, the messages that are done) is written once at the end instead of after every message.
+     */
+    private void completeBatch(List<DispatchOutcome> outcomes) {
+        List<UUID> processed = new ArrayList<>(outcomes.size());
+        List<UUID> handledIds = new ArrayList<>(outcomes.size());
+        List<String> handlerNames = new ArrayList<>(outcomes.size());
+        for (DispatchOutcome outcome : outcomes) {
+            for (String handlerName : outcome.handlersThatRan()) {
+                handledIds.add(outcome.row().id());
+                handlerNames.add(handlerName);
+            }
+            if (outcome.error() == null) {
+                processed.add(outcome.row().id());
             } else {
-                Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
-                int attempt = row.attemptCount() + 1;
-                if (attempt >= options.maxAttempts()) {
-                    Metrics.global().add(Metrics.OUTBOX_PARKED, 1, Map.of("context", contextName));
-                    LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",
-                            row.id(), row.type(), contextName, attempt, error);
-                } else {
-                    LOG.warn("Outbox message {} ({}) in {} failed attempt {}/{}: {}",
-                            row.id(), row.type(), contextName, attempt, options.maxAttempts(), error);
-                }
-                jdbcTemplate.update(
-                        "UPDATE " + messagesTable + " SET attempt_count = attempt_count + 1, error = ?,"
-                                + " next_attempt_on_utc = now() + make_interval(secs => ?) WHERE id = ?",
-                        error, (double) options.retryDelaySeconds(), row.id());
+                recordFailure(outcome.row(), outcome.error());
             }
         }
-        return rows.size();
+        if (!processed.isEmpty()) {
+            Metrics.global().add(Metrics.OUTBOX_DISPATCHED, processed.size(), Map.of("context", contextName));
+        }
+        if (!processed.isEmpty() || !handledIds.isEmpty()) {
+            jdbcTemplate.update(completeSql, ps -> {
+                Connection connection = ps.getConnection();
+                ps.setArray(1, connection.createArrayOf("uuid", handledIds.toArray()));
+                ps.setArray(2, connection.createArrayOf("text", handlerNames.toArray()));
+                ps.setArray(3, connection.createArrayOf("uuid", processed.toArray()));
+            });
+        }
+    }
+
+    private void recordFailure(OutboxRow row, String error) {
+        Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
+        int attempt = row.attemptCount() + 1;
+        if (attempt >= options.maxAttempts()) {
+            Metrics.global().add(Metrics.OUTBOX_PARKED, 1, Map.of("context", contextName));
+            LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",
+                    row.id(), row.type(), contextName, attempt, error);
+        } else {
+            LOG.warn("Outbox message {} ({}) in {} failed attempt {}/{}: {}",
+                    row.id(), row.type(), contextName, attempt, options.maxAttempts(), error);
+        }
+        jdbcTemplate.update(
+                "UPDATE " + messagesTable + " SET attempt_count = attempt_count + 1, error = ?,"
+                        + " next_attempt_on_utc = now() + make_interval(secs => ?) WHERE id = ?",
+                error, (double) options.retryDelaySeconds(), row.id());
     }
 
     /** The module this outbox belongs to, e.g. {@code Orders}. */
@@ -265,8 +363,9 @@ public final class OutboxProcessor implements AutoCloseable {
         return true;
     }
 
-    /** Runs every handler that has not yet handled the row; returns the error text, or null on success. */
-    private String dispatch(OutboxRow row) {
+    /** Runs every handler that has not yet handled the row; the outcome carries the error text of one that failed. */
+    private DispatchOutcome dispatch(OutboxRow row, Set<String> handledBefore) {
+        List<String> handlersThatRan = new ArrayList<>();
         Map<String, String> attrs = Map.of(
                 "messaging.outbox.context", contextName,
                 "messaging.message.id", row.id().toString(),
@@ -276,25 +375,20 @@ public final class OutboxProcessor implements AutoCloseable {
             try {
                 IDomainEvent domainEvent = serializer.deserializeDomainEvent(
                         row.type(), row.content(), row.id(), row.occurredOnUtc());
-                // Handlers are recorded in this transaction, so only a retried row can have some already.
-                List<String> done = row.attemptCount() == 0 ? List.of() : jdbcTemplate.queryForList(
-                        "SELECT name FROM " + consumersTable + " WHERE outbox_message_id = ?", String.class, row.id());
                 for (IDomainEventHandler<?> handler : handlers) {
                     String handlerName = handler.getClass().getName();
-                    if (!handler.eventType().isInstance(domainEvent) || done.contains(handlerName)) {
+                    if (!handler.eventType().isInstance(domainEvent) || handledBefore.contains(handlerName)) {
                         continue;
                     }
                     handler.handleRaw(domainEvent);
-                    jdbcTemplate.update(
-                            "INSERT INTO " + consumersTable
-                                    + " (outbox_message_id, name) VALUES (?, ?) ON CONFLICT (outbox_message_id, name) DO NOTHING",
-                            row.id(), handlerName);
+                    handlersThatRan.add(handlerName);
                 }
-                return null;
+                return new DispatchOutcome(row, handlersThatRan, null);
             } catch (RuntimeException ex) {
                 span.recordError(ex);
                 String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                return message.length() > MAX_ERROR_LENGTH ? message.substring(0, MAX_ERROR_LENGTH) : message;
+                return new DispatchOutcome(row, handlersThatRan,
+                        message.length() > MAX_ERROR_LENGTH ? message.substring(0, MAX_ERROR_LENGTH) : message);
             }
         }
     }

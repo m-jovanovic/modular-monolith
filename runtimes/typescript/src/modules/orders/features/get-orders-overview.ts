@@ -25,17 +25,14 @@ export interface CurrencyAmountResponse {
 }
 
 interface OverviewSqlRow extends Record<string, unknown> {
-  total_orders: number | string;
-  pending_stock_count: number | string;
-  confirmed_count: number | string;
-  shipped_count: number | string;
-  delivered_count: number | string;
-  rejected_or_cancelled_count: number | string;
-}
-
-interface RevenueSqlRow extends Record<string, unknown> {
   currency: string;
-  amount: string;
+  total_orders: number;
+  pending_stock_count: number;
+  confirmed_count: number;
+  shipped_count: number;
+  delivered_count: number;
+  rejected_or_cancelled_count: number;
+  confirmed_revenue: string | null;
 }
 
 export class GetOrdersOverviewQueryHandler {
@@ -44,37 +41,37 @@ export class GetOrdersOverviewQueryHandler {
   ) {}
 
   public async handle(query: GetOrdersOverviewQuery): Promise<Result<OrdersOverviewResponse>> {
-    const sql = `
+    const customerId = query.customerId ?? null;
+    // One row per currency, so the counts and the revenue come out of one pass over the orders.
+    const rows = await this.db.query<OverviewSqlRow>(
+      `
       SELECT
+        currency,
         COUNT(*)::int AS total_orders,
         COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_stock_count,
         COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
         COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
         COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
-        COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count
+        COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS rejected_or_cancelled_count,
+        (SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')))::text AS confirmed_revenue
       FROM orders.orders
-      WHERE ($1::uuid IS NULL OR customer_id = $1)
-    `;
-    const rows = await this.db.query<OverviewSqlRow>(sql, [query.customerId ?? null]);
-    const r = rows[0];
-    const revenue = await this.db.query<RevenueSqlRow>(
-      `
-      SELECT currency, SUM(total_amount)::text AS amount
-      FROM orders.orders
-      WHERE ($1::uuid IS NULL OR customer_id = $1) AND status IN ('Confirmed', 'Shipped', 'Delivered')
+      ${customerId === null ? "" : "WHERE customer_id = $1::uuid"}
       GROUP BY currency
       ORDER BY currency
     `,
-      [query.customerId ?? null],
+      customerId === null ? [] : [customerId],
     );
+    const total = (count: (row: OverviewSqlRow) => number): number => rows.reduce((sum, row) => sum + count(row), 0);
     return Result.ok({
-      totalOrders: Number(r?.total_orders ?? 0),
-      pendingStockCount: Number(r?.pending_stock_count ?? 0),
-      confirmedCount: Number(r?.confirmed_count ?? 0),
-      shippedCount: Number(r?.shipped_count ?? 0),
-      deliveredCount: Number(r?.delivered_count ?? 0),
-      rejectedOrCancelledCount: Number(r?.rejected_or_cancelled_count ?? 0),
-      confirmedRevenueByCurrency: revenue.map((row) => ({ currency: row.currency, amount: Money.of(row.amount) })),
+      totalOrders: total((r) => r.total_orders),
+      pendingStockCount: total((r) => r.pending_stock_count),
+      confirmedCount: total((r) => r.confirmed_count),
+      shippedCount: total((r) => r.shipped_count),
+      deliveredCount: total((r) => r.delivered_count),
+      rejectedOrCancelledCount: total((r) => r.rejected_or_cancelled_count),
+      confirmedRevenueByCurrency: rows.flatMap((r) =>
+        r.confirmed_revenue === null ? [] : [{ currency: r.currency, amount: Money.of(r.confirmed_revenue) }],
+      ),
     });
   }
 }

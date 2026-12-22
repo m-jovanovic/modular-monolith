@@ -8,11 +8,19 @@ import pg from "pg";
 /** Kept beside the Date, not on it, so a parsed timestamp still compares equal to any other Date of that instant. */
 const subMillisecondMicros = new WeakMap<Date, number>();
 
+/** What PostgreSQL sends for a UTC session: "2026-12-13 20:14:32.123456+00", with up to six fractional digits. */
+const UTC_TIMESTAMP = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?\+00$/;
+
+/** Date's own ISO parser reads the UTC form much faster than the general parser handles every PostgreSQL format. */
+function parseTimestamp(parse: (text: string) => unknown, text: string): unknown {
+  return UTC_TIMESTAMP.test(text) ? new Date(`${text.slice(0, 10)}T${text.slice(11, -3)}Z`) : parse(text);
+}
+
 const FRACTION = /\.(\d{1,6})/;
 
 function keepMicros(parse: (text: string) => unknown): (text: string) => unknown {
   return (text: string) => {
-    const value = parse(text);
+    const value = parseTimestamp(parse, text);
     if (value instanceof Date) {
       const fraction = FRACTION.exec(text)?.[1];
       if (fraction !== undefined) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import platform
 import re
@@ -340,6 +341,11 @@ def _build_auth_resolver(
     return _resolve
 
 
+_GC_THRESHOLD = 10_000
+"""Container objects allocated between two collections. A single list request allocates more than Python's default
+of 2,000, and nearly all of it is freed by reference counting before a collection could find anything."""
+
+
 def create_app(settings: AppSettings | None = None) -> FastAPI:
     cfg = settings or AppSettings.from_env()
     pool = create_async_pool(cfg.database_dsn, cfg.pool_size_per_worker)
@@ -389,6 +395,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         cfg.outbox_retry_delay_seconds,
         cfg.outbox_retention_days,
         cfg.outbox_workers_per_module,
+        cfg.event_bus_consumer_concurrency,
     )
     auth_rate_limit = FixedWindowRateLimiter(
         cfg.auth_rate_limit_permits, cfg.auth_rate_limit_window_seconds, cfg.trusted_proxies
@@ -436,6 +443,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
             if not cfg.is_oidc_mode and cfg.first_admin_email and cfg.first_admin_password:
                 await users.ensure_first_admin(cfg.first_admin_email, cfg.first_admin_password)
+
+            # Everything loaded so far lives until the process ends. Frozen, it is left out of every later garbage
+            # collection, which then only looks at what requests allocate.
+            gc.collect()
+            gc.freeze()
+            cleanup.callback(gc.unfreeze)
+            gc.set_threshold(_GC_THRESHOLD)
 
             yield
 
@@ -621,7 +635,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return no_content_response()
 
     for module in (users, catalog, inventory, orders, shipments):
-        app.include_router(module.router)
+        # Added straight to the application's own route table. include_router keeps each router as a nested one, and
+        # every request then matches its path twice: once to find the router and again inside it.
+        app.router.routes.extend(module.router.routes)
 
     return app
 

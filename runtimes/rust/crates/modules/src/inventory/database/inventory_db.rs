@@ -50,6 +50,31 @@ impl InventoryDb {
         Ok(row_opt.map(|r| map_stock_item(&r)))
     }
 
+    /// Serializes the inbox handlers of one order and returns whether the order still needs its
+    /// reservation: it was not cancelled first and has none yet. The check is a statement of its own: a
+    /// statement sees only what was committed when it started, which for the locking one is before the
+    /// lock was granted. Only meaningful inside [`InventoryDb::in_tx`].
+    pub async fn lock_unreserved_order(&self, order_id: Uuid) -> AppResult<bool> {
+        let failed = |e: String| AppError::failure("Inventory.OrderLock", e);
+        crate::inventory::database::lock_order(order_id, false)
+            .await
+            .map_err(failed)?;
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1) \
+             AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = $1)",
+        )
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| failed(e.to_string()))
+    }
+
     /// Runs `fut` inside one inventory transaction, joining the ambient one when there is one.
     pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
     where

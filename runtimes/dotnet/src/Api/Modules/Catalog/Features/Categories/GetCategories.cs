@@ -34,11 +34,14 @@ internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
                 c.slug AS Slug,
                 c.name AS Name,
                 c.description AS Description,
-                COUNT(p.id)::int AS ProductCount,
+                COALESCE(p.product_count, 0) AS ProductCount,
                 c.created_at_utc AS CreatedAtUtc
             FROM catalog.categories c
-            LEFT JOIN catalog.products p ON p.category_id = c.id
-            GROUP BY c.id, c.slug, c.name, c.description, c.created_at_utc
+            LEFT JOIN (
+                SELECT category_id, COUNT(*)::int AS product_count
+                FROM catalog.products
+                GROUP BY category_id
+            ) p ON p.category_id = c.id
             ORDER BY c.name ASC
             """;
 

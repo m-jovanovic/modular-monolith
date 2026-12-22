@@ -12,11 +12,11 @@ use uuid::Uuid;
 pub struct CancelShipmentByOrderHandler;
 
 impl CancelShipmentByOrderHandler {
-    /// The single decision point between a cancellation and the start of fulfilment. The caller
-    /// holds this order's advisory lock (shared with shipment creation), and the shipment row is
-    /// locked, so a concurrent start of picking either commits first and refuses the cancellation
-    /// here, or waits and finds the shipment cancelled. A refusal raises nothing: Orders learns
-    /// from shipment-fulfilment-started that the order goes ahead.
+    /// The single decision point between a cancellation and the start of fulfilment. The order's
+    /// advisory lock is shared with shipment creation, and the shipment row is locked, so a concurrent
+    /// start of picking either commits first and refuses the cancellation here, or waits and finds the
+    /// shipment cancelled. A refusal raises nothing: Orders learns from shipment-fulfilment-started that
+    /// the order goes ahead. A cancellation that was already accepted was recorded with its tombstone.
     pub async fn handle(
         db: &ShipmentsDb,
         clock: &Clock,
@@ -24,6 +24,10 @@ impl CancelShipmentByOrderHandler {
         order_number: &str,
     ) -> AppResult<()> {
         db.in_tx(async {
+            let (already_accepted, _) = db.lock_order_and_get_state(order_id).await?;
+            if already_accepted {
+                return Ok(());
+            }
             let mut shipment = db.get_shipment_by_order_for_update(order_id).await?;
             let Some(accepted) = decide_order_cancellation(
                 order_id,

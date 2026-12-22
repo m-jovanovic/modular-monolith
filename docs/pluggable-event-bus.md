@@ -27,12 +27,13 @@ Domain aggregate raises a domain event
 - Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED` inside a transaction, so any number of workers or replicas can poll the same schema without double-publishing a row.
 - Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. A failure increments `attempt_count` and schedules the next attempt `Outbox__RetryDelaySeconds` (default `30`) later. A row that reaches the limit stays in the table, unprocessed, until someone [retries it](#5-recovering-failed-events).
 - Only versioned wire types (`<Event>.v1`) are dispatched. An unknown or unversioned type is parked the same way instead of crashing the worker.
-- Each module runs `Outbox__Workers` workers per process (default `4`). A commit wakes one idle worker, a worker that claims a full batch of 25 wakes one more, and one worker per module also polls every 2 seconds, so idle workers add no database load. Each worker dispatches its own batch in claim order.
+- Each module runs `Outbox__Workers` workers per process (default `4`). A commit wakes one idle worker, a worker that claims a full batch of 25 wakes one more, and one worker per module also polls every 2 seconds, so idle workers add no database load. Each worker starts the messages of its batch in claim order, with at most `EventBus__ConsumerConcurrency` of them in flight, so one slow handler does not hold up the rest of the batch.
+- What a batch did is written once, at the end: one statement records every handler that ran in `<schema>.outbox_message_consumers` and marks every successful message processed. A failed message only gets its own retry scheduled. If the process dies before that commit, the batch is dispatched again and the inbox skips what was already handled.
 - A worker holds its connection for the whole batch while the handlers it waits for need connections of their own, so the effective number is `min(Outbox__Workers, max(1, floor(poolMax / (2 × modules))))`. With the default pool of 64 connections and 5 modules that allows 6. A TypeScript or Python worker process (`Server__Workers` > 1) has a share of the pool and gets fewer, down to 1. The runtime logs the effective number at startup when it differs.
 
 ## 2. Inbox: exactly-once handling per subscription
 
-The handler's transaction first runs `INSERT INTO <schema>.inbox_message_consumers (inbox_message_id, name) VALUES (…) ON CONFLICT DO NOTHING`, then the handler's own writes, then commits.
+The handler's transaction first runs `INSERT INTO <schema>.inbox_message_consumers (inbox_message_id, name) VALUES (…) ON CONFLICT DO NOTHING` (and records the event in `<schema>.inbox_messages` in the same statement), then the handler's own writes, then commits.
 
 - The primary key is the lock. A concurrent duplicate blocks on that key until the first transaction finishes.
 - If the first commits, the duplicate inserts nothing and skips. If it rolls back, the duplicate claims the message and runs.

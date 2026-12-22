@@ -80,8 +80,8 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         public Task AllConsumed => _allConsumed.Task.WaitAsync(TestTimeout);
 
         /// <summary>
-        /// A worker dispatches its batch one message at a time, so two dispatches at the same time are two
-        /// workers. When an overlap is required, every dispatch waits here until one has been seen.
+        /// With one consumer a worker dispatches its batch one message at a time, so two dispatches at the same
+        /// time are two workers. When an overlap is required, every dispatch waits here until one has been seen.
         /// </summary>
         public async Task DispatchAsync(int sequence, CancellationToken cancellationToken)
         {
@@ -234,7 +234,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
     {
         const int messages = 200;
         Probe probe = new(messages, requireOverlap: true);
-        using IHost host = await StartHostAsync(probe, outboxWorkers: 4, consumerConcurrency: 4);
+        using IHost host = await StartHostAsync(probe, outboxWorkers: 4, consumerConcurrency: 1);
 
         try
         {
@@ -253,6 +253,31 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
             Assert.Equal(messages, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM relay.outbox_message_consumers"));
             Assert.Equal(messages, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM relay.inbox_message_consumers"));
             Assert.Empty(host.Services.GetRequiredService<EventBusDiagnostics>().GetDeadLetters());
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OneWorker_DispatchesSeveralMessagesAtOnce_ButNeverMoreThanTheConsumers()
+    {
+        const int messages = 60;
+        const int consumers = 3;
+        Probe probe = new(messages, requireOverlap: true);
+        using IHost host = await StartHostAsync(probe, outboxWorkers: 1, consumerConcurrency: consumers);
+
+        try
+        {
+            await EmitAsync(host, messages);
+            await probe.AllConsumed;
+            await WaitForEmptyOutboxAsync(host);
+
+            Assert.InRange(probe.MaxDispatching, 2, consumers);
+            Assert.Equal(Enumerable.Range(0, messages), probe.Dispatched.Keys.Order());
+            Assert.All(probe.Dispatched.Values, count => Assert.Equal(1, count));
+            Assert.Equal(Enumerable.Range(0, messages), probe.Consumed.Order());
         }
         finally
         {

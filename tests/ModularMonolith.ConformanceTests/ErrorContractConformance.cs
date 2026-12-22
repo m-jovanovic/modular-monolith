@@ -36,12 +36,22 @@ public sealed partial class PolyglotRuntimeConformanceTests
         string Product(string? categoryId = null, string sku = "CONF-ERR-1", string name = "Conformance", string description = "d", string currency = "USD") =>
             Json(new
             {
-                categoryId = categoryId ?? id, sku, name, description, unitPrice = 10m, currency,
-                weightGrams = 1, publishImmediately = false
+                categoryId = categoryId ?? id,
+                sku,
+                name,
+                description,
+                unitPrice = 10m,
+                currency,
+                weightGrams = 1,
+                publishImmediately = false
             });
         var address = new
         {
-            recipientName = "R", shippingStreet = "1 Main", shippingCity = "Austin", shippingCountry = "US", shippingPostalCode = "78701"
+            recipientName = "R",
+            shippingStreet = "1 Main",
+            shippingCity = "Austin",
+            shippingCountry = "US",
+            shippingPostalCode = "78701"
         };
 
         return

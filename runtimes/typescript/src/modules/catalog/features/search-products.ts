@@ -59,7 +59,8 @@ export class SearchProductsQueryHandler {
     const limit = `LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
     // The count and the page in one statement: one round trip and one snapshot. A page past the end still
-    // returns the count row, with NULL product columns.
+    // returns the count row, with NULL product columns. The page is chosen before the category
+    // names are joined, so only its own rows are joined.
     const sql = `
       SELECT t.total_count, p.*
       FROM (
@@ -81,11 +82,14 @@ export class SearchProductsQueryHandler {
           p.status,
           p.created_at_utc,
           p.updated_at_utc
-        FROM catalog.products p
+        FROM (
+          SELECT *
+          FROM catalog.products p
+          ${where}
+          ORDER BY p.created_at_utc DESC, p.id DESC
+          ${limit}
+        ) p
         JOIN catalog.categories c ON c.id = p.category_id
-        ${where}
-        ORDER BY p.created_at_utc DESC, p.id DESC
-        ${limit}
       ) p ON true
       ORDER BY p.created_at_utc DESC, p.id DESC
     `;

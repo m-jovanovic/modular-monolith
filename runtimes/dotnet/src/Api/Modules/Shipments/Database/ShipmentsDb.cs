@@ -148,6 +148,19 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
             new { orderId },
             cancellationToken);
 
+    /// <summary>
+    /// What Shipments already decided for the order, read in one round trip under <see cref="LockOrderAsync"/>:
+    /// whether it was cancelled, and the shipment it already has.
+    /// </summary>
+    public Task<(bool WasCancelled, Guid? ShipmentId)> GetOrderStateAsync(Guid orderId, CancellationToken cancellationToken) =>
+        session.QuerySingleOrDefaultAsync<(bool WasCancelled, Guid? ShipmentId)>(
+            """
+            SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId),
+                   (SELECT id FROM shipments.shipments WHERE order_id = @orderId)
+            """,
+            new { orderId },
+            cancellationToken);
+
     public async Task RecordCancellationAsync(OrderCancellation cancellation, CancellationToken cancellationToken)
     {
         await session.ExecuteAsync(

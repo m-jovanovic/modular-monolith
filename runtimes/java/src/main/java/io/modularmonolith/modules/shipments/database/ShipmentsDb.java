@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** The shipments module's database: its transaction boundary, aggregate persistence and outbox writes. */
@@ -43,9 +44,36 @@ public final class ShipmentsDb {
     private static final String UPDATE_SHIPMENT =
             "UPDATE shipments.shipments SET status = ?, carrier = ?, tracking_code = ?, updated_at_utc = ?, dispatched_at_utc = ?, delivered_at_utc = ? WHERE id = ?";
 
+    private static final String LOCK_ORDER =
+            "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))";
+
     public void lockOrder(UUID orderId) {
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
-                rs -> { }, orderId);
+        jdbc.query(LOCK_ORDER, rs -> { }, orderId);
+    }
+    /** What Shipments already decided for an order: whether it was cancelled, and the shipment it already has. */
+    public record OrderState(boolean cancelled, UUID shipmentId) {
+    }
+
+    /**
+     * Takes the lock of {@link #lockOrder} and reads the order's state. Both statements travel in one round trip.
+     * They stay two statements because a statement sees only what was committed when it started, which for the
+     * locking one is before the lock was granted.
+     */
+    public OrderState lockOrderAndGetState(UUID orderId) {
+        return jdbc.execute(
+                LOCK_ORDER + "; SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = ?),"
+                        + " (SELECT id FROM shipments.shipments WHERE order_id = ?)",
+                (PreparedStatementCallback<OrderState>) ps -> {
+                    ps.setObject(1, orderId);
+                    ps.setObject(2, orderId);
+                    ps.setObject(3, orderId);
+                    ps.execute();
+                    ps.getMoreResults();
+                    try (ResultSet rs = ps.getResultSet()) {
+                        rs.next();
+                        return new OrderState(rs.getBoolean(1), rs.getObject(2, UUID.class));
+                    }
+                });
     }
     public boolean isCancelled(UUID orderId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
@@ -81,8 +109,10 @@ public final class ShipmentsDb {
             return changed;
         }
         return inTransaction(() -> {
+            // The status is compared through an expression so that only the primary key can find the row: a plan
+            // cached while the table is still small could otherwise read every shipment with that status instead.
             int updated = jdbc.update(
-                    UPDATE_SHIPMENT + " AND status = ?",
+                    UPDATE_SHIPMENT + " AND (status || '') = ?",
                     s.status().name(), s.carrier(), s.trackingCode(), Timestamp.from(s.updatedAtUtc()),
                     timestampOrNull(s.dispatchedAtUtc()), timestampOrNull(s.deliveredAtUtc()),
                     s.id(), readStatus.name());
@@ -99,12 +129,6 @@ public final class ShipmentsDb {
         return jdbc.query(
                 SELECT_SHIPMENT + " WHERE order_id = ? FOR UPDATE", (rs, n) -> mapShipment(rs), orderId)
                 .stream().findFirst();
-    }
-
-    public Optional<UUID> findIdByOrder(UUID orderId) {
-        return jdbc.query(
-                "SELECT id FROM shipments.shipments WHERE order_id = ?",
-                (rs, n) -> rs.getObject("id", UUID.class), orderId).stream().findFirst();
     }
 
     public void insert(Shipment s, UUID customerId) {

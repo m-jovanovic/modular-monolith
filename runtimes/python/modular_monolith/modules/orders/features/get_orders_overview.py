@@ -27,19 +27,18 @@ class OrdersOverviewResponse:
 
 
 class GetOrdersOverviewQueryHandler:
+    # One row per currency, so the counts and the revenue come out of one pass over the orders.
     _SQL = """
         SELECT
+            currency,
             COUNT(*)::int AS total_orders,
             COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_stock_count,
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count,
             COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int
-                AS rejected_or_cancelled_count
-        FROM orders.orders
-    """
-    _REVENUE_SQL = """
-        SELECT currency, SUM(total_amount) AS amount
+                AS rejected_or_cancelled_count,
+            SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')) AS confirmed_revenue
         FROM orders.orders
     """
 
@@ -48,28 +47,18 @@ class GetOrdersOverviewQueryHandler:
 
     async def handle(self, customer_id: UUID | None = None) -> Result[OrdersOverviewResponse]:
         where, params = where_clause([("customer_id = %s", (customer_id,))] if customer_id is not None else [])
-        row = await self._db.fetch_one(self._SQL + where, params)
-        revenue_where, revenue_params = where_clause(
-            [
-                *([("customer_id = %s", (customer_id,))] if customer_id is not None else []),
-                ("status IN ('Confirmed', 'Shipped', 'Delivered')", ()),
-            ]
-        )
-        revenue = await self._db.fetch_all(
-            self._REVENUE_SQL + revenue_where + " GROUP BY currency ORDER BY currency", revenue_params
-        )
-        by_currency = tuple((str(r["currency"]), Decimal(str(r["amount"]))) for r in revenue)
-        if row is None:
-            return Result.success(OrdersOverviewResponse(0, 0, 0, 0, 0, 0, by_currency))
+        rows = await self._db.fetch_all(self._SQL + where + " GROUP BY currency ORDER BY currency", params)
         return Result.success(
             OrdersOverviewResponse(
-                total_orders=int(row["total_orders"]),
-                pending_stock_count=int(row["pending_stock_count"]),
-                confirmed_count=int(row["confirmed_count"]),
-                shipped_count=int(row["shipped_count"]),
-                delivered_count=int(row["delivered_count"]),
-                rejected_or_cancelled_count=int(row["rejected_or_cancelled_count"]),
-                confirmed_revenue_by_currency=by_currency,
+                total_orders=sum(r["total_orders"] for r in rows),
+                pending_stock_count=sum(r["pending_stock_count"] for r in rows),
+                confirmed_count=sum(r["confirmed_count"] for r in rows),
+                shipped_count=sum(r["shipped_count"] for r in rows),
+                delivered_count=sum(r["delivered_count"] for r in rows),
+                rejected_or_cancelled_count=sum(r["rejected_or_cancelled_count"] for r in rows),
+                confirmed_revenue_by_currency=tuple(
+                    (r["currency"], r["confirmed_revenue"]) for r in rows if r["confirmed_revenue"] is not None
+                ),
             )
         )
 

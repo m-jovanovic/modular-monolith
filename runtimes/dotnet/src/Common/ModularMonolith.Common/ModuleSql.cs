@@ -25,8 +25,13 @@ internal static partial class ModuleSql
         VALUES (@Id, @Type, CAST(@Content AS jsonb), @TraceParent, @OccurredOnUtc)
         """;
 
+    /// <summary>The handlers that already ran for messages an earlier attempt left unfinished.</summary>
     public static string OutboxConsumersOf(string schema) =>
-        $"SELECT name FROM {Schema(schema)}.outbox_message_consumers WHERE outbox_message_id = @OutboxMessageId";
+        $"""
+        SELECT outbox_message_id, name
+        FROM {Schema(schema)}.outbox_message_consumers
+        WHERE outbox_message_id = ANY(@MessageIds)
+        """;
 
     /// <summary>
     /// Records the handlers that ran for a claimed batch and marks its dispatched messages processed. Both
@@ -71,18 +76,23 @@ internal static partial class ModuleSql
         WHERE id = @Id AND processed_on_utc IS NULL AND attempt_count > 0
         """;
 
-    public static string ClaimInboxConsumer(string schema) =>
+    /// <summary>
+    /// Claims a delivery for one subscription and, only when the claim is new, records the message: one round trip
+    /// for both. Returns 1 when this transaction owns the delivery and 0 for a duplicate.
+    /// </summary>
+    public static string ClaimInboxMessage(string schema) =>
         $$"""
-        INSERT INTO {{Schema(schema)}}.inbox_message_consumers (inbox_message_id, name)
-        VALUES (@InboxMessageId, @Name)
-        ON CONFLICT DO NOTHING
-        """;
-
-    public static string RecordInboxMessage(string schema) =>
-        $$"""
-        INSERT INTO {{Schema(schema)}}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
-        VALUES (@Id, @Type, CAST(@Content AS jsonb), @OccurredOnUtc, now())
-        ON CONFLICT (id) DO NOTHING
+        WITH claim AS (
+            INSERT INTO {{Schema(schema)}}.inbox_message_consumers (inbox_message_id, name)
+            VALUES (@Id, @Name)
+            ON CONFLICT DO NOTHING
+            RETURNING inbox_message_id
+        ), record AS (
+            INSERT INTO {{Schema(schema)}}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
+            SELECT inbox_message_id, @Type, CAST(@Content AS jsonb), @OccurredOnUtc, now() FROM claim
+            ON CONFLICT (id) DO NOTHING
+        )
+        SELECT COUNT(*)::int FROM claim
         """;
 
     /// <summary>Deletes up to <paramref name="batchSize"/> expired processed outbox rows and their consumers; returns the count.</summary>

@@ -201,6 +201,7 @@ impl AppConfig {
                 outbox_defaults.retention_days,
             ),
             workers: read_at_least_one(&lookup, "Outbox__Workers", outbox_defaults.workers),
+            dispatch_concurrency: event_bus.options.consumer_concurrency,
         };
         let auth_rate_limit_permits = read_parsed(&lookup, &["RateLimiting__AuthPermitLimit"], 20);
         let auth_rate_limit_window_seconds =

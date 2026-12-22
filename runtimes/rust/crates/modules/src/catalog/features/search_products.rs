@@ -133,6 +133,7 @@ pub(crate) async fn query_search_products(
 
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL product columns.
+    // The page is chosen before the category names are joined, so only its own rows are joined.
     let sql = format!(
         r#"SELECT t.total_count, p.*
         FROM (
@@ -154,11 +155,14 @@ pub(crate) async fn query_search_products(
                 p.status,
                 p.created_at_utc,
                 p.updated_at_utc
-            FROM catalog.products p
+            FROM (
+                SELECT *
+                FROM catalog.products p
+                {filter}
+                ORDER BY p.created_at_utc DESC, p.id DESC
+                LIMIT $4 OFFSET $5
+            ) p
             JOIN catalog.categories c ON c.id = p.category_id
-            {filter}
-            ORDER BY p.created_at_utc DESC, p.id DESC
-            LIMIT $4 OFFSET $5
         ) p ON true
         ORDER BY p.created_at_utc DESC, p.id DESC"#
     );

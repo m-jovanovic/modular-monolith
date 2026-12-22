@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,15 +38,20 @@ type Options struct {
 	RetentionDays int
 	// Workers is the number of outbox workers per module; below 1 means 1.
 	Workers int
+	// DispatchConcurrency is how many messages of its batch one worker has in flight; below 1 means 1. It
+	// follows EventBus__ConsumerConcurrency, the number of them one subscription handles at the same time.
+	DispatchConcurrency int
 }
 
-// OptionsFrom reads Outbox__MaxAttempts, Outbox__RetryDelaySeconds, Outbox__RetentionDays and Outbox__Workers.
+// OptionsFrom reads Outbox__MaxAttempts, Outbox__RetryDelaySeconds, Outbox__RetentionDays, Outbox__Workers and
+// EventBus__ConsumerConcurrency.
 func OptionsFrom(cfg common.Config) Options {
 	return Options{
-		MaxAttempts:   max(1, cfg.OutboxMaxAttempts),
-		RetryDelay:    time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
-		RetentionDays: cfg.OutboxRetentionDays,
-		Workers:       cfg.OutboxWorkers,
+		MaxAttempts:         max(1, cfg.OutboxMaxAttempts),
+		RetryDelay:          time.Duration(max(0, cfg.OutboxRetryDelaySeconds)) * time.Second,
+		RetentionDays:       cfg.OutboxRetentionDays,
+		Workers:             cfg.OutboxWorkers,
+		DispatchConcurrency: cfg.EventBusConsumerConcurrency,
 	}
 }
 
@@ -135,7 +141,7 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, insertConsumer, markProcessed, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
+	claim, consumers, complete, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
 }
 
 // purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
@@ -172,11 +178,16 @@ func queriesFor(schema string) queries {
 			ORDER BY occurred_on_utc
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED`,
-		consumers:      `SELECT name FROM ` + consumers + ` WHERE outbox_message_id = $1`,
-		insertConsumer: `INSERT INTO ` + consumers + ` (outbox_message_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-		markProcessed: `UPDATE ` + messages + `
+		consumers: `SELECT outbox_message_id, name FROM ` + consumers + ` WHERE outbox_message_id = ANY($1)`,
+		// Records the handlers that ran and marks the messages that are done, for a whole batch at once.
+		complete: `WITH handled AS (
+				INSERT INTO ` + consumers + ` (outbox_message_id, name)
+				SELECT * FROM unnest($1::uuid[], $2::text[])
+				ON CONFLICT DO NOTHING
+			)
+			UPDATE ` + messages + `
 			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
-			WHERE id = $1`,
+			WHERE id = ANY($3::uuid[])`,
 		markFailed: `UPDATE ` + messages + `
 			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
 			WHERE id = $1`,
@@ -343,27 +354,14 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 		p.signal.Notify()
 	}
 
-	failed := 0
-	for _, msg := range batch {
-		dispatchErr, err := p.dispatch(ctx, tx, msg)
-		if err != nil {
-			return false, err
-		}
-		if dispatchErr == nil {
-			p.tracer.Metrics().Add(common.MetricOutboxDispatched, 1, map[string]string{"context": p.module})
-			_, err = tx.Exec(ctx, p.sql.markProcessed, msg.id)
-		} else {
-			failed++
-			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
-			if msg.attempts+1 >= p.opts.MaxAttempts {
-				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
-			}
-			p.logFailure(ctx, msg, dispatchErr)
-			_, err = tx.Exec(ctx, p.sql.markFailed, msg.id, truncate(dispatchErr.Error()), p.opts.RetryDelay)
-		}
-		if err != nil {
-			return false, err
-		}
+	done, err := p.handledBefore(ctx, tx, batch)
+	if err != nil {
+		return false, err
+	}
+	outcomes := p.dispatchAll(ctx, batch, done)
+	failed, err := p.complete(ctx, tx, batch, outcomes)
+	if err != nil {
+		return false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -374,25 +372,98 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 	return len(batch) == batchSize || (failed > 0 && p.opts.RetryDelay <= 0), nil
 }
 
-// dispatch runs every handler that has not yet succeeded for msg. The first return value is the
-// handler failure; the second is a database error that aborts the batch.
-func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error, error) {
+// handledBefore returns the handlers an earlier attempt already ran, per message. Only a retried message
+// can have any (each is recorded once it succeeds).
+func (p *Processor) handledBefore(ctx context.Context, tx pgx.Tx, batch []message) (map[uuid.UUID][]string, error) {
+	var retried []uuid.UUID
+	for _, msg := range batch {
+		if msg.attempts > 0 {
+			retried = append(retried, msg.id)
+		}
+	}
+	if len(retried) == 0 {
+		return nil, nil
+	}
+
+	rows, err := tx.Query(ctx, p.sql.consumers, retried)
+	if err != nil {
+		return nil, err
+	}
+	done := make(map[uuid.UUID][]string, len(retried))
+	var id uuid.UUID
+	var name string
+	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+		done[id] = append(done[id], name)
+		return nil
+	})
+	return done, err
+}
+
+// outcome is what one dispatched message writes back: the handlers that ran, and the error of the one that failed.
+type outcome struct {
+	handlers []string
+	err      error
+}
+
+// dispatchAll starts the messages in claim order with at most DispatchConcurrency of them in flight, so
+// 1 finishes each message before it starts the next.
+func (p *Processor) dispatchAll(ctx context.Context, batch []message, done map[uuid.UUID][]string) []outcome {
+	outcomes := make([]outcome, len(batch))
+	slots := make(chan struct{}, max(1, p.opts.DispatchConcurrency))
+	var inFlight sync.WaitGroup
+	for i, msg := range batch {
+		slots <- struct{}{}
+		inFlight.Go(func() {
+			defer func() { <-slots }()
+			outcomes[i] = p.dispatch(ctx, msg, done[msg.id])
+		})
+	}
+	inFlight.Wait()
+	return outcomes
+}
+
+// complete writes back what the batch did. It commits or rolls back as one transaction, so everything that
+// succeeded is written once at the end instead of after every message. It returns how many messages failed.
+func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, outcomes []outcome) (int, error) {
+	var processed, handledIDs []uuid.UUID
+	var handlerNames []string
+	writes := &pgx.Batch{}
+	failed := 0
+	for i, msg := range batch {
+		for _, name := range outcomes[i].handlers {
+			handledIDs = append(handledIDs, msg.id)
+			handlerNames = append(handlerNames, name)
+		}
+		if err := outcomes[i].err; err != nil {
+			failed++
+			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
+			if msg.attempts+1 >= p.opts.MaxAttempts {
+				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
+			}
+			p.logFailure(ctx, msg, err)
+			writes.Queue(p.sql.markFailed, msg.id, truncate(err.Error()), p.opts.RetryDelay)
+			continue
+		}
+		processed = append(processed, msg.id)
+	}
+	if len(processed) > 0 {
+		p.tracer.Metrics().Add(common.MetricOutboxDispatched, int64(len(processed)), map[string]string{"context": p.module})
+	}
+	if len(processed) > 0 || len(handledIDs) > 0 {
+		writes.Queue(p.sql.complete, handledIDs, handlerNames, processed)
+	}
+	if writes.Len() == 0 {
+		return 0, nil
+	}
+	return failed, tx.SendBatch(ctx, writes).Close()
+}
+
+// dispatch runs every handler that has not yet succeeded for msg.
+func (p *Processor) dispatch(ctx context.Context, msg message, done []string) outcome {
 	eventType, ok := strings.CutSuffix(msg.eventType, typeVersion)
 	handlers := p.handlers[eventType]
 	if !ok || len(handlers) == 0 {
-		return fmt.Errorf("unsupported outbox event type %q", msg.eventType), nil
-	}
-
-	// Only a retried message can have handlers that already ran (each is recorded once it succeeds).
-	var done []string
-	if msg.attempts > 0 {
-		rows, err := tx.Query(ctx, p.sql.consumers, msg.id)
-		if err != nil {
-			return nil, err
-		}
-		if done, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return nil, err
-		}
+		return outcome{err: fmt.Errorf("unsupported outbox event type %q", msg.eventType)}
 	}
 
 	traceParent := ""
@@ -401,8 +472,9 @@ func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error
 	}
 	msgCtx := common.WithTraceParent(ctx, traceParent)
 
+	var result outcome
 	for _, h := range handlers {
-		if contains(done, h.Name) {
+		if slices.Contains(done, h.Name) {
 			continue
 		}
 		start := time.Now().UTC()
@@ -417,13 +489,12 @@ func (p *Processor) dispatch(ctx context.Context, tx pgx.Tx, msg message) (error
 			"modular_monolith.outbox.event": msg.eventType,
 		}, errText)
 		if handlerErr != nil {
-			return handlerErr, nil
+			result.err = handlerErr
+			return result
 		}
-		if _, err := tx.Exec(ctx, p.sql.insertConsumer, msg.id, h.Name); err != nil {
-			return nil, err
-		}
+		result.handlers = append(result.handlers, h.Name)
 	}
-	return nil, nil
+	return result
 }
 
 // dispatchRecovering runs one handler and turns a panic into an error, so the message is retried and
@@ -447,15 +518,6 @@ func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
 	}
 	slog.WarnContext(ctx, "outbox message failed; retrying later",
 		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempt, "retryIn", p.opts.RetryDelay, "error", err)
-}
-
-func contains(values []string, v string) bool {
-	for _, x := range values {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 // truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any

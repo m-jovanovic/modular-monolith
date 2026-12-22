@@ -70,9 +70,7 @@ export class ReserveOrderStockCommandHandler {
   public async handle(command: ReserveOrderStockCommand): Promise<Result<void>> {
     return this.deps.db.runInTransaction(async (tx) => {
       await tx.lockOrder(command.orderId);
-      if (await tx.isOrderCancelled(command.orderId)) return Result.ok();
-      const existing = await tx.getReservationByOrderId(command.orderId);
-      if (existing) {
+      if (await tx.isOrderCancelledOrReserved(command.orderId)) {
         return Result.ok();
       }
 

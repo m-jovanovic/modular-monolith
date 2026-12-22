@@ -20,9 +20,9 @@ public final class CatalogReadQueries {
     }
     public List<CategoryRow> findAllCategories() {
         return jdbc.query(
-                "SELECT c.id, c.slug, c.name, c.description, COUNT(p.id)::int AS product_count, c.created_at_utc "
-                        + "FROM catalog.categories c LEFT JOIN catalog.products p ON p.category_id = c.id "
-                        + "GROUP BY c.id, c.slug, c.name, c.description, c.created_at_utc ORDER BY c.name ASC",
+                "SELECT c.id, c.slug, c.name, c.description, COALESCE(p.product_count, 0) AS product_count, c.created_at_utc "
+                        + "FROM catalog.categories c LEFT JOIN (SELECT category_id, COUNT(*)::int AS product_count "
+                        + "FROM catalog.products GROUP BY category_id) p ON p.category_id = c.id ORDER BY c.name ASC",
                 (rs, n) -> new CategoryRow(
                         rs.getObject("id", UUID.class),
                         rs.getString("slug"),
@@ -76,7 +76,7 @@ public final class CatalogReadQueries {
         String where = filters.where();
 
         // The count and the page in one statement: one round trip and one snapshot. A page past the end still
-        // returns the count row, with NULL product columns.
+        // returns the count row, with NULL product columns. The page is chosen before the category names are joined.
         Object[] whereArgs = filters.args();
         Object[] args = new Object[whereArgs.length * 2 + 2];
         System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
@@ -90,8 +90,9 @@ public final class CatalogReadQueries {
                         + "FROM (SELECT COUNT(*)::int AS total_count FROM catalog.products p" + where + ") t "
                         + "LEFT JOIN (SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, "
                         + "p.unit_price, p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
-                        + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id"
-                        + where + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?) p ON true"
+                        + "FROM (SELECT * FROM catalog.products p" + where
+                        + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?) p "
+                        + "JOIN catalog.categories c ON c.id = p.category_id) p ON true"
                         + " ORDER BY p.created_at_utc DESC, p.id DESC",
                 (ResultSet rs) -> {
                     total[0] = rs.getInt("total_count");

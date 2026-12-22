@@ -69,26 +69,19 @@ impl ShipmentsDb {
         Ok(Some(map_shipment(&head, item_rows)))
     }
 
-    pub async fn get_shipment_by_order(&self, order_id: Uuid) -> AppResult<Option<Shipment>> {
-        self.load_by_order(
-            r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
-                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                      status, carrier, tracking_code, created_at_utc, updated_at_utc,
-                      dispatched_at_utc, delivered_at_utc
-               FROM shipments.shipments
-               WHERE order_id = $1"#,
-            order_id,
-        )
-        .await
-    }
-
     /// The order's shipment under a row lock, so a cancellation waits for a concurrent warehouse
     /// transition and then sees its result. Only meaningful inside [`ShipmentsDb::in_tx`].
     pub async fn get_shipment_by_order_for_update(
         &self,
         order_id: Uuid,
     ) -> AppResult<Option<Shipment>> {
-        self.load_by_order(
+        let shared = try_active_module_tx("shipments")
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let Some(head) = sqlx::query(
             r#"SELECT id, shipment_number, order_id, order_number, recipient_name,
                       shipping_street, shipping_city, shipping_country, shipping_postal_code,
                       status, carrier, tracking_code, created_at_utc, updated_at_utc,
@@ -96,9 +89,56 @@ impl ShipmentsDb {
                FROM shipments.shipments
                WHERE order_id = $1
                FOR UPDATE"#,
-            order_id,
         )
+        .bind(order_id)
+        .fetch_optional(&mut **tx)
         .await
+        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let shipment_id: Uuid = head.get("id");
+        let item_rows = sqlx::query(
+            r#"SELECT id, shipment_id, product_id, sku, product_name, quantity
+               FROM shipments.shipment_items
+               WHERE shipment_id = $1
+               ORDER BY sku ASC"#,
+        )
+        .bind(shipment_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
+        Ok(Some(map_shipment(&head, item_rows)))
+    }
+
+    /// Serializes the inbox handlers of one order and returns what Shipments already decided for it:
+    /// whether its cancellation was accepted, and the shipment it already has. The read is a statement
+    /// of its own: a statement sees only what was committed when it started, which for the locking one
+    /// is before the lock was granted. Only meaningful inside [`ShipmentsDb::in_tx`].
+    pub async fn lock_order_and_get_state(
+        &self,
+        order_id: Uuid,
+    ) -> AppResult<(bool, Option<Uuid>)> {
+        let failed = |e: sqlx::Error| AppError::failure("Shipments.OrderLock", e.to_string());
+        let shared = try_active_module_tx("shipments")
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))")
+            .bind(order_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1), \
+                    (SELECT id FROM shipments.shipments WHERE order_id = $1)",
+        )
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed)
     }
 
     /// Runs `fut` inside one shipments transaction, joining the ambient one when there is one.
@@ -107,55 +147,6 @@ impl ShipmentsDb {
         F: std::future::Future<Output = AppResult<T>>,
     {
         run_in_module_tx(&self.pool, SCHEMA, &self.wakeup, fut).await
-    }
-
-    async fn load_by_order(
-        &self,
-        head_sql: &'static str,
-        order_id: Uuid,
-    ) -> AppResult<Option<Shipment>> {
-        let items_sql = r#"SELECT id, shipment_id, product_id, sku, product_name, quantity
-                           FROM shipments.shipment_items
-                           WHERE shipment_id = $1
-                           ORDER BY sku ASC"#;
-
-        if let Some(shared) = try_active_module_tx("shipments") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
-            let Some(head) = sqlx::query(head_sql)
-                .bind(order_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?
-            else {
-                return Ok(None);
-            };
-            let shipment_id: Uuid = head.get("id");
-            let item_rows = sqlx::query(items_sql)
-                .bind(shipment_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-            return Ok(Some(map_shipment(&head, item_rows)));
-        }
-
-        let Some(head) = sqlx::query(head_sql)
-            .bind(order_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?
-        else {
-            return Ok(None);
-        };
-        let shipment_id: Uuid = head.get("id");
-        let item_rows = sqlx::query(items_sql)
-            .bind(shipment_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-        Ok(Some(map_shipment(&head, item_rows)))
     }
 
     pub async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> AppResult<()> {

@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -82,28 +83,20 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 				shipping_street, shipping_city, shipping_country, shipping_postal_code,
 				status, carrier, tracking_code, created_at_utc, updated_at_utc,
 				dispatched_at_utc, delivered_at_utc, customer_id
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-			ON CONFLICT (order_id) DO NOTHING`
-		tag, err := tx.Exec(
-			ctx,
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`
+		// The shipment, its lines and the outbox events go in one batch: one round trip whatever its size.
+		batch := &pgx.Batch{}
+		batch.Queue(
 			sql,
 			sh.ID, sh.ShipmentNumber, sh.OrderID, sh.OrderNumber, sh.RecipientName,
 			sh.ShippingStreet, sh.ShippingCity, sh.ShippingCountry, sh.ShippingPostalCode,
 			string(sh.Status), sh.Carrier, sh.TrackingCode, sh.CreatedAtUTC, sh.UpdatedAtUTC,
 			sh.DispatchedAtUTC, sh.DeliveredAtUTC, sh.CustomerID,
 		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
 
-		// The lines and the outbox events go in one batch: one round trip whatever the size of the shipment.
 		const itemSQL = `
 			INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity)
 			VALUES ($1, $2, $3, $4, $5, $6)`
-		batch := &pgx.Batch{}
 		for _, it := range sh.Items {
 			batch.Queue(itemSQL, it.ID, it.ShipmentID, it.ProductID, it.SKU, it.ProductName, it.Quantity)
 		}
@@ -146,6 +139,8 @@ func (s *DB) ChangeShipment(
 
 	result := domain.SuccessUnit()
 	err = common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		// The status is compared through an expression so that only the primary key can find the row: a plan
+		// cached while the table is still small could otherwise read every shipment with that status instead.
 		const sql = `
 			UPDATE shipments.shipments
 			SET status = $2,
@@ -154,7 +149,7 @@ func (s *DB) ChangeShipment(
 			    updated_at_utc = $5,
 			    dispatched_at_utc = $6,
 			    delivered_at_utc = $7
-			WHERE id = $1 AND status = $8`
+			WHERE id = $1 AND (status || '') = $8`
 		tag, err := tx.Exec(
 			ctx,
 			sql,
@@ -217,10 +212,32 @@ func (s *DB) SaveShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 	})
 }
 
+const lockOrderSQL = "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))"
+
 // LockOrder serializes inbox handlers for the same order inside the ambient transaction.
 func LockOrder(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) error {
-	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", orderID)
+	_, err := tx.Exec(ctx, lockOrderSQL, orderID)
 	return err
+}
+
+// LockUnshippedOrder takes the lock of LockOrder and reports whether the order still needs its shipment: it
+// was not cancelled first and has none yet. Both statements travel in one round trip. They stay two statements
+// because a statement sees only what was committed when it started, which for the locking one is before the
+// lock was granted.
+func (s *DB) LockUnshippedOrder(ctx context.Context, orderID uuid.UUID) (bool, error) {
+	tx, _, ok := common.AmbientTx(ctx)
+	if !ok {
+		return false, fmt.Errorf("LockUnshippedOrder requires active transaction")
+	}
+	const sql = `
+		SELECT NOT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM shipments.shipments WHERE order_id = $1)`
+	var unshipped bool
+	batch := &pgx.Batch{}
+	batch.Queue(lockOrderSQL, orderID)
+	batch.Queue(sql, orderID).QueryRow(func(row pgx.Row) error { return row.Scan(&unshipped) })
+	err := tx.SendBatch(ctx, batch).Close()
+	return unshipped, err
 }
 
 // WasOrderCancelled reports whether an order-cancelled event was already recorded for the order.

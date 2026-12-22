@@ -121,11 +121,7 @@ public final class ReserveOrderStock {
         }
         public Result<Void> handle(ReserveOrderStockCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.lockOrder(cmd.orderId());
-                if (uow.isCancelled(cmd.orderId())) {
-                    return Result.success();
-                }
-                if (uow.getReservationByOrderId(cmd.orderId()).isPresent()) {
+                if (!uow.lockUnreservedOrder(cmd.orderId())) {
                     return Result.success();
                 }
                 Instant now = clock.utcNow();
