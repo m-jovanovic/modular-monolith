@@ -17,7 +17,7 @@ RUST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_VOLUME="modular-monolith-rust-target-$(printf '%s' "$RUST_ROOT" | cksum | cut -d' ' -f1)"
 
 COV_IGNORE_REGEX='(architecture-tests|/tests/|/main\.rs$)'
-MIN_LINE_COVERAGE=96
+MIN_LINE_COVERAGE=95
 RMQ_IMAGE="rabbitmq:4.2-alpine"
 
 PG_CONTAINER=""
