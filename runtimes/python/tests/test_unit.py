@@ -1959,6 +1959,17 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthRateLimitTests(unittest.TestCase):
+    def test_sweep_removes_expired_clients_without_scanning_on_every_request(self) -> None:
+        limiter = FixedWindowRateLimiter(permit_limit=1, window_seconds=60)
+        for index in range(10_002):
+            limiter._try_acquire(str(index), 0)
+        windows = limiter._windows
+        limiter._try_acquire("active", 50)
+        self.assertIs(windows, limiter._windows)
+        limiter._try_acquire("new", 60)
+        self.assertEqual({"active", "new"}, set(limiter._windows))
+        self.assertEqual(49, limiter._try_acquire("active", 61))
+
     def test_fixed_window_limits_each_client_and_resets(self) -> None:
         limiter = FixedWindowRateLimiter(permit_limit=2, window_seconds=60)
         self.assertIsNone(limiter._try_acquire("a", 0.0))

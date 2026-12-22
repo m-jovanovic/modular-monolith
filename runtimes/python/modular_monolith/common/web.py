@@ -299,6 +299,7 @@ class FixedWindowRateLimiter:
         self._permits = max(1, permit_limit)
         self._window = float(max(1, window_seconds))
         self._windows: dict[str, tuple[float, int]] = {}
+        self._next_sweep_at = 0.0
 
     def _try_acquire(self, key: str, now: float) -> float | None:
         """Returns None when allowed, else the seconds until the window resets."""
@@ -307,8 +308,9 @@ class FixedWindowRateLimiter:
             start, count = now, 0
         if count >= self._permits:
             return start + self._window - now
-        if len(self._windows) > 10_000:
+        if now >= self._next_sweep_at:
             self._windows = {k: w for k, w in self._windows.items() if now - w[0] < self._window}
+            self._next_sweep_at = now + self._window
         self._windows[key] = (start, count + 1)
         return None
 
