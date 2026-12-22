@@ -681,6 +681,17 @@ describe(
       assert.equal(updated.data.quantityOnHand, item.quantityOnHand + 5);
     });
 
+    it("clamps oversized catalog and order offsets before querying PostgreSQL", async () => {
+      for (const path of ["/api/catalog/products", "/api/orders"]) {
+        const response = await reqJson<{ page: number; items: unknown[] }>(
+          runtime, "GET", `${path}?page=999999999999999999999999&pageSize=100`, { token: buyerToken },
+        );
+        assert.equal(response.status, 200);
+        assert.equal(response.data.page, 2_147_483_647);
+        assert.deepEqual(response.data.items, []);
+      }
+    });
+
     it("System endpoints (/health, /ready, /architecture, /demo-personas, /openapi, dead-letters) and auth middleware work end-to-end", async () => {
       const incomingTp = "00-abcdef0123456789abcdef0123456789-0123456789abcdef-01";
       const health = await reqJson<{ status: string }>(runtime, "GET", "/health", {
