@@ -43,6 +43,9 @@ public sealed partial class SchemaPerModuleTests
             ("Shipments", ModularMonolith.Modules.Shipments.Database.Schemas.Shipments, BuildContext<ShipmentsDbContext>((o) => new ShipmentsDbContext(o)))
         ];
 
+        // A module that is missing here would never be checked.
+        Assert.Equal(ModuleDescriptorCatalog.All.Select(m => m.Name), contexts.Select(c => c.Module));
+
         foreach ((string module, string expectedSchema, DbContext context) in contexts)
         {
             using (context)
@@ -134,6 +137,7 @@ public sealed partial class SchemaPerModuleTests
                 }
 
                 IEnumerable<Match> tableReferences = sqlTableClauseRegex.Matches(literal)
+                    .Concat(SqlCommaTableRegex().Matches(literal))
                     .Concat(sqlUpdateStatementRegex.Matches(literal));
                 foreach (Match match in tableReferences)
                 {
@@ -184,11 +188,34 @@ public sealed partial class SchemaPerModuleTests
         Assert.Empty(SqlUpdateStatementRegex().Matches(sql));
     }
 
+    [Theory]
+    [InlineData("SELECT 1 FROM orders.orders o, users.users u WHERE u.id = o.customer_id", "users", "users")]
+    [InlineData("SELECT 1 FROM orders.orders,\n    customers", "", "customers")]
+    public void SqlCommaScanner_FindsTheLaterTablesOfAFromList(string sql, string expectedSchema, string expectedTable)
+    {
+        Match match = Assert.Single(SqlCommaTableRegex().Matches(sql));
+
+        Assert.Equal(expectedSchema, match.Groups["schema"].Value);
+        Assert.Equal(expectedTable, match.Groups["table"].Value);
+    }
+
+    [Theory]
+    [InlineData("SELECT o.id, o.status FROM orders.orders o WHERE o.id IN (1, 2) ORDER BY o.id, o.status")]
+    [InlineData("SELECT 1 FROM orders.orders o, unnest(@Ids) AS ids")]
+    public void SqlCommaScanner_IgnoresColumnListsAndFunctions(string sql)
+    {
+        Assert.Empty(SqlCommaTableRegex().Matches(sql));
+    }
+
     [GeneratedRegex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"", RegexOptions.Compiled)]
     private static partial Regex SqlStringLiteralRegex();
 
     [GeneratedRegex(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase)]
     private static partial Regex SqlTableClauseRegex();
+
+    /// <summary>The second and later tables of <c>FROM a, b</c>.</summary>
+    [GeneratedRegex(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase)]
+    private static partial Regex SqlCommaTableRegex();
 
     /// <summary>
     /// <c>UPDATE [schema.]table [[AS] alias] SET</c>. Row locks (<c>FOR UPDATE</c>, <c>FOR NO KEY UPDATE</c>) and

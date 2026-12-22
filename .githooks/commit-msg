@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rejects AI attribution in commit messages and commits made under an AI agent identity (AGENTS.md:
-# "Commit authorship & zero AI attribution"). Enabled with ./scripts/install-hooks.sh.
+# "Commit authorship and zero AI attribution"). Enabled with ./scripts/install-hooks.sh.
 set -euo pipefail
 
 msg_file="$1"
@@ -11,7 +11,7 @@ body="$(grep -v '^#' "$msg_file" || true)"
 
 fail() {
   echo "commit-msg: $1" >&2
-  echo "  See 'Commit authorship & zero AI attribution' in AGENTS.md." >&2
+  echo "  See 'Commit authorship and zero AI attribution' in AGENTS.md." >&2
   exit 1
 }
 
