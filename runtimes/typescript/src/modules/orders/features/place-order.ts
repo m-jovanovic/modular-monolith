@@ -28,6 +28,7 @@ export interface PlaceOrderCommand {
 
 /** The most line items one order may carry. */
 export const MAX_ORDER_LINES = 100;
+const FALLBACK_FIRST_NAME_LIMIT = 100;
 
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
   const v = new Validator();
@@ -41,6 +42,7 @@ export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError
   const items = cmd.items ?? [];
   v.rule("Items", "NotEmpty", items.length > 0, "At least one order line item is required.");
   v.rule("Items", "MaxLength", items.length <= MAX_ORDER_LINES, `'Items' must not contain more than ${MAX_ORDER_LINES} line items.`);
+  if (items.length > MAX_ORDER_LINES) return v.errors;
   items.forEach((line, i) => {
     v.notEmptyUuid(`Items[${i}].ProductId`, line.productId);
     v.greaterThan(`Items[${i}].Quantity`, line.quantity, 0).lessThanOrEqual(`Items[${i}].Quantity`, line.quantity, 10_000);
@@ -51,10 +53,10 @@ export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError
 export class PlaceOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  catalogPublicApi: ICatalogPublicApi;
-  clock: Clock;
-},
+      db: OrdersDb;
+      catalogPublicApi: ICatalogPublicApi;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: PlaceOrderCommand): Promise<Result<string>> {
@@ -143,19 +145,20 @@ export class PlaceOrderCommandHandler {
         if (!command.fallbackEmail || command.fallbackEmail.trim().length === 0) {
           return Result.fail<string>(OrderErrors.customerNotFound(command.customerId));
         }
-        const fallbackName =
-          command.fallbackCustomerName && command.fallbackCustomerName.trim().length > 0
-            ? command.fallbackCustomerName.trim()
-            : (command.fallbackEmail.split("@")[0] ?? "Customer");
+        const fallbackName = command.fallbackCustomerName?.trim() || command.fallbackEmail.split("@", 1)[0]!.trim();
 
-        customer = Customer.create({
+        const fallback = Customer.create({
           id: command.customerId,
           email: command.fallbackEmail,
-          firstName: fallbackName,
+          // Only the temporary first_name column is narrower than the shipping recipient.
+          firstName: [...fallbackName].slice(0, FALLBACK_FIRST_NAME_LIMIT).join(""),
           lastName: "",
           createdAtUtc: utcNow,
         });
-        await tx.insertCustomer(customer);
+        await tx.insertCustomer(fallback);
+        // The registration event may have inserted the actual profile first.
+        customer = await tx.getCustomer(command.customerId);
+        if (!customer) throw new Error("Customer missing after fallback insert.");
       }
 
       const createResult = Order.create({
@@ -198,6 +201,7 @@ export function createOrderPlacedDomainEventHandler(deps: {
           orderNumber: domainEvent.orderNumber,
           customerId: domainEvent.customerId,
           customerName: domainEvent.customerName,
+          recipientName: domainEvent.recipientName,
           customerEmail: domainEvent.customerEmail,
           shippingStreet: domainEvent.shippingStreet,
           shippingCity: domainEvent.shippingCity,
@@ -235,18 +239,24 @@ export function registerPlaceOrderEndpoint(
       shippingCountry?: string;
       shippingPostalCode?: string;
       items?: Array<{ productId?: string; quantity?: number }>;
-    }>(c, { recipientName: "string", shippingStreet: "string", shippingCity: "string", shippingCountry: "string", shippingPostalCode: "string", items: [{ productId: "uuid", quantity: "integer" }] });
+    }>(c, {
+      recipientName: "string",
+      shippingStreet: "string",
+      shippingCity: "string",
+      shippingCountry: "string",
+      shippingPostalCode: "string",
+      items: [{ productId: "uuid", quantity: "integer" }],
+    });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
 
     const b = bodyResult.value;
-    const lines: PlaceOrderLineRequest[] = Array.isArray(b.items)
-      ? b.items.map((item) => ({
-          productId: item?.productId ?? "",
-          quantity: item?.quantity ?? 0,
-        }))
-      : [];
+    // One excess line is enough to trigger Items.MaxLength.
+    const lines = (b.items ?? []).slice(0, MAX_ORDER_LINES + 1).map((item) => ({
+      productId: item.productId ?? "",
+      quantity: item.quantity ?? 0,
+    }));
 
     const result = await deps.placeOrderHandler.handle({
       customerId: principal.userId,
