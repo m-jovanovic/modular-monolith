@@ -455,6 +455,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             json={"email": "invalid", "password": "short", "firstName": "", "lastName": ""},
         )
         self.assertEqual(400, r_reg_bad.status_code)
+        expanding_email = self.client.post(
+            "/api/users/register",
+            json={"email": "İ" * 130 + "@example.test", "password": "Demo!User123", "firstName": "A", "lastName": "B"},
+        )
+        self.assertEqual(400, expanding_email.status_code)
+        self.assertEqual("Email.MaxLength", expanding_email.json()["errors"][0]["code"])
 
         email = f"user-{uuid4().hex[:8]}@example.com"
         r_reg = self.client.post(
@@ -625,6 +631,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
         # Create draft product, then duplicate SKU -> 409
         sku = f"OPT-{uuid4().hex[:6].upper()}"
+        expanded = self.client.post(
+            "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={"categoryId": cat_id, "sku": sku, "name": "A", "unitPrice": 1, "weightGrams": 1, "currency": "ßSD"},
+        )
+        self.assertEqual(400, expanded.status_code)
+        self.assertEqual("Currency.Length", expanded.json()["errors"][0]["code"])
         r_prod = self.client.post(
             "/api/catalog/products",
             headers=self.catalog_headers,
@@ -634,7 +647,6 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "name": "Optical Transceiver Draft",
                 "description": "Draft unit",
                 "unitPrice": 250.00,
-                "currency": "USD",
                 "weightGrams": 150,
                 "publishImmediately": False,
             },
@@ -663,6 +675,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         r_get = self.client.get(f"/api/catalog/products/{prod_id}")
         self.assertEqual(200, r_get.status_code)
         self.assertEqual("Draft", r_get.json()["status"])
+        self.assertEqual("USD", r_get.json()["currency"])
         self.assertEqual(404, self.client.get(f"/api/catalog/products/{uuid4()}").status_code)
 
         r_search = self.client.get(
@@ -1031,6 +1044,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
 
         # Dispatch (validation 400, 404, 204, 409)
+        expanded = self.client.post(
+            f"/api/shipments/{shipment_id}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "FedEx", "trackingCode": "ß" * 41},
+        )
+        self.assertEqual(400, expanded.status_code)
+        self.assertEqual("TrackingCode.MaxLength", expanded.json()["errors"][0]["code"])
         self.assertEqual(
             400,
             self.client.post(

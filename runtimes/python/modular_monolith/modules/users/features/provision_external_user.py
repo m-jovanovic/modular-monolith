@@ -30,6 +30,7 @@ class ProvisionExternalUserCommandHandler:
             .max_length("IdentityId", command.identity_id, 128)
             .not_empty("Email", command.email)
             .max_length("Email", command.email, 256)
+            .max_length("Email", command.email.strip().lower(), 256)
             .not_empty("FirstName", command.first_name)
             .max_length("FirstName", command.first_name, 100)
             .not_empty("LastName", command.last_name)
