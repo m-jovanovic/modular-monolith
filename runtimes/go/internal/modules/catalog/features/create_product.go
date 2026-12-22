@@ -41,7 +41,8 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.MaxLength("Description", cmd.Description, 2000)
 	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	v.AtMostMaxMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
-	v.NotEmpty("Currency", cmd.Currency).Length("Currency", strings.TrimSpace(cmd.Currency), 3)
+	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
+	v.Length("Currency", strings.TrimSpace(cmd.Currency), 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
 	if verr, failed := v.Err(); failed {
 		return domain.Failure[uuid.UUID](verr), nil
