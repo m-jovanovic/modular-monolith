@@ -11,7 +11,7 @@ from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import ExactJSONResponse, problem_response, require_permission
+from modular_monolith.common.web import ExactJSONResponse, QueryText, problem_response, require_permission
 from modular_monolith.modules.orders.features.get_order_by_id import (
     OrderItemResponse,
     OrderResponse,
@@ -122,7 +122,7 @@ def register_get_orders_endpoint(
     @router.get("/api/orders")
     async def get_orders(
         mineOnly: bool | None = None,
-        status: str | None = None,
+        status: QueryText | None = None,
         page: int = 1,
         pageSize: int = 25,
         auth: AuthContext = Depends(require_permission(ORDERS_READ)),

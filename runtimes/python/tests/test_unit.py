@@ -2280,7 +2280,8 @@ class ReviewFixesTests(unittest.TestCase):
             response = client.post("/", content=f'{{"unitPrice":{raw}}}', headers={"Content-Type": "application/json"})
             self.assertEqual(200, response.status_code)
             self.assertEqual(b'{"price":' + expected + b',"name":"x"}', response.content)
-        for bad in ('{"unitPrice":"12.34"}', "{bad", ""):
+        nested = "[" * 2000 + "]" * 2000
+        for bad in ('{"unitPrice":"12.34"}', "{bad", "", nested, '{"unitPrice":1e99999999999999999999}'):
             response = client.post("/", content=bad, headers={"Content-Type": "application/json"})
             self.assertEqual(400, response.status_code)
             self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])

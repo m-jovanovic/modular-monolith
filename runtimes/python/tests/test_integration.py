@@ -540,6 +540,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         r_role_empty = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""})
         self.assertEqual(400, r_role_empty.status_code)
+        null_role = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": None})
+        self.assertEqual(r_role_empty.json(), null_role.json())
         self.assertEqual(
             400,
             self.client.put(
@@ -577,6 +579,14 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("General.NotFound", r_bad_uuid.json()["title"])
 
     def test_03_catalog_lifecycle_search_and_inventory_sync(self) -> None:
+        invalid_search = self.client.get("/api/catalog/products", params={"search": "item\0"})
+        self.assertEqual(400, invalid_search.status_code)
+        invalid_name = self.client.post(
+            "/api/catalog/categories",
+            headers=self.catalog_headers,
+            json={"slug": "bad-name", "name": "bad\0name"},
+        )
+        self.assertEqual(400, invalid_name.status_code)
         r_cats = self.client.get("/api/catalog/categories")
         self.assertEqual(200, r_cats.status_code)
         self.assertGreaterEqual(len(r_cats.json()), 3)
