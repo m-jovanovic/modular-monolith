@@ -2742,6 +2742,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert_eq!(unhealthy_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     let unhealthy_json: Value = unhealthy_resp.json().await.unwrap();
     assert_eq!(unhealthy_json["status"], "Unhealthy");
+    let checks = unhealthy_json["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5);
+    for check in checks {
+        assert_eq!(check["status"], "Unhealthy");
+        assert_eq!(check["error"], "Schema check failed.");
+    }
     server_handle.abort();
 }
 
