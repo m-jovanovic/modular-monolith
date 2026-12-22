@@ -42,10 +42,18 @@ func (h *ChangeUserRoleHandler) Handle(ctx context.Context, cmd ChangeUserRoleCo
 	// The user's row stays locked until commit, so a concurrent profile update cannot interleave, and only the
 	// roles are written.
 	var user *usersdomain.User
+	var lastAdministrator bool
 	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		var err error
+		otherAdministrators, err := h.db.LockOtherAdministrators(txCtx, cmd.UserID)
+		if err != nil {
+			return err
+		}
 		if user, err = h.db.GetByID(txCtx, cmd.UserID); err != nil || user == nil {
 			return err
+		}
+		if role != usersdomain.RoleAdmin && user.IsActiveAdministrator() && !otherAdministrators {
+			lastAdministrator = true
+			return nil
 		}
 		user.SetSingleRole(role)
 		return h.db.ReplaceRoles(txCtx, user)
@@ -55,6 +63,9 @@ func (h *ChangeUserRoleHandler) Handle(ctx context.Context, cmd ChangeUserRoleCo
 	}
 	if user == nil {
 		return domain.FailureUnit(usersdomain.ErrUserNotFound(cmd.UserID)), nil
+	}
+	if lastAdministrator {
+		return domain.FailureUnit(usersdomain.ErrLastAdministrator), nil
 	}
 
 	h.cache.Remove("auth:permissions:" + user.IdentityID)

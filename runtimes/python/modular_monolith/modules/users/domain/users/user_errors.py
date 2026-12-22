@@ -19,6 +19,11 @@ class UserErrors:
         "Users.InvalidCredentials",
         "Invalid email or password.",
     )
+    # The change would leave nobody who can manage users.
+    LAST_ADMINISTRATOR = Error.conflict(
+        "Users.LastAdministrator",
+        "At least one active administrator must remain.",
+    )
     DEACTIVATED = Error.problem(
         "Users.Deactivated",
         "This user account has been deactivated.",

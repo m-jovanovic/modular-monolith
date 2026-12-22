@@ -42,9 +42,13 @@ class ChangeUserRoleCommandHandler:
             return Result.failure(UserErrors.invalid_role(command.role_name))
 
         async with self._db.transaction_scope():
+            other_administrators = await self._db.lock_other_administrators(command.user_id)
             user = await self._db.get_user_for_update(command.user_id)
             if user is None:
                 return Result.failure(UserErrors.not_found(command.user_id))
+
+            if role != Role.ADMIN and user.is_active_administrator and not other_administrators:
+                return Result.failure(UserErrors.LAST_ADMINISTRATOR)
 
             user.set_single_role(role)
             self._db.replace_roles(user)

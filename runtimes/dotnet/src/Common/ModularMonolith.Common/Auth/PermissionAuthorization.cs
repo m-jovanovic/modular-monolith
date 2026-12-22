@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -14,7 +16,7 @@ public static class SystemPermissions
     public const string Manage = "system:manage";
 }
 
-/// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role changes.</summary>
+/// <summary>Permissions resolved for a user are cached per identity; the Users module evicts on role and status changes.</summary>
 public static class PermissionCache
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
@@ -68,6 +70,26 @@ internal sealed class PermissionAuthorizationHandler : AuthorizationHandler<Perm
         }
 
         return Task.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Answers 401 instead of 403 when no active user matches the token: whatever its signature says, an unknown or
+/// deactivated user holds no valid token.
+/// </summary>
+internal sealed class UnknownUserResultHandler : IAuthorizationMiddlewareResultHandler
+{
+    private readonly AuthorizationMiddlewareResultHandler _defaultHandler = new();
+
+    public Task HandleAsync(
+        RequestDelegate next,
+        HttpContext context,
+        AuthorizationPolicy policy,
+        PolicyAuthorizationResult authorizeResult)
+    {
+        bool isUnknown = authorizeResult.Forbidden && !context.User.Identities.Any(i => i is LocalPermissionsIdentity);
+        return _defaultHandler.HandleAsync(
+            next, context, policy, isUnknown ? PolicyAuthorizationResult.Challenge() : authorizeResult);
     }
 }
 

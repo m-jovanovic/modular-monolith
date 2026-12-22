@@ -23,6 +23,7 @@ public static class UsersModule
     {
         services.AddScoped<UsersDb>();
         services.AddScoped<ChangeUserRoleCommandHandler>();
+        services.AddScoped<ChangeUserStatusCommandHandler>();
         services.AddScoped<CreateFirstAdminCommandHandler>();
         services.AddScoped<GetUserPermissionsQueryHandler>();
         services.AddScoped<GetUserQueryHandler>();
@@ -33,6 +34,7 @@ public static class UsersModule
         services.AddScoped<UpdateUserProfileCommandHandler>();
 
         services.AddSingleton<IValidator<ChangeUserRoleCommand>, ChangeUserRoleCommandValidator>();
+        services.AddSingleton<IValidator<ChangeUserStatusCommand>, ChangeUserStatusCommandValidator>();
         services.AddSingleton<IValidator<LoginUserCommand>, LoginUserCommandValidator>();
         services.AddSingleton<IValidator<ProvisionExternalUserCommand>, ProvisionExternalUserCommandValidator>();
         services.AddSingleton<IValidator<RegisterUserCommand>, RegisterUserCommandValidator>();
@@ -54,6 +56,7 @@ public static class UsersModule
         LoginUserEndpoint.MapEndpoint(app);
         RegisterUserEndpoint.MapEndpoint(app);
         ChangeUserRoleEndpoint.MapEndpoint(app);
+        ChangeUserStatusEndpoint.MapEndpoint(app);
         GetCurrentUserEndpoint.MapEndpoint(app);
         GetUsersEndpoint.MapEndpoint(app);
         UpdateUserProfileEndpoint.MapEndpoint(app);

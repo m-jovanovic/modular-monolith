@@ -135,6 +135,24 @@ export class UsersTransaction {
     return Boolean(res.rowCount && res.rowCount > 0);
   }
 
+  /**
+   * Locks every active administrator until the transaction ends and tells whether one besides `userId` remains.
+   * Call it before `getUser`: every caller then takes the row locks in the same order, and two administrators who
+   * remove each other are handled one after the other.
+   */
+  public async lockOtherAdministrators(userId: string): Promise<boolean> {
+    const res = await this.tx.client.query<{ id: string }>(
+      `SELECT u.id
+       FROM users.users u
+       JOIN users.user_roles ur ON ur.user_id = u.id
+       WHERE ur.role_name = $1 AND u.is_active = TRUE
+       ORDER BY u.id
+       FOR UPDATE`,
+      [Role.Admin.name],
+    );
+    return res.rows.some((row) => row.id !== userId.toLowerCase());
+  }
+
   public async insertUser(user: User): Promise<void> {
     const activeTx = this.tx;
 
@@ -171,6 +189,11 @@ export class UsersTransaction {
     );
 
     await insertOutboxMessages(this.tx, this.schemaName, [user], this.wakeupSignal);
+  }
+
+  /** Writes only whether the user is active. */
+  public async updateStatus(user: User): Promise<void> {
+    await this.tx.client.query("UPDATE users.users SET is_active = $2 WHERE id = $1::uuid", [user.id, user.isActive]);
   }
 
   /** Rewrites only the user's roles; the user row itself is left untouched. */

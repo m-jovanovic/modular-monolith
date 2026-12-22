@@ -35,10 +35,16 @@ internal sealed class ChangeUserRoleCommandHandler(
         return await db.Session.InTransactionAsync(
             async () =>
             {
+                bool otherAdministrators = await db.LockOtherAdministratorsAsync(command.UserId, cancellationToken);
                 User? user = await db.GetForUpdateAsync(command.UserId, cancellationToken);
                 if (user is null)
                 {
                     return Result.Failure(UserErrors.NotFound(command.UserId));
+                }
+
+                if (role != Role.Admin && user.IsActiveAdministrator && !otherAdministrators)
+                {
+                    return Result.Failure(UserErrors.LastAdministrator);
                 }
 
                 user.SetSingleRole(role);

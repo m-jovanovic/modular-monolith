@@ -17,6 +17,10 @@ public static class UserErrors
     public static readonly Error InvalidCredentials =
         Error.Problem("Users.InvalidCredentials", "Invalid email or password.");
 
+    /// <summary>The change would leave nobody who can manage users.</summary>
+    public static readonly Error LastAdministrator =
+        Error.Conflict("Users.LastAdministrator", "At least one active administrator must remain.");
+
     public static readonly Error Deactivated =
         Error.Problem("Users.Deactivated", "This user account has been deactivated.");
 

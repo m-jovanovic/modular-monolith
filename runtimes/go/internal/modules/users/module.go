@@ -37,6 +37,7 @@ type Module struct {
 	getUsers          *features.GetUsersHandler
 	updateUserProfile *features.UpdateUserProfileHandler
 	changeUserRole    *features.ChangeUserRoleHandler
+	changeUserStatus  *features.ChangeUserStatusHandler
 }
 
 // New wires the users handlers and builds its outbox processor.
@@ -80,6 +81,7 @@ func New(
 		getUsers:          features.NewGetUsersHandler(pool),
 		updateUserProfile: features.NewUpdateUserProfileHandler(db, clock),
 		changeUserRole:    features.NewChangeUserRoleHandler(db, cache),
+		changeUserStatus:  features.NewChangeUserStatusHandler(db, cache),
 	}
 }
 
@@ -91,6 +93,7 @@ func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard, authLimiter *w
 	mux.Handle("GET /api/users", guard.RequirePermission(features.PermUsersModify, features.GetUsersEndpoint(m.getUsers)))
 	mux.Handle("PUT /api/users/me/profile", guard.RequirePermission(features.PermUsersRead, features.UpdateUserProfileEndpoint(m.updateUserProfile)))
 	mux.Handle("PUT /api/users/{id}/role", guard.RequirePermission(features.PermUsersModify, features.ChangeUserRoleEndpoint(m.changeUserRole)))
+	mux.Handle("PUT /api/users/{id}/status", guard.RequirePermission(features.PermUsersModify, features.ChangeUserStatusEndpoint(m.changeUserStatus)))
 }
 
 // EnsureFirstAdmin gives the configured account the Admin role while there is no administrator. A refusal is

@@ -30,6 +30,14 @@ impl UserErrors {
         AppError::problem("Users.InvalidCredentials", "Invalid email or password.")
     }
 
+    /// The change would leave nobody who can manage users.
+    pub fn last_administrator() -> AppError {
+        AppError::conflict(
+            "Users.LastAdministrator",
+            "At least one active administrator must remain.",
+        )
+    }
+
     pub fn deactivated() -> AppError {
         AppError::problem(
             "Users.Deactivated",

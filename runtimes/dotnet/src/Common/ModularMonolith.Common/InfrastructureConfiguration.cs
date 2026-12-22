@@ -303,6 +303,7 @@ public static class InfrastructureConfiguration
         services.AddTransient<IClaimsTransformation, CustomClaimsTransformation>();
         services.AddTransient<IAuthorizationHandler, PermissionAuthorizationHandler>();
         services.AddSingleton<IAuthorizationPolicyProvider, PermissionAuthorizationPolicyProvider>();
+        services.AddSingleton<IAuthorizationMiddlewareResultHandler, UnknownUserResultHandler>();
     }
 
     private static void ConfigureOpenTelemetry(

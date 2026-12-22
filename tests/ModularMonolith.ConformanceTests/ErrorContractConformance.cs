@@ -66,6 +66,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 HttpStatusCode.BadRequest, Validation, ["RoleName.NotEmpty"]),
             new("role too long", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = Chars('r', 51) }),
                 HttpStatusCode.BadRequest, Validation, ["RoleName.MaxLength"]),
+            new("status empty", put, $"/api/users/{id}/status", "Admin", "{}",
+                HttpStatusCode.BadRequest, Validation, ["IsActive.NotEmpty"]),
 
             // ---- Validation: catalog
             new("category empty", post, "/api/catalog/categories", "Admin",
@@ -214,6 +216,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             new("purchase order not found", post, $"/api/inventory/purchase-orders/{id}/receive", "WarehouseOperator",
                 Json(new { quantity = 1, receiptReference = "R-1" }), HttpStatusCode.NotFound, "Inventory.PurchaseOrderNotFound"),
             new("user not found", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = "Admin" }),
+                HttpStatusCode.NotFound, "Users.NotFound"),
+            new("user to deactivate not found", put, $"/api/users/{id}/status", "Admin", Json(new { isActive = false }),
                 HttpStatusCode.NotFound, "Users.NotFound"),
             new("unknown role", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = "Bogus" }),
                 HttpStatusCode.BadRequest, "Users.InvalidRole"),

@@ -32,6 +32,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
             using HttpClient second = await CreateAuthenticatedClientAsync(baseUri, "second@example.com", "Second!Passw0rd");
             Assert.Equal(HttpStatusCode.Forbidden, (await second.GetAsync("/api/users")).StatusCode);
+
+            await VerifyUserStatusAsync(baseUri, owner, second);
         });
 
         await StartAsync("second@example.com", "Second!Passw0rd", async baseUri =>

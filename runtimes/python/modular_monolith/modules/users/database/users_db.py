@@ -54,6 +54,15 @@ class UsersDb(ModuleDatabase):
         LIMIT 1
     """
 
+    _LOCK_ADMINS = """
+        SELECT u.id
+        FROM users.users u
+        JOIN users.user_roles ur ON ur.user_id = u.id
+        WHERE ur.role_name = %s AND u.is_active
+        ORDER BY u.id
+        FOR UPDATE
+    """
+
     _USER_INSERT_USER = """
         INSERT INTO users.users
             (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
@@ -65,6 +74,8 @@ class UsersDb(ModuleDatabase):
         SET first_name = %s, last_name = %s
         WHERE id = %s
     """
+
+    _USER_UPDATE_STATUS = "UPDATE users.users SET is_active = %s WHERE id = %s"
 
     _USER_DELETE_ROLES = "DELETE FROM users.user_roles WHERE user_id = %s"
 
@@ -130,6 +141,14 @@ class UsersDb(ModuleDatabase):
             await cur.execute(self._ADMIN_EXISTS, (Role.ADMIN.name,))
             return await cur.fetchone() is not None
 
+    async def lock_other_administrators(self, user_id: UUID) -> bool:
+        """Locks every active administrator until the transaction ends and tells whether one besides `user_id`
+        remains. Call it before `get_user_for_update`: every caller then takes the row locks in the same order, and
+        two administrators who remove each other are handled one after the other."""
+        async with self.require_scope().conn.cursor() as cur:
+            await cur.execute(self._LOCK_ADMINS, (Role.ADMIN.name,))
+            return any(row["id"] != user_id for row in await cur.fetchall())
+
     def insert_user(self, user: User) -> None:
         scope = self.require_scope()
         scope.track(user)
@@ -161,6 +180,17 @@ class UsersDb(ModuleDatabase):
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(self._USER_UPDATE_PROFILE, (user.first_name, user.last_name, user.id))
+
+        scope.stage(_op)
+
+    def update_status(self, user: User) -> None:
+        """Writes only whether the user is active."""
+        scope = self.require_scope()
+        scope.track(user)
+
+        async def _op(conn: Any) -> None:
+            async with conn.cursor() as cur:
+                await cur.execute(self._USER_UPDATE_STATUS, (user.is_active, user.id))
 
         scope.stage(_op)
 

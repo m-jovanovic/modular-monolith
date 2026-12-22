@@ -140,9 +140,10 @@ Primary keys are UUIDv7 (time-ordered) in every runtime; only the JWT `jti` stay
   - `iat`, `exp` (`now + ExpirationInMinutes * 60`)
 - On incoming `Authorization: Bearer <token>`:
   - Missing/invalid/expired token on protected endpoint -> `401 Unauthorized`
-  - Resolve permissions for `identity_id` (local subject in LocalJwt or a verified issuer-and-subject key in OIDC) from 5-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
+  - Resolve permissions for `identity_id` (local subject in LocalJwt or a verified issuer-and-subject key in OIDC) from 1-min in-memory cache (`auth:permissions:{identityId}`) or SQL join on `users.users` + `users.user_roles` + `users.role_permissions WHERE u.identity_id = $1 AND u.is_active = TRUE`.
   - Missing required permission -> `403 Forbidden`.
-  - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role`!
+  - Evict `auth:permissions:{identityId}` immediately on `PUT /api/users/{id}/role` and `PUT /api/users/{id}/status`, after the commit! Another replica keeps its own cached entry until it expires, up to 1 minute later.
+  - An identity with no active user -> `401 Unauthorized`, as for an invalid token.
 
 ### 4.3 Demo Personas & Catalog Seed (Idempotent)
 1. **4 Demo Personas** (register if email does not exist, in this exact order — `personas[0]` MUST be `Admin`):
@@ -170,7 +171,7 @@ Applies only while no active user has the `Admin` role, so the settings can stay
 
 ---
 
-## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (45 Endpoints, `camelCase`)
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (46 Endpoints, `camelCase`)
 
 ### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
 - Validation (`400`):
@@ -235,7 +236,7 @@ Applies only while no active user has the `Admin` role, so the settings can stay
 9. `POST /api/system/outbox/{module}/{id}/retry` (`system:manage`) -> `204 No Content`: sets `attempt_count = LEAST(1, Outbox__MaxAttempts - 1)` (above zero, so handlers that already ran are still skipped; with a limit of 1 it is zero and they run again, which the inbox makes safe) and `next_attempt_on_utc = NULL` on a failed, unprocessed message, then wakes the module's outbox. `module` is the module name, case-insensitive. Unknown module, unknown or malformed id, or a message that is processed or has not failed: `404`.
 10. `GET /openapi/v1.json` (Anon) -> `200 OK` valid OpenAPI 3.0/3.1 JSON document listing all routes.
 
-### 5.3 Users (6 Endpoints)
+### 5.3 Users (7 Endpoints)
 Register and login share a fixed-window limit per client IP. The client IP is the TCP peer unless the peer is a trusted proxy (loopback, plus the comma-separated IPs or CIDR ranges in `ForwardedHeaders__TrustedProxies`); then it is the rightmost `X-Forwarded-For` hop that is not itself trusted, so a client cannot pick its own bucket by sending the header (`RateLimiting__AuthPermitLimit`, default `20`, per `RateLimiting__AuthWindowSeconds`, default `60`). Over the limit they return `429 Too Many Requests` as `ProblemDetails` with a `Retry-After` header. The conformance suite raises the limit.
 
 1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Always assigns the `"Customer"` role (the body has no role field), raises `UserRegisteredDomainEvent`.
@@ -243,7 +244,9 @@ Register and login share a fixed-window limit per client IP. The client IP is th
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
 4. `GET /api/users` (`users:modify`) -> `?page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`.
 5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed; the user row is read `FOR UPDATE` first, so the event's timestamp is taken under the row lock). The integration event carries `userId`, `email`, `firstName`, `lastName`.
-6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache).
+6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache; `409` `Users.LastAdministrator` when it takes `Admin` from the last active administrator).
+7. `PUT /api/users/{id}/status` (`users:modify`) -> `{ isActive }` -> `204 No Content` (`400` missing `isActive`, `404` missing user, `409` `Users.LastAdministrator`; writes only `is_active` and invalidates the permission cache). A deactivated user cannot log in (`400` `Users.Deactivated`), and a token they still hold gets `401`. With an external identity provider the account stays deactivated: signing in again does not provision or activate it. Raises no event.
+   - Both changes first lock the active administrators (`users.users` joined to `users.user_roles`, `ORDER BY u.id FOR UPDATE`) and then the user, so two administrators who remove each other at the same moment never leave none.
 
 ### 5.4 Catalog (9 Endpoints)
 1. `GET /api/catalog/categories` (Anon) -> `200 OK` `CategoryResponse[]` (`{ id, slug, name, description, productCount, createdAtUtc }`, ordered by `name ASC`).

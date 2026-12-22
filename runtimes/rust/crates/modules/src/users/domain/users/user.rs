@@ -155,6 +155,11 @@ impl User {
         Ok(())
     }
 
+    /// Whether the user can sign in with the `Admin` role.
+    pub fn is_active_administrator(&self) -> bool {
+        self.is_active && self.roles.contains(&Role::Admin)
+    }
+
     pub fn set_single_role(&mut self, role: Role) {
         self.roles.clear();
         self.roles.push(role);

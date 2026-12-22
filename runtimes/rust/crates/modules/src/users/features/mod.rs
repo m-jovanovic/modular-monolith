@@ -1,4 +1,5 @@
 pub mod change_user_role;
+pub mod change_user_status;
 pub mod create_first_admin;
 pub mod get_user;
 pub mod get_user_permissions;
