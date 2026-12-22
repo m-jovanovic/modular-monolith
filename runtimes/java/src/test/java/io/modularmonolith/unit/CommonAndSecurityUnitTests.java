@@ -571,6 +571,23 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void roleChangeDuringALookupCannotRecacheRevokedPermissions() {
+        InMemoryCache cache = new InMemoryCache();
+        String key = "auth:permissions:example";
+        Duration ttl = Duration.ofMinutes(1);
+        UUID id = UUID.randomUUID();
+        PermissionsResponse revoked = new PermissionsResponse(id, Set.of("users:modify"));
+        PermissionsResponse current = new PermissionsResponse(id, Set.of("orders:read"));
+        cache.getOrLoad(key, PermissionsResponse.class, ttl, () -> {
+            // The role change commits after the read but before the old permissions are cached.
+            cache.remove(key);
+            return revoked;
+        });
+        assertEquals(current, cache.getOrLoad(key, PermissionsResponse.class, ttl, () -> current));
+        assertEquals(Optional.of(current), cache.get(key, PermissionsResponse.class));
+    }
+
+    @Test
     void cacheHasherSerializerSignalsAndTraceExporterWorkEndToEnd() throws Exception {
         InMemoryCache cache = new InMemoryCache();
         assertTrue(cache.get("missing", String.class).isEmpty());
