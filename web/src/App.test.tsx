@@ -34,6 +34,9 @@ describe('workspace account and navigation', () => {
     click('Close menu');
     click('Open navigation');
     click('Close navigation');
+    click('Open navigation');
+    fireEvent.click(screen.getByRole('link', { name: 'Purchase orders' }));
+    expect(screen.queryByRole('button', { name: 'Close menu' })).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }));
     expect(screen.getByRole('main')).toHaveFocus();
     click('Refresh workspace');
@@ -140,9 +143,100 @@ describe('workspace account and navigation', () => {
       finish.mockRestore();
     }
   });
+
+  it('explains a failed hosted callback in the sign-in dialog and clears it on the next attempt', async () => {
+    const finish = vi.spyOn(oidc, 'completeSignIn').mockRejectedValue(new Error('access_denied'));
+    const start = vi.spyOn(oidc, 'beginSignIn').mockResolvedValue();
+    window.history.replaceState(null, '', '/?error=access_denied&state=transaction');
+    installFetchMock(url => url === '/api/system/architecture'
+      ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } }) : undefined);
+    try {
+      await boot();
+      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('access_denied');
+      expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+      // A refresh must not replay the used callback.
+      expect(window.location.search).toBe('');
+      click('Sign in');
+      await waitFor(() => expect(start).toHaveBeenCalledWith('https://issuer.test'));
+      expect(screen.queryByText('access_denied')).toBeNull();
+    } finally {
+      finish.mockRestore();
+      start.mockRestore();
+    }
+  });
+
+  it('reports a hosted sign-in without an authority instead of leaving the page', async () => {
+    window.history.replaceState(null, '', '/?code=one-use&state=transaction');
+    installFetchMock(url => url === '/api/system/architecture'
+      ? jsonResponse({ authentication: { mode: 'Oidc' } }) : undefined);
+    await boot();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByRole('alert')).toHaveTextContent('Missing identity provider authority.');
+    click('Sign in');
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Missing identity provider authority.');
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+
+  it('keeps the last loaded data on screen when a refresh fails', async () => {
+    let unavailable = false;
+    installFetchMock((url) =>
+      unavailable && url.startsWith('/api/inventory/stock') ? jsonResponse({}, 503) : undefined
+    );
+    await boot();
+    unavailable = true;
+    click('Refresh workspace');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not load stock. Showing the last loaded data.'
+    );
+    expect(screen.getByRole('heading', { name: 'Warehouse overview' })).toBeVisible();
+  });
+
+  it('ignores a slow read of a page the user has already left', async () => {
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    installFetchMock((url) =>
+      url.startsWith('/api/orders?') ? slow.then(() => jsonResponse({}, 503)) : undefined
+    );
+    await boot();
+    visit('orders');
+    await screen.findByText('Loading workspace…');
+    visit('catalog');
+    await screen.findByRole('heading', { level: 1, name: /catalog/i });
+    await act(async () => {
+      release();
+      await slow;
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: /catalog/i })).toBeVisible();
+  });
 });
 
 describe('event delivery and recovery', () => {
+  it('reads the view again shortly after a change and dismisses the notification by itself', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    const requests = installFetchMock();
+    const reads = () => requests.mock.calls.filter(([url, init]) => url === '/api/catalog/categories' && !init?.method).length;
+    await boot();
+    visit('catalog');
+    fireEvent.click(await screen.findByRole('button', { name: 'New category' }));
+    fireEvent.change(screen.getByLabelText('Category name'), { target: { value: 'Power' } });
+    fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'power' } });
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Rack power supplies' } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    click('Create category');
+    expect(await screen.findByText('Category created.')).toBeVisible();
+    // Flush the effect that starts the countdown before moving the clock.
+    await act(async () => {});
+    const readsAfterTheChange = reads();
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(reads()).toBe(readsAfterTheChange + 1);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.getByText('Category created.')).toBeVisible();
+    act(() => vi.advanceTimersByTime(2500));
+    expect(screen.queryByText('Category created.')).toBeNull();
+  });
+
   it('loads the catalog on demand and follows its continuation pages', async () => {
     const requests = installFetchMock((url) => {
       if (!url.startsWith('/api/catalog/products?')) return undefined;
@@ -301,9 +395,11 @@ describe('event delivery and recovery', () => {
   it('runs a single-unit allocation test only from the seeded diagnostics view', async () => {
     let poll = 0;
     let created = 0;
+    let stockReads = 0;
     installFetchMock((url, init) => {
       if (url === '/api/inventory/stock/prod-new-1')
-        return jsonResponse(
+        // Inventory provisions the item from an event, so the first read can come too early.
+        return stockReads++ === 0 ? jsonResponse({ detail: 'Not found' }, 404) : jsonResponse(
           {
             id: 'stock',
             productId: 'prod-new-1',
@@ -332,6 +428,7 @@ describe('event delivery and recovery', () => {
     fireEvent.click(await screen.findByText('Concurrent checkout test'));
     click('Run checkout test');
     await screen.findByText('Checkout test finished.');
+    expect(stockReads).toBe(2);
     expect(created).toBe(4);
     expect(screen.getAllByText('Stock Rejected')).toHaveLength(3);
   });

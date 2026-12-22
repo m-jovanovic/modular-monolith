@@ -160,6 +160,19 @@ describe('Inventory and supplier receiving', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it('tells a failed movement history apart from an empty one', async () => {
+    installFetchMock((url) =>
+      url.startsWith('/api/inventory/movements') ? jsonResponse({}, 503) : undefined
+    );
+    const user = userEvent.setup();
+    render(<Inventory {...props({ data: { ...data, movements: [] } })} />);
+    expect(screen.getByText('No stock movements recorded.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Legacy card/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(await dialog.findByText('Could not load recent movements.')).toBeVisible();
+    expect(dialog.queryByText('No recent movements for this SKU.')).toBeNull();
+  });
+
   it('opens a purchase order for a selected SKU and submits the supplier and quantity', async () => {
     const user = userEvent.setup();
     const fetch = installFetchMock((url, init) =>

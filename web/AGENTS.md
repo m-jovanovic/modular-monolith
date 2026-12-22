@@ -1,6 +1,6 @@
 # Operations console (`web/`)
 
-React 19, TypeScript, Vite and Tailwind CSS v4. `npm run build` type-checks and bundles; `npm run test:coverage` needs 90% line coverage.
+React 19, TypeScript, Vite and Tailwind CSS v4. `npm run build` type-checks and bundles; `npm run test:coverage` needs 98% line and 94% branch coverage.
 
 - All `fetch` calls and API types live in `src/api.ts`, which also turns `ProblemDetails` into the errors the UI shows.
 - Hide an action the user has no permission for. The codes come from the session and match the ones on the backend's endpoints.
