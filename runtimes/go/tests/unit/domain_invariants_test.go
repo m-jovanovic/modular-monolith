@@ -1,6 +1,7 @@
 package unit_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,27 @@ func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	}
 	if modErr := p.UpdatePrice(domain.MustMoney("4000"), now); modErr.IsSuccess() {
 		t.Fatal("expected modifying discontinued product to fail")
+	}
+}
+
+func TestStockCapacityDoesNotAllowPartialMutation(t *testing.T) {
+	now := time.Now().UTC()
+	item, _ := invdomain.ProvisionStockItem(uuid.New(), "SKU", "Widget", math.MaxInt32-1, 5, now)
+	later := now.Add(time.Minute)
+	threshold := 10
+	for _, result := range []domain.Result[invdomain.StockMovement]{
+		item.Restock(2, "delivery", later),
+		item.Adjust(2, &threshold, "count", later),
+	} {
+		if result.Error().Code != "Inventory.StockCapacityExceeded" || result.Error().Type != domain.ErrorTypeConflict {
+			t.Errorf("expected a capacity conflict, got %v", result.Error())
+		}
+	}
+	if item.QuantityOnHand != math.MaxInt32-1 || item.ReorderThreshold != 5 || item.UpdatedAtUTC != now || len(item.DomainEvents()) != 0 {
+		t.Fatalf("failed changes mutated stock: %+v", item)
+	}
+	if item.Restock(1, "delivery", later).IsFailure() || item.QuantityOnHand != math.MaxInt32 {
+		t.Fatal("stock should be allowed to reach capacity")
 	}
 }
 
