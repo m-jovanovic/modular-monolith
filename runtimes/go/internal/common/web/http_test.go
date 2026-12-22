@@ -197,6 +197,29 @@ func TestCORSAndTraceAndRecoveryMiddleware(t *testing.T) {
 	}
 }
 
+func TestMiddlewareReplacesMalformedTraceParentsBeforeOutboxWrites(t *testing.T) {
+	const ids = "-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-"
+	for _, input := range []string{
+		"ff" + ids + "01",
+		"zz" + ids + "01",
+		"00" + ids + "zz",
+		"00" + ids + strings.Repeat("a", 128),
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("traceparent", input)
+		var active string
+		handler := web.TraceAndRecoveryMiddleware(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			active = common.TraceParentFromContext(r.Context())
+		}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if _, _, ok := common.ParseW3CTraceParent(active); !ok || active == input || w.Header().Get("traceparent") != active {
+			t.Errorf("expected a fresh traceparent for %q, got %q", input, active)
+		}
+	}
+}
+
 func TestDecodeJSONRejectsNullForValueFieldsAndWrongTypes(t *testing.T) {
 	type line struct {
 		ProductID uuid.UUID `json:"productId"`
