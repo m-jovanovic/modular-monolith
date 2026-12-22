@@ -24,6 +24,7 @@ Architecture tests in every runtime enforce these, and their failure messages na
 
 - A module uses another module only through its `contracts`. The host uses only a module's root and `contracts`.
 - A module's SQL names its own schema on every table (`orders.orders`) and never touches another module's schema or `public`.
+- `modular-monolith.json` lists every module, its schema and the modules whose `contracts` it may use (`dependsOn`). Update it in the same change as a new module or dependency. `node cli/create-modular-monolith/bin/create-modular-monolith.mjs check` tests it on all six runtimes in seconds.
 
 Tests can't fully check these:
 

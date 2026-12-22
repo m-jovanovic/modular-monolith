@@ -10,6 +10,7 @@ description: Add a new module (bounded context) with its own schema, contracts, 
    - the host's startup file, for services, endpoints, events and the readiness check
    - the gateway routes in `infra/gateway/`, `docker-compose.yml` and `.env.example`
    - in .NET, the architecture tests' module list, **or the new module is not checked at all** (the other runtimes find modules from their folders)
+   - `modular-monolith.json`, if the repository has one, with the modules it depends on
    - the schema lists in the integration tests
    - the outbox count in the .NET test helper that waits for async work, or tests stop waiting too early
 3. If it has endpoints, add its permission codes and role grants in the `users` module. Those are seed rows, so the `users` schema changes too.
