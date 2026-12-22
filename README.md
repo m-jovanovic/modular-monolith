@@ -112,7 +112,7 @@ flowchart TB
    ```
    Without a `.env`, Compose runs with `ASPNETCORE_ENVIRONMENT=Production`, and every runtime then refuses to start with the built-in development JWT key: set `JWT_SECRET_KEY` to a random secret of at least 64 bytes, or use the `.env.example` defaults for local work.
 
-   Each module's schema comes from one cumulative migration that every runtime applies. A database volume created by an older version of the template is refused at startup with a clear message; recreate it with `docker compose down -v`.
+   Each module's schema comes from one baseline migration that every runtime applies. A project that already holds data changes its schema with [numbered migrations](docs/runtime-conformance-spec.md#changing-a-schema-that-already-holds-data) after it. A database created from a different baseline is refused at startup and left unchanged; if it is a local one whose data you do not need, recreate it with `docker compose down -v`.
 3. Open the endpoints:
    - **Operations Console (React + TailwindCSS)**: `http://localhost:3000`
    - **Traefik v3 Edge Gateway & OpenAPI Spec**: `http://localhost:5000/openapi/v1.json` (plus `/ping`, `/health`, `/ready`)

@@ -60,9 +60,9 @@ Every runtime binary/server MUST read these environment variables (matching `doc
 
 ---
 
-## 3. PostgreSQL 18 Schema: One Cumulative Migration per Module
+## 3. PostgreSQL 18 Schema: One Baseline Migration per Module
 
-Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
+Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `runtimes/dotnet/src/Api/Modules/<Module>/Database/Migrations/`. It is the single source of truth for the module's DDL. `dotnet run scripts/SyncRuntimeSchemas.cs` scripts it into the baseline SQL file every other runtime embeds, and CI fails (`-- --check`) when a copy drifts:
 
 | Runtime | Generated schema file |
 | --- | --- |
@@ -72,7 +72,28 @@ Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `run
 | Python | `runtimes/python/modular_monolith/modules/<schema>/database/schema.sql` |
 | Java | `runtimes/java/src/main/resources/db/<schema>.sql` |
 
-Every file is re-runnable (`CREATE ... IF NOT EXISTS`, seed rows `ON CONFLICT DO NOTHING`) and records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. A runtime applies each file in one transaction under `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))`. A guard at the top refuses a schema that holds a different migration id (or the old `schema_migrations` table): recreate the database (`docker compose down -v`) after the template's schema changes. Schema changes are folded into `InitialCreate`; a module never gets a second migration.
+Each file records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. In this repository schema changes are folded into `InitialCreate`; the shipped modules never get a second migration.
+
+### Changing a schema that already holds data
+
+A project built from this template keeps its data, so it adds numbered migrations after the baseline. .NET uses ordinary EF Core migrations. The other runtimes use one SQL migration per change, named `NNNN_snake_case_name` and numbered from `0002` without gaps or duplicates:
+
+| Runtime | Where a numbered migration goes |
+| --- | --- |
+| Go | `internal/modules/<schema>/database/0002_name.sql`, embedded by `//go:embed *.sql` |
+| Python | `modular_monolith/modules/<schema>/database/0002_name.sql`, found at startup |
+| Java | `src/main/resources/db/<schema>/0002_name.sql`, found at startup |
+| Rust | `crates/modules/src/<schema>/database/0002_name.sql`, plus an entry in `MIGRATIONS` in `migrations.rs` next to it |
+| TypeScript | an `{ id: "0002_name", sql }` entry in `MIGRATIONS` in `src/modules/<schema>/database/migrations.ts` |
+
+At startup every runtime other than .NET does this for each module:
+
+1. It runs the baseline only when the history does not hold the baseline's id. The baseline refuses a schema whose history has rows but not that id, and one with the old `schema_migrations` table.
+2. It runs each numbered migration that the history does not hold, in order. Ids it does not know, such as later EF Core migrations, are ignored.
+3. Each migration runs in one transaction together with its history row, so a failing one leaves nothing behind and the earlier ones stay applied. Statements that cannot run in a transaction (`CREATE INDEX CONCURRENTLY`) do not work, and the SQL must not contain `BEGIN` or `COMMIT`.
+4. Every transaction takes `pg_advisory_xact_lock(hashtextextended('modular-monolith:migrations', 0))` and reads the history under it, so instances that start together apply each migration once.
+
+The runner adds a nullable `checksum` column to the history table: the SHA-256 of the SQL with LF line endings and without surrounding whitespace, in lowercase hex. Startup fails when an applied migration, the baseline included, no longer matches its checksum: restore the original and put the change in a new numbered migration. A row without a checksum (written by EF Core or by an older version) gets one on the next start of another runtime. Recreating the database is only an option for one whose data you can lose.
 
 Tables per schema (each schema also has `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers` and `"__EFMigrationsHistory"`):
 
