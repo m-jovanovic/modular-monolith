@@ -236,7 +236,7 @@ class CommonAndSecurityUnitTests {
     @Test
     void environmentConfigParsesAllDatabaseAuthCorsAndOtelVariants() {
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("DATABASE_URL", "postgresql://user%40org:p%40ss@db.local:5433/modular_monolith_prod?sslmode=disable");
+        env.put("DATABASE_URL", "postgresql://user+tag%40org:p%40ss+%20%2B@db.local:5433/modular_monolith_prod?sslmode=disable");
         env.put("Database__ApplyMigrationsOnStartup", "false");
         env.put("Database__SeedDemoData", "0");
         env.put("Jwt__SecretKey", TEST_SECRET);
@@ -252,8 +252,8 @@ class CommonAndSecurityUnitTests {
 
         AppEnvironmentConfig cfg = new AppEnvironmentConfig(env);
         assertEquals("jdbc:postgresql://db.local:5433/modular_monolith_prod?sslmode=disable", cfg.database().jdbcUrl());
-        assertEquals("user@org", cfg.database().username());
-        assertEquals("p@ss", cfg.database().password());
+        assertEquals("user+tag@org", cfg.database().username());
+        assertEquals("p@ss+ +", cfg.database().password());
         assertFalse(cfg.applyMigrationsOnStartup());
         assertFalse(cfg.seedDemoData());
         assertEquals("LocalJwt", cfg.authMode());

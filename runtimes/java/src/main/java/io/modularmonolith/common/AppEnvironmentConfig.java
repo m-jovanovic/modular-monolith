@@ -224,6 +224,8 @@ public final class AppEnvironmentConfig {
             String password = null;
             String userInfo = uri.getRawUserInfo();
             if (userInfo != null && !userInfo.isEmpty()) {
+                // URI user info permits literal plus signs. URLDecoder treats them as form spaces.
+                userInfo = userInfo.replace("+", "%2B");
                 int colon = userInfo.indexOf(':');
                 if (colon >= 0) {
                     username = URLDecoder.decode(userInfo.substring(0, colon), StandardCharsets.UTF_8);
