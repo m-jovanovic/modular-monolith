@@ -86,8 +86,8 @@ func (h *LowStockDetectedDomainEventHandler) Handle(ctx context.Context, evt inv
 }
 
 type adjustRequest struct {
-	QuantityDelta    int    `json:"quantityDelta"`
-	ReorderThreshold *int   `json:"reorderThreshold"`
+	QuantityDelta    int32  `json:"quantityDelta"`
+	ReorderThreshold *int32 `json:"reorderThreshold"`
 	Reason           string `json:"reason"`
 }
 
@@ -102,7 +102,12 @@ func AdjustStockEndpoint(h *AdjustStockHandler) http.HandlerFunc {
 			web.WriteProblem(w, verr)
 			return
 		}
-		res, err := h.Handle(r.Context(), AdjustStockCommand{ProductID: productID, QuantityDelta: req.QuantityDelta, ReorderThreshold: req.ReorderThreshold, Reason: req.Reason})
+		cmd := AdjustStockCommand{ProductID: productID, QuantityDelta: int(req.QuantityDelta), Reason: req.Reason}
+		if req.ReorderThreshold != nil {
+			threshold := int(*req.ReorderThreshold)
+			cmd.ReorderThreshold = &threshold
+		}
+		res, err := h.Handle(r.Context(), cmd)
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return

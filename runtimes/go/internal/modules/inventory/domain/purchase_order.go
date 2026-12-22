@@ -36,7 +36,6 @@ var (
 	ErrPurchaseOrderDiscontinued = domain.NewConflict("Inventory.ProductDiscontinued", "This product is discontinued.")
 	ErrPurchaseOrderClosed       = domain.NewConflict("Inventory.PurchaseOrderClosed", "The purchase order is closed.")
 	ErrReceiptReferenceConflict  = domain.NewConflict("Inventory.ReceiptConflict", "This receipt reference was used for a different quantity.")
-	ErrStockCapacityExceeded     = domain.NewConflict("Inventory.StockCapacityExceeded", "Receipt would exceed stock capacity.")
 	ErrOverReceipt               = domain.NewConflict("Inventory.OverReceipt", "Quantity exceeds the outstanding balance.")
 )
 
