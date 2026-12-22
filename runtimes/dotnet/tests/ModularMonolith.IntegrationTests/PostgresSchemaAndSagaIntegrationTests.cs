@@ -465,7 +465,7 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         ShipmentResponse pendingShipment = Assert.Single(shipmentsBefore, s => s.OrderId == placed.OrderId);
         Assert.Equal("Pending", pendingShipment.Status);
 
-        // Cancel order -> OrderCancelledIntegrationEvent routes to BOTH Inventory AND Shipments!
+        // Shipments accepts the cancellation before Inventory releases the reservation.
         HttpResponseMessage cancelResp = await buyerClient.PostAsJsonAsync(
             $"/api/orders/{placed.OrderId}/cancel",
             new { reason = "Changed rack power specification" });

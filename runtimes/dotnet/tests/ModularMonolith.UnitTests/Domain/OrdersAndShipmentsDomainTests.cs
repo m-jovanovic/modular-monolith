@@ -119,7 +119,7 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Equal(OrderStatus.Delivered, order.Status);
         Assert.Equal("DHL", order.Carrier);
         Assert.Equal("TRK-1", order.TrackingCode);
-        // The saga writes the order back only when the updated timestamp moved.
+        // The late dispatch updates tracking details without reversing delivery.
         Assert.Equal(Now.AddMinutes(3), order.UpdatedAtUtc);
         Assert.Empty(order.DomainEvents);
     }
