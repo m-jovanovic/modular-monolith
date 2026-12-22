@@ -2289,6 +2289,11 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       shippingStreet: "1 Main St", shippingCity: "Springfield", shippingCountry: "US", shippingPostalCode: "12345",
     };
     assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES }, () => line) }), []);
+    const invalidLine = { productId: "", quantity: 0 };
+    assert.deepEqual(
+      validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => invalidLine) }).map((e) => e.code),
+      ["Items.MaxLength"],
+    );
     assert.deepEqual(
       validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => line) }).map((e) => e.code),
       ["Items.MaxLength"],
