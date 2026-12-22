@@ -593,11 +593,31 @@ export const AGENT_SKILLS = ["domain-adaptation", "scaffold-module", "observe-te
 
 const MODULE_LAYOUT = {
   dotnet: { modules: "src/Api/Modules/<Module>/" },
-  rust: { modules: "crates/modules/src/<module>/", schema: "crates/modules/src/<module>/database/schema.sql" },
-  go: { modules: "internal/modules/<module>/", schema: "internal/modules/<module>/database/schema.sql" },
-  typescript: { modules: "src/modules/<module>/", schema: "src/modules/<module>/database/schema-sql.ts" },
-  python: { modules: "modular_monolith/modules/<module>/", schema: "modular_monolith/modules/<module>/database/schema.sql" },
-  java: { modules: "src/main/java/io/modularmonolith/modules/<module>/", schema: "src/main/resources/db/<module>.sql" },
+  rust: {
+    modules: "crates/modules/src/<module>/",
+    schema: "crates/modules/src/<module>/database/schema.sql",
+    migration: "`crates/modules/src/<module>/database/0002_<name>.sql`, plus a line for it in `MIGRATIONS` in `migrations.rs` next to it.",
+  },
+  go: {
+    modules: "internal/modules/<module>/",
+    schema: "internal/modules/<module>/database/schema.sql",
+    migration: "`internal/modules/<module>/database/0002_<name>.sql`.",
+  },
+  typescript: {
+    modules: "src/modules/<module>/",
+    schema: "src/modules/<module>/database/schema-sql.ts",
+    migration: "an entry `{ id: \"0002_<name>\", sql }` in `MIGRATIONS` in `src/modules/<module>/database/migrations.ts`.",
+  },
+  python: {
+    modules: "modular_monolith/modules/<module>/",
+    schema: "modular_monolith/modules/<module>/database/schema.sql",
+    migration: "`modular_monolith/modules/<module>/database/0002_<name>.sql`.",
+  },
+  java: {
+    modules: "src/main/java/io/modularmonolith/modules/<module>/",
+    schema: "src/main/resources/db/<module>.sql",
+    migration: "`src/main/resources/db/<module>/0002_<name>.sql`.",
+  },
 };
 
 export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi }) {
@@ -609,7 +629,7 @@ export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi 
   const example =
     mode === "skeleton" ? "" : " The handlers that reserve stock for an order and create its shipment show how.";
   const schemaChanges = layout.schema
-    ? `Each module's schema is one SQL file, \`${layout.schema}\`, which the app runs at startup. Change it in place. It uses \`IF NOT EXISTS\`, so a changed column never reaches an existing database: recreate the local one with \`docker compose down -v\`, which deletes its data. Choose a migration tool before the product has production data.`
+    ? `Each module starts from one SQL file, \`${layout.schema}\`. The app runs it once per database and refuses to start when a file it already applied has changed, so don't edit it after that. Put each later change in a new migration: ${layout.migration} Number them from \`0002\` without gaps. The app applies new ones at startup, each in its own transaction, so leave out \`BEGIN\` and \`COMMIT\`.`
     : `Each module has its own EF Core migrations, which the app applies at startup. Change the entities or their configuration, then add one:
 
 \`\`\`sh
