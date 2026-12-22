@@ -149,14 +149,14 @@ public static class InfrastructureConfiguration
             // workflow alone runs about 80, each module's outbox and inbox SQL counted once per schema, and every
             // combination of list filters is a statement of its own): a smaller one keeps evicting statements and
             // preparing them again.
-            if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Max Auto Prepare"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = 256;
             }
 
             // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency
             // (Npgsql would otherwise allow 100). A connection string that sets its own pool size wins.
-            if (!databaseConnectionString.Contains("Pool Size", StringComparison.OrdinalIgnoreCase))
+            if (!dataSourceBuilder.ConnectionStringBuilder.ShouldSerialize("Maximum Pool Size"))
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 64;
             }
