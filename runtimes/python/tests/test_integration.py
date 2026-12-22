@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 
@@ -124,6 +124,25 @@ def _dispatched_event_count(shipment_id: str) -> int:
             (shipment_id,),
         ).fetchone()
     return int(row[0]) if row else 0
+
+
+class StartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_migration_closes_pool_and_exporter(self) -> None:
+        from modular_monolith.api import main
+
+        pool = AsyncMock()
+        exporter = AsyncMock()
+        with (
+            patch.object(main, "create_async_pool", return_value=pool),
+            patch.object(main, "OtlpHttpExporter", return_value=exporter),
+            patch.object(main, "apply_users_migrations", side_effect=RuntimeError("migration failed")),
+        ):
+            app = main.create_app(_make_settings())
+            with self.assertRaisesRegex(RuntimeError, "migration failed"):
+                async with app.router.lifespan_context(app):
+                    self.fail("Application served requests after a startup failure")
+        exporter.stop.assert_awaited_once()
+        pool.close.assert_awaited_once()
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
