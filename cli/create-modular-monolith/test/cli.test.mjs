@@ -239,6 +239,15 @@ describe("create-modular-monolith CLI", () => {
     assert.match(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8"), /^module go-app$/m);
   });
 
+  it("keeps Go imports in gofmt order when the module path sorts before the other imports", async () => {
+    const targetDir = path.join(TMP_ROOT, "acme");
+    await scaffoldProject({ targetDir, projectName: "acme", runtime: "go", mode: "reference", includeUi: false, initGit: false, fromLocal: REPO_ROOT });
+    const user = fs.readFileSync(path.join(targetDir, "internal/modules/users/domain/user.go"), "utf8");
+    const paths = [.../^import \(\n([\s\S]*?)^\)/m.exec(user)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(paths.some((p) => p.startsWith("acme/")) && paths.some((p) => p.startsWith("github.com/")), paths.join());
+    assert.ok(paths.findIndex((p) => p.startsWith("acme/")) < paths.findIndex((p) => p.startsWith("github.com/")), paths.join());
+  });
+
   describe("skeleton runtime verification", { concurrency: true }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
       const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
