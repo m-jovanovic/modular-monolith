@@ -24,6 +24,7 @@ use modular_monolith_common::database::verify_zero_public_schema_tables;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::DomainEventEnvelope;
+use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::event_bus::create_event_bus;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBusConfig;
@@ -52,6 +53,7 @@ use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveO
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockHandler;
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockLine;
 use modular_monolith_modules::orders::features::confirm_order_stock::ConfirmOrderStockHandler;
+use modular_monolith_modules::orders::features::get_order_by_id::GetOrderByIdHandler;
 use modular_monolith_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
 use modular_monolith_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
 use modular_monolith_modules::orders::features::place_order::PlaceOrderCommand;
@@ -66,6 +68,7 @@ use modular_monolith_modules::shipments::features::create_shipment_for_order::{
 use modular_monolith_modules::shipments::features::dispatch_shipment::{
     DispatchShipmentCommand, DispatchShipmentHandler,
 };
+use modular_monolith_modules::shipments::features::get_shipment_by_id::GetShipmentByIdHandler;
 use modular_monolith_modules::shipments::features::start_shipment_picking::StartShipmentPickingHandler;
 use modular_monolith_modules::users::contracts::UserRegisteredIntegrationEvent;
 use modular_monolith_modules::users::features::get_user::GetUserHandler;
@@ -1468,6 +1471,15 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .expect("shipment created for order A");
     assert_eq!(shipment_a["items"][0]["productName"], "Renamed Blade");
     let shipment_a_id = Uuid::parse_str(shipment_a["id"].as_str().unwrap()).unwrap();
+    let other_buyer = Uuid::now_v7();
+    let denied = GetOrderByIdHandler::handle(&app.pool, order_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's order must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
+    let denied = GetShipmentByIdHandler::handle(&app.pool, shipment_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's shipment must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
 
     // Shipment read + RBAC + error paths
     assert_eq!(
