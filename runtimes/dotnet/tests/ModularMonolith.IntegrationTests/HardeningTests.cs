@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Features.Categories;
@@ -258,6 +259,19 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         }
     }
 
+    [Theory]
+    [InlineData("{\"items\":")]
+    [InlineData("{\"items\":\"one\"}")]
+    [InlineData("")]
+    public async Task PlaceOrder_WithAnUnreadableBody_IsABadRequest(string body)
+    {
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        using StringContent content = new(body, System.Text.Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await buyer.PostAsync("/api/orders", content);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Request.InvalidJson", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task StockRejection_ForManyLines_IsStoredWithAReasonThatFitsItsColumn()
     {
@@ -281,6 +295,160 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         Assert.Equal("Rejected", rejection.Status);
         Assert.InRange(rejection.Reason.Length, 1, ReserveOrderStockCommandHandler.MaxRejectionReasonLength);
         Assert.EndsWith("more lines cannot be reserved.", rejection.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RepeatedStockAndCancellationEvents_ChangeNothing()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        IServiceProvider services = scope.ServiceProvider;
+        Guid productId = Guid.CreateVersion7();
+        Assert.True((await services.GetRequiredService<ProvisionStockItemCommandHandler>().Handle(
+            new ProvisionStockItemCommand(productId, $"RPT-{productId.ToString("N")[^6..]}", "Repeat"))).IsSuccess);
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        await connection.ExecuteAsync("UPDATE inventory.stock_items SET quantity_on_hand = 10 WHERE product_id = @productId", new { productId });
+
+        ReserveOrderStockCommandHandler reserve = services.GetRequiredService<ReserveOrderStockCommandHandler>();
+        ReleaseOrderStockCommandHandler release = services.GetRequiredService<ReleaseOrderStockCommandHandler>();
+        CommitDispatchedStockCommandHandler commit = services.GetRequiredService<CommitDispatchedStockCommandHandler>();
+        Guid shipped = Guid.CreateVersion7();
+        Guid released = Guid.CreateVersion7();
+        foreach ((Guid orderId, int quantity) in new[] { (shipped, 3), (released, 2) })
+        {
+            Assert.True((await reserve.Handle(new ReserveOrderStockCommand(
+                orderId, $"ORD-R-{orderId:N}"[..20], "Dock", "1 Street", "Austin", "USA", "78701",
+                [new ReserveOrderStockLine(productId, "RPT", "Repeat", quantity)]))).IsSuccess);
+        }
+
+        for (int delivery = 0; delivery < 2; delivery++)
+        {
+            Assert.True((await commit.Handle(new CommitDispatchedStockCommand(shipped, "SHP-RPT"))).IsSuccess);
+            Assert.True((await release.Handle(new ReleaseOrderStockCommand(released, "ORD-RPT"))).IsSuccess);
+        }
+
+        // The goods have left: a late release must not put them back. An unknown order is somebody else's.
+        Assert.True((await release.Handle(new ReleaseOrderStockCommand(shipped, "ORD-RPT"))).IsSuccess);
+        Assert.True((await commit.Handle(new CommitDispatchedStockCommand(Guid.CreateVersion7(), "SHP-NONE"))).IsSuccess);
+
+        Assert.Equal((7, 0), await connection.QuerySingleAsync<(int, int)>(
+            "SELECT quantity_on_hand, quantity_reserved FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
+
+        Guid cancelled = Guid.CreateVersion7();
+        CancelShipmentByOrderCommandHandler cancel = services.GetRequiredService<CancelShipmentByOrderCommandHandler>();
+        for (int delivery = 0; delivery < 2; delivery++)
+        {
+            Assert.True((await cancel.Handle(new CancelShipmentByOrderCommand(cancelled, "ORD-RPT"))).IsSuccess);
+        }
+
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*)::int FROM shipments.outbox_messages WHERE content::text LIKE '%' || @order || '%'",
+            new { order = cancelled.ToString() }));
+        await factory.WaitForAsyncProcessingAsync();
+    }
+
+    [Fact]
+    public async Task ARequestThatLosesARace_OnAUniqueKey_IsAnsweredWithoutAServerError()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        string token = Guid.CreateVersion7().ToString("N")[^8..];
+        CategoryResponse[] categories = (await admin.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;
+
+        // Each request passes its existence check while the competing row is uncommitted, then loses on the index.
+        string slug = $"race-{token}";
+        await AssertConflictAsync("Catalog.", await WhileRowIsUncommittedAsync(
+            "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (@id, @slug, 'Race', '', now())",
+            new { id = Guid.CreateVersion7(), slug },
+            () => admin.PostAsJsonAsync("/api/catalog/categories", new { slug, name = "Race", description = "" })));
+
+        string sku = $"RACE-{token.ToUpperInvariant()}";
+        await AssertConflictAsync("Catalog.", await WhileRowIsUncommittedAsync(
+            """
+            INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+            VALUES (@id, @categoryId, @sku, 'Race', '', 1, 'USD', 1, 'Draft', now(), now())
+            """,
+            new { id = Guid.CreateVersion7(), categoryId = categories[0].Id, sku },
+            () => admin.PostAsJsonAsync("/api/catalog/products", new
+            {
+                categoryId = categories[0].Id,
+                sku,
+                name = "Race",
+                description = "",
+                unitPrice = 1m,
+                currency = "USD",
+                weightGrams = 1,
+                publishImmediately = false
+            })));
+
+        string email = $"race-{token}@example.com";
+        await AssertConflictAsync("Users.EmailAlreadyInUse", await WhileRowIsUncommittedAsync(
+            """
+            INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
+            VALUES (@id, @email, 'Race', 'Race', 'x', @email, true, now())
+            """,
+            new { id = Guid.CreateVersion7(), email },
+            () => admin.PostAsJsonAsync("/api/users/register", new { email, password = "Demo!Race1234", firstName = "Race", lastName = "Race" })));
+
+        // The loser of an idempotency-key race gets the order that won.
+        Guid winner = Guid.CreateVersion7();
+        Guid productId = await CreateStockedProductAsync(admin, admin, "RACE", 5);
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        Guid buyerId = await connection.ExecuteScalarAsync<Guid>("SELECT id FROM users.users WHERE email = 'buyer@example.com'");
+        using HttpRequestMessage retry = OrderRequest(productId, 1, $"race-{token}");
+        using HttpResponseMessage placed = await WhileRowIsUncommittedAsync(
+            """
+            INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
+                shipping_country, shipping_postal_code, currency, total_amount, status, idempotency_key, created_at_utc, updated_at_utc)
+            VALUES (@winner, @number, @buyerId, 'Race', 'buyer@example.com', '1 St', 'City', 'US', '10001', 'USD', 1, 'Cancelled', @key, now(), now())
+            """,
+            new { winner, number = $"ORD-{token}", buyerId, key = $"race-{token}" },
+            () => buyer.SendAsync(retry));
+        Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
+        Assert.Equal(winner, (await placed.Content.ReadFromJsonAsync<CreatedOrder>())!.OrderId);
+        await factory.WaitForAsyncProcessingAsync();
+    }
+
+    [Fact]
+    public async Task PlaceOrder_ForAnUnknownCustomerWithoutAnEmail_IsRefused()
+    {
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        PlaceOrderCommandHandler handler = scope.ServiceProvider.GetRequiredService<PlaceOrderCommandHandler>();
+        Result<Guid> refused = await handler.Handle(new PlaceOrderCommand(
+            Guid.CreateVersion7(), " ", null, "1 St", "City", "US", "10001", [new PlaceOrderLineRequest(Guid.CreateVersion7(), 1)]));
+        Assert.Equal("Orders.CustomerNotFound", refused.Error.Code);
+    }
+
+    /// <summary>Sends the request while the competing row is inserted but not committed, then commits the row.</summary>
+    private async Task<HttpResponseMessage> WhileRowIsUncommittedAsync(string insert, object row, Func<Task<HttpResponseMessage>> send)
+    {
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        await connection.OpenAsync();
+        await using NpgsqlTransaction competing = await connection.BeginTransactionAsync();
+        await connection.ExecuteAsync(insert, row, competing);
+        Task<HttpResponseMessage> request = send();
+
+        await using NpgsqlConnection observer = new(factory.ConnectionString);
+        for (int i = 0; i < 200 && !await observer.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid)))",
+            new { pid = connection.ProcessID }); i++)
+        {
+            await Task.Delay(25);
+        }
+
+        Assert.False(request.IsCompleted, "The request must wait on the uncommitted unique key.");
+        await competing.CommitAsync();
+        return await request;
+    }
+
+    private static async Task AssertConflictAsync(string code, HttpResponseMessage response)
+    {
+        using (response)
+        {
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains(code, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
     }
 
     private async Task<Guid> CreateStockedProductAsync(HttpClient admin, HttpClient warehouse, string prefix, int quantity)

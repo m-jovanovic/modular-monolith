@@ -1,8 +1,11 @@
 using System.Net;
+using Dapper;
+using Microsoft.Extensions.DependencyInjection;
 using ModularMonolith.Common;
 using ModularMonolith.Modules.Inventory.Features.Movements;
 using ModularMonolith.Modules.Inventory.Features.PurchaseOrders;
 using ModularMonolith.Modules.Inventory.Features.Stock;
+using Npgsql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
@@ -84,6 +87,50 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
         PurchaseOrderResponse cancelled = await ReadAsync(warehouse, id);
         Assert.Equal("Cancelled", cancelled.Status);
         Assert.Equal(3, cancelled.ReceivedQuantity);
+    }
+
+    [Fact]
+    public async Task UnknownOrders_DiscontinuedStock_AndReceiptsPastTheStockLimit_AreRefused()
+    {
+        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient client = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
+        Guid productId = Guid.CreateVersion7();
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        Assert.True((await scope.ServiceProvider.GetRequiredService<ProvisionStockItemCommandHandler>().Handle(
+            new ProvisionStockItemCommand(productId, $"PO-{productId.ToString("N")[^6..]}", "Bracket"))).IsSuccess);
+
+        var five = new { productId, supplier = "Meridian", quantity = 5 };
+        using HttpResponseMessage created = await client.PostAsJsonAsync(BasePath, five);
+        Guid id = (await created.Content.ReadFromJsonAsync<CreatedPurchaseOrder>())!.PurchaseOrderId;
+        var delivery = new { quantity = 5, receiptReference = "Slip 1" };
+
+        string unknown = $"{BasePath}/{Guid.NewGuid()}";
+        await AssertRefusedAsync(await client.PostAsJsonAsync($"{unknown}/receive", delivery), HttpStatusCode.NotFound, "Inventory.PurchaseOrderNotFound");
+        await AssertRefusedAsync(await client.PostAsync($"{unknown}/cancel", null), HttpStatusCode.NotFound, "Inventory.PurchaseOrderNotFound");
+
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        await connection.ExecuteAsync(
+            "UPDATE inventory.stock_items SET quantity_on_hand = @full WHERE product_id = @productId",
+            new { full = int.MaxValue - 4, productId });
+        await AssertRefusedAsync(await client.PostAsJsonAsync($"{BasePath}/{id}/receive", delivery), HttpStatusCode.Conflict, "Inventory.StockCapacityExceeded");
+
+        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>().Handle(
+            new MarkStockDiscontinuedCommand(productId))).IsSuccess);
+        await AssertRefusedAsync(await client.PostAsJsonAsync($"{BasePath}/{id}/receive", delivery), HttpStatusCode.Conflict, "Inventory.ProductDiscontinued");
+        await AssertRefusedAsync(await client.PostAsJsonAsync(BasePath, five), HttpStatusCode.Conflict, "Inventory.ProductDiscontinued");
+
+        // Every refusal rolled back: nothing was received and the shelf did not change.
+        Assert.Equal(0, (await ReadAsync(client, id)).ReceivedQuantity);
+        Assert.Equal(int.MaxValue - 4, (await client.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{productId}"))!.QuantityOnHand);
+    }
+
+    private static async Task AssertRefusedAsync(HttpResponseMessage response, HttpStatusCode status, string code)
+    {
+        using (response)
+        {
+            Assert.Equal(status, response.StatusCode);
+            Assert.Contains(code, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
     }
 
     private static async Task<PurchaseOrderResponse> ReadAsync(HttpClient client, Guid id) =>
