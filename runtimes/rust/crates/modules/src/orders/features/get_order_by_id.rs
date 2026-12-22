@@ -36,12 +36,12 @@ pub struct OrderItemResponse {
     pub quantity: i32,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub unit_price: Decimal,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub line_total: Decimal,
 }
@@ -61,7 +61,7 @@ pub struct OrderResponse {
     pub currency: String,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub total_amount: Decimal,
     pub status: String,
@@ -84,9 +84,8 @@ impl GetOrderByIdHandler {
         order_id: Uuid,
         owner: Option<Uuid>,
     ) -> AppResult<OrderResponse> {
-        query_get_order_by_id(pool, order_id)
+        query_get_order_by_id(pool, order_id, owner)
             .await?
-            .filter(|order| owner.is_none_or(|id| id == order.customer_id))
             .ok_or_else(|| OrderErrors::not_found(order_id))
     }
 }
@@ -173,6 +172,7 @@ pub(crate) fn order_items_from_row(row: &sqlx::postgres::PgRow) -> Vec<OrderItem
 pub(crate) async fn query_get_order_by_id(
     pool: &PgPool,
     order_id: Uuid,
+    owner: Option<Uuid>,
 ) -> AppResult<Option<OrderResponse>> {
     let row = sqlx::query(concat!(
         r#"SELECT
@@ -199,9 +199,10 @@ pub(crate) async fn query_get_order_by_id(
         "#,
         order_items_lateral!("o.id"),
         r#"
-        WHERE o.id = $1"#
+        WHERE o.id = $1 AND ($2::uuid IS NULL OR o.customer_id = $2)"#
     ))
     .bind(order_id)
+    .bind(owner)
     .fetch_optional(pool)
     .await
     .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;

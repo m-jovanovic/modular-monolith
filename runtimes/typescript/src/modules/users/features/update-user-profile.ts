@@ -25,9 +25,9 @@ export function validateUpdateProfile(cmd: UpdateUserProfileCommand): readonly D
 export class UpdateUserProfileCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  clock: Clock;
-},
+      db: UsersDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: UpdateUserProfileCommand): Promise<Result<void>> {

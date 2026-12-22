@@ -1,7 +1,5 @@
 using ModularMonolith.Common.Database;
 using ModularMonolith.Modules.Catalog.Contracts;
-using ModularMonolith.Modules.Catalog.Database;
-using ModularMonolith.Modules.Catalog.Domain.Products;
 
 namespace ModularMonolith.Modules.Catalog.Features.Products;
 

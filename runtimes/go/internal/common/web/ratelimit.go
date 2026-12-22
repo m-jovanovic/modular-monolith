@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -13,9 +14,10 @@ type RateLimiter struct {
 	permits int
 	window  time.Duration
 
-	mu      sync.Mutex
-	windows map[string]*fixedWindow
-	proxies *TrustedProxies
+	mu        sync.Mutex
+	windows   map[string]*fixedWindow
+	nextSweep time.Time
+	proxies   *TrustedProxies
 }
 
 type fixedWindow struct {
@@ -37,7 +39,7 @@ func (l *RateLimiter) WithTrustedProxies(proxies *TrustedProxies) *RateLimiter {
 func (l *RateLimiter) Limit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if retryAfter, ok := l.allow(l.proxies.ClientIP(r), time.Now()); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds()+0.999)))
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
 			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(ProblemDetails{
@@ -58,8 +60,10 @@ func (l *RateLimiter) allow(key string, now time.Time) (time.Duration, bool) {
 
 	win, ok := l.windows[key]
 	if !ok || now.Sub(win.start) >= l.window {
-		if len(l.windows) > 10_000 {
+		// Scan once per window, even during bursts of new clients.
+		if !now.Before(l.nextSweep) {
 			l.evictExpired(now)
+			l.nextSweep = now.Add(l.window)
 		}
 		l.windows[key] = &fixedWindow{start: now, count: 1}
 		return 0, true

@@ -59,7 +59,7 @@ impl CreateProductHandler {
         check_unit_price(&mut v, cmd.unit_price);
         v.not_empty(&cmd.currency, "Currency");
         v.check(
-            cmd.currency.chars().count() == 3,
+            cmd.currency.chars().count() == 3 && cmd.currency.trim().chars().count() == 3,
             "Currency.Length",
             "'Currency' must be a 3-letter ISO currency code.",
         );

@@ -18,11 +18,6 @@ from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, 
 
 
 @dataclass(frozen=True)
-class GetOrderByIdQuery:
-    order_id: UUID
-
-
-@dataclass(frozen=True)
 class OrderItemResponse:
     id: UUID
     product_id: UUID

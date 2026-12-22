@@ -15,9 +15,15 @@ export class EventBusSubscription {
 
   /** Turns a broker message body back into the event, restoring the "...Utc" timestamps. */
   public decode(body: string): IIntegrationEvent {
-    return JSON.parse(body, (key, value: unknown) =>
+    const event = JSON.parse(body, (key, value: unknown) =>
       key.endsWith("Utc") && typeof value === "string" ? new Date(value) : value,
-    ) as IIntegrationEvent;
+    ) as IIntegrationEvent | null;
+    if (!event || typeof event.id !== "string" || !event.id.trim() ||
+        event.eventTypeName !== this.eventTypeName ||
+        !(event.occurredOnUtc instanceof Date) || !Number.isFinite(event.occurredOnUtc.getTime())) {
+      throw new Error("Invalid integration event envelope.");
+    }
+    return event;
   }
 }
 

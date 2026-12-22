@@ -57,10 +57,14 @@ func TestRateLimiterResetsWindowAndEvictsExpiredClients(t *testing.T) {
 		t.Fatal("a new window must allow the request again")
 	}
 
-	for i := range 10_001 {
-		limiter.allow("client-"+strconv.Itoa(i), start)
+	limiter.allow("b", start.Add(2*time.Second))
+	if len(limiter.windows) != 1 {
+		t.Fatal("inactive clients should expire even at low traffic")
 	}
-	limiter.allow("late", start.Add(2*time.Second))
+	for i := range 10_001 {
+		limiter.allow("client-"+strconv.Itoa(i), start.Add(2*time.Second))
+	}
+	limiter.allow("late", start.Add(3*time.Second))
 	if len(limiter.windows) != 1 {
 		t.Fatalf("expired windows were not evicted: %d left", len(limiter.windows))
 	}

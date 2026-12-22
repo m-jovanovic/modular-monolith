@@ -34,8 +34,7 @@ public final class GetOrderById {
             this.readQueries = readQueries;
         }
         public Result<OrderResponse> handle(GetOrderByIdQuery query) {
-            return readQueries.findOrderById(query.orderId())
-                    .filter(row -> query.customerId() == null || query.customerId().equals(row.customerId()))
+            return readQueries.findOrderById(query.orderId(), query.customerId())
                     .map(row -> Result.success(OrderResponse.fromRow(row)))
                     .orElseGet(() -> Result.failure(OrderErrors.notFound(query.orderId())));
         }

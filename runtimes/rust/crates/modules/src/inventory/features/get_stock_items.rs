@@ -1,6 +1,5 @@
 use crate::inventory::features::get_stock_by_product::map_stock_response;
 use crate::inventory::InventoryModule;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -14,6 +13,7 @@ use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::ApiQuery;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -60,7 +60,7 @@ pub(crate) struct StockQueryParams {
 
 pub(crate) async fn get_stock_items(
     State(module): State<Arc<InventoryModule>>,
-    Query(params): Query<StockQueryParams>,
+    ApiQuery(params): ApiQuery<StockQueryParams>,
 ) -> Response {
     match GetStockItemsHandler::handle(
         &module.pool,

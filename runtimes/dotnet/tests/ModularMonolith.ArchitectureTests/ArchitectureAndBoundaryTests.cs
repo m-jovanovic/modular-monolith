@@ -1,9 +1,9 @@
 using System.Reflection;
 using System.Xml.Linq;
-using NetArchTest.Rules;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Users;
+using NetArchTest.Rules;
 using Xunit;
 
 namespace ModularMonolith.ArchitectureTests;
