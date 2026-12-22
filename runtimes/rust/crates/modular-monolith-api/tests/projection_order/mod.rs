@@ -320,6 +320,16 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
     .await
     .expect("product");
 
+    check_fallback(app, product_id, None, "fallback").await;
+    check_fallback(app, product_id, Some("🌱".repeat(200)), &"🌱".repeat(100)).await;
+}
+
+async fn check_fallback(
+    app: &ModularMonolithApp,
+    product_id: Uuid,
+    recipient: Option<String>,
+    expected_name: &str,
+) {
     let id = Uuid::now_v7();
     PlaceOrderHandler::handle(
         &app.orders.db,
@@ -328,7 +338,7 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
         PlaceOrderCommand {
             customer_id: id,
             fallback_email: Some("fallback@order.io".into()),
-            recipient_name: None,
+            recipient_name: recipient,
             shipping_street: "1 Main".into(),
             shipping_city: "Austin".into(),
             shipping_country: "USA".into(),
@@ -344,7 +354,7 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
     .expect("order placed for a customer Orders has not seen yet");
     assert_eq!(
         customer(app, id).await,
-        row("fallback@order.io", ("fallback", ""), None)
+        row("fallback@order.io", (expected_name, ""), None)
     );
 
     handle_registered(

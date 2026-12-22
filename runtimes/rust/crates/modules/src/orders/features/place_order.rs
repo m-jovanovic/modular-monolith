@@ -56,6 +56,8 @@ pub struct PlaceOrderCommand {
 
 /// The most line items one order may carry.
 pub const MAX_ORDER_LINES: usize = 100;
+// The temporary customer uses orders.customers.first_name until the Users event arrives.
+const FALLBACK_NAME_LIMIT: usize = 100;
 
 pub struct PlaceOrderHandler;
 
@@ -146,8 +148,10 @@ impl PlaceOrderHandler {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| fallback_email.split('@').next().unwrap_or("Customer"));
 
+                // Keep the full recipient on the order event, including multibyte characters.
+                let first_name: String = fallback_name.chars().take(FALLBACK_NAME_LIMIT).collect();
                 let created =
-                    Customer::create(cmd.customer_id, fallback_email, fallback_name, "", utc_now);
+                    Customer::create(cmd.customer_id, fallback_email, &first_name, "", utc_now);
                 new_customer_to_insert = Some(created.clone());
                 created
             }
