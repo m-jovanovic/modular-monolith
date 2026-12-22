@@ -385,17 +385,17 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
+# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
+${upstreams}
+
+${authBlock}
+
 # Your first administrator. Read at startup, and ignored once an active user has the Admin role.
 # LocalJwt: an email and a password of at least 8 characters. Put the password in single quotes if it has a $ or a #.
 FIRST_ADMIN_EMAIL=
 FIRST_ADMIN_PASSWORD=
 # Oidc: the administrator's "sub" claim at the identity provider.
 FIRST_ADMIN_OIDC_SUBJECT=
-
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
-${upstreams}
-
-${authBlock}
 
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=modular-monolith-api
@@ -716,7 +716,7 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. To make one the administrator, copy their ID from **Users** in the Keycloak admin console into \`FIRST_ADMIN_OIDC_SUBJECT\` in \`.env\`, run \`docker compose up -d\` and sign in as them. They can then give the others their roles.
+This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. Your first administrator gives the others their roles.
 
 - \`admin@example.com\` / \`Demo!Admin123\`
 - \`catalog@example.com\` / \`Demo!Catalog123\`
@@ -727,9 +727,16 @@ This local Compose profile imports the [development realm](./infra/keycloak/modu
       ? `
 ## Manual OIDC Setup (${provider.shortLabel})
 
-Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options. Set \`FIRST_ADMIN_OIDC_SUBJECT\` to your own \`sub\` claim to become the administrator when you sign in; everyone else starts as a Customer.
+Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options.
 `
-      : `
+      : "";
+  const firstAdministrator = provider
+    ? `
+## Your First Administrator
+
+A new project has no administrator, and everyone who signs in starts as a Customer. Set \`FIRST_ADMIN_OIDC_SUBJECT\` in \`.env\` to your own \`sub\` claim${isLocalKeycloak ? " (in Keycloak, the ID on the user's page in the admin console)" : ""}, run \`docker compose up -d\` and sign in. You are then the administrator and give the others their roles.
+`
+    : `
 ## Your First Administrator
 
 A new project has no users. Set \`FIRST_ADMIN_EMAIL\` and \`FIRST_ADMIN_PASSWORD\` in \`.env\` before you start it, and the API creates that administrator. Everyone who registers starts as a Customer, and the administrator gives them their roles. If the account is missing, look for "first administrator" in \`docker compose logs api\`.
@@ -770,7 +777,7 @@ docker compose up -d --build
 ### Local Endpoints
 ${includeUi ? "- **Operations Console (React 19)**: `http://localhost:3000`\n" : ""}- **Traefik v3 Edge Gateway & API**: \`http://localhost:5000\` (\`/health\`, \`/ready\`, \`/openapi/v1.json\`, \`/api/system/architecture\`)
 ${keycloakEndpointLine}${rabbitMqEndpointLine}- **Grafana OpenTelemetry UI (Tempo / Loki / Prometheus)**: \`http://localhost:3001\`
-${authSection}${receivingQuickstart}${
+${authSection}${firstAdministrator}${receivingQuickstart}${
     mode === "skeleton"
       ? `
 ## Next Step: Adapt to Your Business Domain
