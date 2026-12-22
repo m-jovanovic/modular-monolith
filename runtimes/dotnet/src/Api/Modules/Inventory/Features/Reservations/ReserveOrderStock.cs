@@ -104,7 +104,7 @@ internal sealed class ReserveOrderStockCommandHandler(
             reservedSnapshots.Add(new ReservedLineSnapshot(
                 line.ProductId,
                 stockItem.Sku,
-                stockItem.ProductName,
+                line.ProductName,
                 line.Quantity));
         }
 

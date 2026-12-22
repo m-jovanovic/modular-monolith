@@ -4,11 +4,11 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Shipments.Features.Shipments;
 
@@ -26,7 +26,8 @@ internal sealed class GetShipmentByIdQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(Sql(where), query);
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+            new CommandDefinition(Sql(where), query, cancellationToken: cancellationToken));
         ShipmentHeadRow? head = await multi.ReadSingleOrDefaultAsync<ShipmentHeadRow>();
 
         if (head is null)
@@ -66,7 +67,8 @@ internal sealed class GetShipmentByIdQueryHandler(NpgsqlDataSource dataSource)
             si.product_name AS ProductName,
             si.quantity AS Quantity
         FROM shipments.shipment_items si
-        WHERE si.shipment_id = @ShipmentId
+        JOIN shipments.shipments s ON s.id = si.shipment_id
+        {where}
         ORDER BY si.sku ASC;
         """;
 }

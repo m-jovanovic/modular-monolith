@@ -2,7 +2,6 @@ using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Orders.Database;
-using ModularMonolith.Modules.Orders.Domain.Orders;
 using ModularMonolith.Modules.Shipments.Contracts;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;

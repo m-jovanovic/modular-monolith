@@ -28,9 +28,8 @@ internal sealed class CancelShipmentByOrderCommandHandler(
                     return Result.Success();
                 }
 
-                // The single decision point between a cancellation and the start of fulfilment: both take this
-                // order's lock, and a shipment the warehouse has started on refuses the cancellation. Orders then
-                // learns from shipment-fulfilment-started that the order goes ahead.
+                // The order lock serializes cancellation with creation. The shipment row lock
+                // serializes it with warehouse transitions once a shipment exists.
                 Shipment? shipment = await db.GetByOrderForUpdateAsync(command.OrderId, cancellationToken);
                 OrderCancellation? accepted = OrderCancellation.Decide(
                     command.OrderId,
