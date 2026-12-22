@@ -253,6 +253,20 @@ export function routingProblemResponse(status: 404 | 405): Response {
   });
 }
 
+/** A 503 `General.ServiceUnavailable` body for a dependency that is unreachable right now. */
+export function serviceUnavailableResponse(c: Context<AppHttpEnv>, detail: string): Response {
+  return c.json(
+    {
+      type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+      title: "General.ServiceUnavailable",
+      status: 503,
+      detail,
+    },
+    503,
+    { "Content-Type": "application/problem+json; charset=utf-8" },
+  );
+}
+
 /** True when `path` is mapped for some method other than `method`, so the request deserves a 405, not a 404. */
 export function isMappedForAnotherMethod(
   routes: readonly { readonly method: string; readonly path: string }[],

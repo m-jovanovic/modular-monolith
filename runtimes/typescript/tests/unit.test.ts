@@ -15,6 +15,7 @@ import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/c
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { createSystemRouter } from "../src/api/system.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
@@ -623,6 +624,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       registry.add(MetricNames.outboxDispatched, 2, { context: "orders" });
       registry.add(MetricNames.outboxDispatched, 1, { context: "orders" });
       registry.add(MetricNames.outboxFailed, 1);
+      registry.add(MetricNames.outboxParked, 1, { context: "orders" });
       registry.record(MetricNames.httpServerRequestDuration, 0.003, { "http.route": "/api/users/me" });
       registry.record(MetricNames.httpServerRequestDuration, 42, { "http.route": "/api/users/me" });
 
@@ -645,6 +647,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       assert.equal(dispatched["sum"].isMonotonic, true);
       assert.equal(dispatched["sum"].aggregationTemporality, 2);
       assert.equal(dispatched["sum"].dataPoints[0].asInt, "3");
+      assert.equal(byName.get(MetricNames.outboxParked)!["unit"], "{message}");
       const histogram = byName.get(MetricNames.httpServerRequestDuration)!;
       assert.equal(histogram["unit"], "s");
       const point = histogram["histogram"].dataPoints[0];
@@ -735,6 +738,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       () =>
         new ModuleOutboxProcessor({
           pool: {} as never,
+          moduleName: "Bad",
           schemaName: "BAD SCHEMA",
           contextName: "Bad",
           signal,
@@ -1770,16 +1774,126 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
       await assert.rejects(bus.publish(alpha), /dead-lettered event/);
       assert.deepEqual(diagnostics.getDeadLetters().map((item) => item.id), [dl.id]);
 
-      assert.equal(await diagnostics.replayDeadLetter(newUuid()), false);
-      assert.equal(await diagnostics.replayDeadLetter(dl.id), true);
+      assert.deepEqual(await diagnostics.replayDeadLetter(newUuid()), { found: false, error: null });
+      // A replay that fails again reports the handler's error and keeps the dead letter under its id.
+      flakyFailuresRemaining = 2;
+      assert.deepEqual(await diagnostics.replayDeadLetter(dl.id), { found: true, error: "Simulated transient subscriber fault" });
+      assert.deepEqual(diagnostics.getDeadLetters().map((item) => item.id), [dl.id]);
+      assert.deepEqual(await diagnostics.replayDeadLetter(dl.id), { found: true, error: null });
       assert.equal(await diagnostics.waitForIdle(5000), true);
 
       assert.deepEqual(flakyRecovered, ["order-42"]);
       assert.deepEqual(alphaOneReceived, ["order-42", "order-42"]);
       assert.equal(diagnostics.getDeadLetters().length, 0);
+
+      // The in-memory bus has no dead-letter queue, so there is nothing to redrive.
+      assert.ok((await diagnostics.getSnapshot()).subscriptions.every((s) => s.deadLetterQueueMessages === 0));
+      assert.equal(await diagnostics.redrive("alpha.flaky"), 0);
+      assert.equal(await diagnostics.redrive("nobody.listens"), null);
     } finally {
       await bus.stop();
     }
+  });
+
+  it("the replay and redrive endpoints answer 204, 409, 404 and 503, and need system:manage", async () => {
+    interface ReplayedEvent extends IIntegrationEvent {
+      readonly eventTypeName: "ReplayedIntegrationEvent";
+    }
+    let failing = true;
+    const createApp = (transport: "InMemory" | "RabbitMq") => {
+      // The RabbitMQ bus is never started, so its broker stays unreachable.
+      const runtime = createEventBus({
+        transport,
+        rabbitMq: { connectionString: "amqp://guest:guest@127.0.0.1:1/", exchange: "offline" },
+        channelCapacity: 16,
+        maxDeliveryAttempts: 1,
+        initialRetryDelayMs: 0,
+        consumerConcurrency: 1,
+      });
+      runtime.subscriptions.subscribe<ReplayedEvent>({
+        eventTypeName: "ReplayedIntegrationEvent",
+        name: "test.dl",
+        handler: {
+          handlerTypeName: "ReplayedConsumer",
+          async handle() {
+            if (failing) {
+              throw new Error("boom");
+            }
+          },
+        },
+      });
+      const app = new Hono<AppHttpEnv>();
+      app.use("*", async (c, next) => {
+        c.set("principal", {
+          userId: newUuid(),
+          identityId: "id",
+          email: "a@b.io",
+          permissions: new Set([c.req.header("x-test-permission") ?? "system:manage"]),
+        });
+        await next();
+      });
+      app.route(
+        "/",
+        createSystemRouter({
+          pool: {} as never,
+          config: {} as never,
+          schemaRegistry: new ModuleSchemaRegistry(),
+          eventBusDiagnostics: runtime.diagnostics,
+          outboxProcessors: [],
+        }),
+      );
+      const post = (path: string, permission = "system:manage") =>
+        app.request(`/api/system/event-bus/${path}`, { method: "POST", headers: { "x-test-permission": permission } });
+      return { ...runtime, post };
+    };
+
+    const memory = createApp("InMemory");
+    memory.bus.start();
+    try {
+      await assert.rejects(
+        memory.bus.publish<ReplayedEvent>({ id: newUuid(), eventTypeName: "ReplayedIntegrationEvent", occurredOnUtc: FIXED_NOW }),
+        /dead-lettered event/,
+      );
+      const { id } = memory.diagnostics.getDeadLetters()[0]!;
+      const replay = `dead-letters/${id}/replay`;
+      assert.equal((await memory.post(replay, "system:read")).status, 403);
+
+      const failedAgain = await memory.post(replay);
+      assert.equal(failedAgain.status, 409);
+      assert.match(failedAgain.headers.get("Content-Type") ?? "", /^application\/problem\+json/);
+      assert.deepEqual(await failedAgain.json(), {
+        type: "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+        title: "EventBus.ReplayFailed",
+        status: 409,
+        detail: "The handler failed again: boom",
+      });
+      assert.deepEqual(memory.diagnostics.getDeadLetters().map((d) => d.id), [id]);
+
+      failing = false;
+      assert.equal((await memory.post(replay)).status, 204);
+      assert.equal((await memory.post(replay)).status, 404, "a replayed dead letter is gone");
+
+      const redriven = await memory.post("subscriptions/test.dl/redrive");
+      assert.equal(redriven.status, 200);
+      assert.deepEqual(await redriven.json(), { moved: 0 });
+      assert.equal((await memory.post("subscriptions/unknown/redrive")).status, 404);
+      assert.equal((await memory.post("subscriptions/test.dl/redrive", "system:read")).status, 403);
+    } finally {
+      await memory.bus.stop();
+    }
+
+    const offline = createApp("RabbitMq");
+    const unavailable = await offline.post("subscriptions/test.dl/redrive");
+    assert.equal(unavailable.status, 503);
+    assert.match(unavailable.headers.get("Content-Type") ?? "", /^application\/problem\+json/);
+    assert.deepEqual(await unavailable.json(), {
+      type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+      title: "General.ServiceUnavailable",
+      status: 503,
+      detail: "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.",
+    });
+    assert.equal((await offline.post("subscriptions/unknown/redrive")).status, 404);
+    assert.equal((await offline.diagnostics.getSnapshot()).subscriptions[0]!.deadLetterQueueMessages, 0);
   });
 });
 

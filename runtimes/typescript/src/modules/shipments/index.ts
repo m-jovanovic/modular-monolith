@@ -97,6 +97,7 @@ export function registerShipmentsModule(deps: {
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Shipments",
     schemaName: SHIPMENTS_SCHEMA,
     contextName: "ShipmentsDbContext",
     signal: wakeupSignal,
