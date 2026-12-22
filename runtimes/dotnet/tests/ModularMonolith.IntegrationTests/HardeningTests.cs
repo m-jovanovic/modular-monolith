@@ -112,7 +112,10 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
             .Items.Single(s => s.OrderId == orderId);
         Assert.Matches("^SHP-\\d{8}-[0-9A-F]{12}$", shipment.ShipmentNumber);
 
-        Assert.Equal(HttpStatusCode.NoContent, (await warehouse.PostAsync($"/api/shipments/{shipment.Id}/start-picking", null)).StatusCode);
+        string pick = $"/api/shipments/{shipment.Id}/start-picking";
+        HttpResponseMessage[] attempts = await Task.WhenAll(warehouse.PostAsync(pick, null), warehouse.PostAsync(pick, null));
+        Assert.Single(attempts, response => response.StatusCode == HttpStatusCode.NoContent);
+        Assert.Single(attempts, response => response.StatusCode == HttpStatusCode.Conflict);
         await factory.WaitForAsyncProcessingAsync();
 
         using HttpResponseMessage cancel = await buyer.PostAsJsonAsync($"/api/orders/{orderId}/cancel", new { reason = "Changed my mind" });
