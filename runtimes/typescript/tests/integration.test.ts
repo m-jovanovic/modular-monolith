@@ -61,6 +61,7 @@ async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_00
     }
     await delay(20);
   }
+  assert.fail(`The outbox and event bus did not drain within ${timeoutMs}ms.`);
 }
 
 async function reqJson<T = Record<string, unknown>>(
@@ -1034,16 +1035,7 @@ describe(
         await holder.query("SELECT id FROM users.users WHERE id = $1::uuid FOR UPDATE", [userId]);
         pending = updateProfile.handle({ userId, firstName: "Admiral", lastName: "Hopper" });
 
-        const deadline = Date.now() + 10_000;
-        for (;;) {
-          const waiting = await runtime.pool.query(
-            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%users.users%' AND pid <> pg_backend_pid()",
-          );
-          if (waiting.rows.length > 0) {
-            break;
-          }
-          assert.ok(Date.now() < deadline, "Expected the profile update to wait for the user's row lock");
-        }
+        await waitForLockWait(runtime.pool, "users.users");
         assert.deepEqual(clockReadsUnderForeignLock, [], "The clock was read before the row lock was taken");
         rowLockHeld = false;
         await holder.query("COMMIT");
@@ -2637,7 +2629,7 @@ describe(
   { skip: TEST_DATABASE_URL.length === 0 },
   () => {
     // A scratch schema with the two outbox tables, so the application's own workers never see these rows.
-    const SCHEMA = "outbox_workers_test";
+    const SCHEMA = `outbox_workers_test_${newUuid().replaceAll("-", "")}`;
     let pool: PgPool;
 
     interface ProbeDomainEvent extends IDomainEvent {
@@ -2733,8 +2725,7 @@ describe(
     before(async () => {
       pool = createPgPool({ connectionString: TEST_DATABASE_URL }, 16);
       await pool.query(
-        `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
-         CREATE SCHEMA ${SCHEMA};
+        `CREATE SCHEMA ${SCHEMA};
          CREATE TABLE ${SCHEMA}.outbox_message_consumers (
              outbox_message_id uuid NOT NULL,
              name character varying(500) NOT NULL,
