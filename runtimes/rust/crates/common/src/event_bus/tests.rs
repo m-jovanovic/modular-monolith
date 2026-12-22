@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -581,6 +581,162 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
         "a redriven message keeps its trace"
     );
     runtime.bus.stop().await;
+}
+
+/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rabbitmq_stop_lets_the_delivery_in_flight_finish_and_ack() {
+    if std::env::var("APP_TEST_RABBITMQ_URL")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return;
+    }
+    let cfg = config(EventBusTransport::RabbitMq, 1);
+    let runtime = create_event_bus(cfg.clone(), None);
+    let name: &'static str =
+        Box::leak(format!("test-{}.stopping", Uuid::now_v7().simple()).into_boxed_str());
+    let entered = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let finished = Arc::new(AtomicU32::new(0));
+    let (handler_entered, handler_release, handler_finished) = (
+        Arc::clone(&entered),
+        Arc::clone(&release),
+        Arc::clone(&finished),
+    );
+    runtime
+        .subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>(name, "Slow", move |_| {
+            let entered = Arc::clone(&handler_entered);
+            let release = Arc::clone(&handler_release);
+            let finished = Arc::clone(&handler_finished);
+            async move {
+                entered.add_permits(1);
+                let _permit = release.acquire().await.map_err(|e| e.to_string())?;
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+    runtime.bus.start().await.unwrap();
+    publish_integration_event(runtime.bus.as_ref(), &alpha("in flight"))
+        .await
+        .expect("publisher confirm");
+    let _inside = tokio::time::timeout(WAIT, entered.acquire())
+        .await
+        .expect("the delivery is being handled")
+        .unwrap();
+
+    let bus = Arc::clone(&runtime.bus);
+    let stopping = tokio::spawn(async move { bus.stop().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!stopping.is_finished(), "stop waits for the handler");
+    release.add_permits(1);
+    stopping.await.unwrap();
+    assert_eq!(finished.load(Ordering::SeqCst), 1);
+
+    // The ack reached the broker: the next process finds nothing to handle again.
+    let next = create_event_bus(cfg, None);
+    let redelivered = counter(&next.subscriptions, name, 0);
+    next.bus.start().await.unwrap();
+    publish_integration_event(next.bus.as_ref(), &alpha("next"))
+        .await
+        .expect("publisher confirm");
+    wait_for_calls(&redelivered, 1).await;
+    assert!(next.diagnostics.wait_for_idle(WAIT).await);
+    assert_eq!(redelivered.load(Ordering::SeqCst), 1);
+    next.bus.stop().await;
+}
+
+/// Forwards one local port to the broker, so a test can cut the connection the way a network does.
+struct BrokerLink {
+    url: String,
+    connections: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl BrokerLink {
+    async fn open(broker_url: &str) -> Self {
+        let (scheme_and_user, rest) = broker_url.rsplit_once('@').expect("user info");
+        let (broker, vhost) = rest.split_once('/').unwrap_or((rest, ""));
+        let broker = broker.to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(StdMutex::new(Vec::new()));
+        let opened = Arc::clone(&connections);
+        let accepting = tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let broker = broker.clone();
+                let link = tokio::spawn(async move {
+                    if let Ok(mut upstream) = tokio::net::TcpStream::connect(broker).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    }
+                });
+                opened.lock().unwrap().push(link);
+            }
+        });
+        Self {
+            url: format!("{scheme_and_user}@127.0.0.1:{port}/{vhost}"),
+            connections,
+            accepting,
+        }
+    }
+
+    /// Drops every open connection; new ones are still accepted.
+    fn cut(&self) -> usize {
+        let links = std::mem::take(&mut *self.connections.lock().unwrap());
+        links.iter().for_each(tokio::task::JoinHandle::abort);
+        links.len()
+    }
+}
+
+/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rabbitmq_reconnects_and_handles_the_delivery_the_lost_connection_cut_off() {
+    let broker_url = std::env::var("APP_TEST_RABBITMQ_URL").unwrap_or_default();
+    if broker_url.is_empty() {
+        return;
+    }
+    let link = BrokerLink::open(&broker_url).await;
+    let mut cfg = config(EventBusTransport::RabbitMq, 1);
+    cfg.rabbitmq.connection_string.clone_from(&link.url);
+    let runtime = create_event_bus(cfg, None);
+    let name: &'static str =
+        Box::leak(format!("test-{}.reconnect", Uuid::now_v7().simple()).into_boxed_str());
+    let calls = Arc::new(AtomicU32::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let (handler_calls, handler_release) = (Arc::clone(&calls), Arc::clone(&release));
+    runtime
+        .subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>(name, "CutOff", move |_| {
+            let release = Arc::clone(&handler_release);
+            let call = handler_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            async move {
+                if call == 1 {
+                    let _permit = release.acquire().await.map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+        });
+    runtime.bus.start().await.unwrap();
+    publish_integration_event(runtime.bus.as_ref(), &alpha("cut off"))
+        .await
+        .expect("publisher confirm");
+    wait_for_calls(&calls, 1).await;
+
+    assert_eq!(link.cut(), 1);
+    release.add_permits(1);
+    // The first delivery could not be acked, so the broker hands the message out again.
+    wait_for_calls(&calls, 2).await;
+
+    // The same bus publishes over the new connection.
+    publish_integration_event(runtime.bus.as_ref(), &alpha("after the cut"))
+        .await
+        .expect("publisher confirm");
+    wait_for_calls(&calls, 3).await;
+    assert!(runtime.diagnostics.wait_for_idle(WAIT).await);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    runtime.bus.stop().await;
+    link.accepting.abort();
 }
 
 async fn wait_for_calls(calls: &AtomicU32, expected: u32) {

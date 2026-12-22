@@ -17,6 +17,9 @@ use modular_monolith_modules::shipments::features::cancel_shipment_by_order::Can
 use modular_monolith_modules::users::features::change_user_role::{
     ChangeUserRoleCommand, ChangeUserRoleHandler,
 };
+use modular_monolith_modules::users::features::provision_external_user::{
+    ProvisionExternalUserCommand, ProvisionExternalUserHandler,
+};
 use reqwest::{Client, StatusCode};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -180,10 +183,14 @@ async fn review_hardening() {
 
     idempotency_key_returns_the_first_order(&h).await;
     cancel_is_refused_once_picking_starts(&h).await;
+    the_loser_of_an_idempotency_key_race_gets_the_order_that_won(&h).await;
     dispatch_after_release_takes_only_on_hand_stock(&h).await;
+    repeated_stock_and_cancellation_events_change_nothing(&h).await;
+    purchase_orders_are_refused_for_discontinued_stock_and_past_the_stock_limit(&h).await;
     dispatch_handled_after_delivery_still_stores_carrier_and_tracking_code(&h).await;
     retention_purges_only_expired_messages(&h).await;
     commands_wait_for_a_concurrent_writer_and_see_its_change(&h).await;
+    concurrent_external_sign_ins_never_link_by_email(&h).await;
     permission_lookup_faults_are_server_errors(&h).await;
 
     // Customers see their orders and shipments, not the warehouse ledger.
@@ -257,6 +264,28 @@ async fn futures_join(h: &Harness, product_id: Uuid, key: &str) -> Vec<(StatusCo
     vec![a, b, c, d]
 }
 
+async fn the_loser_of_an_idempotency_key_race_gets_the_order_that_won(h: &Harness) {
+    let product_id = h.create_product(5).await;
+    let winner = Uuid::now_v7();
+    let key = format!("race-{winner}");
+    let (status, placed) = while_row_is_held(
+        h,
+        sqlx::query(
+            r#"INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email,
+                shipping_street, shipping_city, shipping_country, shipping_postal_code, currency,
+                total_amount, status, idempotency_key, created_at_utc, updated_at_utc)
+            SELECT $1, $2, id, 'Race', email, '1 St', 'City', 'US', '10001', 'USD', 1, 'Cancelled', $3, now(), now()
+            FROM users.users WHERE email = 'buyer@example.com'"#,
+        )
+        .bind(winner)
+        .bind(format!("ORD-{}", &winner.simple().to_string()[20..]))
+        .bind(&key),
+        h.place_order(product_id, Some(&key), 1),
+    )
+    .await;
+    assert_eq!((status, placed), (StatusCode::CREATED, winner.to_string()));
+}
+
 async fn cancel_is_refused_once_picking_starts(h: &Harness) {
     let product_id = h.create_product(4).await;
     let (status, order_id) = h.place_order(product_id, None, 2).await;
@@ -324,9 +353,8 @@ async fn cancel_is_refused_once_picking_starts(h: &Harness) {
     assert_eq!(h.stock_of(product_id).await, (2, 0));
 }
 
-async fn dispatch_after_release_takes_only_on_hand_stock(h: &Harness) {
-    let product_id = h.create_product(10).await;
-    let placed = |order_id: Uuid, quantity: i32| OrderPlacedIntegrationEvent {
+fn placed(product_id: Uuid, order_id: Uuid, quantity: i32) -> OrderPlacedIntegrationEvent {
+    OrderPlacedIntegrationEvent {
         id: Uuid::now_v7(),
         occurred_on_utc: Utc::now(),
         order_id,
@@ -346,32 +374,182 @@ async fn dispatch_after_release_takes_only_on_hand_stock(h: &Harness) {
             quantity,
             unit_price: Decimal::ONE,
         }],
-    };
-    let cancelled = Uuid::now_v7();
-    h.publish(&placed(cancelled, 3)).await;
-    h.publish(&placed(Uuid::now_v7(), 4)).await;
-    h.publish(&OrderCancelledIntegrationEvent {
+    }
+}
+
+fn cancelled_event(order_id: Uuid) -> OrderCancelledIntegrationEvent {
+    OrderCancelledIntegrationEvent {
         id: Uuid::now_v7(),
         occurred_on_utc: Utc::now(),
-        order_id: cancelled,
+        order_id,
         order_number: "ORD-RACE".into(),
         reason: "late".into(),
-    })
-    .await;
-    let mut dispatched = ShipmentDispatchedIntegrationEvent {
+    }
+}
+
+fn dispatched_event(order_id: Uuid) -> ShipmentDispatchedIntegrationEvent {
+    ShipmentDispatchedIntegrationEvent {
         id: Uuid::now_v7(),
         occurred_on_utc: Utc::now(),
         shipment_id: Uuid::now_v7(),
         shipment_number: "SHP-RACE".into(),
-        order_id: cancelled,
+        order_id,
         carrier: "DHL".into(),
         tracking_code: "TRK-RACE".into(),
-    };
-    h.publish(&dispatched).await;
+    }
+}
+
+async fn dispatch_after_release_takes_only_on_hand_stock(h: &Harness) {
+    let product_id = h.create_product(10).await;
+    let cancelled = Uuid::now_v7();
+    h.publish(&placed(product_id, cancelled, 3)).await;
+    h.publish(&placed(product_id, Uuid::now_v7(), 4)).await;
+    h.publish(&cancelled_event(cancelled)).await;
+    h.publish(&dispatched_event(cancelled)).await;
     // A redelivered dispatch must not take the goods twice.
-    dispatched.id = Uuid::now_v7();
-    h.publish(&dispatched).await;
+    h.publish(&dispatched_event(cancelled)).await;
     assert_eq!(h.stock_of(product_id).await, (7, 4));
+}
+
+/// Every event below has an id of its own, so the inbox lets it through and the handler decides.
+async fn repeated_stock_and_cancellation_events_change_nothing(h: &Harness) {
+    let product_id = h.create_product(10).await;
+    let (shipped, released) = (Uuid::now_v7(), Uuid::now_v7());
+    h.publish(&placed(product_id, shipped, 3)).await;
+    h.publish(&placed(product_id, released, 2)).await;
+    for _ in 0..2 {
+        h.publish(&dispatched_event(shipped)).await;
+        h.publish(&cancelled_event(released)).await;
+    }
+    // The goods have left: a late release must not put them back.
+    h.publish(&cancelled_event(shipped)).await;
+    h.publish(&dispatched_event(Uuid::now_v7())).await;
+    assert_eq!(h.stock_of(product_id).await, (7, 0));
+
+    let accepted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM shipments.outbox_messages WHERE content::text LIKE '%' || $1 || '%'",
+    )
+    .bind(released.to_string())
+    .fetch_one(&h.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(accepted, 1, "one cancellation is accepted once");
+}
+
+async fn purchase_orders_are_refused_for_discontinued_stock_and_past_the_stock_limit(h: &Harness) {
+    let product_id = h.create_product(1).await;
+    let url = format!("{}/api/inventory/purchase-orders", h.base);
+    let post = |url: String, body: Value| async move {
+        let response = h
+            .client
+            .post(url)
+            .bearer_auth(&h.warehouse)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        (status, body)
+    };
+    let order = json!({"productId": product_id, "supplier": "Allied", "quantity": 5});
+    let receipt = json!({"quantity": 5, "receiptReference": "Slip 1"});
+    let (status, created) = post(url.clone(), order.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let receive = format!(
+        "{url}/{}/receive",
+        created["purchaseOrderId"].as_str().unwrap()
+    );
+    let set_stock = |sql: &'static str| async move {
+        sqlx::query(sql)
+            .bind(product_id)
+            .execute(&h.app.pool)
+            .await
+            .unwrap();
+    };
+
+    let (status, body) = post(format!("{url}/{}/receive", Uuid::now_v7()), receipt.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["title"], "Inventory.PurchaseOrderNotFound");
+    let (status, _) = post(
+        receive.clone(),
+        json!({"quantity": 5, "receiptReference": " "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    set_stock(
+        "UPDATE inventory.stock_items SET quantity_on_hand = 2147483643 WHERE product_id = $1",
+    )
+    .await;
+    let (status, body) = post(receive.clone(), receipt.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["title"], "Inventory.StockCapacityExceeded");
+
+    set_stock("UPDATE inventory.stock_items SET is_discontinued = TRUE WHERE product_id = $1")
+        .await;
+    for (url, body) in [(receive, receipt), (url, order)] {
+        let (status, body) = post(url, body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["title"], "Inventory.ProductDiscontinued");
+    }
+    let received: i32 = sqlx::query_scalar(
+        "SELECT SUM(received_quantity)::int FROM inventory.purchase_orders WHERE product_id = $1",
+    )
+    .bind(product_id)
+    .fetch_one(&h.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(received, 0, "every refusal rolled back");
+}
+
+async fn concurrent_external_sign_ins_never_link_by_email(h: &Harness) {
+    let clock = Clock::system();
+    let winner = Uuid::now_v7();
+    let subject = format!("oidc:{winner}");
+    let email = format!("external-{}@example.com", winner.simple());
+    let sign_in = |identity_id: String| {
+        ProvisionExternalUserHandler::handle(
+            &h.app.users.db,
+            &clock,
+            ProvisionExternalUserCommand {
+                identity_id,
+                email: email.clone(),
+                first_name: "Race".into(),
+                last_name: "Race".into(),
+                first_admin: false,
+            },
+        )
+    };
+    let same_subject = while_row_is_held(
+        h,
+        sqlx::query(
+            "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc) VALUES ($1, $2, 'Race', 'Race', '', $3, TRUE, now())",
+        )
+        .bind(winner)
+        .bind(&email)
+        .bind(&subject),
+        sign_in(subject.clone()),
+    )
+    .await;
+    assert_eq!(same_subject.expect("the first sign-in won"), winner);
+    let other_subject = sign_in(format!("oidc:other-{winner}")).await;
+    assert_eq!(
+        other_subject
+            .expect_err("the email belongs to somebody else")
+            .code,
+        "Users.EmailAlreadyInUse"
+    );
+
+    // An external user has no password to sign in with.
+    let refused = h
+        .client
+        .post(format!("{}/api/users/login", h.base))
+        .json(&json!({"email": email, "password": "Demo!Race1234"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 }
 
 async fn dispatch_handled_after_delivery_still_stores_carrier_and_tracking_code(h: &Harness) {

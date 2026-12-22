@@ -530,6 +530,12 @@ mod tests {
         assert!(typo.unwrap_err().contains("Authentication:Mode"));
         let missing_oidc_auth = AppConfig::from_lookup(map_lookup(&[("AUTH_MODE", "Oidc")]));
         assert!(missing_oidc_auth.is_err());
+        let blank_authority = AppConfig::from_lookup(map_lookup(&[
+            ("AUTH_MODE", "Oidc"),
+            ("AUTH_OIDC_AUTHORITY", " "),
+            ("AUTH_OIDC_AUDIENCE", "modular-monolith-api"),
+        ]));
+        assert!(blank_authority.unwrap_err().contains("Authority"));
 
         let valid_oidc = AppConfig::from_lookup(map_lookup(&[
             ("AUTH_MODE", "Oidc"),
@@ -604,7 +610,23 @@ mod tests {
             AppConfig::from_lookup(map_lookup(&[dev, ("RateLimiting__AuthPermitLimit", "0")]))
                 .is_err()
         );
-        assert!(AppConfig::from_lookup(map_lookup(&[dev, ("Outbox__MaxAttempts", "0")])).is_err());
+        for (key, value, named) in [
+            ("Outbox__MaxAttempts", "0", "Outbox:MaxAttempts"),
+            (
+                "Outbox__RetryDelaySeconds",
+                "-1",
+                "Outbox:RetryDelaySeconds",
+            ),
+            ("EventBus__ChannelCapacity", "0", "EventBus:ChannelCapacity"),
+            (
+                "EventBus__MaxDeliveryAttempts",
+                "0",
+                "EventBus:MaxDeliveryAttempts",
+            ),
+        ] {
+            let refused = AppConfig::from_lookup(map_lookup(&[dev, (key, value)]));
+            assert!(refused.unwrap_err().contains(named), "{key}={value}");
+        }
         assert!(AppConfig::from_lookup(map_lookup(&[
             dev,
             ("ForwardedHeaders__TrustedProxies", "10.0.0.0/99")
@@ -614,9 +636,16 @@ mod tests {
             dev,
             ("ForwardedHeaders__TrustedProxies", "10.0.0.0/8"),
             ("Outbox__RetentionDays", "0"),
+            ("EventBus__Transport", "RabbitMq"),
         ]))
         .expect("valid config");
         assert_eq!(cfg.outbox.retention_days, 0);
+        let mut no_broker = cfg;
+        no_broker.event_bus.rabbitmq.connection_string = " ".into();
+        assert!(no_broker
+            .validate()
+            .unwrap_err()
+            .contains("EventBus:RabbitMq:ConnectionString"));
     }
 
     #[test]
