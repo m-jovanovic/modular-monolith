@@ -198,6 +198,7 @@ export function createOrderPlacedDomainEventHandler(deps: {
           orderNumber: domainEvent.orderNumber,
           customerId: domainEvent.customerId,
           customerName: domainEvent.customerName,
+          recipientName: domainEvent.recipientName,
           customerEmail: domainEvent.customerEmail,
           shippingStreet: domainEvent.shippingStreet,
           shippingCity: domainEvent.shippingCity,

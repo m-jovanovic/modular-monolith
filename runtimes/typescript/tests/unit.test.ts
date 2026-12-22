@@ -36,7 +36,7 @@ import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/i
 import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
-import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
+import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../src/modules/orders/domain/index.js";
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
@@ -1243,6 +1243,9 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.equal(orderRes.isSuccess, true);
     const order = orderRes.value;
+    const placed = order.domainEvents[0] as OrderPlacedDomainEvent;
+    assert.equal(placed.customerName, customer.fullName);
+    assert.equal(placed.recipientName, "Custom Receiver");
     assert.equal(order.totalAmount.toString(), "2000.00");
     assert.equal(order.status, "PendingStock");
 

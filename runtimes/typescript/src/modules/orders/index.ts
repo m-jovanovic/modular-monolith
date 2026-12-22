@@ -161,6 +161,8 @@ export function createOrdersOutboxSerializer(): OutboxSerializerRegistry {
     orderNumber: String(raw["orderNumber"]),
     customerId: String(raw["customerId"]),
     customerName: String(raw["customerName"]),
+    // Older outbox rows stored the shipping recipient in customerName.
+    recipientName: String(raw["recipientName"] ?? raw["customerName"]),
     customerEmail: String(raw["customerEmail"]),
     shippingStreet: String(raw["shippingStreet"]),
     shippingCity: String(raw["shippingCity"]),
