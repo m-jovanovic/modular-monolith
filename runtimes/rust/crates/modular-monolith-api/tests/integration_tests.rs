@@ -2596,6 +2596,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7(), "ORD-MISSING")
         .await
         .expect("cancel missing shipment noop");
+    let rollback: Result<(), AppError> = shp
+        .db
+        .in_tx(async {
+            StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
+            Err(AppError::problem("Test.Rollback", "force rollback"))
+        })
+        .await;
+    assert_eq!(rollback.unwrap_err().code, "Test.Rollback");
+    let unchanged = shp.db.get_shipment(direct_shp_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.status.as_str(), "Pending");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
         StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
         DispatchShipmentHandler::handle(
