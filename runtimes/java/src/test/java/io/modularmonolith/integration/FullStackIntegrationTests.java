@@ -618,11 +618,16 @@ class FullStackIntegrationTests {
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1)))).isFailure());
+        String temporaryName = "A".repeat(99) + "𠮷";
+        String recipient = temporaryName + "B".repeat(100);
         Result<UUID> fallbackOrder = ordersFacade.placeOrder(new PlaceOrderCommand(
-                ghostCustId, "ghost@example.com", "", "1 St", "NYC", "USA", "10001",
+                ghostCustId, "ghost@example.com", recipient, "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1))));
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
+        assertCustomer(ghostCustId, "ghost@example.com", temporaryName, "", null);
+        assertEquals(recipient, jdbcTemplate.queryForObject(
+                "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, fallbackOrder.value()));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value(), HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value() + "/cancel", HttpMethod.POST,
