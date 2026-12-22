@@ -286,6 +286,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
         self.assertIsNone(parse_traceparent(None))
         self.assertIsNone(parse_traceparent("invalid"))
+        self.assertIsNone(parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
         self.assertIsNone(current_trace_context())
@@ -309,6 +310,16 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
 
 
 class CryptoConfigAndTracingTests(unittest.TestCase):
+    def test_misconfigured_authentication_cannot_disable_validation(self) -> None:
+        for key, value in (
+            ("Jwt__Issuer", "  "),
+            ("Jwt__Audience", "  "),
+            ("Authentication__Oidc__RequireHttpsMetadata", "treu"),
+        ):
+            env = {"ASPNETCORE_ENVIRONMENT": "Development", key: value}
+            with self.subTest(key=key), patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+                AppSettings.from_env()
+
     def test_argon2id_phc_matches_canonical_cross_runtime_vector_and_rejects_other_formats(self) -> None:
         hasher = Argon2idPasswordHasher()
         salt = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
@@ -859,10 +870,15 @@ class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(100, MAX_ORDER_LINES)
-        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES + 1))
+        lines = tuple(PlaceOrderLineRequest(uuid4(), 1) for _ in range(MAX_ORDER_LINES - 1))
+        lines += (PlaceOrderLineRequest(UUID(int=0), 0), PlaceOrderLineRequest(uuid4(), 1))
         handler = PlaceOrderCommandHandler(None, system_clock, None)  # type: ignore[arg-type]
         res = await handler.handle(PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines))
         self.assertEqual(["Items.MaxLength"], self._codes(res))
+        at_limit = await handler.handle(
+            PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines[:MAX_ORDER_LINES])
+        )
+        self.assertEqual(["Items[99].ProductId.NotEmpty", "Items[99].Quantity.GreaterThan"], self._codes(at_limit))
         self.assertIsNone(Validator().max_items("Items", lines[:MAX_ORDER_LINES], MAX_ORDER_LINES).build_error())
 
     def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:
@@ -1033,6 +1049,29 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(cancelled, return_exceptions=True)
         signal.pulse()
         self.assertTrue(await signal.wait(0))
+
+    async def test_a_role_change_during_a_query_cannot_restore_stale_grants(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from modular_monolith.common.auth import ExternalIdentityInfo, PermissionsResponse
+        from modular_monolith.modules.users.features.permission_service import UsersPermissionService
+
+        cache = InMemoryCacheService()
+        user_id = uuid4()
+        query = AsyncMock()
+        service = UsersPermissionService(query, AsyncMock(), cache)
+
+        async def read_before_commit(identity: str) -> Result[PermissionsResponse]:
+            await cache.remove(f"auth:permissions:{identity}")
+            return Result.success(PermissionsResponse(user_id, frozenset({"users:modify"})))
+
+        query.handle.side_effect = read_before_commit
+        await service.get_or_provision_external_user(ExternalIdentityInfo("subject", "a@b.co", "A", "B"))
+        query.handle.side_effect = None
+        query.handle.return_value = Result.success(PermissionsResponse(user_id, frozenset({"users:read"})))
+        for _ in range(2):
+            self.assertEqual({"users:read"}, (await service.get_user_permissions("subject")).value.permissions)
+        self.assertEqual(2, query.handle.await_count)
 
     async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
         cache = InMemoryCacheService()
@@ -1563,6 +1602,11 @@ class DomainInvariantsTests(unittest.TestCase):
 
         order.mark_shipped("DHL Express", "TRK-FIRST", dispatched_at)
         self.assertEqual(OrderStatus.SHIPPED, order.status)
+        order.mark_shipped("UPS", "TRK-SECOND", delivered_at)
+        self.assertEqual(
+            ("DHL Express", "TRK-FIRST", dispatched_at),
+            (order.carrier, order.tracking_code, order.updated_at_utc),
+        )
         order.mark_delivered(delivered_at)
         order.mark_shipped("UPS", "TRK-SECOND", placed + timedelta(minutes=3))
         order.mark_delivered(placed + timedelta(minutes=4))
@@ -1920,6 +1964,17 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthRateLimitTests(unittest.TestCase):
+    def test_sweep_removes_expired_clients_without_scanning_on_every_request(self) -> None:
+        limiter = FixedWindowRateLimiter(permit_limit=1, window_seconds=60)
+        for index in range(10_002):
+            limiter._try_acquire(str(index), 0)
+        windows = limiter._windows
+        limiter._try_acquire("active", 50)
+        self.assertIs(windows, limiter._windows)
+        limiter._try_acquire("new", 60)
+        self.assertEqual({"active", "new"}, set(limiter._windows))
+        self.assertEqual(49, limiter._try_acquire("active", 61))
+
     def test_fixed_window_limits_each_client_and_resets(self) -> None:
         limiter = FixedWindowRateLimiter(permit_limit=2, window_seconds=60)
         self.assertIsNone(limiter._try_acquire("a", 0.0))
@@ -1937,6 +1992,20 @@ class SerializationTests(unittest.TestCase):
         data = encode(event)
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
+
+
+class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_trace_header_does_not_block_an_otherwise_valid_delivery(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        runtime = create_event_bus(EventBusConfig(transport="RabbitMq"))
+        handler = AsyncMock()
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", handler)
+        event = _sample_event("Order")
+        message = SimpleNamespace(body=json.dumps(encode(event)).encode(), headers={"traceparent": b"\xff"})
+        self.assertTrue(await runtime.bus._handle(runtime.subscriptions.all()[0], message))
+        handler.assert_awaited_once_with(event)
 
 
 def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
@@ -1958,6 +2027,34 @@ def _sample_event(order_number: str) -> SampleOrderPlacedIntegrationEvent:
 
 
 class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_releases_active_queued_and_blocked_publishers_and_allows_restart(self) -> None:
+        runtime = _in_memory_bus(consumer_concurrency=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+        delivered: list[str] = []
+
+        async def consume(event: SampleOrderPlacedIntegrationEvent) -> None:
+            entered.set()
+            await release.wait()
+            delivered.append(event.order_number)
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", consume)
+        bus = runtime.bus
+        await bus.start()
+        self.addAsyncCleanup(bus.stop)
+        publishers = [asyncio.create_task(bus.publish(_sample_event(str(i)))) for i in range(40)]
+        async with asyncio.timeout(5):
+            await entered.wait()
+            self.assertEqual(32, await bus.pending_count("orders"))
+            await bus.stop()
+            await asyncio.gather(*publishers, return_exceptions=True)
+            self.assertTrue(all(task.cancelled() for task in publishers))
+            with self.assertRaisesRegex(RuntimeError, "has not started"):
+                await bus.publish(_sample_event("stopped"))
+            await bus.start()
+            release.set()
+            await bus.publish(_sample_event("restarted"))
+        self.assertEqual(["restarted"], delivered)
+
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
@@ -2199,7 +2296,8 @@ class ReviewFixesTests(unittest.TestCase):
             response = client.post("/", content=f'{{"unitPrice":{raw}}}', headers={"Content-Type": "application/json"})
             self.assertEqual(200, response.status_code)
             self.assertEqual(b'{"price":' + expected + b',"name":"x"}', response.content)
-        for bad in ('{"unitPrice":"12.34"}', "{bad", ""):
+        nested = "[" * 2000 + "]" * 2000
+        for bad in ('{"unitPrice":"12.34"}', "{bad", "", nested, '{"unitPrice":1e99999999999999999999}'):
             response = client.post("/", content=bad, headers={"Content-Type": "application/json"})
             self.assertEqual(400, response.status_code)
             self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])

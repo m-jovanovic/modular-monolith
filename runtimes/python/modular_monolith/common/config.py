@@ -17,7 +17,12 @@ def _env(*names: str) -> str | None:
 def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None or not raw.strip():
         return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError("Expected a boolean setting (true/false, yes/no, on/off or 1/0).")
 
 
 def _parse_int(raw: str | None, default: int) -> int:
@@ -213,6 +218,8 @@ class AppSettings:
         if auth_mode.lower() not in {"oidc", "localjwt"}:
             raise ValueError("Authentication__Mode must be LocalJwt or Oidc.")
         if auth_mode.lower() != "oidc":
+            if not jwt_issuer or not jwt_audience:
+                raise ValueError("Jwt__Issuer and Jwt__Audience cannot be blank in LocalJwt mode.")
             if len(jwt_secret.encode("utf-8")) < 64:
                 raise ValueError("Jwt__SecretKey must be at least 64 bytes for HS512 in LocalJwt mode.")
             if not is_dev and is_known_insecure_jwt_secret(jwt_secret):

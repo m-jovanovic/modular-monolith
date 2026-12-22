@@ -28,6 +28,8 @@ from modular_monolith.modules.orders.features.permissions import ORDERS_CREATE
 MAX_ORDER_LINES = 100
 """The most lines one order may have. Every line costs work in the saga, and a stock rejection lists each one."""
 
+FALLBACK_NAME_LIMIT = 100  # orders.customers.first_name, not the shipping recipient.
+
 
 @dataclass(frozen=True)
 class PlaceOrderLineRequest:
@@ -71,10 +73,11 @@ class PlaceOrderCommandHandler:
             .max_items("Items", command.items, MAX_ORDER_LINES)
             .max_length("IdempotencyKey", (command.idempotency_key or "").strip(), 100)
         )
-        for idx, line in enumerate(command.items):
-            v.not_empty_uuid(f"Items[{idx}].ProductId", line.product_id)
-            v.greater_than(f"Items[{idx}].Quantity", line.quantity, 0)
-            v.less_than_or_equal(f"Items[{idx}].Quantity", line.quantity, 10_000)
+        if len(command.items) <= MAX_ORDER_LINES:
+            for idx, line in enumerate(command.items):
+                v.not_empty_uuid(f"Items[{idx}].ProductId", line.product_id)
+                v.greater_than(f"Items[{idx}].Quantity", line.quantity, 0)
+                v.less_than_or_equal(f"Items[{idx}].Quantity", line.quantity, 10_000)
 
         err = v.build_error()
         if err is not None:
@@ -108,16 +111,21 @@ class PlaceOrderCommandHandler:
             fallback_name = (
                 command.recipient_name.strip()
                 if command.recipient_name and command.recipient_name.strip()
-                else command.fallback_email.split("@")[0]
+                else command.fallback_email.partition("@")[0].strip()
             )
             customer = Customer.create(
                 customer_id=command.customer_id,
                 email=command.fallback_email,
-                first_name=fallback_name,
+                first_name=fallback_name[:FALLBACK_NAME_LIMIT],
                 last_name="",
                 created_at_utc=now,
             )
             self._db.insert_fallback_customer(customer)
+            await self._db.save_changes()
+            # A concurrent Users event can win the insert. Snapshot the profile that actually exists.
+            customer = await self._db.get_customer(command.customer_id)
+            if customer is None:
+                raise RuntimeError("Order customer missing after fallback insert.")
 
         # Consolidate duplicate product lines while preserving insertion order
         consolidated: dict[UUID, int] = {}
@@ -207,7 +215,7 @@ class PlaceOrderRequest(RequestModel):
     shippingCity: str = ""
     shippingCountry: str = ""
     shippingPostalCode: str = ""
-    items: list[OrderLineItemInput] = []
+    items: list[OrderLineItemInput | None] | None = None
 
 
 def register_place_order_endpoint(
@@ -219,7 +227,11 @@ def register_place_order_endpoint(
         auth: AuthContext = Depends(require_permission(ORDERS_CREATE)),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> Response:
-        lines = tuple(PlaceOrderLineRequest(product_id=i.productId, quantity=i.quantity) for i in body.items)
+        # One line beyond the limit is enough for the command to report Items.MaxLength.
+        lines = tuple(
+            PlaceOrderLineRequest(item.productId, item.quantity) if item else PlaceOrderLineRequest(EMPTY_UUID, 0)
+            for item in (body.items or [])[: MAX_ORDER_LINES + 1]
+        )
         res = await handler(
             PlaceOrderCommand(
                 customer_id=auth.user_id,
