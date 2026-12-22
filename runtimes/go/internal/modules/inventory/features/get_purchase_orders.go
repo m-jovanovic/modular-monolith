@@ -68,7 +68,7 @@ func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, page, pageSize in
 
 func GetPurchaseOrdersEndpoint(h *GetPurchaseOrdersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		page, pageSize := web.PagingFromQuery(r)
+		page, pageSize := web.PagingFromQuery(r.URL.Query())
 		result, err := h.Handle(r.Context(), page, pageSize)
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

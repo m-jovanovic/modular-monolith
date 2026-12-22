@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.orders.database;
 
+import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
@@ -103,9 +104,17 @@ public final class OrdersDb {
      * they are only written when the order is placed.
      */
     public Optional<Order> getOrderForUpdate(UUID id) {
+        return getOrderForUpdate(id, null);
+    }
+
+    public Optional<Order> getOrderForUpdate(UUID id, UUID customerId) {
+        SqlFilters filters = new SqlFilters().and("id = ?", id);
+        if (customerId != null) {
+            filters.and("customer_id = ?", customerId);
+        }
         return jdbc.query(
                 "SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc "
-                        + "FROM orders.orders WHERE id = ? FOR UPDATE",
+                        + "FROM orders.orders" + filters.where() + " FOR UPDATE",
                 (rs, n) -> Order.rehydrate(
                         rs.getObject("id", UUID.class),
                         rs.getString("order_number"),
@@ -128,7 +137,7 @@ public final class OrdersDb {
                         rs.getTimestamp("created_at_utc").toInstant(),
                         rs.getTimestamp("updated_at_utc").toInstant(),
                         List.of()),
-                id).stream().findFirst();
+                filters.args()).stream().findFirst();
     }
     public void insert(Order o) {
         jdbc.update(

@@ -97,6 +97,11 @@ func TestCatalogEndpointsReturn500WhenTheDatabaseFails(t *testing.T) {
 	expectStatus(t, mux, http.StatusBadRequest, []route{
 		{http.MethodPost, "/api/catalog/categories", `{"slug":"bad slug!","name":""}`},
 		{http.MethodPost, "/api/catalog/products", `{"sku":""}`},
+		{http.MethodPost, "/api/catalog/products", strings.Replace(product, `"weightGrams":100`, `"weightGrams":100,"publishImmediately":null`, 1)},
+		{http.MethodPost, "/api/catalog/products", strings.Replace(product, `"USD"`, `"US "`, 1)},
+		{http.MethodPost, "/api/catalog/products", strings.Replace(product, `"USD"`, `" USD"`, 1)},
+		{http.MethodPost, "/api/catalog/products", strings.Replace(product, `"weightGrams":100`, `"weightGrams":2147483648`, 1)},
+		{http.MethodPut, "/api/catalog/products/" + id, `{"name":"Widget","weightGrams":2147483648}`},
 		{http.MethodPut, "/api/catalog/products/" + id + "/price", `{"unitPrice":-1}`},
 	})
 	if _, err := mod.PublicAPI.GetActiveProductsByIDs(context.Background(), []uuid.UUID{uid}); err == nil {

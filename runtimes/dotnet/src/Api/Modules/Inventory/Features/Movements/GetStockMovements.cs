@@ -3,10 +3,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Inventory.Features.Movements;
 
@@ -32,9 +32,10 @@ internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        StockMovementResponse[] movements = (await connection.QueryAsync<StockMovementResponse>(
+        StockMovementResponse[] movements = (await connection.QueryAsync<StockMovementResponse>(new CommandDefinition(
             Sql(where),
-            new { query.ProductId, Limit = limit })).ToArray();
+            new { query.ProductId, Limit = limit },
+            cancellationToken: cancellationToken))).ToArray();
 
         return Result.Success<IReadOnlyCollection<StockMovementResponse>>(movements);
     }

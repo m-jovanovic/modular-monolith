@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
@@ -11,6 +13,26 @@ namespace ModularMonolith.UnitTests.Common;
 public sealed class OutboxWorkerCountTests
 {
     private static readonly string[] Schemas = ["users", "catalog", "inventory", "orders", "shipments"];
+
+    [Theory]
+    [InlineData("MaxPoolSize=11", 11, 256)]
+    [InlineData("Maximum Pool Size=25;Max Auto Prepare=0", 25, 0)]
+    [InlineData("Minimum Pool Size=4", 64, 256)]
+    [InlineData("Application Name=Test Pool Size", 64, 256)]
+    public void DataSource_RespectsExplicitPoolAndPreparationSettings(string settings, int poolSize, int maxAutoPrepare)
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Database"] = $"Host=localhost;{settings}" })
+            .Build();
+        ServiceCollection services = new();
+        services.AddSingleton(configuration);
+        services.AddCommonInfrastructure(configuration, "pool-tests");
+        using ServiceProvider provider = services.BuildServiceProvider();
+        NpgsqlConnectionStringBuilder actual = new(provider.GetRequiredService<NpgsqlDataSource>().ConnectionString);
+
+        Assert.Equal(poolSize, actual.MaxPoolSize);
+        Assert.Equal(maxAutoPrepare, actual.MaxAutoPrepare);
+    }
 
     [Theory]
     // configured, pool limit, modules -> effective

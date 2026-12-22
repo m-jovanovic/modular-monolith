@@ -3,10 +3,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
@@ -58,9 +58,10 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
             LIMIT @PageSize OFFSET @Offset
             """;
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             sql,
-            new { query.LowStockOnly, PageSize = pageSize, Offset = offset });
+            new { query.LowStockOnly, PageSize = pageSize, Offset = offset },
+            cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         StockItemResponse[] items = (await multi.ReadAsync<StockItemResponse>()).ToArray();
         return new PagedList<StockItemResponse>(items, page, pageSize, totalCount);

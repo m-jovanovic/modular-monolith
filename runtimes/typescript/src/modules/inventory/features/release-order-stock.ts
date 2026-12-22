@@ -13,9 +13,9 @@ export interface ReleaseOrderStockCommand {
 export class ReleaseOrderStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: ReleaseOrderStockCommand): Promise<Result<void>> {
@@ -28,10 +28,7 @@ export class ReleaseOrderStockCommandHandler {
       }
 
       const utcNow = this.deps.clock();
-      const productIds = Array.from(
-        new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
       if (!reservation.markReleased(utcNow)) {
         return Result.ok();

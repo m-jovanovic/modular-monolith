@@ -65,7 +65,7 @@ else
 
     READY=false
     for _ in $(seq 1 150); do
-      if docker exec "${CONTAINER_NAME}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+      if docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
         READY=true
         break
       fi

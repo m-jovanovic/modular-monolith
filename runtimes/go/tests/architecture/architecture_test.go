@@ -206,6 +206,9 @@ func boundaryViolations(pkgs map[string]*parsedPkg) (violations []string) {
 			if !ok || !strings.HasPrefix(imp, modulePrefix+"/") {
 				continue
 			}
+			if relPkg == "internal/common" || strings.HasPrefix(relPkg, "internal/common/") {
+				violations = append(violations, fmt.Sprintf("shared kernel violation: '%s' imports '%s'; common cannot depend on modules", relPkg, imp))
+			}
 			if targetKind == "" && relPkg != "cmd/modular-monolith-api" {
 				violations = append(violations, fmt.Sprintf("composition root violation: '%s' imports module root '%s' (only cmd/modular-monolith-api may)", relPkg, imp))
 			}
@@ -360,6 +363,9 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 					}
 				}
 			}
+			if len(handlers) > 1 {
+				t.Errorf("%s/features/%s: multiple use cases in one file: %v", mod, e.Name(), handlers)
+			}
 			for _, d := range file.Decls {
 				fd, ok := d.(*ast.FuncDecl)
 				if !ok || fd.Recv != nil || !strings.HasSuffix(fd.Name.Name, "Endpoint") {
@@ -417,7 +423,7 @@ func TestPackageDependencyGraphIsStrictlyAcyclic(t *testing.T) {
 	}
 }
 
-var sqlIndicatorRe = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT\s+INTO|MERGE\s+INTO|UPDATE\s+[\w."]+(?:\s+(?:AS\s+)?\w+)?\s+SET|DELETE\s+FROM|TRUNCATE|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
+var sqlIndicatorRe = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT\s+INTO|MERGE\s+INTO|UPDATE\s+[\w."]+(?:\s*\.\s*[\w"]+)?(?:\s+(?:AS\s+)?[\w"]+)?\s+SET|DELETE\s+FROM|TRUNCATE|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
 
 type sqlStatement struct{ file, text string }
 
@@ -850,5 +856,21 @@ func TestUnregisteredModulesAreUnderEveryRule(t *testing.T) {
 				t.Errorf("expected an error with %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestSQLReferencesIncludeQuotedNamesAndUpdateAliases(t *testing.T) {
+	for query, want := range map[string][]string{
+		`SELECT * FROM "orders"."orders" o JOIN "users" . users u ON u.id = o.customer_id FOR UPDATE`: {"orders.orders", "users.users"},
+		`UPDATE "public"."users" AS u SET email = $1`:                                                 {"public.users"},
+		`UPDATE "users" u SET email = $1`:                                                             {"users"},
+		`INSERT INTO users.roles VALUES ($1) ON CONFLICT DO UPDATE SET name = $1`:                     {"users.roles"},
+	} {
+		if got := referencedTables(query); !slices.Equal(got, want) {
+			t.Errorf("%s: references %v, want %v", query, got, want)
+		}
+		if !sqlIndicatorRe.MatchString(query) {
+			t.Errorf("%s: not recognised as SQL", query)
+		}
 	}
 }

@@ -32,12 +32,13 @@ export class TrustedProxies {
       if (entry.length === 0) {
         continue;
       }
-      const [rawAddress = "", rawPrefix] = entry.split("/", 2);
+      const [rawAddress = "", rawPrefix, extra] = entry.split("/");
       const address = unmap(rawAddress);
       const type = family(address);
       const maxPrefix = type === "ipv4" ? 32 : 128;
-      const prefix = rawPrefix === undefined ? maxPrefix : Number(rawPrefix);
-      if (type === null || !Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
+      // Number("") is zero, so a trailing slash must not silently trust the entire address family.
+      const prefix = rawPrefix === undefined ? maxPrefix : /^\d+$/.test(rawPrefix) ? Number(rawPrefix) : NaN;
+      if (type === null || extra !== undefined || !Number.isInteger(prefix) || prefix > maxPrefix) {
         throw new Error(`ForwardedHeaders__TrustedProxies: '${entry}' is not an IP address or CIDR range.`);
       }
       proxies.trusted.addSubnet(address, prefix, type);

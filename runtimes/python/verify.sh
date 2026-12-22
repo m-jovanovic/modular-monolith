@@ -59,7 +59,7 @@ find_ruff() {
 wait_postgres_ready() {
     local container_name="$1"
     for _ in $(seq 1 150); do
-        if docker exec "$container_name" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+        if docker exec "$container_name" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2

@@ -176,25 +176,8 @@ func RunInTx(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Contex
 		return fn(ctx, tx, onCommit)
 	}
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var callbacks []func()
-	addCallback := func(cb func()) {
-		callbacks = append(callbacks, cb)
-	}
-
-	if err := fn(ctx, tx, addCallback); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	for _, cb := range callbacks {
-		cb()
-	}
-	return nil
+	return ExecuteWithNewTx(ctx, pool, func(txCtx context.Context, tx pgx.Tx) error {
+		_, afterCommit, _ := AmbientTx(txCtx)
+		return fn(txCtx, tx, afterCommit)
+	})
 }

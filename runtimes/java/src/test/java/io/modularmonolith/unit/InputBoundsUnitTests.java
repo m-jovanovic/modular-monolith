@@ -51,7 +51,7 @@ class InputBoundsUnitTests {
     void anOrderHasAtMostOneHundredLines() {
         PlaceOrderCommandHandler handler = new PlaceOrderCommandHandler(null, null, null);
         List<PlaceOrderLineRequest> tooMany = IntStream.range(0, PlaceOrderCommandHandler.MAX_LINES + 1)
-                .mapToObj(i -> new PlaceOrderLineRequest(UUID.randomUUID(), 1))
+                .mapToObj(i -> new PlaceOrderLineRequest(UUID.randomUUID(), 0))
                 .toList();
         assertEquals(List.of("Items.MaxLength"), errorCodes(handler.handle(order(tooMany))));
     }
