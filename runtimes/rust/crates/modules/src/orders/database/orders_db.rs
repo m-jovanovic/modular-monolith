@@ -105,18 +105,17 @@ impl OrdersDb {
     pub async fn apply_saga_change(
         &self,
         order_id: Uuid,
-        change: impl FnOnce(&mut Order),
+        change: impl FnOnce(&mut Order) -> bool,
     ) -> AppResult<()> {
         self.in_tx(async {
             let Some(mut order) = self.get_order_by_id_for_update(order_id).await? else {
                 return Ok(());
             };
-            let updated_before = order.updated_at_utc;
-            change(&mut order);
-            let events = order.take_domain_events();
-            if order.updated_at_utc == updated_before && events.is_empty() {
+            // Two real transitions can share a timestamp. Ask the aggregate what changed.
+            if !change(&mut order) {
                 return Ok(());
             }
+            let events = order.take_domain_events();
             self.update_order(&order, &events).await
         })
         .await

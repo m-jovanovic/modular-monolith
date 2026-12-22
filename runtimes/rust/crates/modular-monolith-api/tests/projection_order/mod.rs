@@ -54,6 +54,15 @@ async fn projections_end_in_the_same_state_whichever_order_their_events_are_hand
 
     app.shutdown().await;
     app.pool.close().await;
+    let users = std::sync::Arc::downgrade(&app.users);
+    let orders = std::sync::Arc::downgrade(&app.orders);
+    let inventory = std::sync::Arc::downgrade(&app.inventory);
+    let shipments = std::sync::Arc::downgrade(&app.shipments);
+    drop(app);
+    assert!(users.upgrade().is_none());
+    assert!(orders.upgrade().is_none());
+    assert!(inventory.upgrade().is_none());
+    assert!(shipments.upgrade().is_none());
 }
 
 /// What the stock item of a product looks like: on hand, reserved, reorder threshold, flag.
@@ -320,6 +329,16 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
     .await
     .expect("product");
 
+    check_fallback(app, product_id, None, "fallback").await;
+    check_fallback(app, product_id, Some("🌱".repeat(200)), &"🌱".repeat(100)).await;
+}
+
+async fn check_fallback(
+    app: &ModularMonolithApp,
+    product_id: Uuid,
+    recipient: Option<String>,
+    expected_name: &str,
+) {
     let id = Uuid::now_v7();
     PlaceOrderHandler::handle(
         &app.orders.db,
@@ -328,7 +347,7 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
         PlaceOrderCommand {
             customer_id: id,
             fallback_email: Some("fallback@order.io".into()),
-            recipient_name: None,
+            recipient_name: recipient,
             shipping_street: "1 Main".into(),
             shipping_city: "Austin".into(),
             shipping_country: "USA".into(),
@@ -344,7 +363,7 @@ async fn registration_replaces_the_placement_fallback_customer(app: &ModularMono
     .expect("order placed for a customer Orders has not seen yet");
     assert_eq!(
         customer(app, id).await,
-        row("fallback@order.io", ("fallback", ""), None)
+        row("fallback@order.io", (expected_name, ""), None)
     );
 
     handle_registered(

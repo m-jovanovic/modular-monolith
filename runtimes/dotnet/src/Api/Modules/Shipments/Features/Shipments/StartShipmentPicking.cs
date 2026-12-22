@@ -6,8 +6,8 @@ using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
-using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Common.Web;
+using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Modules.Shipments.Database;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
 

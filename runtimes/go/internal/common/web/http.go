@@ -3,8 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,7 +155,7 @@ func decode(r *http.Request, dst any, optional bool) (domain.Error, bool) {
 		return invalidJSON(), false
 	}
 	var raw any
-	if json.Unmarshal(body, &raw) != nil || json.Unmarshal(body, dst) != nil || hasDisallowedNull(raw, reflect.TypeOf(dst)) {
+	if json.Unmarshal(body, &raw) != nil || raw == nil || json.Unmarshal(body, dst) != nil || hasDisallowedNull(raw, reflect.TypeOf(dst)) {
 		return invalidJSON(), false
 	}
 	return domain.Error{}, true
@@ -313,8 +311,7 @@ func knownMethod(method string) string {
 // TraceAndRecoveryMiddleware extracts or generates W3C traceparent, recovers panics as 500 ProblemDetails, and records HTTP server spans.
 func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		incomingTP := strings.TrimSpace(r.Header.Get("traceparent"))
-		activeTP := ensureValidTraceParent(incomingTP)
+		activeTP := ensureValidTraceParent(strings.TrimSpace(r.Header.Get("traceparent")))
 		w.Header().Set("traceparent", activeTP)
 
 		route := new(string)
@@ -332,7 +329,7 @@ func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) htt
 					tracer.RecordSpan(
 						fmt.Sprintf("%s %s", r.Method, r.URL.Path),
 						common.SpanKindServer,
-						incomingTP,
+						activeTP,
 						startUTC,
 						time.Now().UTC(),
 						map[string]string{
@@ -356,7 +353,7 @@ func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) htt
 			tracer.RecordSpan(
 				fmt.Sprintf("%s %s", r.Method, r.URL.Path),
 				common.SpanKindServer,
-				incomingTP,
+				activeTP,
 				startUTC,
 				time.Now().UTC(),
 				map[string]string{
@@ -371,17 +368,9 @@ func TraceAndRecoveryMiddleware(tracer *common.Telemetry, next http.Handler) htt
 }
 
 func ensureValidTraceParent(tp string) string {
-	parts := strings.Split(tp, "-")
-	if len(parts) == 4 && len(parts[1]) == 32 && len(parts[2]) == 16 {
-		if _, e1 := hex.DecodeString(parts[1]); e1 == nil {
-			if _, e2 := hex.DecodeString(parts[2]); e2 == nil {
-				return strings.ToLower(tp)
-			}
-		}
+	if _, _, ok := common.ParseW3CTraceParent(tp); ok {
+		return strings.ToLower(tp)
 	}
-	tb := make([]byte, 16)
-	sb := make([]byte, 8)
-	_, _ = rand.Read(tb)
-	_, _ = rand.Read(sb)
-	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(tb), hex.EncodeToString(sb))
+	_, _, _, root := common.GenerateChildOrRootTraceParent("")
+	return root
 }

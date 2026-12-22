@@ -13,6 +13,6 @@ public final class ShipmentsInboxRegistrar {
         inbox.subscribe(subscriptions, "shipments.order-stock-reserved",
                 new OrderStockReservedIntegrationEventHandler(facade::createShipmentForOrder));
         inbox.subscribe(subscriptions, "shipments.order-cancelled",
-                new OrderCancelledIntegrationEventHandler(cmd -> facade.cancelByOrder(cmd.orderId(), cmd.orderNumber())));
+                new OrderCancelledIntegrationEventHandler(facade::cancelByOrder));
     }
 }

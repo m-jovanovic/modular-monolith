@@ -3,10 +3,10 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Inventory.Domain.Stock;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
@@ -38,7 +38,8 @@ internal sealed class GetStockByProductQueryHandler(NpgsqlDataSource dataSource)
             WHERE s.product_id = @ProductId
             """;
 
-        StockItemResponse? item = await connection.QuerySingleOrDefaultAsync<StockItemResponse>(sql, query);
+        StockItemResponse? item = await connection.QuerySingleOrDefaultAsync<StockItemResponse>(
+            new CommandDefinition(sql, query, cancellationToken: cancellationToken));
         return item is null
             ? Result.Failure<StockItemResponse>(InventoryErrors.StockItemNotFound(query.ProductId))
             : item;

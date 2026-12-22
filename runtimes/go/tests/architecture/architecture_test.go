@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,6 +135,9 @@ func TestModulesOnlyUseOtherModulesThroughTheirContracts(t *testing.T) {
 			targetModule, targetKind, ok := modulePackage(strings.TrimPrefix(imp, modulePrefix+"/"))
 			if !ok || !strings.HasPrefix(imp, modulePrefix+"/") {
 				continue
+			}
+			if relPkg == "internal/common" || strings.HasPrefix(relPkg, "internal/common/") {
+				t.Errorf("shared kernel violation: '%s' imports '%s'; common cannot depend on modules", relPkg, imp)
 			}
 			if targetKind == "" && relPkg != "cmd/modular-monolith-api" {
 				t.Errorf("composition root violation: '%s' imports module root '%s' (only cmd/modular-monolith-api may)", relPkg, imp)
@@ -284,6 +288,9 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 					}
 				}
 			}
+			if len(handlers) > 1 {
+				t.Errorf("%s/features/%s: multiple use cases in one file: %v", mod, e.Name(), handlers)
+			}
 			for _, d := range file.Decls {
 				fd, ok := d.(*ast.FuncDecl)
 				if !ok || fd.Recv != nil || !strings.HasSuffix(fd.Name.Name, "Endpoint") {
@@ -341,12 +348,13 @@ func TestPackageDependencyGraphIsStrictlyAcyclic(t *testing.T) {
 	}
 }
 
+const sqlIdentifier = `(?:"[a-z_][a-z0-9_]*"|[a-z_][a-z0-9_]*)`
+const sqlTableRef = `(` + sqlIdentifier + `(?:\s*\.\s*` + sqlIdentifier + `)*)`
+
 var (
-	// Matches FROM <ref>, JOIN <ref>, INSERT INTO <ref>, CREATE [UNIQUE] TABLE [IF NOT EXISTS] <ref>.
-	sqlTableClauseRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INSERT\s+INTO|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+([a-zA-Z_][a-zA-Z0-9_.]*)`)
-	// Matches UPDATE <ref> SET (avoiding "FOR UPDATE" and "DO UPDATE SET").
-	sqlUpdateTableRe = regexp.MustCompile(`(?i)(?:^|[\s;])UPDATE\s+([a-zA-Z_][a-zA-Z0-9_.]*)\s+SET\b`)
-	sqlIndicatorRe   = regexp.MustCompile(`(?i)\b(SELECT|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
+	sqlTableClauseRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INSERT\s+INTO|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+` + sqlTableRef)
+	sqlUpdateTableRe = regexp.MustCompile(`(?i)(?:^|[\s;])UPDATE\s+` + sqlTableRef + `(?:\s+(?:AS\s+)?` + sqlIdentifier + `)?\s+SET\b`)
+	sqlIndicatorRe   = regexp.MustCompile(`(?i)\b(SELECT|INSERT\s+INTO|DELETE\s+FROM|CREATE\s+SCHEMA|CREATE\s+TABLE)\b`)
 )
 
 func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
@@ -382,7 +390,7 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 					return true
 				}
 				val, err := strconv.Unquote(lit.Value)
-				if err != nil || !sqlIndicatorRe.MatchString(val) {
+				if err != nil || (!sqlIndicatorRe.MatchString(val) && !sqlUpdateTableRe.MatchString(val)) {
 					return true
 				}
 
@@ -443,18 +451,34 @@ func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 }
 
 func extractSQLTableReferences(sql string) []string {
+	normalize := func(ref string) string {
+		return strings.ReplaceAll(strings.Join(strings.Fields(ref), ""), `"`, "")
+	}
 	var out []string
 	for _, m := range sqlTableClauseRe.FindAllStringSubmatch(sql, -1) {
 		if len(m) > 1 {
-			out = append(out, m[1])
+			out = append(out, normalize(m[1]))
 		}
 	}
 	for _, m := range sqlUpdateTableRe.FindAllStringSubmatch(sql, -1) {
 		if len(m) > 1 {
 			if !strings.EqualFold(m[1], "SET") {
-				out = append(out, m[1])
+				out = append(out, normalize(m[1]))
 			}
 		}
 	}
 	return out
+}
+
+func TestSQLReferencesIncludeQuotedNamesAndUpdateAliases(t *testing.T) {
+	for query, want := range map[string][]string{
+		`SELECT * FROM "orders"."orders" o JOIN "users" . users u ON u.id = o.customer_id FOR UPDATE`: {"orders.orders", "users.users"},
+		`UPDATE "public"."users" AS u SET email = $1`:                                                 {"public.users"},
+		`UPDATE "users" u SET email = $1`:                                                             {"users"},
+		`INSERT INTO users.roles VALUES ($1) ON CONFLICT DO UPDATE SET name = $1`:                     {"users.roles"},
+	} {
+		if got := extractSQLTableReferences(query); !slices.Equal(got, want) {
+			t.Errorf("%s: references %v, want %v", query, got, want)
+		}
+	}
 }

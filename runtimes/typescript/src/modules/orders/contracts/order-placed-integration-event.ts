@@ -7,6 +7,7 @@ export interface OrderPlacedIntegrationEvent extends IIntegrationEvent {
   readonly orderNumber: string;
   readonly customerId: string;
   readonly customerName: string;
+  readonly recipientName?: string | null;
   readonly customerEmail: string;
   readonly shippingStreet: string;
   readonly shippingCity: string;
@@ -22,6 +23,7 @@ export function createOrderPlacedIntegrationEvent(params: {
   orderNumber: string;
   customerId: string;
   customerName: string;
+  recipientName?: string | null;
   customerEmail: string;
   shippingStreet: string;
   shippingCity: string;
@@ -37,6 +39,7 @@ export function createOrderPlacedIntegrationEvent(params: {
     orderNumber: params.orderNumber,
     customerId: params.customerId,
     customerName: params.customerName,
+    recipientName: params.recipientName ?? params.customerName,
     customerEmail: params.customerEmail,
     shippingStreet: params.shippingStreet,
     shippingCity: params.shippingCity,
