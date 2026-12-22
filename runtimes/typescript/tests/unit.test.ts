@@ -1541,6 +1541,10 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markShipped("UPS", "TRK-OTHER", LATER);
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-3");
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markDelivered(LATER);
     order.markShipped("UPS", "TRK-OTHER", LATEST);
 

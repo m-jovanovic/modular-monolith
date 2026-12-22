@@ -295,7 +295,7 @@ export class Order extends Entity {
   }
 
   public markShipped(carrier: string, trackingCode: string, utcNow: Date): void {
-    if (this.props.status === "Cancelled" || this.props.status === "StockRejected") {
+    if (this.props.status === "Cancelled" || this.props.status === "StockRejected" || this.props.status === "Shipped") {
       return;
     }
     if (this.props.status === "Delivered") {
