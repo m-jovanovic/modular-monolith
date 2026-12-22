@@ -1,10 +1,8 @@
-# React + TailwindCSS UI Guidelines (`web/`)
+# Operations console (`web/`)
 
-`web` is a lightweight, practical React 19 + TypeScript + Vite + TailwindCSS v4 single-page console for operating and inspecting the modular monolith.
+React 19, TypeScript, Vite and Tailwind CSS v4. `npm run build` type-checks and bundles; `npm run test:coverage` needs 90% line coverage.
 
-## Conventions
-
-- **API Layer (`src/api.ts`)**: Keep all `fetch` calls and TypeScript DTO interfaces centralized in `src/api.ts`. Parse RFC 9457 `ProblemDetails` (`detail`, `title`, and `errors[]` from `ValidationError`) so backend domain errors surface cleanly in UI toast notifications.
-- **Authentication & Permissions**: Attach `Authorization: Bearer <accessToken>` on protected endpoints and gate mutating controls using `session.permissions.includes('<module>:<action>')` matching the backend permission codes.
-- **Eventual Consistency UX**: Cross-module side effects (e.g., `Catalog` publish provisioning `Inventory` stock, or `Orders` placement awaiting `Inventory` reservation) complete asynchronously over the event bus (in-memory or RabbitMQ). Poll briefly or trigger a workspace refresh after mutating commands so status transitions (`PendingStock` -> `Confirmed` / `StockRejected`) render smoothly.
-- **Verification**: Always run `npm run build` inside `web` (`tsc -b && vite build`) to ensure zero TypeScript or Vite bundling errors.
+- All `fetch` calls and API types live in `src/api.ts`, which also turns `ProblemDetails` into the errors the UI shows.
+- Hide an action the user has no permission for. The codes come from the session and match the ones on the backend's endpoints.
+- Work in other modules finishes after the response (an order goes from `PendingStock` to `Confirmed`), so refresh again shortly after a command that starts it.
+- A new API path outside `/api/`, `/health` and `/ready` needs a proxy entry in both `nginx.conf` and `vite.config.ts`.

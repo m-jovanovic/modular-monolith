@@ -71,20 +71,21 @@ if [ "${#pyfiles[@]}" -gt 0 ]; then
   fi
 fi
 
-# Schema per module: one cumulative InitialCreate migration per module, and every runtime's schema copy in sync.
-mapfile -t migrations < <(pick '^runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrations/')
-if [ "${#migrations[@]}" -gt 0 ]; then
-  for dir in $(printf '%s\n' "${migrations[@]}" | xargs -n1 dirname | sort -u); do
+# Schema per module: one cumulative InitialCreate migration per module, and every runtime's generated schema in sync.
+migrations="$(pick '^runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrations/')"
+schemas="$(pick '^runtimes/((go|rust|python)/.*/database/schema\.sql|java/src/main/resources/db/.*\.sql|typescript/.*/database/schema-sql\.ts)$')"
+if [ -n "$migrations$schemas" ]; then
+  for dir in $([ -z "$migrations" ] || xargs -n1 dirname <<<"$migrations" | sort -u); do
     count="$(find "$dir" -maxdepth 1 -name '*.cs' ! -name '*.Designer.cs' ! -name '*ModelSnapshot.cs' | wc -l)"
     if [ "$count" -gt 1 ]; then
-      echo "pre-commit: $dir has $count migrations. Fold the change into InitialCreate (see .agents/skills/database-migrations)." >&2
+      echo "pre-commit: $dir has $count migrations. Fold the change into InitialCreate (see 'Schema changes' in AGENTS.md)." >&2
       failed=1
     fi
   done
   if command -v dotnet >/dev/null 2>&1; then
-    echo "pre-commit: migrations changed, checking the runtime schema copies..." >&2
+    echo "pre-commit: the schema changed, checking the generated schema files against the migrations..." >&2
     dotnet run scripts/SyncRuntimeSchemas.cs -- --check ||
-      { echo "pre-commit: run 'dotnet run scripts/SyncRuntimeSchemas.cs' and stage the result." >&2; failed=1; }
+      { echo "pre-commit: change the .NET entities, never the generated files. Then run 'dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>' and stage the result." >&2; failed=1; }
   else
     skip dotnet "the runtime schema sync check"
   fi
