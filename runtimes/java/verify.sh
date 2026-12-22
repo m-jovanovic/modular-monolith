@@ -78,7 +78,9 @@ wait_postgres_ready() {
 wait_rabbitmq_ready() {
     local container="$1"
     for _ in $(seq 1 300); do
-        if docker exec "$container" rabbitmq-diagnostics -q check_port_connectivity >/dev/null 2>&1; then
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if [[ "$(docker logs "$container" 2>&1)" == *"Server startup complete"* ]]; then
             return 0
         fi
         sleep 0.5
