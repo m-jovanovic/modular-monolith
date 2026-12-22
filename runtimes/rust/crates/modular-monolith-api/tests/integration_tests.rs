@@ -878,6 +878,25 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         StatusCode::CONFLICT
     );
 
+    for currency in [" U ", " USD "] {
+        let response = client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "BAD-CURRENCY",
+                "name": "NVMe",
+                "unitPrice": 100,
+                "currency": currency,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.text().await.unwrap().contains("Currency.Length"));
+    }
+
     // Create Draft product, update details, publish, update price, discontinue
     let draft_resp = client
         .post(format!("{base}/api/catalog/products"))
