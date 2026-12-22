@@ -107,6 +107,9 @@ public final class OrdersReadQueries {
         return PagedList.of(orders, page, pageSize, totalCount[0]);
     }
     public OrdersOverviewRow computeOverview(UUID customerId) {
+        // Finish the revenue query before acquiring the connection for the counts. Running a second
+        // query inside the row mapper can exhaust the pool under concurrent overview requests.
+        List<CurrencyAmountRow> revenue = revenueByCurrency(customerId);
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
@@ -127,7 +130,7 @@ public final class OrdersReadQueries {
                         rs.getInt("shipped_count"),
                         rs.getInt("delivered_count"),
                         rs.getInt("rejected_cancelled"),
-                        revenueByCurrency(customerId)), filters.args());
+                        revenue), filters.args());
     }
 
     /** Confirmed revenue per currency, ordered by currency: amounts in different currencies are never added. */
