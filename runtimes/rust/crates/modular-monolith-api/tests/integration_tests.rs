@@ -2247,6 +2247,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users insert tx");
+    // A role added by a deployment may not be in the built-in Role enum.
+    sqlx::query("INSERT INTO users.roles (name) VALUES ('CustomReader') ON CONFLICT DO NOTHING")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, 'CustomReader')")
+        .bind(tx_user_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
 
     run_in_module_tx(&app.pool, "users", &wakeup, async {
         run_in_module_tx(&app.pool, "users", &wakeup, async {
@@ -2265,9 +2275,11 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users update tx");
-    assert!(GetUserHandler::handle(&app.users.pool, tx_user_id)
+    let updated = GetUserHandler::handle(&app.users.pool, tx_user_id)
         .await
-        .is_ok());
+        .unwrap();
+    assert_eq!(updated.first_name, "TxUpdated");
+    assert_eq!(updated.roles, ["CustomReader", "Customer"]);
 
     // Rollback branch of run_in_module_tx
     let rollback_res: Result<(), AppError> = run_in_module_tx(&app.pool, "users", &wakeup, async {
