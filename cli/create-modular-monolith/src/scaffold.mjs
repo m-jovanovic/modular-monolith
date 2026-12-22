@@ -419,6 +419,7 @@ export async function scaffoldProject({
     for (const docRel of [
       ["docs", "assets", "logo.svg"],
       ["docs", "assets", "banner.svg"],
+      ["docs", "cross-module-reports.md"],
       ["docs", "service-extraction-gateway.md"],
       ["docs", "pluggable-event-bus.md"],
       ["LICENSE"],
