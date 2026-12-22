@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { assertMigrationOrder, type SchemaMigration } from "../src/common/migration.js";
 import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
 
@@ -45,6 +46,28 @@ function discoverModules(root: string): readonly ModuleDescriptor[] {
 }
 
 const MODULES = discoverModules(PROJECT_ROOT);
+
+// Schema SQL (the baseline and the numbered migrations) is scanned as text, with comments, string literals and the uses
+// of FROM and UPDATE that name no table removed first.
+const SCHEMA_SQL_NOISE = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g;
+const SCHEMA_SQL_NO_REFERENCE =
+  /\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b/gi;
+const SCHEMA_SQL_CTE = /\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(/gi;
+const SCHEMA_SQL_TABLE =
+  /\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?/gi;
+
+/** Every table, view, sequence and index the schema SQL names, in lowercase and as written (`schema.table`). */
+function schemaSqlReferences(rawSql: string): string[] {
+  const sql = rawSql.replace(SCHEMA_SQL_NOISE, " ").replaceAll('"', "").replace(SCHEMA_SQL_NO_REFERENCE, " ");
+  const ctes = new Set([...sql.matchAll(SCHEMA_SQL_CTE)].map((m) => m[1]!.toLowerCase()));
+  return [...sql.matchAll(SCHEMA_SQL_TABLE)]
+    .map((m) => ({ clause: m[1]!.toUpperCase(), reference: m[2]!.toLowerCase(), isCall: m[3] !== undefined }))
+    .filter(({ clause, reference, isCall }) =>
+      // FROM and JOIN can also name a common table expression or call a function.
+      !((clause === "FROM" || clause === "JOIN") && (isCall || ctes.has(reference))),
+    )
+    .map(({ reference }) => reference);
+}
 
 function normalizeRelPath(root: string, absPath: string): string {
   return path.relative(root, absPath).split(path.sep).join("/");
@@ -564,13 +587,66 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
 
   for (const mod of MODULES) {
     it(`SQL Schema-per-Module Guardrail: '${mod.folder}' SQL queries only target '${mod.schema}.<table>'`, () => {
-      assert.deepEqual(scanSql(ALL_PARSED, mod, MODULES).violations, []);
+      // The "Migrations" test below scans database/migrations.ts, whose SQL has comments and more kinds of statements.
+      const files = ALL_PARSED.filter((f) => !f.relPath.endsWith("/database/migrations.ts"));
+      assert.deepEqual(scanSql(files, mod, MODULES).violations, []);
+    });
+
+    it(`Migrations: '${mod.folder}' lists them in order and they only name tables in '${mod.schema}'`, async () => {
+      const databaseDir = `../src/modules/${mod.folder}/database`;
+      const sqlFiles = fs
+        .readdirSync(path.join(PROJECT_ROOT, "src/modules", mod.folder), { recursive: true })
+        .filter((name) => String(name).endsWith(".sql"));
+      assert.deepEqual(sqlFiles, [], "The build does not copy .sql files. Add the SQL to database/migrations.ts.");
+
+      if (!fs.existsSync(path.join(PROJECT_ROOT, "src/modules", mod.folder, "database/migrations.ts"))) {
+        return; // A new module without a schema yet.
+      }
+      const { MIGRATIONS } = (await import(`${databaseDir}/migrations.js`)) as {
+        MIGRATIONS: readonly SchemaMigration[];
+      };
+      assertMigrationOrder(MIGRATIONS);
+
+      const baseline = Object.values(
+        (await import(`${databaseDir}/schema-sql.js`)) as Record<string, string>,
+      ).join("\n");
+      assert.ok(schemaSqlReferences(baseline).length > 0, "Expected table references in schema-sql.ts");
+      for (const { id, sql } of [{ id: "schema-sql.ts", sql: baseline }, ...MIGRATIONS]) {
+        const foreign = schemaSqlReferences(sql).filter((reference) => !reference.startsWith(`${mod.schema}.`));
+        assert.deepEqual(foreign, [], `${id} names tables outside schema '${mod.schema}' or without a schema`);
+      }
     });
   }
 
   it("the SQL scanner saw the modules' statements", () => {
     // A new module may have no SQL yet, but a scan that finds next to none is broken.
     assert.ok(MODULES.reduce((total, mod) => total + scanSql(ALL_PARSED, mod, MODULES).statements, 0) >= 3);
+  });
+
+  it("Migrations: the schema SQL scanner finds foreign and unqualified tables", () => {
+    const clean = `
+      -- copied from the old notes table
+      ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+      ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name) ON UPDATE CASCADE;
+      CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+      WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
+      INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';`;
+    assert.deepEqual([...new Set(schemaSqlReferences(clean))].sort(), ["users.roles", "users.user_roles", "users.users"]);
+
+    const cases: readonly (readonly [string, readonly string[]])[] = [
+      ["ALTER TABLE accounts ADD COLUMN note text;", ["accounts"]],
+      ["ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", ["billing.accounts"]],
+      ['CREATE TABLE public."notes" (id uuid);', ["public.notes"]],
+      ["CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", ["users.notes", "accounts"]],
+      ["CREATE INDEX ix_note ON accounts (note);", ["accounts"]],
+      ["DROP INDEX IF EXISTS ix_note;", ["ix_note"]],
+      ["UPDATE users.users u SET note = a.note FROM accounts a;", ["users.users", "accounts"]],
+      ["DELETE FROM accounts;", ["accounts"]],
+      ["TRUNCATE billing.accounts;", ["billing.accounts"]],
+    ];
+    for (const [sql, expected] of cases) {
+      assert.deepEqual(schemaSqlReferences(sql), expected, sql);
+    }
   });
 });
 

@@ -49,5 +49,5 @@ flowchart LR
 
 1. **EF Core Configuration**: Every `<Module>DbContext` calls `modelBuilder.HasDefaultSchema(Schemas.<Module>)` and places its `__EFMigrationsHistory`, `outbox_messages`, and `inbox_messages` tables inside `<module_schema>`.
 2. **Offline Model Inspection (`SchemaPerModuleTests`)**: Instantiates every `DbContext` in `ModularMonolith.ArchitectureTests` and verifies every entity and column uses lowercase `snake_case` inside the module's exclusive schema (never `public`).
-3. **Static SQL Literal Scanner (`SchemaPerModuleTests`)**: Parses every SQL string literal inside `runtimes/dotnet/src/Api/Modules/<Module>` and fails the build if any `FROM`, `JOIN`, or `INTO` clause omits the schema prefix or references a foreign schema.
+3. **Static SQL Literal Scanner (`SchemaPerModuleTests`)**: Parses every SQL string literal inside `runtimes/dotnet/src/Api/Modules/<Module>` and fails the build if any `FROM`, `JOIN`, or `INTO` clause omits the schema prefix or references a foreign schema. The other runtimes run the same kind of scan, and also read each module's schema files and numbered migrations.
 4. **Runtime PostgreSQL Verification (`VerifyZeroPublicSchemaTablesAsync` + `ModularMonolith.IntegrationTests`)**: Queries `information_schema.tables` on startup and in Testcontainers tests to assert `public` contains zero base tables.

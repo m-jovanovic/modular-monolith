@@ -25,6 +25,6 @@ public final class CatalogSchemaMigration implements ModuleSchemaMigration {
 
     @Override
     public void migrate() {
-        ModuleSchemaScript.apply(jdbc, "db/catalog.sql");
+        ModuleSchemaScript.apply(jdbc, SCHEMA);
     }
 }

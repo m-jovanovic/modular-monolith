@@ -493,6 +493,99 @@ func sqlViolations(mod module, statements []sqlStatement) (violations []string) 
 	return violations
 }
 
+// Schema files (schema.sql and the numbered migrations) are scanned as text, with comments, string literals and the
+// uses of FROM and UPDATE that name no table removed first.
+var (
+	sqlFileNoiseRe = regexp.MustCompile(`(?is)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
+	sqlFileNoRefRe = regexp.MustCompile(`(?i)\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b`)
+	sqlFileCTERe   = regexp.MustCompile(`(?i)\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(`)
+	sqlFileTableRe = regexp.MustCompile(`(?i)\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?`)
+)
+
+// foreignSQLFileReferences returns every table, view, sequence and index a schema file names outside owned.
+func foreignSQLFileReferences(sql, owned string) (foreign []string, total int) {
+	sql = strings.ReplaceAll(sqlFileNoiseRe.ReplaceAllString(sql, " "), `"`, "")
+	sql = sqlFileNoRefRe.ReplaceAllString(sql, " ")
+	ctes := map[string]bool{}
+	for _, m := range sqlFileCTERe.FindAllStringSubmatch(sql, -1) {
+		ctes[strings.ToLower(m[1])] = true
+	}
+	for _, m := range sqlFileTableRe.FindAllStringSubmatch(sql, -1) {
+		clause, ref := strings.ToUpper(m[1]), strings.ToLower(m[2])
+		// FROM and JOIN can also name a common table expression or call a function.
+		if (clause == "FROM" || clause == "JOIN") && (ctes[ref] || m[3] != "") {
+			continue
+		}
+		total++
+		if !strings.HasPrefix(ref, owned+".") {
+			foreign = append(foreign, m[1]+" "+m[2])
+		}
+	}
+	return foreign, total
+}
+
+func TestSchemaFilesOnlyNameTheirOwnSchema(t *testing.T) {
+	root := goRuntimeRoot(t)
+	for _, mod := range modulesOf(t, root) {
+		modDir := filepath.Join(root, modulesDir, mod.name)
+		files, total := 0, 0
+		err := filepath.WalkDir(modDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".sql") {
+				return err
+			}
+			if filepath.Dir(path) != filepath.Join(modDir, "database") {
+				t.Errorf("%s is never applied: schema files belong directly in the module's database folder", path)
+			}
+			sql, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			foreign, count := foreignSQLFileReferences(string(sql), mod.schema)
+			files++
+			total += count
+			if len(foreign) > 0 {
+				t.Errorf("%s names tables outside schema '%s' or without a schema: %q", path, mod.schema, foreign)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A new module may have no schema file yet, but one that names no table means the scan is broken.
+		if files > 0 && total == 0 {
+			t.Errorf("module %s: expected table references in database/schema.sql", mod.name)
+		}
+	}
+}
+
+func TestSchemaFileScannerFindsForeignAndUnqualifiedTables(t *testing.T) {
+	clean := `
+		-- copied from the old notes table
+		ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+		ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk_role FOREIGN KEY (role) REFERENCES users.roles(name) ON UPDATE CASCADE;
+		CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+		WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent, generate_series(1, 2);
+		INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';`
+	if foreign, total := foreignSQLFileReferences(clean, "users"); len(foreign) != 0 || total != 7 {
+		t.Errorf("clean migration: %d references, reported %q", total, foreign)
+	}
+	for _, sql := range []string{
+		"ALTER TABLE accounts ADD COLUMN note text;",
+		"ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;",
+		`CREATE TABLE public."notes" (id uuid);`,
+		"CREATE TABLE users.notes (id uuid REFERENCES billing.accounts (id));",
+		"CREATE INDEX ix_note ON accounts (note);",
+		"DROP INDEX IF EXISTS ix_note;",
+		"UPDATE users.users u SET note = a.note FROM billing.accounts a;",
+		"DELETE FROM billing.accounts;",
+		"TRUNCATE billing.accounts;",
+	} {
+		if foreign, _ := foreignSQLFileReferences(sql, "users"); len(foreign) != 1 {
+			t.Errorf("%s: reported %q", sql, foreign)
+		}
+	}
+}
+
 func TestSQLSchemaPerModuleIsolationAndForUpdateContentionLock(t *testing.T) {
 	root := goRuntimeRoot(t)
 	modules := modulesOf(t, root)
