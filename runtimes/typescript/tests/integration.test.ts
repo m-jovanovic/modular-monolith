@@ -135,6 +135,22 @@ async function login(
   return res.data;
 }
 
+const removeAdministrators = (pool: PgPool) => pool.query("DELETE FROM users.user_roles WHERE role_name = 'Admin'");
+
+/** Runs `work` on a database without an administrator, then gives the role back to whoever had it before. */
+async function withoutAdministrators(pool: PgPool, work: () => Promise<void>): Promise<void> {
+  const before = await pool.query<{ user_id: string }>("SELECT user_id FROM users.user_roles WHERE role_name = 'Admin'");
+  await removeAdministrators(pool);
+  try {
+    await work();
+  } finally {
+    await removeAdministrators(pool);
+    await pool.query("INSERT INTO users.user_roles (user_id, role_name) SELECT unnest($1::uuid[]), 'Admin'", [
+      before.rows.map((row) => row.user_id),
+    ]);
+  }
+}
+
 /** Waits until another session is blocked on a lock while running a statement that mentions `tableFragment`. */
 async function waitForLockWait(pool: PgPool, tableFragment: string): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -2403,7 +2419,7 @@ describe(
       };
 
       const prevExporter = getSpanExporter();
-      const oidcConfig = loadAppConfig({
+      const oidcEnv = {
         ...TEST_TRANSPORT_ENV,
         DATABASE_URL: TEST_DATABASE_URL,
         Database__ApplyMigrationsOnStartup: "false",
@@ -2414,9 +2430,9 @@ describe(
         Authentication__Oidc__RequireHttpsMetadata: "false",
         Authentication__Oidc__AutoProvisionUsers: "true",
         OTEL_EXPORTER_OTLP_ENDPOINT: authority,
-      });
+      };
 
-      const oidcRuntime = await bootstrapModularMonolithApp(oidcConfig);
+      const oidcRuntime = await bootstrapModularMonolithApp(loadAppConfig(oidcEnv));
       try {
         // Local register/login disabled in OIDC mode
         assert.equal(
@@ -2511,6 +2527,37 @@ describe(
           401,
         );
 
+        // The configured first administrator is promoted on their next request, but only while there is no other one,
+        // and is provisioned even when auto-provisioning is off.
+        const listUsersAsFirstAdmin = async (sub: string): Promise<number> => {
+          const firstAdminRuntime = await bootstrapModularMonolithApp(loadAppConfig({
+            ...oidcEnv,
+            Authentication__Oidc__AutoProvisionUsers: "false",
+            OTEL_EXPORTER_OTLP_ENDPOINT: "",
+            FirstAdmin__OidcSubject: sub,
+          }));
+          const listUsersAs = async (subject: string): Promise<number> => {
+            const token = signOidc({
+              sub: subject, email: `${subject}@sso.example.com`, given_name: "External", family_name: "Owner",
+              iss: authority, aud: "modular-monolith-web", exp: nowSec + 300,
+            });
+            return (await reqJson(firstAdminRuntime, "GET", "/api/users", { token })).status;
+          };
+          try {
+            assert.equal(await listUsersAs(`${sub}-else`), 401, "Another subject must not be provisioned");
+            return await listUsersAs(sub);
+          } finally {
+            await firstAdminRuntime.shutdown();
+          }
+        };
+        assert.equal(await listUsersAsFirstAdmin(extSub), 403, "Nobody is promoted while an administrator exists");
+        assert.equal(await listUsersAsFirstAdmin(`owner-${newUuid().slice(-8)}`), 401, "Nor is an unknown user provisioned");
+        await withoutAdministrators(oidcRuntime.pool, async () => {
+          assert.equal(await listUsersAsFirstAdmin(extSub), 200, "A known user is promoted");
+          await removeAdministrators(oidcRuntime.pool);
+          assert.equal(await listUsersAsFirstAdmin(`owner-${newUuid().slice(-8)}`), 200, "A new user is provisioned");
+        });
+
         // Database infrastructure edge cases: nested runInSchemaTransaction, rollback, idempotent inbox redelivery, non-connectionString pool
         let innerInvocations = 0;
         interface DummyEvent extends IIntegrationEvent {
@@ -2574,6 +2621,101 @@ describe(
         setSpanExporter(prevExporter);
         mockIdp.close();
       }
+    });
+
+    // A new installation without demo data gets its first administrator from the configuration.
+    it("creates the first administrator from the configuration while there is none", async (t) => {
+      const suffix = newUuid().slice(-8);
+      const owner = { email: `owner-${suffix}@example.com`, password: "Owner!Passw0rd" };
+      const ada = { email: `ada-${suffix}@example.com`, password: "Ada!Passw0rd" };
+      const squatter = { email: `squatter-${suffix}@example.com`, password: "Squatter!Passw0rd" };
+
+      /** Starts a host with this configuration, runs `work` against it and returns what the start logged. */
+      const start = async (
+        email: string,
+        password: string,
+        work: (host: AppRuntimeInstance) => Promise<void> = async () => undefined,
+      ): Promise<string> => {
+        const lines: string[] = [];
+        const spies = (["error", "info"] as const).map((level) =>
+          t.mock.method(console, level, (line: string) => void lines.push(`${level}: ${line}`)),
+        );
+        try {
+          const host = await bootstrapModularMonolithApp(loadAppConfig({
+            ...TEST_TRANSPORT_ENV,
+            DATABASE_URL: TEST_DATABASE_URL,
+            ASPNETCORE_ENVIRONMENT: "Development",
+            Database__SeedDemoData: "false",
+            FirstAdmin__Email: email,
+            FirstAdmin__Password: password,
+          }));
+          try {
+            await work(host);
+          } finally {
+            await host.shutdown();
+          }
+        } finally {
+          spies.forEach((spy) => spy.mock.restore());
+        }
+        const logs = lines.join("\n");
+        if (email !== "") {
+          assert.ok(!logs.includes(password) && !logs.toLowerCase().includes(email.trim().toLowerCase()), "The credentials must not be logged");
+        }
+        return logs;
+      };
+      const admins = async (): Promise<string[]> => {
+        const res = await runtime.pool.query<{ email: string }>(
+          "SELECT u.email FROM users.users u JOIN users.user_roles r ON r.user_id = u.id WHERE r.role_name = 'Admin'",
+        );
+        return res.rows.map((row) => row.email);
+      };
+
+      await withoutAdministrators(runtime.pool, async () => {
+        // Nothing configured: nobody is an administrator.
+        await start("", "", async (host) => {
+          for (const account of [ada, squatter]) {
+            const registered = await reqJson(host, "POST", "/api/users/register", {
+              body: { ...account, firstName: "Ada", lastName: "Lovelace" },
+            });
+            assert.equal(registered.status, 201);
+          }
+        });
+        assert.deepEqual(await admins(), []);
+
+        // Somebody else registered the configured email, or the password is too weak: no administrator, the host still starts.
+        const refused = /^error: The first administrator was not created/m;
+        const taken = await start(squatter.email, owner.password);
+        assert.match(taken, refused);
+        assert.match(taken, /Users\.FirstAdminEmailTaken/);
+        const weak = await start(owner.email, "short");
+        assert.match(weak, refused);
+        assert.match(weak, /Password\.MinLength/);
+        // A deactivated account is not promoted either, even with its own password.
+        const setActive = (active: boolean) =>
+          runtime.pool.query("UPDATE users.users SET is_active = $2 WHERE email = $1", [ada.email, active]);
+        await setActive(false);
+        assert.match(await start(ada.email, ada.password), /Users\.FirstAdminEmailTaken/);
+        await setActive(true);
+        assert.deepEqual(await admins(), []);
+
+        // The operator's own account is promoted when the configured password is its password.
+        const promoted = await start(` ${ada.email.toUpperCase()} `, ada.password, async (host) => {
+          assert.deepEqual((await login(host, ada.email, ada.password)).roles, ["Admin"]);
+        });
+        assert.match(promoted, /^info: Created the first administrator/m);
+
+        // With an administrator in place the setting does nothing.
+        assert.doesNotMatch(await start(owner.email, owner.password), /first administrator/);
+        assert.deepEqual(await admins(), [ada.email]);
+
+        // On a database without one, the account is created and can use an administrator's endpoint.
+        await removeAdministrators(runtime.pool);
+        await start(owner.email, owner.password, async (host) => {
+          const { accessToken } = await login(host, owner.email, owner.password);
+          assert.equal((await reqJson(host, "GET", "/api/users", { token: accessToken })).status, 200);
+        });
+        assert.deepEqual(await admins(), [owner.email]);
+      });
     });
   },
 );

@@ -127,6 +127,19 @@ export class UsersTransaction {
     return Boolean(res.rowCount && res.rowCount > 0);
   }
 
+  /** Tells whether any active user has the Admin role. */
+  public async adminExists(): Promise<boolean> {
+    const res = await this.tx.client.query(
+      `SELECT 1
+       FROM users.user_roles ur
+       JOIN users.users u ON u.id = ur.user_id
+       WHERE ur.role_name = $1 AND u.is_active = TRUE
+       LIMIT 1`,
+      [Role.Admin.name],
+    );
+    return Boolean(res.rowCount && res.rowCount > 0);
+  }
+
   public async insertUser(user: User): Promise<void> {
     const activeTx = this.tx;
 

@@ -2,12 +2,15 @@ import { UsersDb } from "../database/users-db.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type Clock, Validator } from "../../../common/kernel.js";
 import { Role, User, UserErrors } from "../domain/index.js";
+import { promoteToAdmin } from "./create-first-admin.js";
 
 export interface ProvisionExternalUserCommand {
   readonly identityId: string;
   readonly email: string;
   readonly firstName: string;
   readonly lastName: string;
+  /** Asks for the Admin role, which is granted only while there is no administrator. */
+  readonly firstAdmin?: boolean;
 }
 
 export function validateProvisionExternalUser(cmd: ProvisionExternalUserCommand): readonly DomainError[] {
@@ -34,8 +37,12 @@ export class ProvisionExternalUserCommandHandler {
     }
 
     return this.deps.db.runInTransaction(async (tx) => {
+      const becomesAdmin = command.firstAdmin === true && !(await tx.adminExists());
       const byIdentity = await tx.getUserByIdentityId(command.identityId.trim());
       if (byIdentity) {
+        if (becomesAdmin) {
+          await promoteToAdmin(tx, byIdentity.id);
+        }
         return Result.ok(byIdentity.id);
       }
 
@@ -50,7 +57,7 @@ export class ProvisionExternalUserCommandHandler {
         email: normalizedEmail,
         firstName: command.firstName,
         lastName: command.lastName,
-        initialRole: Role.Customer,
+        initialRole: becomesAdmin ? Role.Admin : Role.Customer,
         createdAtUtc: this.deps.clock(),
       });
       if (created.isFailure) {

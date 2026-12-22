@@ -11,7 +11,7 @@ import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
 import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables } from "../common/database.js";
-import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
+import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString, readSubject } from "../common/auth/jwt.js";
 import { InMemoryCacheService } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
 import { effectiveOutboxWorkers, type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
@@ -194,6 +194,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       diagnostics,
       outboxActivityTracker,
     });
+  }
+
+  if (!config.isOidcMode && config.firstAdmin.email !== "") {
+    await usersModule.ensureFirstAdmin(config.firstAdmin.email, config.firstAdmin.password);
   }
 
   const app = new Hono<AppHttpEnv>();
@@ -379,10 +383,18 @@ async function resolvePrincipalPermissions(params: {
   }
 
   let result = await params.permissionService.getUserPermissions(params.identityId);
-  if (result.isFailure && params.config.isOidcMode && params.config.oidc.autoProvisionUsers) {
-    const ext = extractExternalIdentity(params.verifiedClaims, params.config.oidc);
+  // The configured first administrator is provisioned even without auto-provisioning, and promoted if already known.
+  // With an administrator in place that subject is an ordinary one.
+  const { isOidcMode, oidc, firstAdmin: { oidcSubject } } = params.config;
+  const firstAdmin =
+    isOidcMode &&
+    oidcSubject !== "" &&
+    readSubject(params.verifiedClaims, oidc.identityClaimType) === oidcSubject &&
+    !(await params.permissionService.adminExists());
+  if (isOidcMode && (firstAdmin || (result.isFailure && oidc.autoProvisionUsers))) {
+    const ext = extractExternalIdentity(params.verifiedClaims, oidc);
     if (ext) {
-      result = await params.permissionService.getOrProvisionExternalUser(ext);
+      result = await params.permissionService.getOrProvisionExternalUser({ ...ext, firstAdmin });
     }
   }
 

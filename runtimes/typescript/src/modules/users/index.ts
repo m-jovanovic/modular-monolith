@@ -13,6 +13,7 @@ import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { type RegisterUserCommand, RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
 import { ChangeUserRoleCommandHandler, registerChangeUserRoleEndpoint } from "./features/change-user-role.js";
+import { CreateFirstAdminCommandHandler } from "./features/create-first-admin.js";
 import { GetUserPermissionsQueryHandler } from "./features/get-user-permissions.js";
 import { GetUserQueryHandler, registerGetCurrentUserEndpoint } from "./features/get-user.js";
 import { GetUsersQueryHandler, registerGetUsersEndpoint } from "./features/get-users.js";
@@ -20,7 +21,8 @@ import { LoginUserCommandHandler, registerLoginUserEndpoint } from "./features/l
 import { ProvisionExternalUserCommandHandler } from "./features/provision-external-user.js";
 import { UpdateUserProfileCommandHandler, createUserProfileUpdatedDomainEventHandler, registerUpdateUserProfileEndpoint } from "./features/update-user-profile.js";
 import { Role, type UserProfileUpdatedDomainEvent, type UserRegisteredDomainEvent } from "./domain/index.js";
-import type { Result } from "../../common/domain/index.js";
+import { isValidationError, type Result } from "../../common/domain/index.js";
+import { logger } from "../../common/logger.js";
 import { createPermissionService } from "./features/permission-service.js";
 import { migrateUsersModule } from "./database/migrations.js";
 import { USERS_SCHEMA } from "./database/schema.js";
@@ -34,6 +36,11 @@ export interface UsersModuleRegistration {
   readonly registerUserHandler: RegisterUserCommandHandler;
   /** Seeder-only: registers an account with a named role. Not reachable over HTTP. */
   seedUserWithRole(command: RegisterUserCommand, roleName: string): Promise<Result<string>>;
+  /**
+   * Gives the configured account the Admin role while there is no administrator. A refusal is logged and does not
+   * stop the host, which would otherwise be unreachable over one setting.
+   */
+  ensureFirstAdmin(email: string, password: string): Promise<void>;
 }
 
 export function registerUsersModule(deps: {
@@ -69,6 +76,12 @@ export function registerUsersModule(deps: {
     clock: deps.clock,
   });
 
+  const createFirstAdminHandler = new CreateFirstAdminCommandHandler({
+    db,
+    registerUserHandler,
+    passwordHasher: deps.passwordHasher,
+  });
+
   const provisionExternalUserHandler = new ProvisionExternalUserCommandHandler({
     db,
     clock: deps.clock,
@@ -94,6 +107,7 @@ export function registerUsersModule(deps: {
   const permissionService = createPermissionService({
     getUserPermissionsHandler,
     provisionExternalUserHandler,
+    db,
   });
 
   const serializer = createUsersOutboxSerializer();
@@ -141,6 +155,17 @@ export function registerUsersModule(deps: {
         throw new Error(`Unknown role '${roleName}'.`);
       }
       return registerUserHandler.handleWithRole(command, role);
+    },
+    ensureFirstAdmin: async (email, password) => {
+      const result = await createFirstAdminHandler.handle({ email, password });
+      if (result.isFailure) {
+        const errors = isValidationError(result.error) ? result.error.errors : [result.error];
+        logger.error("The first administrator was not created", {
+          error: errors.map((e) => `${e.code}: ${e.description}`).join(" "),
+        });
+      } else if (result.value) {
+        logger.info("Created the first administrator; FirstAdmin__Password can now be removed from the configuration");
+      }
     },
   };
 }
