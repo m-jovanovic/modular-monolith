@@ -2,6 +2,7 @@ use crate::users::database::UsersDb;
 use crate::users::domain::Role;
 use crate::users::domain::User;
 use crate::users::domain::UserErrors;
+use crate::users::features::create_first_admin::promote_to_admin;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::kernel::Clock;
@@ -14,6 +15,8 @@ pub struct ProvisionExternalUserCommand {
     pub email: String,
     pub first_name: String,
     pub last_name: String,
+    /// Asks for the `Admin` role, which is granted only while there is no administrator.
+    pub first_admin: bool,
 }
 
 pub struct ProvisionExternalUserHandler;
@@ -35,7 +38,15 @@ impl ProvisionExternalUserHandler {
         v.max_len(&cmd.last_name, 100, "LastName");
         v.finish()?;
 
+        let role = if cmd.first_admin && !db.admin_exists().await? {
+            Role::Admin
+        } else {
+            Role::Customer
+        };
         if let Some(existing) = db.get_by_identity_id(cmd.identity_id.trim()).await? {
+            if role == Role::Admin {
+                promote_to_admin(db, existing.id).await?;
+            }
             return Ok(existing.id);
         }
 
@@ -49,7 +60,7 @@ impl ProvisionExternalUserHandler {
             &normalized_email,
             &cmd.first_name,
             &cmd.last_name,
-            Role::Customer,
+            role,
             clock.utc_now(),
         )?;
         let events = created.take_domain_events();

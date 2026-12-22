@@ -1,4 +1,5 @@
 mod fault_injection;
+mod first_admin;
 mod hardening;
 mod projection_order;
 mod supplier_receiving;
@@ -101,6 +102,8 @@ fn default_test_config(database_url: String) -> AppConfig {
         database_url,
         apply_migrations: true,
         seed_demo_data: true,
+        first_admin_email: None,
+        first_admin_password: None,
         auth_config: AuthConfig {
             mode: "LocalJwt".into(),
             oidc_authority: None,
@@ -108,6 +111,7 @@ fn default_test_config(database_url: String) -> AppConfig {
             oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
+            first_admin_oidc_subject: None,
             jwt_issuer: "modular-monolith-api".into(),
             jwt_audience: "modular-monolith-web".into(),
             jwt_secret_key:
