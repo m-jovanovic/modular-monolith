@@ -28,6 +28,7 @@ export interface PlaceOrderCommand {
 
 /** The most line items one order may carry. */
 export const MAX_ORDER_LINES = 100;
+const FALLBACK_FIRST_NAME_LIMIT = 100;
 
 export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError[] {
   const v = new Validator();
@@ -51,10 +52,10 @@ export function validatePlaceOrder(cmd: PlaceOrderCommand): readonly DomainError
 export class PlaceOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: OrdersDb;
-  catalogPublicApi: ICatalogPublicApi;
-  clock: Clock;
-},
+      db: OrdersDb;
+      catalogPublicApi: ICatalogPublicApi;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: PlaceOrderCommand): Promise<Result<string>> {
@@ -143,19 +144,20 @@ export class PlaceOrderCommandHandler {
         if (!command.fallbackEmail || command.fallbackEmail.trim().length === 0) {
           return Result.fail<string>(OrderErrors.customerNotFound(command.customerId));
         }
-        const fallbackName =
-          command.fallbackCustomerName && command.fallbackCustomerName.trim().length > 0
-            ? command.fallbackCustomerName.trim()
-            : (command.fallbackEmail.split("@")[0] ?? "Customer");
+        const fallbackName = command.fallbackCustomerName?.trim() || command.fallbackEmail.split("@", 1)[0]!.trim();
 
-        customer = Customer.create({
+        const fallback = Customer.create({
           id: command.customerId,
           email: command.fallbackEmail,
-          firstName: fallbackName,
+          // Only the temporary first_name column is narrower than the shipping recipient.
+          firstName: [...fallbackName].slice(0, FALLBACK_FIRST_NAME_LIMIT).join(""),
           lastName: "",
           createdAtUtc: utcNow,
         });
-        await tx.insertCustomer(customer);
+        await tx.insertCustomer(fallback);
+        // The registration event may have inserted the actual profile first.
+        customer = await tx.getCustomer(command.customerId);
+        if (!customer) throw new Error("Customer missing after fallback insert.");
       }
 
       const createResult = Order.create({

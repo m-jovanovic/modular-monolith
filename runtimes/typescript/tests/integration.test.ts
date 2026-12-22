@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
 import { type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
-import { newUuid } from "../src/common/domain/index.js";
+import { Money, newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
@@ -23,6 +23,7 @@ import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/fe
 import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
 import { OrdersDb } from "../src/modules/orders/database/orders-db.js";
 import { Customer } from "../src/modules/orders/domain/index.js";
+import { PlaceOrderCommandHandler } from "../src/modules/orders/features/place-order.js";
 import { createOrdersUserProfileUpdatedIntegrationEventHandler } from "../src/modules/orders/features/update-customer-profile.js";
 import { createOrdersUserRegisteredIntegrationEventHandler, UpsertCustomerCommandHandler } from "../src/modules/orders/features/upsert-customer.js";
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
@@ -515,6 +516,36 @@ describe(
         token: warehouseToken, body: { quantity: 5, reference: "Should fail" },
       });
       assert.equal(restock.status, 400);
+    });
+
+    it("bounds only the fallback profile when a long recipient orders before registration arrives", async () => {
+      const customerId = newUuid();
+      const productId = newUuid();
+      const prefix = "A".repeat(99) + "📦";
+      const recipient = prefix + " Receiving Dock";
+      const db = new OrdersDb(runtime.pool, new OutboxWakeupSignal());
+      const handler = new PlaceOrderCommandHandler({
+        db,
+        clock: () => new Date(),
+        catalogPublicApi: {
+          getActiveProductsByIds: async () => new Map([[productId, {
+            productId, sku: "FALLBACK", name: "Parcel", unitPrice: Money.of(1), currency: "USD", weightGrams: 100,
+          }]]),
+        },
+      });
+      const result = await handler.handle({
+        customerId, fallbackEmail: "fallback@example.com", fallbackCustomerName: recipient,
+        shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA", shippingPostalCode: "78701",
+        items: [{ productId, quantity: 1 }],
+      });
+      assert.ok(result.isSuccess);
+      const customer = await db.runInTransaction((tx) => tx.getCustomer(customerId));
+      assert.equal(customer?.firstName, prefix);
+      const events = await runtime.pool.query(
+        "SELECT content->>'recipientName' AS recipient FROM orders.outbox_messages WHERE content->>'orderId' = $1 AND type = 'OrderPlacedDomainEvent.v1'",
+        [result.value],
+      );
+      assert.equal(events.rows[0]?.recipient, recipient);
     });
 
     it("the customer projection keeps the newest profile whichever Users event is handled first", async () => {
