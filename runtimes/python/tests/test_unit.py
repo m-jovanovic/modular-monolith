@@ -286,6 +286,7 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_parse_traceparent_and_span_sink_error_recording(self) -> None:
         self.assertIsNone(parse_traceparent(None))
         self.assertIsNone(parse_traceparent("invalid"))
+        self.assertIsNone(parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))
         self.assertIsNone(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
         self.assertIsNone(current_trace_context())
@@ -1975,6 +1976,20 @@ class SerializationTests(unittest.TestCase):
         data = encode(event)
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
+
+
+class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_trace_header_does_not_block_an_otherwise_valid_delivery(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        runtime = create_event_bus(EventBusConfig(transport="RabbitMq"))
+        handler = AsyncMock()
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders", "Handler", handler)
+        event = _sample_event("Order")
+        message = SimpleNamespace(body=json.dumps(encode(event)).encode(), headers={"traceparent": b"\xff"})
+        self.assertTrue(await runtime.bus._handle(runtime.subscriptions.all()[0], message))
+        handler.assert_awaited_once_with(event)
 
 
 def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
