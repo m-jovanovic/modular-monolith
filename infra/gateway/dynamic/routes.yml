@@ -1,8 +1,8 @@
 # ==============================================================================
 # Edge Gateway — Dynamic Per-Module Strangler-Fig Routing Table
 # All 5 Bounded Contexts point to the monolith (`http://api:8080`) on Day 1.
-# Extract any hot module into an independent service (in ANY language) by
-# overriding its `<MODULE>_UPSTREAM` environment variable on `gateway`.
+# Overriding `<MODULE>_UPSTREAM` on `gateway` is the last step of moving a module into its
+# own service, not the only one: see docs/service-extraction-gateway.md.
 # ==============================================================================
 
 http:

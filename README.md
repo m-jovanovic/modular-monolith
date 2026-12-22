@@ -50,7 +50,7 @@ npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
 
 Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and automated architectural guardrails**:
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `Argon2id` password hashes and schemas)
-- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans so any hot module can be extracted into a standalone service, even in another runtime, with zero client URL changes)
+- **Traefik v3 Strangler-Fig Edge Gateway** (`infra/gateway/traefik.yml` + `dynamic/routes.yml` — routes `/api/<module>/*` independently with W3C OTLP spans, so client URLs stay the same if a module later moves into its own service; [what that takes](./docs/service-extraction-gateway.md))
 - **Topic-Routed Event Bus with two transports in every runtime**: `O(1)` in-memory bounded channels per subscriber by default, or RabbitMQ (`EVENTBUS_TRANSPORT=RabbitMq`, `docker compose --profile rabbitmq`), paired with per-module **Transactional Outbox (`FOR UPDATE SKIP LOCKED`) & claim-first Idempotent Inbox** ([details](./docs/pluggable-event-bus.md))
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → event bus (in-memory or RabbitMQ) → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
@@ -210,7 +210,7 @@ To sign in with Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel or Ke
 - [Field Guide & Interactive Docs (`modularmonolith.com`)](https://modularmonolith.com)
 - [Polyglot Architecture: Invariant Core + Thin Language Harness](docs/polyglot-architecture.md)
 - [Event Bus: In-Memory Bounded Channels or RabbitMQ](docs/pluggable-event-bus.md)
-- [Zero-Downtime Module Extraction via Traefik v3 Gateway](docs/service-extraction-gateway.md)
+- [Moving a Module into Its Own Service](docs/service-extraction-gateway.md)
 - [Runtime Conformance & Wire Specification](docs/runtime-conformance-spec.md)
 - [Architecture & Schema Ownership](docs/architecture-overview.md)
 - [In-Memory Event Bus: Topic Pub/Sub over Bounded Channels](docs/messaging-and-channels-bus.md)

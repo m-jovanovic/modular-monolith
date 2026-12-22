@@ -5,7 +5,7 @@ Modules never depend on a transport. Every bounded context publishes integration
 | `EventBus__Transport` | Implementation | When to use it |
 | :--- | :--- | :--- |
 | `InMemory` *(default)* | Per-subscription bounded channels inside the process | One process, no extra infrastructure. |
-| `RabbitMq` | Durable topic exchange + one durable queue per subscription | Several replicas, or a module extracted behind the gateway. |
+| `RabbitMq` | Durable topic exchange + one durable queue per subscription | Several replicas, or a module that runs [in its own service](./service-extraction-gateway.md). |
 
 Any other value fails fast at startup. `GET /api/system/architecture` reports the active transport as `in-memory` or `rabbitmq`.
 
