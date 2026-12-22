@@ -61,8 +61,6 @@ declare global {
 
 /** The largest amount a `numeric(18,2)` money column holds: 9999999999999999.99. */
 const MAX_MONEY_CENTS = 999_999_999_999_999_999n;
-/** An exponent beyond this makes any non-zero amount larger than every money column, or rounds it to zero. */
-const MAX_EXPONENT = 40;
 
 /**
  * An exact amount in integer cents. It is never carried by a binary double, so 90071992547409.93 keeps its cents;
@@ -86,13 +84,16 @@ export class Money {
     }
     const text = String(amount).trim();
     const match = MONEY_TEXT.exec(text);
-    if (match && Math.abs(Number(match[4] ?? "0")) > MAX_EXPONENT) {
-      const zero = /^0*$/.test((match[2] ?? "") + (match[3] ?? ""));
-      if (zero || Number(match[4]) < 0) {
-        return Money.zero;
+    if (match) {
+      // Count significant digits before the cents boundary. A long mantissa can offset a large exponent.
+      const fraction = match[3] ?? "";
+      const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
+      const centsLength = digits.length + Number(match[4] ?? "0") - fraction.length + 2;
+      if (!digits || centsLength < 0) return Money.zero;
+      if (centsLength > 18) {
+        // One cent over the limit still fails validation without raising ten to an unbounded power.
+        return new Money(match[1] === "-" ? -(MAX_MONEY_CENTS + 1n) : MAX_MONEY_CENTS + 1n);
       }
-      // Larger than every money column: one cent past the maximum still fails every limit check.
-      return new Money(match[1] === "-" ? -(MAX_MONEY_CENTS + 1n) : MAX_MONEY_CENTS + 1n);
     }
     return new Money(toCents(text));
   }

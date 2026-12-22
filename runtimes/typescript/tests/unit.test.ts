@@ -2368,6 +2368,8 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of("9999999999999999.995").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e400").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e-400").isPositive, false);
+    assert.equal(Money.of(`12345${"0".repeat(41)}e-44`).toString(), "12.34");
+    assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
     assert.equal(Money.of(2.68).toNumber(), 2.68);
