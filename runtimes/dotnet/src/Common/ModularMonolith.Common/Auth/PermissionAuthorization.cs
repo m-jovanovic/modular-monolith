@@ -74,37 +74,14 @@ internal sealed class PermissionAuthorizationHandler : AuthorizationHandler<Perm
 internal sealed class PermissionAuthorizationPolicyProvider(IOptions<AuthorizationOptions> options)
     : DefaultAuthorizationPolicyProvider(options)
 {
-    private readonly AuthorizationOptions _authorizationOptions = options.Value;
-    private readonly Lock _sync = new();
-
-    // Policies are pure functions of their name, so the authorization middleware may cache the combined policy
-    // per endpoint. The base class only allows that for itself, which rebuilt the policy on every request.
+    // The middleware caches the combined policy per endpoint. Keep the shared policy map read-only
+    // while concurrent requests resolve permissions for the first time.
     public override bool AllowsCachingPolicies => true;
 
-    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
-    {
-        AuthorizationPolicy? policy = await base.GetPolicyAsync(policyName);
-        if (policy is not null)
-        {
-            return policy;
-        }
-
-        lock (_sync)
-        {
-            AuthorizationPolicy? existing = _authorizationOptions.GetPolicy(policyName);
-            if (existing is not null)
-            {
-                return existing;
-            }
-
-            AuthorizationPolicy permissionPolicy = new AuthorizationPolicyBuilder()
-                .AddRequirements(new PermissionRequirement(policyName))
-                .Build();
-
-            _authorizationOptions.AddPolicy(policyName, permissionPolicy);
-            return permissionPolicy;
-        }
-    }
+    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName) =>
+        await base.GetPolicyAsync(policyName) ?? new AuthorizationPolicyBuilder()
+            .AddRequirements(new PermissionRequirement(policyName))
+            .Build();
 }
 
 internal sealed class CustomClaimsTransformation(
