@@ -115,6 +115,19 @@ class CommerceHardeningUnitTests {
     }
 
     @Test
+    void repeatedDispatchBeforeDeliveryPreservesTheFirstShipmentDetails() {
+        Order order = newOrder(null);
+        order.confirmStock(NOW);
+        Instant dispatched = NOW.plusSeconds(60);
+        order.markShipped("DHL", "TRK-1", dispatched);
+        order.markShipped("FedEx", "FDX-2", dispatched.plusSeconds(60));
+        assertEquals(OrderStatus.Shipped, order.status());
+        assertEquals("DHL", order.carrier());
+        assertEquals("TRK-1", order.trackingCode());
+        assertEquals(dispatched, order.updatedAtUtc());
+    }
+
+    @Test
     void redeliveredDispatchAfterDeliveredKeepsTheFirstCarrierAndTrackingCode() {
         Order order = newOrder(null);
         order.confirmStock(NOW);
