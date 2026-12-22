@@ -266,6 +266,10 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			"email": strangerEmail, "password": "Stranger!123", "firstName": "Other", "lastName": "Customer",
 		}, http.StatusCreated, "userId")
 		stranger := loginAs(t, app.Handler, strangerEmail, "Stranger!123").AccessToken
+		order := "/api/orders/" + orderID
+		expect(http.MethodGet, order, w.admin, nil, http.StatusOK, orderID)
+		expect(http.MethodGet, order, w.buyer, nil, http.StatusOK, orderID)
+		expect(http.MethodGet, order, stranger, nil, http.StatusNotFound, "Orders.NotFound")
 		shipment := "/api/shipments/" + text("SELECT id::text FROM shipments.shipments WHERE order_id = $1", orderID)
 		expect(http.MethodGet, shipment, w.warehouse, nil, http.StatusOK, orderID)
 		expect(http.MethodGet, shipment, w.buyer, nil, http.StatusOK, orderID)
