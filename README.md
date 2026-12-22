@@ -55,7 +55,7 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 - **End-to-End OpenTelemetry + Grafana LGTM Stack (`grafana/otel-lgtm`)** (`Traces` propagated across Traefik → HTTP → Outbox `trace_parent` → event bus (in-memory or RabbitMQ) → Inbox → PostgreSQL into Tempo, Loki & Prometheus on `http://localhost:3001`, with pre-wired **Grafana MCP `.mcp.json`** + zero-auth HTTP query skill for AI agents)
 - **Plug-and-Play External OIDC Auth + In-App RBAC** (`AUTH_MODE=LocalJwt` for zero-setup dev/tests, or `AUTH_MODE=Oidc` for Clerk, Auth0, Entra ID, Cognito, Supabase, WorkOS, or Keycloak)
 - **Warehouse workspace** (`web`, React 19 and TailwindCSS v4) for supplier purchasing, receiving, stock balances, sales orders and fulfillment. System diagnostics include EventBus delivery counts and the concurrent checkout test.
-- **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) + **9 Universal Software Factory Skills** (`.agents/skills/*`) proving every language implementation satisfies identical architectural and concurrency guarantees
+- **Unified C# Black-Box Conformance Suite** (`tests/ModularMonolith.ConformanceTests`) proving every language implementation satisfies identical architectural and concurrency guarantees
 
 ---
 
@@ -196,20 +196,14 @@ benchmarks/run.sh --publish
 
 ## Universal AI Agent Support (`AGENTS.md` + `CLAUDE.md` + `.mcp.json` + `.agents/skills/`)
 
-The reference app works out of the box with **any AI coding agent** (Claude Code, Cursor, Codex, Antigravity, Copilot, Windsurf, Zed, OpenCode):
+- **[AGENTS.md](AGENTS.md)** has the commands, the rules that the tests can't fully check, and the traps. It is short on purpose: architecture tests, git hooks and CI enforce the rest. [`web/`](web/AGENTS.md) and the [.NET modules](runtimes/dotnet/src/Api/Modules/AGENTS.md) have their own, which agents load when they work there. Each has a one-line `CLAUDE.md` beside it for Claude Code.
+- **[.agents/skills/](.agents/skills/)** has a playbook for each multi-step job. Codex, Cursor and others find them there, and `.claude/skills/` points Claude Code to the same files:
+  - `scaffold-module`: add a module, with its wiring and test coverage.
+  - `domain-adaptation`: replace the sample shop with your own domain, or bring the boundaries to an existing codebase.
+  - `observe-telemetry`: query traces, logs and metrics from the local Grafana stack.
+- **[.mcp.json](.mcp.json)** connects agents that support MCP to the local Grafana.
 
-- **[AGENTS.md](AGENTS.md)** & **[CLAUDE.md](CLAUDE.md)** (+ scoped rules in `runtimes/dotnet/src/Api/Modules/AGENTS.md`, `runtimes/AGENTS.md`, `runtimes/dotnet/tests/AGENTS.md`, and `web/AGENTS.md`) define non-negotiable architectural invariants.
-- **[.mcp.json](.mcp.json)** connects MCP-capable agents directly to the local **Grafana MCP Server (`mcp/grafana`)** on `:3001`.
-- **[.agents/skills/](.agents/skills/)**:
-  - `domain-adaptation` — Turn this baseline into **any new SaaS/enterprise domain** or strangle an existing monolith.
-  - `scaffold-module` — Scaffold a new module end-to-end across `.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`.
-  - `add-vertical-slice` — Implement DDD aggregates, commands, schema-scoped queries, and HTTP endpoints.
-  - `cross-module-messaging` — Wire Outbox -> event bus topic pub/sub -> idempotent Inbox flows.
-  - `configure-auth-idp` — Drop in Clerk, Auth0, Entra ID, Cognito, Supabase, or Keycloak via OIDC + JIT provisioning.
-  - `database-migrations` — Manage per-module PostgreSQL 18 schemas (one cumulative migration per module, synced to every runtime by `scripts/SyncRuntimeSchemas.cs`), `xmin` tokens, and `FOR UPDATE` locks.
-  - `verify-architecture` — Run static architecture/SQL guardrails and black-box conformance suites across all 6 languages.
-  - `observe-telemetry` — Query live Tempo traces, Loki logs, and Prometheus metrics via `mcp/grafana` or zero-auth HTTP endpoints.
-  - `frontend-feature` — Extend the shared React + TailwindCSS console.
+To sign in with Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel or Keycloak, see [External identity providers](docs/external-identity-providers.md).
 
 ## Deep-Dive Documentation
 
