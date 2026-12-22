@@ -46,6 +46,9 @@ class ProvisionExternalUserCommandHandler:
         normalized_email = command.email.strip().lower()
         by_email = await self._db.get_user_by_email(normalized_email)
         if by_email is not None:
+            # Another first sign-in can commit between our two reads. Never link by email alone.
+            if by_email.identity_id == command.identity_id.strip():
+                return Result.success(by_email.id)
             return Result.failure(UserErrors.EMAIL_ALREADY_IN_USE)
 
         created = User.create_from_external_identity(

@@ -2599,6 +2599,12 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         async def _no_email(_email: str) -> Any:
             return None
 
+        with patch.object(db, "get_user_by_identity_id", return_value=None):
+            appeared = await provision.handle(ProvisionExternalUserCommand(identity, email, "Ada", "Byron"))
+            collision = await provision.handle(ProvisionExternalUserCommand(identity, other_email, "A", "B"))
+        self.assertEqual(user_id, appeared.value)
+        self.assertEqual("Users.EmailAlreadyInUse", collision.error.code)
+
         with (
             patch.object(db, "get_user_by_identity_id", _not_there_yet),
             patch.object(db, "get_user_by_email", _no_email),
