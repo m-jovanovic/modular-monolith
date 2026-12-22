@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
+import { createSystemRouter } from "../src/api/system.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
@@ -31,13 +32,15 @@ import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse
 import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
+import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
+import { validateDispatchShipment } from "../src/modules/shipments/features/dispatch-shipment.js";
 import { isEmailConflict } from "../src/modules/users/database/users-db.js";
 import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/database/catalog-db.js";
 import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
 import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
 import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
-import { Customer, Order, OrderErrors } from "../src/modules/orders/domain/index.js";
+import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../src/modules/orders/domain/index.js";
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
@@ -695,6 +698,31 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
+  it("does not restore old permissions if the role changes during a cache miss", async () => {
+    const cache = new InMemoryCacheService();
+    const key = "auth:permissions:buyer";
+    const oldLookup = cache.getOrLoad(key, 60_000, async () => "admin");
+    cache.remove(key);
+    await oldLookup;
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => "buyer"), "buyer");
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => assert.fail("cache miss")), "buyer");
+  });
+
+  it("readiness reports failed checks without exposing database exceptions", async () => {
+    const config = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
+    const pool = createPgPool(config.database);
+    await pool.end();
+    const schemaRegistry = new ModuleSchemaRegistry();
+    const router = createSystemRouter({
+      config, pool, schemaRegistry, eventBusDiagnostics: createEventBus(config.eventBus).diagnostics,
+    });
+    const response = await router.request("/ready");
+    assert.equal(response.status, 503);
+    const { checks } = await response.json() as { checks: { name: string; error: string }[] };
+    assert.ok(checks.length > 0);
+    for (const check of checks) assert.equal(check.error, "Database readiness check failed.");
+  });
+
   it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
     const cache = new InMemoryCacheService();
     assert.equal(cache.get("missing"), undefined);
@@ -854,6 +882,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(normalizedBody["extra"], undefined);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":2147483647}' })).status, 200);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":-2147483648}' })).status, 200);
+    assert.equal((await app.request("/parse", { method: "POST", body: '{"name":"\\ud83d\\udce6"}' })).status, 200);
     for (const body of [
       '{"a":1.5}',
       '{"a":2147483648}',
@@ -862,6 +891,9 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       '{"a":null}',
       '{"price":"ten"}',
       '{"name":5}',
+      '{"name":"a\\u0000b"}',
+      '{"name":"\\ud83d"}',
+      '{"name":"\\udce6"}',
       '{"flag":null}',
       '{"id":"not-a-uuid"}',
       '{"items":[null]}',
@@ -1106,6 +1138,20 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(CatalogErrors.duplicateSku("X").type, ErrorType.Conflict);
   });
 
+  it("rejects restocks and adjustments above stock capacity before changing the item", () => {
+    const { item } = StockItem.provision({
+      productId: newUuid(), sku: "MAX", productName: "Full warehouse",
+      initialQuantity: INT32_MAX - 1, reorderThreshold: 1, utcNow: FIXED_NOW,
+    });
+    assert.ok(item.restock(1, "last", FIXED_NOW).isSuccess);
+    for (const result of [item.restock(1, "extra", FIXED_NOW), item.adjust(1, 2, "extra", FIXED_NOW)]) {
+      assert.ok(result.isFailure);
+      assert.equal(result.error.code, "Inventory.StockCapacityExceeded");
+    }
+    assert.equal(item.quantityOnHand, INT32_MAX);
+    assert.equal(item.reorderThreshold, 1);
+  });
+
   it("Inventory StockItem & StockReservation enforce stock, restock, adjust, reserve, and transitions", () => {
     const zeroProv = StockItem.provision({
       productId: newUuid(),
@@ -1244,6 +1290,9 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.equal(orderRes.isSuccess, true);
     const order = orderRes.value;
+    const placed = order.domainEvents[0] as OrderPlacedDomainEvent;
+    assert.equal(placed.customerName, customer.fullName);
+    assert.equal(placed.recipientName, "Custom Receiver");
     assert.equal(order.totalAmount.toString(), "2000.00");
     assert.equal(order.status, "PendingStock");
 
@@ -1391,7 +1440,7 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
       assert.equal(proxies.clientIp(peer, forwarded), expected, `peer ${peer}, X-Forwarded-For ${forwarded}`);
     }
     assert.equal(TrustedProxies.parse(undefined).clientIp("10.0.0.1", "203.0.113.9"), "10.0.0.1");
-    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x"]) {
+    for (const bad of ["10.0.0.0/99", "not-an-ip", "10.0.0.0/x", "10.0.0.1/", "::1/", "10.0.0.0/8/0", "10.0.0.0/0x0"]) {
       assert.throws(() => TrustedProxies.parse(bad), /ForwardedHeaders__TrustedProxies/);
     }
     assert.throws(() => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ForwardedHeaders__TrustedProxies: "nope" }));
@@ -1517,6 +1566,10 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markShipped("UPS", "TRK-OTHER", LATER);
+    assert.equal(order.carrier, "DHL");
+    assert.equal(order.trackingCode, "TRK-3");
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markDelivered(LATER);
     order.markShipped("UPS", "TRK-OTHER", LATEST);
 
@@ -1756,6 +1809,12 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     );
     assert.equal(subscriptions.forTopic("alpha-topic").length, 3);
     assert.equal(subscriptions.forTopic("unknown-topic").length, 0);
+    const subscriber = subscriptions.forTopic("alpha-topic")[0]!;
+    const envelope = { id: newUuid(), eventTypeName: "AlphaTopicIntegrationEvent", occurredOnUtc: FIXED_NOW };
+    assert.deepEqual(subscriber.decode(JSON.stringify(envelope)), envelope);
+    for (const invalid of [null, {}, unsub, { ...envelope, id: "" }, { ...envelope, occurredOnUtc: "bad" }]) {
+      assert.throws(() => subscriber.decode(JSON.stringify(invalid)), /Invalid integration event envelope/);
+    }
 
     try {
       await bus.publish(unsub);
@@ -2191,6 +2250,20 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
 });
 
 describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
+  it("checks column lengths after Unicode case conversion", () => {
+    const product = validateCreateProduct({
+      categoryId: newUuid(), sku: "ABC", name: "Product", description: "", unitPrice: Money.of(1),
+      weightGrams: 1, publishImmediately: false, currency: "ßxx",
+    });
+    assert.deepEqual(product.map((e) => e.code), ["Currency.Length"]);
+    const shipment = validateDispatchShipment({ shipmentId: newUuid(), carrier: "DHL", trackingCode: "ß".repeat(41) });
+    assert.deepEqual(shipment.map((e) => e.code), ["TrackingCode.MaxLength"]);
+    const account = validateRegisterUser({
+      email: `${"İ".repeat(130)}@example.com`, password: "Password1!", firstName: "A", lastName: "B",
+    });
+    assert.deepEqual(account.map((e) => e.code), ["Email.MaxLength"]);
+  });
+
   it("checks an email in linear time and rejects one over 256 characters before scanning it", () => {
     for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
       assert.equal(isValidEmail(valid), true, valid);
@@ -2397,6 +2470,11 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       shippingStreet: "1 Main St", shippingCity: "Springfield", shippingCountry: "US", shippingPostalCode: "12345",
     };
     assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES }, () => line) }), []);
+    const invalidLine = { productId: "", quantity: 0 };
+    assert.deepEqual(
+      validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => invalidLine) }).map((e) => e.code),
+      ["Items.MaxLength"],
+    );
     assert.deepEqual(
       validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => line) }).map((e) => e.code),
       ["Items.MaxLength"],
@@ -2449,12 +2527,15 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of("12.3450000000000001").toString(), "12.35");
     assert.equal(Money.of("12.345").toString(), "12.34");
     assert.equal(Money.of("90071992547409.93").toString(), "90071992547409.93");
+    assert.equal(Money.of("20000000000000000.34").toString(), "20000000000000000.34");
     assert.equal(JSON.stringify({ price: Money.of("90071992547409.93") }), '{"price":90071992547409.93}');
     assert.equal(Money.of("0.005").isPositive, false);
     assert.equal(Money.of("9999999999999999.99").exceedsMoneyColumn, false);
     assert.equal(Money.of("9999999999999999.995").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e400").exceedsMoneyColumn, true);
     assert.equal(Money.of("1e-400").isPositive, false);
+    assert.equal(Money.of(`12345${"0".repeat(41)}e-44`).toString(), "12.34");
+    assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
     assert.equal(Money.of(2.68).toNumber(), 2.68);

@@ -9,6 +9,6 @@ pub struct OrderLineItemContract {
     pub sku: String,
     pub product_name: String,
     pub quantity: i32,
-    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub unit_price: Decimal,
 }

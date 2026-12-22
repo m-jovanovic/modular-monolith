@@ -25,9 +25,9 @@ export function validateAdjustStock(cmd: AdjustStockCommand): readonly DomainErr
 export class AdjustStockCommandHandler {
   public constructor(
     private readonly deps: {
-  db: InventoryDb;
-  clock: Clock;
-},
+      db: InventoryDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: AdjustStockCommand): Promise<Result<void>> {

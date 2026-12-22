@@ -2,7 +2,7 @@ using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Common.Auth;
 
-public sealed record PermissionsResponse(Guid UserId, HashSet<string> Permissions);
+public sealed record PermissionsResponse(Guid UserId, string Email, HashSet<string> Permissions);
 
 /// <param name="FirstAdmin">Asks for the Admin role while there is no administrator.</param>
 public sealed record ExternalIdentityInfo(

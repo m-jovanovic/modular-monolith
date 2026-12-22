@@ -30,15 +30,15 @@ class UsersPermissionService:
         if isinstance(cached, PermissionsResponse):
             return Result.success(cached)
 
+        generation = self._cache.generation
         res = await self._permissions_query.handle(identity_id)
         if res.is_success:
-            await self._cache.set(cache_key, res.value, self.CACHE_TTL_SECONDS)
+            await self._cache.set(cache_key, res.value, self.CACHE_TTL_SECONDS, generation=generation)
         return res
 
     async def get_or_provision_external_user(
         self, external_identity: ExternalIdentityInfo
     ) -> Result[PermissionsResponse]:
-        cache_key = f"auth:permissions:{external_identity.identity_id}"
         # The first administrator may be known already, with the permissions of another role.
         if not external_identity.first_admin:
             existing = await self.get_user_permissions(external_identity.identity_id)
@@ -57,7 +57,6 @@ class UsersPermissionService:
         if provisioned.is_failure:
             return Result.failure(provisioned.error)
 
-        resolved = await self._permissions_query.handle(external_identity.identity_id)
-        if resolved.is_success:
-            await self._cache.set(cache_key, resolved.value, self.CACHE_TTL_SECONDS)
-        return resolved
+        if external_identity.first_admin:
+            await self._cache.remove(f"auth:permissions:{external_identity.identity_id}")
+        return await self.get_user_permissions(external_identity.identity_id)

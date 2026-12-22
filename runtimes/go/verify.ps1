@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $GoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$MinCoverage = 90.0
+$MinCoverage = 95.0
 $HasLocalGo = [bool](Get-Command go -ErrorAction SilentlyContinue)
 
 if ($Fast) {
@@ -40,10 +40,11 @@ if ($Fast) {
 
 $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
 $PgContainer = ""
+$RabbitContainer = ""
 $DockerNet = ""
-$CoverageFile = Join-Path $GoRoot "coverage.out"
+$CoverageFile = Join-Path $GoRoot "coverage-$RunId.out"
 $PrevDbUrl = $env:APP_TEST_DATABASE_URL
-$DbUrlSetByScript = $false
+$PrevRabbitUrl = $env:APP_TEST_RABBITMQ_URL
 
 function Wait-ForPostgresReady([string]$ContainerName) {
     Write-Host "==> Waiting for PostgreSQL container '$ContainerName' to become ready..."
@@ -57,44 +58,71 @@ function Wait-ForPostgresReady([string]$ContainerName) {
     throw "PostgreSQL container '$ContainerName' did not become ready in time."
 }
 
-try {
-    if ($HasLocalGo) {
-        if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
-            $PgContainer = "modular-monolith-go-pg-$RunId"
-            Write-Host "==> Starting ephemeral postgres:18-alpine container '$PgContainer'..."
-            docker run -d --name $PgContainer `
-                -e POSTGRES_USER=modular_monolith `
-                -e POSTGRES_PASSWORD=modular_monolith_test_password `
-                -e POSTGRES_DB=modular_monolith_test `
-                -p 127.0.0.1::5432 `
-                postgres:18-alpine *> $null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            Wait-ForPostgresReady $PgContainer
-
-            $PortBinding = (docker port $PgContainer 5432/tcp | Select-Object -First 1).Trim()
-            $HostPort = ($PortBinding -split ":")[-1]
-            $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_test_password@127.0.0.1:${HostPort}/modular_monolith_test?sslmode=disable"
-            $DbUrlSetByScript = $true
+function Wait-ForRabbitMQReady([string]$ContainerName) {
+    Write-Host "==> Waiting for RabbitMQ container '$ContainerName' to become ready..."
+    for ($i = 0; $i -lt 60; $i++) {
+        docker exec $ContainerName rabbitmq-diagnostics -q check_port_connectivity *> $null
+        if ($LASTEXITCODE -eq 0) {
+            return
         }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "RabbitMQ container '$ContainerName' did not become ready in time."
+}
 
+try {
+    $StartPostgres = [string]::IsNullOrWhiteSpace($PrevDbUrl)
+    $StartRabbit = [string]::IsNullOrWhiteSpace($PrevRabbitUrl)
+    if (!$HasLocalGo -and ($StartPostgres -or $StartRabbit)) {
+        $DockerNet = "modular-monolith-go-net-$RunId"
+        docker network create $DockerNet *> $null
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    if ($StartRabbit) {
+        $RabbitContainer = "modular-monolith-go-rmq-$RunId"
+        $Binding = if ($HasLocalGo) { "-p", "127.0.0.1::5672" } else { "--network", $DockerNet }
+        docker run -d --name $RabbitContainer @Binding rabbitmq:4.2-alpine *> $null
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    if ($StartPostgres) {
+        $PgContainer = "modular-monolith-go-pg-$RunId"
+        $Binding = if ($HasLocalGo) { "-p", "127.0.0.1::5432" } else { "--network", $DockerNet }
+        docker run -d --name $PgContainer @Binding `
+            -e POSTGRES_USER=modular_monolith `
+            -e POSTGRES_PASSWORD=modular_monolith_test_password `
+            -e POSTGRES_DB=modular_monolith_test `
+            postgres:18-alpine *> $null
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Wait-ForPostgresReady $PgContainer
+        $Address = if ($HasLocalGo) { docker port $PgContainer 5432/tcp | Select-Object -First 1 } else { "${PgContainer}:5432" }
+        $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_test_password@$Address/modular_monolith_test?sslmode=disable"
+    }
+    if ($StartRabbit) {
+        Wait-ForRabbitMQReady $RabbitContainer
+        $Address = if ($HasLocalGo) { docker port $RabbitContainer 5672/tcp | Select-Object -First 1 } else { "${RabbitContainer}:5672" }
+        $env:APP_TEST_RABBITMQ_URL = "amqp://guest:guest@$Address/"
+    }
+
+    if ($HasLocalGo) {
         Push-Location $GoRoot
         try {
             Write-Host "==> Running local go vet ./..."
             go vet ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            Write-Host "==> Running local go test with coverage (unit + PostgreSQL integration)..."
-            go test -count=1 -coverprofile=coverage.out -coverpkg=./internal/... ./...
+            Write-Host "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
+            go test -count=1 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            $CoverOutput = go tool cover -func=coverage.out
+            $CoverOutput = go tool cover "-func=$CoverageFile"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $CoverOutput | ForEach-Object { Write-Host $_ }
 
             $TotalLine = $CoverOutput | Where-Object { $_ -match '^total:' } | Select-Object -Last 1
             if (-not $TotalLine -or $TotalLine -notmatch '([0-9]+(?:\.[0-9]+)?)%') {
-                throw "Failed to parse total statement coverage from 'go tool cover -func=coverage.out'."
+                throw "Failed to parse total statement coverage from 'go tool cover'."
             }
             $TotalPct = [double]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
             if ($TotalPct -lt $MinCoverage) {
@@ -106,27 +134,8 @@ try {
         }
     } else {
         Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-        $ContainerDbUrl = $env:APP_TEST_DATABASE_URL
         $DockerArgs = @("run", "--rm")
-
-        if ([string]::IsNullOrWhiteSpace($ContainerDbUrl)) {
-            $DockerNet = "modular-monolith-go-net-$RunId"
-            $PgContainer = "modular-monolith-go-pg-$RunId"
-
-            Write-Host "==> Creating ephemeral Docker network '$DockerNet' and postgres:18-alpine '$PgContainer'..."
-            docker network create $DockerNet *> $null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            docker run -d --name $PgContainer --network $DockerNet `
-                -e POSTGRES_USER=modular_monolith `
-                -e POSTGRES_PASSWORD=modular_monolith_test_password `
-                -e POSTGRES_DB=modular_monolith_test `
-                postgres:18-alpine *> $null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            Wait-ForPostgresReady $PgContainer
-
-            $ContainerDbUrl = "postgres://modular_monolith:modular_monolith_test_password@${PgContainer}:5432/modular_monolith_test?sslmode=disable"
+        if ($DockerNet) {
             $DockerArgs += @("--network", $DockerNet)
         }
 
@@ -137,14 +146,16 @@ go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
 echo "==> Go total statement coverage: ${TOTAL}%"
-awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
-  echo "ERROR: Go statement coverage ${TOTAL}% is below the required 90.0% threshold!" >&2
+awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
+  echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
   exit 1
 }
 '@
 
         $DockerArgs += @(
-            "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
+            "-e", "APP_TEST_DATABASE_URL",
+            "-e", "APP_TEST_RABBITMQ_URL",
+            "-e", "MIN_COVERAGE=$MinCoverage",
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "modular-monolith-go-cache:/go/pkg/mod",
             "-w", "/workspace/runtimes/go",
@@ -156,12 +167,10 @@ awk -v t="$TOTAL" -v min="90.0" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 } finally {
-    if ($DbUrlSetByScript) {
-        if ($null -eq $PrevDbUrl) {
-            Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
-        } else {
-            $env:APP_TEST_DATABASE_URL = $PrevDbUrl
-        }
+    $env:APP_TEST_DATABASE_URL = $PrevDbUrl
+    $env:APP_TEST_RABBITMQ_URL = $PrevRabbitUrl
+    if ($RabbitContainer) {
+        docker rm -f $RabbitContainer *> $null
     }
     if (Test-Path $CoverageFile) {
         Remove-Item -Force $CoverageFile -ErrorAction SilentlyContinue

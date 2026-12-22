@@ -22,7 +22,7 @@ func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
-// ExecuteInTx runs fn in one transaction, so GetByID locks the row it reads and SaveUser commits with it.
+// ExecuteInTx runs fn in one transaction, so GetByID locks the row it reads until the change commits.
 func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
 	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
 }
@@ -192,32 +192,14 @@ func (s *DB) ReplaceRoles(ctx context.Context, user *usersdomain.User) error {
 	})
 }
 
-func (s *DB) SaveUser(ctx context.Context, user *usersdomain.User) error {
+func (s *DB) SaveProfile(ctx context.Context, user *usersdomain.User) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
-		// The user, its roles and its outbox events go in one batch: one round trip.
 		batch := &pgx.Batch{}
 		const updateSQL = `
 			UPDATE users.users
-			SET email = $2, first_name = $3, last_name = $4, password_hash = $5, identity_id = $6, is_active = $7
+			SET first_name = $2, last_name = $3
 			WHERE id = $1`
-		batch.Queue(
-			updateSQL,
-			user.ID,
-			user.Email,
-			user.FirstName,
-			user.LastName,
-			user.PasswordHash,
-			user.IdentityID,
-			user.IsActive,
-		)
-
-		const deleteRolesSQL = `DELETE FROM users.user_roles WHERE user_id = $1`
-		batch.Queue(deleteRolesSQL, user.ID)
-
-		const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)`
-		for _, r := range user.Roles {
-			batch.Queue(insertRoleSQL, user.ID, string(r))
-		}
+		batch.Queue(updateSQL, user.ID, user.FirstName, user.LastName)
 
 		events := user.DomainEvents()
 		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {

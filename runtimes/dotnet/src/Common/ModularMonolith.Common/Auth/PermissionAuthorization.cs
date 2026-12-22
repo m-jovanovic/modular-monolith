@@ -18,10 +18,33 @@ public static class SystemPermissions
 public static class PermissionCache
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
+    private static readonly Lock Sync = new();
+    private static long _generation;
 
     public static string Key(string identityId) => $"auth:permissions:{identityId}";
 
-    public static void Evict(IMemoryCache cache, string identityId) => cache.Remove(Key(identityId));
+    internal static long Generation => Volatile.Read(ref _generation);
+
+    public static void Evict(IMemoryCache cache, string identityId)
+    {
+        lock (Sync)
+        {
+            _generation++;
+            cache.Remove(Key(identityId));
+        }
+    }
+
+    internal static void StoreIfCurrent(IMemoryCache cache, string key, PermissionsResponse permissions, long generation)
+    {
+        // A role change during any lookup skips that fill. Existing entries for other users stay cached.
+        lock (Sync)
+        {
+            if (generation == _generation)
+            {
+                cache.Set(key, permissions, Lifetime);
+            }
+        }
+    }
 }
 
 internal sealed class PermissionRequirement(string permission) : IAuthorizationRequirement
@@ -51,37 +74,14 @@ internal sealed class PermissionAuthorizationHandler : AuthorizationHandler<Perm
 internal sealed class PermissionAuthorizationPolicyProvider(IOptions<AuthorizationOptions> options)
     : DefaultAuthorizationPolicyProvider(options)
 {
-    private readonly AuthorizationOptions _authorizationOptions = options.Value;
-    private readonly Lock _sync = new();
-
-    // Policies are pure functions of their name, so the authorization middleware may cache the combined policy
-    // per endpoint. The base class only allows that for itself, which rebuilt the policy on every request.
+    // The middleware caches the combined policy per endpoint. Keep the shared policy map read-only
+    // while concurrent requests resolve permissions for the first time.
     public override bool AllowsCachingPolicies => true;
 
-    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
-    {
-        AuthorizationPolicy? policy = await base.GetPolicyAsync(policyName);
-        if (policy is not null)
-        {
-            return policy;
-        }
-
-        lock (_sync)
-        {
-            AuthorizationPolicy? existing = _authorizationOptions.GetPolicy(policyName);
-            if (existing is not null)
-            {
-                return existing;
-            }
-
-            AuthorizationPolicy permissionPolicy = new AuthorizationPolicyBuilder()
-                .AddRequirements(new PermissionRequirement(policyName))
-                .Build();
-
-            _authorizationOptions.AddPolicy(policyName, permissionPolicy);
-            return permissionPolicy;
-        }
-    }
+    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName) =>
+        await base.GetPolicyAsync(policyName) ?? new AuthorizationPolicyBuilder()
+            .AddRequirements(new PermissionRequirement(policyName))
+            .Build();
 }
 
 internal sealed class CustomClaimsTransformation(
@@ -125,6 +125,7 @@ internal sealed class CustomClaimsTransformation(
         PermissionsResponse? permissions = memoryCache.Get<PermissionsResponse>(cacheKey);
         if (permissions is null)
         {
+            long generation = PermissionCache.Generation;
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             IPermissionService permissionService = scope.ServiceProvider.GetRequiredService<IPermissionService>();
 
@@ -153,10 +154,11 @@ internal sealed class CustomClaimsTransformation(
             }
 
             permissions = resolvedPermissions;
-            memoryCache.Set(cacheKey, permissions, PermissionCache.Lifetime);
+            PermissionCache.StoreIfCurrent(memoryCache, cacheKey, permissions, generation);
         }
 
         LocalPermissionsIdentity claimsIdentity = new();
+        claimsIdentity.AddClaim(new Claim(ClaimTypes.Email, permissions.Email));
         claimsIdentity.AddClaim(new Claim(CustomClaims.InternalUserId, permissions.UserId.ToString()));
         if (!principal.HasClaim(c => c.Type == CustomClaims.Sub && Guid.TryParse(c.Value, out _)))
         {

@@ -59,11 +59,15 @@ public final class OrdersReadQueries {
 
     private static final String HEAD_COLUMNS = "o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status, o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc";
 
-    public Optional<OrderRow> findOrderById(UUID orderId) {
+    public Optional<OrderRow> findOrderById(UUID orderId, UUID customerId) {
+        SqlFilters filters = new SqlFilters().and("o.id = ?", orderId);
+        if (customerId != null) {
+            filters.and("o.customer_id = ?", customerId);
+        }
         List<OrderRow> rows = jdbc.query(
-                "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + " WHERE o.id = ?",
+                "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + filters.where(),
                 (rs, n) -> toOrderRow(mapHead(rs), mapItems(rs)),
-                orderId);
+                filters.args());
         return rows.stream().findFirst();
     }
     public PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize) {
@@ -103,6 +107,9 @@ public final class OrdersReadQueries {
         return PagedList.of(orders, page, pageSize, totalCount[0]);
     }
     public OrdersOverviewRow computeOverview(UUID customerId) {
+        // Finish the revenue query before acquiring the connection for the counts. Running a second
+        // query inside the row mapper can exhaust the pool under concurrent overview requests.
+        List<CurrencyAmountRow> revenue = revenueByCurrency(customerId);
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
@@ -123,7 +130,7 @@ public final class OrdersReadQueries {
                         rs.getInt("shipped_count"),
                         rs.getInt("delivered_count"),
                         rs.getInt("rejected_cancelled"),
-                        revenueByCurrency(customerId)), filters.args());
+                        revenue), filters.args());
     }
 
     /** Confirmed revenue per currency, ordered by currency: amounts in different currencies are never added. */

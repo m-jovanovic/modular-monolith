@@ -1,5 +1,5 @@
-using ModularMonolith.Api.Extensions;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Api.Extensions;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Web;

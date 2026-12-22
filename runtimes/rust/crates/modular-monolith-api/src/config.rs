@@ -90,9 +90,6 @@ impl AppConfig {
             .unwrap_or(false);
 
         let seed_demo_data = seed_demo_data && is_dev && auth_mode.eq_ignore_ascii_case("LocalJwt");
-        if auth_mode.eq_ignore_ascii_case("Oidc") && oidc_audience.is_none() {
-            return Err("Authentication:Oidc:Audience is required in OIDC mode".into());
-        }
 
         let oidc_require_https_metadata = read_bool(
             &lookup,
@@ -259,6 +256,9 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.auth_config.is_oidc_mode() {
+            if !self.auth_config.mode.eq_ignore_ascii_case("LocalJwt") {
+                return Err("Authentication:Mode must be LocalJwt or Oidc.".into());
+            }
             if self.auth_config.jwt_secret_key.len() < 64 {
                 return Err(
                     "Jwt:SecretKey must be at least 64 bytes for HS512 when Authentication:Mode is LocalJwt."
@@ -278,6 +278,17 @@ impl AppConfig {
                     "FirstAdmin:Email and FirstAdmin:Password must be configured together.".into(),
                 );
             }
+        }
+        if self.auth_config.is_oidc_mode()
+            && self
+                .auth_config
+                .oidc_audience
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err("Authentication:Oidc:Audience is required in OIDC mode".into());
         }
         if self.auth_config.is_oidc_mode()
             && self
@@ -511,6 +522,11 @@ mod tests {
         ]));
         assert!(short_secret.is_err());
 
+        let typo = AppConfig::from_lookup(map_lookup(&[
+            ("APP_ENV", "Development"),
+            ("AUTH_MODE", "Odic"),
+        ]));
+        assert!(typo.unwrap_err().contains("Authentication:Mode"));
         let missing_oidc_auth = AppConfig::from_lookup(map_lookup(&[("AUTH_MODE", "Oidc")]));
         assert!(missing_oidc_auth.is_err());
 
@@ -524,6 +540,12 @@ mod tests {
         assert!(valid_oidc.auth_config.is_oidc_mode());
         assert!(valid_oidc.auth_config.oidc_auto_provision_users);
         assert!(valid_oidc.auth_config.oidc_require_https_metadata);
+        let mut missing_audience = valid_oidc;
+        missing_audience.auth_config.oidc_audience = None;
+        assert!(missing_audience
+            .validate()
+            .unwrap_err()
+            .contains("Audience"));
     }
 
     #[test]

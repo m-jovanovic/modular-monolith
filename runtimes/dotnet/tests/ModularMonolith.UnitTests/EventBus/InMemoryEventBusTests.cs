@@ -298,6 +298,24 @@ public sealed class InMemoryEventBusTests
         }
     }
 
+    [Fact]
+    public async Task Stop_ReleasesActiveQueuedAndBlockedPublishers()
+    {
+        // One active delivery, 64 in the bounded channel, one waiting for capacity.
+        GateState gates = new(66);
+        using IHost host = BuildTestHost(new SubscriberProbeState(), false, 1, 1, gates);
+        await host.StartAsync();
+        IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+        Task[] publishes = [.. Enumerable.Range(0, 66).Select(number =>
+            bus.PublishAsync(new GatedTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, number)))];
+        await gates.Entered(0);
+        await host.StopAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.WhenAll(publishes).WaitAsync(TestTimeout));
+        Assert.All(publishes, publish => Assert.True(publish.IsCanceled));
+        Assert.Equal(0, await bus.GetPendingCountAsync("gated.consumer"));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(0)]
@@ -355,6 +373,17 @@ public sealed class InMemoryEventBusTests
         Assert.Equal("string", EventBusSubscriptions.TopicName(typeof(string)));
         Assert.Empty(subscriptions.For(typeof(UnsubscribedTopicIntegrationEvent)));
         Assert.Throws<ArgumentException>(() => EventBusSubscription.Create<AlphaTopicIntegrationEvent, AlphaConsumerOne>(" "));
+    }
+
+    [Fact]
+    public void Subscriptions_RejectConflictingConsumersForTheSameQueue()
+    {
+        var first = EventBusSubscription.Create<AlphaTopicIntegrationEvent, AlphaConsumerOne>("shared");
+        var otherHandler = EventBusSubscription.Create<AlphaTopicIntegrationEvent, AlphaConsumerTwo>("SHARED");
+        var otherTopic = EventBusSubscription.Create<BetaTopicIntegrationEvent, BetaConsumer>("shared");
+
+        Assert.Throws<InvalidOperationException>(() => new EventBusSubscriptions([first, otherHandler]));
+        Assert.Throws<InvalidOperationException>(() => new EventBusSubscriptions([first, otherTopic]));
     }
 
     [Fact]

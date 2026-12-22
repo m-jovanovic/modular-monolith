@@ -3,7 +3,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using ModularMonolith.Common.Auth;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -70,10 +69,7 @@ internal static class UpdateUserProfileEndpoint
             UpdateUserProfileCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue(CustomClaims.InternalUserId)
-                ?? claims.FindFirstValue("sub")
-                ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!Guid.TryParse(sub, out Guid userId))
+            if (!claims.TryGetInternalUserId(out Guid userId))
             {
                 return Results.Unauthorized();
             }

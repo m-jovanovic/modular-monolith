@@ -20,7 +20,7 @@ import { GetUsersQueryHandler, registerGetUsersEndpoint } from "./features/get-u
 import { LoginUserCommandHandler, registerLoginUserEndpoint } from "./features/login-user.js";
 import { ProvisionExternalUserCommandHandler } from "./features/provision-external-user.js";
 import { UpdateUserProfileCommandHandler, createUserProfileUpdatedDomainEventHandler, registerUpdateUserProfileEndpoint } from "./features/update-user-profile.js";
-import { Role, type UserProfileUpdatedDomainEvent, type UserRegisteredDomainEvent } from "./domain/index.js";
+import { Role } from "./domain/index.js";
 import { isValidationError, type Result } from "../../common/domain/index.js";
 import { logger } from "../../common/logger.js";
 import { createPermissionService } from "./features/permission-service.js";
@@ -116,10 +116,10 @@ export function registerUsersModule(deps: {
     createUserRegisteredDomainEventHandler({
       getUserHandler,
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<UserRegisteredDomainEvent> as DomainEventHandler,
+    }),
     createUserProfileUpdatedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<UserProfileUpdatedDomainEvent> as DomainEventHandler,
+    }),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({

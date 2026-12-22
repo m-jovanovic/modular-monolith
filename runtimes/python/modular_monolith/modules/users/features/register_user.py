@@ -47,6 +47,7 @@ class RegisterUserCommandHandler:
             .not_empty("Email", command.email)
             .email("Email", command.email)
             .max_length("Email", command.email, 256)
+            .max_length("Email", command.email.strip().lower(), 256)
             .not_empty("Password", command.password)
             .min_length("Password", command.password, 8)
             .max_length("Password", command.password, 128)

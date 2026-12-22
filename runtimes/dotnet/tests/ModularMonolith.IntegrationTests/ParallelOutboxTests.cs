@@ -85,6 +85,11 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         /// </summary>
         public async Task DispatchAsync(int sequence, CancellationToken cancellationToken)
         {
+            if (sequence < 0)
+            {
+                throw new InvalidOperationException("x\0" + new string('a', 1997) + "\U0001F600tail");
+            }
+
             int dispatching = Interlocked.Increment(ref _dispatching);
             InterlockedMax(ref _maxDispatching, dispatching);
             try
@@ -191,6 +196,38 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
     public Task InitializeAsync() => _postgres.StartAsync();
 
     public Task DisposeAsync() => _postgres.DisposeAsync().AsTask();
+
+    [Fact]
+    public async Task FailureText_FitsTheErrorColumnWithoutBreakingTheBatch()
+    {
+        using IHost host = await StartHostAsync(new Probe(1, requireOverlap: false), 1, 1);
+        try
+        {
+            await using NpgsqlConnection connection = await host.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+            Guid id = Guid.NewGuid();
+            await connection.ExecuteAsync(
+                """
+                INSERT INTO relay.outbox_messages (id, type, content, occurred_on_utc)
+                VALUES (@id, 'RelayedDomainEvent.v1', '{"sequence":-1}', now())
+                """, new { id });
+            await EmitAsync(host, 1);
+            using CancellationTokenSource timeout = new(TestTimeout);
+            string? error;
+            while ((error = await connection.ExecuteScalarAsync<string>(
+                "SELECT error FROM relay.outbox_messages WHERE id = @id", new { id })) is null)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            Assert.DoesNotContain('\0', error);
+            Assert.EndsWith("\U0001F600", error, StringComparison.Ordinal);
+            await host.Services.GetRequiredService<Probe>().AllConsumed;
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
 
     [Fact]
     public async Task SeveralWorkers_DispatchEveryMessageExactlyOnce_WithAtLeastTwoInFlightAtTheSameTime()

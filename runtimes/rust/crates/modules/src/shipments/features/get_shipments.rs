@@ -2,7 +2,6 @@ use crate::shipments::features::permissions::PERM_MANAGE_SHIPMENTS;
 use crate::shipments::features::permissions::PERM_READ_SHIPMENTS;
 use crate::shipments::ShipmentsModule;
 use axum::extract::Extension;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -18,6 +17,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
@@ -239,7 +239,7 @@ pub(crate) struct ShipmentsQueryParams {
 pub(crate) async fn get_shipments(
     State(module): State<Arc<ShipmentsModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    Query(params): Query<ShipmentsQueryParams>,
+    ApiQuery(params): ApiQuery<ShipmentsQueryParams>,
 ) -> Response {
     let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_SHIPMENTS) {
         Ok(p) => p,

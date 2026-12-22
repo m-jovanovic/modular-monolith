@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/google/uuid"
 )
 
 // HandlerFunc processes one integration event for one subscription.
@@ -54,6 +56,9 @@ func Subscribe[E IntegrationEvent](s *Subscriptions, name, handlerTypeName strin
 			var evt E
 			if err := json.Unmarshal(body, &evt); err != nil {
 				return nil, err
+			}
+			if evt.EventID() == uuid.Nil {
+				return nil, fmt.Errorf("missing event ID for subscription %s", name)
 			}
 			return evt, nil
 		},

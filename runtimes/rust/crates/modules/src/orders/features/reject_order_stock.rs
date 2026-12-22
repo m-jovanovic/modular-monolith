@@ -14,7 +14,7 @@ impl RejectOrderStockHandler {
         reason: &str,
     ) -> AppResult<()> {
         db.apply_saga_change(order_id, |order| {
-            order.reject_no_stock(reason, clock.utc_now());
+            order.reject_no_stock(reason, clock.utc_now())
         })
         .await
     }

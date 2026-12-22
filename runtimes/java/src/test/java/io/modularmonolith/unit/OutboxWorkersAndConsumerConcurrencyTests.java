@@ -313,7 +313,7 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         Level previousLevel = busLogger.getLevel();
         busLogger.setLevel(Level.OFF);
         SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 1, 1, 1));
-        try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 64, 1, Duration.ofMillis(300))) {
+        try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 16, 1, Duration.ofMillis(300))) {
             bus.start();
 
             // The Error fails this publish at once and the consumer keeps running.
@@ -326,6 +326,18 @@ class OutboxWorkersAndConsumerConcurrencyTests {
             IllegalStateException timedOut = assertThrows(IllegalStateException.class,
                     () -> bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "stuck")));
             assertInstanceOf(TimeoutException.class, timedOut.getCause());
+            // One more publisher than fits in the queue. All must time out while the consumer is blocked.
+            try (ExecutorService publishers = Executors.newVirtualThreadPerTaskExecutor()) {
+                var attempts = IntStream.range(0, 17)
+                        .mapToObj(i -> publishers.submit(() ->
+                                bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "stuck"))))
+                        .toList();
+                for (var attempt : attempts) {
+                    var failure = assertThrows(ExecutionException.class, () -> attempt.get(3, TimeUnit.SECONDS));
+                    assertInstanceOf(TimeoutException.class, failure.getCause().getCause());
+                }
+                assertEquals(16, bus.pendingCount("probe.faulty"));
+            }
             releaseStuck.countDown();
             bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "after-stuck"));
             assertEquals(List.of("after-error", "after-stuck"), handled);

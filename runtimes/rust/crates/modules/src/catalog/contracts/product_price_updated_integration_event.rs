@@ -13,9 +13,9 @@ pub struct ProductPriceUpdatedIntegrationEvent {
     pub occurred_on_utc: DateTime<Utc>,
     pub product_id: Uuid,
     pub sku: String,
-    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub previous_unit_price: Decimal,
-    #[serde(serialize_with = "rust_decimal::serde::float::serialize")]
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub new_unit_price: Decimal,
     pub currency: String,
 }
