@@ -15,6 +15,7 @@ import {
   RefreshCw,
   ShoppingBag,
   Truck,
+  Users as UsersIcon,
   Warehouse,
   X
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import Catalog from './Catalog';
 import Fulfillment from './Fulfillment';
 import { Inventory, Purchasing } from './Inventory';
 import System from './System';
+import Users from './Users';
 import { ActionForm, field, Modal, Notice, words, type Page, type ScreenProps } from './ui';
 import { useWorkspace } from './workspace';
 
@@ -40,8 +42,10 @@ const pages = [
   { page: 'orders', label: 'Sales orders', icon: ShoppingBag, permission: 'orders:read' },
   { page: 'shipments', label: 'Shipments', icon: Truck, permission: 'shipments:read' },
   { page: 'catalog', label: 'Product catalog', icon: BookOpen, permission: '' },
+  { page: 'users', label: 'Users', icon: UsersIcon, permission: 'users:modify' },
   { page: 'system', label: 'System diagnostics', icon: Activity, permission: 'system:read' }
 ] as const;
+const isAdministration = (p: (typeof pages)[number]) => p.page === 'users' || p.page === 'system';
 
 function readSession(): AuthSession | null {
   try {
@@ -105,6 +109,7 @@ function Workspace({
     orders: <Fulfillment key={route} shipping={false} {...props} />,
     shipments: <Fulfillment key={route} shipping {...props} />,
     catalog: <Catalog {...props} />,
+    users: <Users {...props} userId={session?.userId ?? ''} />,
     system: <System {...props} seeded={seeded} />
   };
   function navItem(p: (typeof pages)[number]) {
@@ -161,10 +166,12 @@ function Workspace({
         </div>
         <nav aria-label="Workspace">
           <h2>Operations</h2>
-          {visible.filter((p) => p.page !== 'system').map(navItem)}
+          {visible.filter((p) => !isAdministration(p)).map(navItem)}
         </nav>
         <div className="rail-bottom">
-          {can('system:read') && <nav aria-label="Administration">{navItem(pages[6])}</nav>}
+          {visible.some(isAdministration) && (
+            <nav aria-label="Administration">{visible.filter(isAdministration).map(navItem)}</nav>
+          )}
           <button className="account" onClick={account}>
             <span className="avatar">
               {session ? session.firstName.slice(0, 1) + session.lastName.slice(0, 1) : 'G'}

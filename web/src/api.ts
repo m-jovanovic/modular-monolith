@@ -302,6 +302,8 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   Customer: ['users:read', 'catalog:read', 'orders:read', 'orders:create', 'shipments:read']
 };
 
+export const roleNames = Object.keys(ROLE_PERMISSIONS);
+
 export function permissionsForRoles(roles: string[]): string[] {
   const perms = new Set<string>();
   for (const role of roles) {
@@ -357,6 +359,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
+
+  getUsers: (token: string, page = 1) =>
+    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, {}, token),
+
+  changeUserRole: (id: string, roleName: string, token: string) =>
+    request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
+
+  setUserActive: (id: string, isActive: boolean, token: string) =>
+    request<void>(`/api/users/${id}/status`, { method: 'PUT', body: JSON.stringify({ isActive }) }, token),
 
   getCategories: () => request<Category[]>('/api/catalog/categories'),
   createCategory: (payload: { slug: string; name: string; description: string }, token: string) =>

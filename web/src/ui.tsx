@@ -14,7 +14,7 @@ import {
 import type { WorkspaceData } from './workspace';
 
 export type Page =
-  'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'system';
+  'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'users' | 'system';
 export type Route = { page: Page; filter: string };
 export interface ScreenProps {
   data: WorkspaceData;

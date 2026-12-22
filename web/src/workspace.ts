@@ -10,7 +10,8 @@ import {
   type PurchaseOrder,
   type Shipment,
   type StockItem,
-  type StockMovement
+  type StockMovement,
+  type UserProfile
 } from './api';
 
 export interface WorkspaceData {
@@ -21,6 +22,7 @@ export interface WorkspaceData {
   purchases: PurchaseOrder[];
   orders: Order[];
   shipments: Shipment[];
+  users: UserProfile[];
 }
 
 const empty: WorkspaceData = {
@@ -30,7 +32,8 @@ const empty: WorkspaceData = {
   movements: [],
   purchases: [],
   orders: [],
-  shipments: []
+  shipments: [],
+  users: []
 };
 
 async function allPages<T>(read: (page: number) => Promise<PagedList<T>>) {
@@ -65,7 +68,7 @@ export function useWorkspace(session: AuthSession | null, page: Page) {
         return [];
       }
     }
-    const [categories, products, stock, movements, purchases, orders, shipments] =
+    const [categories, products, stock, movements, purchases, orders, shipments, users] =
       await Promise.all([
         page === 'catalog' || page === 'system' ? read('categories', api.getCategories()) : [],
         page === 'catalog' || (page === 'orders' && permissions.includes('orders:create'))
@@ -91,11 +94,14 @@ export function useWorkspace(session: AuthSession | null, page: Page) {
         token &&
         permissions.includes('shipments:read')
           ? read('shipments', allPages((page) => api.getShipments(token, undefined, page)))
+          : [],
+        page === 'users' && token && permissions.includes('users:modify')
+          ? read('users', allPages((page) => api.getUsers(token, page)))
           : []
       ]);
     if (current !== generation.current) return;
     if (!failures.length) {
-      setData({ categories, products, stock, movements, purchases, orders, shipments });
+      setData({ categories, products, stock, movements, purchases, orders, shipments, users });
       setLoadedPage(page);
     }
     setError(failures.length ? 'Could not load ' + failures.join(', ') + '.' : '');
