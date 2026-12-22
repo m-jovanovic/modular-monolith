@@ -58,7 +58,6 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   },
 ];
 
-const READINESS_SCHEMAS = ["users", "catalog", "inventory", "orders", "shipments"] as const;
 const OTEL_SIGNALS = ["Traces", "Metrics", "Logs"] as const;
 
 export function createSystemRouter(deps: {
@@ -93,7 +92,7 @@ export function createSystemRouter(deps: {
 
     let allHealthy = true;
 
-    for (const schemaName of READINESS_SCHEMAS) {
+    for (const { schemaName } of deps.schemaRegistry.getModules()) {
       const checkStart = performance.now();
       try {
         const res = await deps.pool.query<{ schema_name: string }>(
@@ -117,14 +116,14 @@ export function createSystemRouter(deps: {
             error: `Schema '${schemaName}' does not exist.`,
           });
         }
-      } catch (err) {
+      } catch {
         allHealthy = false;
         const durationMs = Math.round((performance.now() - checkStart) * 100) / 100;
         checks.push({
           name: `schema:${schemaName}`,
           status: "Unhealthy",
           durationMs,
-          error: err instanceof Error ? err.message : String(err),
+          error: "Database readiness check failed.",
         });
       }
     }

@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
+import { createSystemRouter } from "../src/api/system.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
@@ -679,6 +680,21 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     await oldLookup;
     assert.equal(await cache.getOrLoad(key, 60_000, async () => "buyer"), "buyer");
     assert.equal(await cache.getOrLoad(key, 60_000, async () => assert.fail("cache miss")), "buyer");
+  });
+
+  it("readiness checks registered modules without exposing database exceptions", async () => {
+    const config = loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development" });
+    const pool = createPgPool(config.database);
+    await pool.end();
+    const schemaRegistry = new ModuleSchemaRegistry();
+    schemaRegistry.register({ moduleName: "Billing", schemaName: "billing", dbContext: "BillingDb" });
+    const router = createSystemRouter({
+      config, pool, schemaRegistry, eventBusDiagnostics: createEventBus(config.eventBus).diagnostics,
+    });
+    const response = await router.request("/ready");
+    assert.equal(response.status, 503);
+    const { checks } = await response.json() as { checks: { name: string; error: string }[] };
+    assert.deepEqual(checks.map(c => [c.name, c.error]), [["schema:billing", "Database readiness check failed."]]);
   });
 
   it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
