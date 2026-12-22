@@ -143,6 +143,10 @@ class AppSettings:
     auth_rate_limit_window_seconds: int = 60
     otel_metric_export_interval_ms: int = 60_000
     trusted_proxies: TrustedProxies = field(default_factory=TrustedProxies)
+    # The first administrator, created or promoted only while no active user has the Admin role.
+    first_admin_email: str | None = None
+    first_admin_password: str | None = field(default=None, repr=False)
+    first_admin_oidc_subject: str | None = None
     # Server__Workers: uvicorn worker processes. One process runs on one core; production runs one per core.
     workers: int = 1
     # Server__AccessLog: uvicorn's per-request log line. Off by default: the gateway keeps the access log, and
@@ -222,6 +226,12 @@ class AppSettings:
 
         elif not oidc_audience:
             raise ValueError("Authentication__Oidc__Audience must be configured in Oidc mode.")
+
+        first_admin_email = (_env("FirstAdmin__Email", "FIRST_ADMIN_EMAIL") or "").strip() or None
+        # Not trimmed: login compares it as typed.
+        first_admin_password = _env("FirstAdmin__Password", "FIRST_ADMIN_PASSWORD")
+        if auth_mode.lower() == "localjwt" and (first_admin_email is None) != (first_admin_password is None):
+            raise ValueError("FirstAdmin__Email and FirstAdmin__Password must be configured together.")
 
         jwt_exp = _parse_int(
             _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
@@ -303,4 +313,8 @@ class AppSettings:
             auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
             auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
             trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),
+            first_admin_email=first_admin_email,
+            first_admin_password=first_admin_password,
+            first_admin_oidc_subject=(_env("FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT") or "").strip()
+            or None,
         )

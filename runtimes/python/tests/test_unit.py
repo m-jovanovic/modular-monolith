@@ -633,6 +633,43 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
                 self.assertEqual(server_ctx.trace_id, child_ctx.trace_id)
 
 
+class FirstAdministratorSettingsTests(unittest.TestCase):
+    _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
+
+    def _settings(self, **env: str) -> AppSettings:
+        with patch.dict(os.environ, {**self._DEV, **env}, clear=True):
+            return AppSettings.from_env()
+
+    def test_local_jwt_needs_both_email_and_password_and_does_not_trim_the_password(self) -> None:
+        for alone in (
+            {"FirstAdmin__Email": " owner@example.com ", "FirstAdmin__Password": ""},
+            {"FirstAdmin__Email": " ", "FIRST_ADMIN_PASSWORD": "Owner!Passw0rd"},
+        ):
+            with self.subTest(alone), self.assertRaisesRegex(ValueError, "must be configured together"):
+                self._settings(**alone)
+
+        cfg = self._settings(FirstAdmin__Email=" owner@example.com ", FirstAdmin__Password=" spaced password ")
+        self.assertEqual(("owner@example.com", " spaced password "), (cfg.first_admin_email, cfg.first_admin_password))
+        self.assertNotIn("spaced password", repr(cfg))
+
+    def test_empty_values_are_unset_and_the_aliases_are_read(self) -> None:
+        # docker compose passes an empty string for a variable the operator did not set.
+        cfg = self._settings(FirstAdmin__Email="", FirstAdmin__Password="", FirstAdmin__OidcSubject="")
+        self.assertIsNone(cfg.first_admin_email)
+        self.assertIsNone(cfg.first_admin_password)
+        self.assertIsNone(cfg.first_admin_oidc_subject)
+
+        cfg = self._settings(
+            FirstAdmin__Email="",
+            FIRST_ADMIN_EMAIL="owner@example.com",
+            FIRST_ADMIN_PASSWORD="Owner!Passw0rd",
+            FIRST_ADMIN_OIDC_SUBJECT="auth0|owner",
+        )
+        self.assertEqual("owner@example.com", cfg.first_admin_email)
+        self.assertEqual("Owner!Passw0rd", cfg.first_admin_password)
+        self.assertEqual("auth0|owner", cfg.first_admin_oidc_subject)
+
+
 class ParallelSagaSettingsTests(unittest.TestCase):
     _DEV = {"ASPNETCORE_ENVIRONMENT": "Development"}
 

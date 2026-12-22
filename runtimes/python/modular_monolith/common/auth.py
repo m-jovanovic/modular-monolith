@@ -26,6 +26,8 @@ class ExternalIdentityInfo:
     email: str
     first_name: str
     last_name: str
+    # The configured first administrator, while there is no administrator yet.
+    first_admin: bool = False
 
 
 @dataclass(frozen=True)

@@ -40,7 +40,8 @@ class RegisterUserCommandHandler:
         return await self.handle_with_role(command, Role.CUSTOMER)
 
     async def handle_with_role(self, command: RegisterUserCommand, target_role: Role) -> Result[UUID]:
-        """Registers an account with the given role. Only the demo seeder calls this; it is not mapped to HTTP."""
+        """Registers an account with the given role. Only the demo seeder and the first administrator use this;
+        it is not mapped to HTTP."""
         err = (
             Validator()
             .not_empty("Email", command.email)

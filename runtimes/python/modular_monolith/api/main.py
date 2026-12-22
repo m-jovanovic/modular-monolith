@@ -282,18 +282,22 @@ def _build_auth_resolver(
         if payload is None:
             return None
 
+        first_admin = False
         raw_identity = str(payload.get("identity_id") or payload.get("sub") or payload.get("oid") or "").strip()
         if settings.is_oidc_mode:
             issuer, subject = payload.get("iss"), payload.get("sub")
             if not isinstance(issuer, str) or not issuer.strip() or not isinstance(subject, str) or not subject.strip():
                 return None
+            # An exact match on the verified subject, never on the email. With an administrator in place the
+            # configured subject is an ordinary one.
+            first_admin = subject == settings.first_admin_oidc_subject and not await permission_service.admin_exists()
             raw_identity = "oidc:" + hashlib.sha256((issuer + "\0" + subject).encode()).hexdigest()
         if not raw_identity:
             return None
 
         email = str(payload.get("email") or payload.get("preferred_username") or "").strip() or None
 
-        if settings.is_oidc_mode and settings.oidc_auto_provision_users:
+        if settings.is_oidc_mode and (settings.oidc_auto_provision_users or first_admin):
             resolved_email = email or f"{raw_identity.removeprefix('oidc:')}@external.idp.local"
             first_name = str(payload.get("given_name") or "").strip()
             last_name = str(payload.get("family_name") or "").strip()
@@ -313,6 +317,7 @@ def _build_auth_resolver(
                     email=resolved_email.lower(),
                     first_name=first_name,
                     last_name=last_name or "User",
+                    first_admin=first_admin,
                 )
             )
         else:
@@ -419,6 +424,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             inventory.enable_demo_opening_stock()
             await _seed_demo_workspace(users, catalog)
             await _wait_for_seed_drain(outboxes, diagnostics)
+
+        if not cfg.is_oidc_mode and cfg.first_admin_email and cfg.first_admin_password:
+            await users.ensure_first_admin(cfg.first_admin_email, cfg.first_admin_password)
 
         try:
             yield
