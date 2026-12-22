@@ -1345,6 +1345,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
 
     // Saga A: Happy path with duplicate product_id consolidation -> Confirmed -> Shipment -> Delivered
+    UpdateProductDetailsHandler::handle(
+        &app.catalog.db,
+        &app.catalog.clock,
+        UpdateProductDetailsCommand {
+            product_id: blade_product_id,
+            name: "Renamed Blade".into(),
+            description: "Updated after the warehouse received stock".into(),
+            weight_grams: 500,
+        },
+    )
+    .await
+    .expect("rename active product");
     let order_a_resp = client
         .post(format!("{base}/api/orders"))
         .bearer_auth(&buyer_token)
@@ -1374,6 +1386,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         poll_order_status(&client, &base, &buyer_token, order_a_id, "Confirmed").await;
     assert_eq!(confirmed_order["items"].as_array().unwrap().len(), 1);
     assert_eq!(confirmed_order["items"][0]["quantity"], 3);
+    assert_eq!(confirmed_order["items"][0]["productName"], "Renamed Blade");
 
     // Orders list, filters, overview, error paths
     assert_eq!(
@@ -1453,6 +1466,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .iter()
         .find(|s| s["orderId"].as_str() == Some(&order_a_id.to_string()))
         .expect("shipment created for order A");
+    assert_eq!(shipment_a["items"][0]["productName"], "Renamed Blade");
     let shipment_a_id = Uuid::parse_str(shipment_a["id"].as_str().unwrap()).unwrap();
 
     // Shipment read + RBAC + error paths
