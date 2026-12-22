@@ -50,6 +50,7 @@ public sealed class CommonPresentationAndInfrastructureTests
             (Error.Problem("Domain.Bad", "Bad request"), StatusCodes.Status400BadRequest, "Domain.Bad"),
             (Error.NotFound("Domain.Missing", "Not found"), StatusCodes.Status404NotFound, "Domain.Missing"),
             (Error.Conflict("Domain.Clash", "Conflict"), StatusCodes.Status409Conflict, "Domain.Clash"),
+            (Error.Unavailable("Broker down"), StatusCodes.Status503ServiceUnavailable, "General.ServiceUnavailable"),
             (Error.Failure("Domain.Crash", "Internal"), StatusCodes.Status500InternalServerError, "Server failure")
         ];
 
