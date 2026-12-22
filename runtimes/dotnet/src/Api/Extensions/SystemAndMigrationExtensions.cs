@@ -218,7 +218,7 @@ internal static class SystemEndpoints
                 name = e.Key,
                 status = e.Value.Status.ToString(),
                 durationMs = Math.Round(e.Value.Duration.TotalMilliseconds, 2),
-                error = e.Value.Exception?.Message
+                error = e.Value.Status == HealthStatus.Healthy ? null : "Health check failed."
             })
         };
 

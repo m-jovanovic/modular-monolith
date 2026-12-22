@@ -358,7 +358,9 @@ public static class InfrastructureConfiguration
             .AddHealthChecks()
             .AddDbContextCheck<TDbContext>(
                 name: $"schema:{schemaName}",
-                tags: ["ready", "database", moduleName.ToLowerInvariant()]);
+                tags: ["ready", "database", moduleName.ToLowerInvariant()],
+                customTestQuery: (context, token) => context.Database.GetDbConnection().ExecuteScalarAsync<bool>(
+                    new CommandDefinition("SELECT to_regnamespace(@schemaName) IS NOT NULL", new { schemaName }, cancellationToken: token)));
 
         return services;
     }

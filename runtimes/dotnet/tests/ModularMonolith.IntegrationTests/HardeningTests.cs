@@ -1,6 +1,7 @@
 using System.Net;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Outbox;
@@ -17,6 +18,21 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task Readiness_RejectsAMissingSchemaOnAReachableDatabase()
+    {
+        ServiceCollection services = new();
+        services.AddLogging();
+        services.AddSingleton(factory.Services.GetRequiredService<NpgsqlDataSource>());
+        services.AddModuleDatabase<CatalogDbContext>("Missing", "missing_schema");
+        await using ServiceProvider provider = services.BuildServiceProvider();
+
+        HealthReport report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        HealthReportEntry entry = report.Entries["schema:missing_schema"];
+        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Null(entry.Exception);
+    }
+
     [Fact]
     public async Task SagaTransitions_AtTheSameTimestamp_PersistStatusAndLateTrackingDetails()
     {
