@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type ArchitectureSnapshot, type Order, type ReadinessReport } from './api';
+import { api, type ArchitectureSnapshot, type DeadLetterItem, type Order, type ReadinessReport } from './api';
 import { ActionForm, Badge, Empty, Title, type ScreenProps } from './ui';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,16 +12,18 @@ export default function System({
   seeded
 }: ScreenProps & { seeded: boolean }) {
   const [arch, setArch] = useState<ArchitectureSnapshot>();
+  const [deadLetters, setDeadLetters] = useState<DeadLetterItem[]>([]);
   const [ready, setReady] = useState<ReadinessReport>();
   const [error, setError] = useState('');
   const [revision, reload] = useState(0);
   const [results, setResults] = useState<Order[]>([]);
   useEffect(() => {
     let active = true;
-    Promise.all([api.getArchitecture(), api.getReadiness()])
-      .then(([snapshot, health]) => {
+    Promise.all([api.getArchitecture(), api.getReadiness(), api.getDeadLetters(token)])
+      .then(([snapshot, health, failed]) => {
         if (active) {
           setArch(snapshot);
+          setDeadLetters(failed);
           setReady(health);
           setError('');
         }
@@ -32,7 +34,7 @@ export default function System({
     return () => {
       active = false;
     };
-  }, [revision]);
+  }, [revision, token]);
   return (
     <>
       <Title
@@ -104,22 +106,24 @@ export default function System({
           <div className="panel-heading">
             <h3>Dead letters</h3>
           </div>
-          {arch.eventBus.deadLetters.length ? (
-            arch.eventBus.deadLetters.map((d) => (
+          {deadLetters.length ? (
+            deadLetters.map((d) => (
               <div className="detail" key={d.id}>
                 <strong>{d.subscriptionName}</strong>
                 <p>{d.errorMessage}</p>
-                <ActionForm
-                  submit="Replay message"
-                  done={(m) => {
-                    done(m);
-                    reload((n) => n + 1);
-                  }}
-                  save={async () => {
-                    await api.replayDeadLetter(d.id, token);
-                    return 'Message queued for replay.';
-                  }}
-                />
+                {can('system:manage') && (
+                  <ActionForm
+                    submit="Replay message"
+                    done={(m) => {
+                      done(m);
+                      reload((n) => n + 1);
+                    }}
+                    save={async () => {
+                      await api.replayDeadLetter(d.id, token);
+                      return 'Message replayed.';
+                    }}
+                  />
+                )}
               </div>
             ))
           ) : (
