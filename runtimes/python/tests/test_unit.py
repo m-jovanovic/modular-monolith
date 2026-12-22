@@ -1039,6 +1039,29 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         signal.pulse()
         self.assertTrue(await signal.wait(0))
 
+    async def test_a_role_change_during_a_query_cannot_restore_stale_grants(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from modular_monolith.common.auth import ExternalIdentityInfo, PermissionsResponse
+        from modular_monolith.modules.users.features.permission_service import UsersPermissionService
+
+        cache = InMemoryCacheService()
+        user_id = uuid4()
+        query = AsyncMock()
+        service = UsersPermissionService(query, AsyncMock(), cache)
+
+        async def read_before_commit(identity: str) -> Result[PermissionsResponse]:
+            await cache.remove(f"auth:permissions:{identity}")
+            return Result.success(PermissionsResponse(user_id, frozenset({"users:modify"})))
+
+        query.handle.side_effect = read_before_commit
+        await service.get_or_provision_external_user(ExternalIdentityInfo("subject", "a@b.co", "A", "B"))
+        query.handle.side_effect = None
+        query.handle.return_value = Result.success(PermissionsResponse(user_id, frozenset({"users:read"})))
+        for _ in range(2):
+            self.assertEqual({"users:read"}, (await service.get_user_permissions("subject")).value.permissions)
+        self.assertEqual(2, query.handle.await_count)
+
     async def test_in_memory_cache_service_set_get_expire_and_remove(self) -> None:
         cache = InMemoryCacheService()
         self.assertIsNone(await cache.get("missing"))
