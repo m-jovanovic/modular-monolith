@@ -15,11 +15,6 @@ from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, 
 
 
 @dataclass(frozen=True)
-class GetOrdersOverviewQuery:
-    pass
-
-
-@dataclass(frozen=True)
 class OrdersOverviewResponse:
     total_orders: int
     pending_stock_count: int

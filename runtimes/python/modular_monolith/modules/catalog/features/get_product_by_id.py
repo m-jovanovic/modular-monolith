@@ -16,11 +16,6 @@ from modular_monolith.modules.catalog.domain import CatalogErrors
 
 
 @dataclass(frozen=True)
-class GetProductByIdQuery:
-    product_id: UUID
-
-
-@dataclass(frozen=True)
 class ProductResponse:
     id: UUID
     category_id: UUID

@@ -17,12 +17,6 @@ from modular_monolith.modules.inventory.features.permissions import INVENTORY_RE
 
 
 @dataclass(frozen=True)
-class GetStockMovementsQuery:
-    product_id: UUID | None = None
-    limit: int = 50
-
-
-@dataclass(frozen=True)
 class StockMovementResponse:
     id: UUID
     product_id: UUID
