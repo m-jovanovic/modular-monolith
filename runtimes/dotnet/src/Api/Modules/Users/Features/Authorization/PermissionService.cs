@@ -1,5 +1,6 @@
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Domain;
+using ModularMonolith.Modules.Users.Database;
 using ModularMonolith.Modules.Users.Features.Authentication;
 using ModularMonolith.Modules.Users.Features.Users;
 
@@ -7,7 +8,8 @@ namespace ModularMonolith.Modules.Users.Features.Authorization;
 
 internal sealed class PermissionService(
     GetUserPermissionsQueryHandler queryHandler,
-    ProvisionExternalUserCommandHandler provisionHandler) : IPermissionService
+    ProvisionExternalUserCommandHandler provisionHandler,
+    UsersDb db) : IPermissionService
 {
     public async Task<Result<PermissionsResponse>> GetUserPermissionsAsync(
         string identityId,
@@ -15,6 +17,9 @@ internal sealed class PermissionService(
     {
         return await queryHandler.Handle(new GetUserPermissionsQuery(identityId), cancellationToken);
     }
+
+    public Task<bool> AdminExistsAsync(CancellationToken cancellationToken = default) =>
+        db.AdminExistsAsync(cancellationToken);
 
     public async Task<Result<PermissionsResponse>> GetOrProvisionExternalUserAsync(
         ExternalIdentityInfo externalIdentity,
@@ -25,7 +30,8 @@ internal sealed class PermissionService(
                 externalIdentity.IdentityId,
                 externalIdentity.Email,
                 externalIdentity.FirstName,
-                externalIdentity.LastName),
+                externalIdentity.LastName,
+                externalIdentity.FirstAdmin),
             cancellationToken);
 
         if (provisioned.IsFailure)

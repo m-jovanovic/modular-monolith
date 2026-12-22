@@ -10,6 +10,11 @@ class UserErrors:
         "Users.EmailAlreadyInUse",
         "The specified email address is already registered.",
     )
+    # Somebody registered the configured email with another password.
+    FIRST_ADMIN_EMAIL_TAKEN = Error.conflict(
+        "Users.FirstAdminEmailTaken",
+        "The first administrator's email is already registered with a different password.",
+    )
     INVALID_CREDENTIALS = Error.problem(
         "Users.InvalidCredentials",
         "Invalid email or password.",

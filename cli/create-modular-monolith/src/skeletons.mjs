@@ -283,7 +283,7 @@ function applyRustSkeleton(e) {
 function applyGoSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`internal/modules/${mod}`);
   // The API-level suites drive the commerce endpoints end to end.
-  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go"]) {
+  for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go", "first_admin_test.go"]) {
     e.remove(`cmd/modular-monolith-api/${suite}`);
   }
 

@@ -57,6 +57,8 @@ if (seedDemoData)
     await app.SeedDemoWorkspaceAsync(seedPasswordPersonas);
 }
 
+await app.EnsureFirstAdminAsync();
+
 app.MapOpenApi();
 app.MapScalarApiReference();
 

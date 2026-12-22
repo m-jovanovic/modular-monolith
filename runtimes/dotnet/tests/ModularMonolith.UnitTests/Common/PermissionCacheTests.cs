@@ -69,6 +69,8 @@ public sealed class PermissionCacheTests
             return Task.FromResult(Result.Success(new PermissionsResponse(_userId, "stored@example.test", [permission])));
         }
 
+        public Task<bool> AdminExistsAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task<Result<PermissionsResponse>> GetOrProvisionExternalUserAsync(
             ExternalIdentityInfo externalIdentity, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

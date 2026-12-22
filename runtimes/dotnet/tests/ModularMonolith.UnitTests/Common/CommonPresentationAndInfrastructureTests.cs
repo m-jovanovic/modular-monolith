@@ -2,8 +2,10 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Database;
@@ -198,6 +200,38 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret("short-key", isDevelopment: true));
         Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret(devPlaceholder, isDevelopment: false));
         Assert.Throws<InvalidOperationException>(() => JwtSecretValidator.ValidateLocalJwtSecret("replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!", isDevelopment: false));
+    }
+
+    [Fact]
+    public void FirstAdministrator_NeedsBothEmailAndPassword_InLocalJwtMode()
+    {
+        FirstAdminOptions configured = Configure("LocalJwt", "owner@example.com", " spaced password ");
+        Assert.Equal("owner@example.com", configured.Email);
+        Assert.Equal(" spaced password ", configured.Password);
+
+        Assert.Throws<InvalidOperationException>(() => Configure("LocalJwt", "owner@example.com", ""));
+        Assert.Throws<InvalidOperationException>(() => Configure("LocalJwt", " ", "Owner!Passw0rd"));
+
+        // Compose passes empty strings for unset values, and OIDC mode does not use the pair.
+        Assert.Equal(string.Empty, Configure("LocalJwt", "", "").Email);
+        Assert.Equal("owner@example.com", Configure("Oidc", "owner@example.com", "").Email);
+
+        static FirstAdminOptions Configure(string mode, string email, string password)
+        {
+            IConfiguration configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Authentication:Mode"] = mode,
+                    ["Authentication:Oidc:Audience"] = "modular-monolith-api",
+                    ["FirstAdmin:Email"] = email,
+                    ["FirstAdmin:Password"] = password
+                })
+                .Build();
+            using ServiceProvider services = new ServiceCollection()
+                .AddCommonInfrastructure(configuration, "tests")
+                .BuildServiceProvider();
+            return services.GetRequiredService<IOptions<FirstAdminOptions>>().Value;
+        }
     }
 
     [Fact]

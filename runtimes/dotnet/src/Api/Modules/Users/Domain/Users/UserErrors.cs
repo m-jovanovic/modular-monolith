@@ -10,6 +10,10 @@ public static class UserErrors
     public static readonly Error EmailAlreadyInUse =
         Error.Conflict("Users.EmailAlreadyInUse", "The specified email address is already registered.");
 
+    /// <summary>Somebody registered the configured email with another password.</summary>
+    public static readonly Error FirstAdminEmailTaken =
+        Error.Conflict("Users.FirstAdminEmailTaken", "The first administrator's email is already registered with a different password.");
+
     public static readonly Error InvalidCredentials =
         Error.Problem("Users.InvalidCredentials", "Invalid email or password.");
 

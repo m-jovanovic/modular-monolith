@@ -4,6 +4,8 @@ package users
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -29,6 +31,7 @@ type Module struct {
 
 	authMode          string
 	registerUser      *features.RegisterUserHandler
+	createFirstAdmin  *features.CreateFirstAdminHandler
 	loginUser         *features.LoginUserHandler
 	getUser           *features.GetUserHandler
 	getUsers          *features.GetUsersHandler
@@ -51,6 +54,7 @@ func New(
 	signal := outbox.NewSignal()
 	db := database.NewDB(pool, signal)
 	getUser := features.NewGetUserHandler(pool)
+	registerUser := features.NewRegisterUserHandler(db, hasher, clock)
 
 	domainEventHandlers := map[string][]outbox.Handler{
 		usersdomain.EventTypeUserRegistered: {
@@ -66,9 +70,11 @@ func New(
 		PermissionService: features.NewPermissionService(
 			features.NewGetUserPermissionsHandler(pool),
 			features.NewProvisionExternalUserHandler(db, clock),
+			db,
 		),
 		authMode:          authMode,
-		registerUser:      features.NewRegisterUserHandler(db, hasher, clock),
+		registerUser:      registerUser,
+		createFirstAdmin:  features.NewCreateFirstAdminHandler(db, registerUser, hasher),
 		loginUser:         features.NewLoginUserHandler(db, pool, hasher, jwtMgr),
 		getUser:           getUser,
 		getUsers:          features.NewGetUsersHandler(pool),
@@ -85,6 +91,25 @@ func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard, authLimiter *w
 	mux.Handle("GET /api/users", guard.RequirePermission(features.PermUsersModify, features.GetUsersEndpoint(m.getUsers)))
 	mux.Handle("PUT /api/users/me/profile", guard.RequirePermission(features.PermUsersRead, features.UpdateUserProfileEndpoint(m.updateUserProfile)))
 	mux.Handle("PUT /api/users/{id}/role", guard.RequirePermission(features.PermUsersModify, features.ChangeUserRoleEndpoint(m.changeUserRole)))
+}
+
+// EnsureFirstAdmin gives the configured account the Admin role while there is no administrator. A refusal is
+// logged and does not stop the host, which would otherwise be unreachable over one setting.
+func (m *Module) EnsureFirstAdmin(ctx context.Context, email, password string) error {
+	res, err := m.createFirstAdmin.Handle(ctx, features.CreateFirstAdminCommand{Email: email, Password: password})
+	switch {
+	case err != nil:
+		return err
+	case res.IsFailure():
+		reasons := []string{res.Error().Error()}
+		for _, rule := range res.Error().ValidationErrors {
+			reasons = append(reasons, rule.Code)
+		}
+		slog.Error("the first administrator was not created", "error", strings.Join(reasons, ", "))
+	case res.Value():
+		slog.Info("created the first administrator; FirstAdmin__Password can now be removed from the configuration")
+	}
+	return nil
 }
 
 // DemoUser is a demo account created at startup when demo seeding is enabled.

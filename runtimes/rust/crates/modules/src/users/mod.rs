@@ -16,6 +16,8 @@ use axum::middleware::from_fn_with_state;
 use database::UsersDb;
 use database::SCHEMA;
 use features::change_user_role::change_role;
+use features::create_first_admin::CreateFirstAdminCommand;
+use features::create_first_admin::CreateFirstAdminHandler;
 use features::get_user::get_current_user;
 use features::get_users::get_users;
 use features::login_user::login_user;
@@ -117,6 +119,29 @@ impl UsersModule {
     /// The permission lookup the host's auth middleware uses.
     pub fn permission_service(self: &Arc<Self>) -> Arc<UsersPermissionService> {
         Arc::new(UsersPermissionService(Arc::clone(self)))
+    }
+
+    /// Gives the configured account the `Admin` role while there is no administrator. A refusal is
+    /// logged and does not stop the host, which would otherwise be unreachable over one setting.
+    pub async fn ensure_first_admin(&self, email: &str, password: &str) {
+        let cmd = CreateFirstAdminCommand {
+            email: email.to_string(),
+            password: password.to_string(),
+        };
+        match CreateFirstAdminHandler::handle(&self.db, &self.clock, cmd).await {
+            Ok(true) => tracing::info!(
+                "Created the first administrator; FirstAdmin__Password can now be removed from the configuration"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                let issues: Vec<&str> = error
+                    .validation_errors
+                    .iter()
+                    .map(|issue| issue.description.as_str())
+                    .collect();
+                tracing::error!(%error, ?issues, "The first administrator was not created");
+            }
+        }
     }
 
     pub fn router(self: &Arc<Self>) -> ApiRouter {

@@ -17,6 +17,9 @@ pub struct AppConfig {
     pub database_url: String,
     pub apply_migrations: bool,
     pub seed_demo_data: bool,
+    /// The first administrator (LocalJwt), created or promoted only while no active user is an `Admin`.
+    pub first_admin_email: Option<String>,
+    pub first_admin_password: Option<String>,
     pub auth_config: AuthConfig,
     pub event_bus: EventBusConfig,
     pub outbox: OutboxOptions,
@@ -105,6 +108,18 @@ impl AppConfig {
             true,
         );
 
+        let first_admin_email =
+            read_non_empty(&lookup, &["FirstAdmin__Email", "FIRST_ADMIN_EMAIL"]);
+        // Not trimmed: login compares the password as typed.
+        let first_admin_password = ["FirstAdmin__Password", "FIRST_ADMIN_PASSWORD"]
+            .into_iter()
+            .filter_map(&lookup)
+            .find(|password| !password.is_empty());
+        let first_admin_oidc_subject = read_non_empty(
+            &lookup,
+            &["FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT"],
+        );
+
         let jwt_issuer = read_non_empty(&lookup, &["Jwt__Issuer", "JWT_ISSUER"])
             .unwrap_or_else(|| "modular-monolith-api".into());
         let jwt_audience = read_non_empty(&lookup, &["Jwt__Audience", "JWT_AUDIENCE"])
@@ -131,6 +146,7 @@ impl AppConfig {
             oidc_metadata_address,
             oidc_require_https_metadata,
             oidc_auto_provision_users: oidc_auto_provision,
+            first_admin_oidc_subject,
             jwt_issuer,
             jwt_audience,
             jwt_secret_key,
@@ -219,6 +235,8 @@ impl AppConfig {
             database_url,
             apply_migrations,
             seed_demo_data,
+            first_admin_email,
+            first_admin_password,
             auth_config,
             event_bus,
             outbox,
@@ -253,6 +271,11 @@ impl AppConfig {
                 return Err(
                     "Jwt:SecretKey cannot use a development or placeholder secret outside Development."
                         .to_string(),
+                );
+            }
+            if self.first_admin_email.is_some() != self.first_admin_password.is_some() {
+                return Err(
+                    "FirstAdmin:Email and FirstAdmin:Password must be configured together.".into(),
                 );
             }
         }
@@ -523,6 +546,51 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("Audience"));
+    }
+
+    #[test]
+    fn first_administrator_needs_both_email_and_password_in_local_jwt_mode() {
+        let dev = ("APP_ENV", "Development");
+        for (key, value) in [
+            ("FirstAdmin__Email", "owner@example.com"),
+            ("FIRST_ADMIN_PASSWORD", "Owner!Passw0rd"),
+        ] {
+            // Compose passes the other settings as empty strings.
+            let one = [
+                dev,
+                ("FirstAdmin__Email", ""),
+                ("FirstAdmin__Password", ""),
+                (key, value),
+            ];
+            assert!(AppConfig::from_lookup(map_lookup(&one)).is_err());
+            let oidc = [
+                ("AUTH_MODE", "Oidc"),
+                ("AUTH_OIDC_AUTHORITY", "https://idp.example.com"),
+                ("AUTH_OIDC_AUDIENCE", "modular-monolith-api"),
+                ("FIRST_ADMIN_OIDC_SUBJECT", " auth0|owner "),
+                (key, value),
+            ];
+            let cfg = AppConfig::from_lookup(map_lookup(&oidc)).expect("ignored in Oidc mode");
+            assert_eq!(
+                cfg.auth_config.first_admin_oidc_subject.as_deref(),
+                Some("auth0|owner")
+            );
+        }
+
+        let cfg = AppConfig::from_lookup(map_lookup(&[
+            dev,
+            ("FirstAdmin__Email", " owner@example.com "),
+            ("FirstAdmin__Password", ""),
+            ("FIRST_ADMIN_PASSWORD", " spaced password "),
+            ("FirstAdmin__OidcSubject", ""),
+        ]))
+        .expect("valid config");
+        assert_eq!(cfg.first_admin_email.as_deref(), Some("owner@example.com"));
+        assert_eq!(
+            cfg.first_admin_password.as_deref(),
+            Some(" spaced password ")
+        );
+        assert_eq!(cfg.auth_config.first_admin_oidc_subject, None);
     }
 
     #[test]

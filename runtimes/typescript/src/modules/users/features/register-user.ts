@@ -43,7 +43,7 @@ export class RegisterUserCommandHandler {
     return this.handleWithRole(command, Role.Customer);
   }
 
-  /** Seeder-only path that registers an account with a given role. Never mapped to HTTP. */
+  /** Registers an account with a given role, for the demo seeder and the first administrator. Never mapped to HTTP. */
   public async handleWithRole(command: RegisterUserCommand, targetRole: Role): Promise<Result<string>> {
     const failures = validateRegisterUser(command);
     if (failures.length > 0) {

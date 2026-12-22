@@ -91,6 +91,8 @@ describe("templates module", () => {
     });
     assert.ok(localRef.includes("DATABASE_SEED_DEMO_DATA=false"));
     assert.ok(localRef.includes("AUTH_MODE=LocalJwt"));
+    // Blank: a project must never start with an administrator whose password is public.
+    assert.match(localRef, /^FIRST_ADMIN_EMAIL=\nFIRST_ADMIN_PASSWORD=$/m);
     assert.ok(localRef.includes("CATALOG_UPSTREAM=http://api:8080"));
     assert.ok(localRef.includes("WEB_PORT=3000"));
 

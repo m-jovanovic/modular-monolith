@@ -201,7 +201,7 @@ export class OidcJwtVerifier {
 const NAME_IDENTIFIER_CLAIM = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
 
 /** The configured identity claim, then `sub`, `oid` and the name identifier claim, as .NET resolves it. */
-function readSubject(claims: VerifiedJwtClaims, identityClaimType: string): string | null {
+export function readSubject(claims: VerifiedJwtClaims, identityClaimType: string): string | null {
   for (const name of [identityClaimType, "sub", "oid", NAME_IDENTIFIER_CLAIM]) {
     const value = claims[name];
     if (typeof value === "string" && value.trim().length > 0) {

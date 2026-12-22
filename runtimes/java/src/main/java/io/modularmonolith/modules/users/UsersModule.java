@@ -7,12 +7,15 @@ import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.domain.Result;
+import io.modularmonolith.common.domain.ValidationDomainError;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommand;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
+import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommand;
+import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommandHandler;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQuery;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQueryHandler;
 import io.modularmonolith.modules.users.features.GetUser.UserResponse;
@@ -33,9 +36,14 @@ import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserPro
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UserProfileUpdatedDomainEventHandler;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class UsersModule implements IPermissionService {
+    private static final Logger LOG = LoggerFactory.getLogger(UsersModule.class);
+
     private final RegisterUserCommandHandler registerHandler;
+    private final CreateFirstAdminCommandHandler createFirstAdminHandler;
     private final ProvisionExternalUserCommandHandler provisionExternalHandler;
     private final LoginUserCommandHandler loginHandler;
     private final UpdateUserProfileCommandHandler updateProfileHandler;
@@ -55,6 +63,7 @@ public final class UsersModule implements IPermissionService {
             IEventBus eventBus) {
         this.uow = uow;
         this.registerHandler = new RegisterUserCommandHandler(hasher, clock, uow);
+        this.createFirstAdminHandler = new CreateFirstAdminCommandHandler(registerHandler, hasher, uow);
         this.provisionExternalHandler = new ProvisionExternalUserCommandHandler(clock, uow);
         this.loginHandler = new LoginUserCommandHandler(hasher, jwtProvider, uow);
         this.updateProfileHandler = new UpdateUserProfileCommandHandler(clock, uow);
@@ -105,12 +114,18 @@ public final class UsersModule implements IPermissionService {
     }
 
     @Override
+    public boolean adminExists() {
+        return uow.adminExists();
+    }
+
+    @Override
     public Result<PermissionsResponse> getOrProvisionExternalUser(ExternalIdentityInfo externalIdentity) {
         Result<UUID> provisioned = provisionExternal(new ProvisionExternalUserCommand(
                 externalIdentity.identityId(),
                 externalIdentity.email(),
                 externalIdentity.firstName(),
-                externalIdentity.lastName()));
+                externalIdentity.lastName(),
+                externalIdentity.firstAdmin()));
         if (provisioned.isFailure()) {
             return Result.failure(provisioned.error());
         }
@@ -147,6 +162,20 @@ public final class UsersModule implements IPermissionService {
 
     public UpdateUserProfileCommandHandler updateProfileHandler() {
         return updateProfileHandler;
+    }
+
+    /**
+     * Gives the configured account the Admin role while there is no administrator. A refusal is logged and does
+     * not stop the host, which would otherwise be unreachable over one setting.
+     */
+    public void ensureFirstAdmin(String email, String password) {
+        Result<Boolean> created = createFirstAdminHandler.handle(new CreateFirstAdminCommand(email, password));
+        if (created.isFailure()) {
+            LOG.error("The first administrator was not created: {}",
+                    created.error() instanceof ValidationDomainError validation ? validation.errors() : created.error());
+        } else if (created.value()) {
+            LOG.info("Created the first administrator; FirstAdmin__Password can now be removed from the configuration.");
+        }
     }
 
     /** Registers a demo persona; the host calls this when demo data is enabled. */

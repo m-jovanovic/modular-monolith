@@ -135,6 +135,8 @@ The receipt reference identifies one delivery on one purchase order. Submitting 
 
 Demo seeding defaults to off. Existing installations should review seeded accounts and OIDC bindings using the [upgrade guide](docs/security-upgrade.md).
 
+Without demo data, name the first administrator with `FIRST_ADMIN_EMAIL` and `FIRST_ADMIN_PASSWORD` in `.env` (or `FIRST_ADMIN_OIDC_SUBJECT` with an identity provider). The API creates that account at startup while no administrator exists, and the administrator gives other users their roles.
+
 Use **Workspace account** in the sidebar to sign in with credentials or switch among seeded accounts. The available screens and actions follow the signed-in user's permissions.
 
 | Persona | Role | Email | Password |

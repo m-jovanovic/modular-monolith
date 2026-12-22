@@ -1,0 +1,101 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A new installation without demo data gets its first administrator from the configuration.
+func TestFirstAdministrator(t *testing.T) {
+	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("APP_TEST_DATABASE_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
+	if err != nil {
+		t.Fatalf("connectPoolWithRetry failed: %v", err)
+	}
+	defer pool.Close()
+	resetAllSchemas(t, ctx, pool)
+
+	const email, password = "owner@example.com", "Owner!Passw0rd"
+	start := func(email, password string) (http.Handler, string) {
+		t.Helper()
+		cfg := baseTestConfig(dbURL)
+		cfg.SeedDemoData = false
+		cfg.FirstAdminEmail, cfg.FirstAdminPassword = email, password
+		app, err := newApp(ctx, pool, cfg)
+		if err != nil {
+			t.Fatalf("newApp failed: %v", err)
+		}
+		// newApp has applied the setting by now. Applying it again must change nothing; it shows what is logged.
+		var logs bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		if email != "" {
+			if err := app.Users.EnsureFirstAdmin(ctx, email, password); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return app.Handler, logs.String()
+	}
+	admins := func() (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM users.user_roles WHERE role_name = 'Admin'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	register := func(handler http.Handler, email, password string) {
+		t.Helper()
+		if rec := doJSON(t, handler, http.MethodPost, "/api/users/register", "", map[string]string{
+			"email": email, "password": password, "firstName": "Ada", "lastName": "Lovelace",
+		}); rec.Code != http.StatusCreated {
+			t.Fatalf("register %s: %d %s", email, rec.Code, rec.Body)
+		}
+	}
+
+	// Nothing configured: nobody is an administrator.
+	handler, _ := start("", "")
+	register(handler, "squatter@example.com", "Squatter!Passw0rd")
+	register(handler, "ada@example.com", "Ada!Passw0rd")
+	if admins() != 0 {
+		t.Fatal("registration must never create an administrator")
+	}
+
+	// Somebody else registered the configured email, or the password is too weak: no administrator, the host still starts.
+	if _, logs := start("squatter@example.com", password); admins() != 0 || !strings.Contains(logs, "registered with a different password") {
+		t.Fatalf("an account with another password must not be promoted: %s", logs)
+	}
+	if _, logs := start(email, "short"); admins() != 0 || !strings.Contains(logs, "first administrator was not created") {
+		t.Fatalf("a weak password must be refused: %s", logs)
+	}
+
+	// The operator's own account is promoted when the configured password is its password.
+	handler, _ = start(" ADA@example.com ", "Ada!Passw0rd")
+	if got := loginAs(t, handler, "ada@example.com", "Ada!Passw0rd"); len(got.Roles) != 1 || got.Roles[0] != "Admin" {
+		t.Fatalf("expected ada to be the administrator, got %v", got.Roles)
+	}
+
+	// With an administrator in place the setting does nothing.
+	if start(email, password); admins() != 1 {
+		t.Fatalf("expected one administrator, got %d", admins())
+	}
+
+	// On a database without one, the account is created and can use an administrator's endpoint.
+	if _, err := pool.Exec(ctx, "DELETE FROM users.user_roles WHERE role_name = 'Admin'"); err != nil {
+		t.Fatal(err)
+	}
+	handler, _ = start(email, password)
+	owner := loginAs(t, handler, email, password)
+	if rec := doJSON(t, handler, http.MethodGet, "/api/users", owner.AccessToken, nil); rec.Code != http.StatusOK || admins() != 1 {
+		t.Fatalf("the first administrator must be able to list users: %d, %d administrators", rec.Code, admins())
+	}
+}

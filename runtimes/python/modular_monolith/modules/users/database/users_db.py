@@ -46,6 +46,14 @@ class UsersDb(ModuleDatabase):
 
     _USER_EXISTS_BY_EMAIL = "SELECT 1 FROM users.users WHERE email = %s LIMIT 1"
 
+    _ADMIN_EXISTS = """
+        SELECT 1
+        FROM users.user_roles ur
+        JOIN users.users u ON u.id = ur.user_id
+        WHERE ur.role_name = %s AND u.is_active
+        LIMIT 1
+    """
+
     _USER_INSERT_USER = """
         INSERT INTO users.users
             (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
@@ -114,6 +122,12 @@ class UsersDb(ModuleDatabase):
     async def user_exists_by_email(self, email: str) -> bool:
         async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_EXISTS_BY_EMAIL, (email,))
+            return await cur.fetchone() is not None
+
+    async def admin_exists(self) -> bool:
+        """Whether any active user has the Admin role."""
+        async with self.read_connection() as conn, conn.cursor() as cur:
+            await cur.execute(self._ADMIN_EXISTS, (Role.ADMIN.name,))
             return await cur.fetchone() is not None
 
     def insert_user(self, user: User) -> None:

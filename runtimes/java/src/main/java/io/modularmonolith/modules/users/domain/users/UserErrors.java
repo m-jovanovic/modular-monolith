@@ -10,6 +10,11 @@ public final class UserErrors {
     public static final DomainError INVALID_CREDENTIALS =
             DomainError.problem("Users.InvalidCredentials", "Invalid email or password.");
 
+    /** Somebody registered the configured email with another password. */
+    public static final DomainError FIRST_ADMIN_EMAIL_TAKEN = DomainError.conflict(
+            "Users.FirstAdminEmailTaken",
+            "The first administrator's email is already registered with a different password.");
+
     public static final DomainError DEACTIVATED =
             DomainError.problem("Users.Deactivated", "This user account has been deactivated.");
 

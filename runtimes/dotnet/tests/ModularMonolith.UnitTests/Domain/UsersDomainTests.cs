@@ -23,6 +23,7 @@ public sealed class UsersDomainTests
 
         Assert.Equal(ErrorType.NotFound, UserErrors.NotFound(Guid.NewGuid()).Type);
         Assert.Equal(ErrorType.Conflict, UserErrors.EmailAlreadyInUse.Type);
+        Assert.Equal(("Users.FirstAdminEmailTaken", ErrorType.Conflict), (UserErrors.FirstAdminEmailTaken.Code, UserErrors.FirstAdminEmailTaken.Type));
         Assert.Equal(ErrorType.Problem, UserErrors.InvalidCredentials.Type);
         Assert.Equal(ErrorType.Problem, UserErrors.Deactivated.Type);
         Assert.Equal(ErrorType.Problem, UserErrors.InvalidRole("BadRole").Type);

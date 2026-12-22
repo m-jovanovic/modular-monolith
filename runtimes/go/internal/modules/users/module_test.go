@@ -37,6 +37,8 @@ func (p allowPermissions) GetUserPermissions(context.Context, string) (domain.Re
 	return domain.Success(auth.UserPermissions{UserID: p.uid, Permissions: map[string]struct{}{"users:read": {}, "users:modify": {}}}), nil
 }
 
+func (allowPermissions) AdminExists(context.Context) (bool, error) { return true, nil }
+
 func (p allowPermissions) GetOrProvisionExternalUser(ctx context.Context, _ auth.ExternalIdentity) (domain.Result[auth.UserPermissions], error) {
 	return p.GetUserPermissions(ctx, "")
 }

@@ -483,6 +483,27 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
   });
 });
 
+describe("First administrator configuration", () => {
+  it("the first administrator needs both an email and a password, and the password is not trimmed", () => {
+    const load = (env: Record<string, string>) => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", ...env }).firstAdmin;
+    const unset = { email: "", password: "", oidcSubject: "" };
+    assert.deepEqual(load({}), unset);
+    assert.deepEqual(load({ FirstAdmin__Email: "", FirstAdmin__Password: "", FirstAdmin__OidcSubject: "" }), unset);
+
+    const email = " owner@example.com ";
+    const password = " spaced password ";
+    const both = { email: "owner@example.com", password, oidcSubject: "" };
+    assert.throws(() => load({ FirstAdmin__Email: email, FirstAdmin__Password: "" }), /configured together/);
+    assert.throws(() => load({ FIRST_ADMIN_PASSWORD: password }), /configured together/);
+    assert.deepEqual(load({ FirstAdmin__Email: email, FirstAdmin__Password: password }), both);
+    assert.deepEqual(load({ FirstAdmin__Email: "", FIRST_ADMIN_EMAIL: email, FirstAdmin__Password: "", FIRST_ADMIN_PASSWORD: password }), both);
+
+    // Oidc mode reads only the subject, so a lone email does not stop the start.
+    const oidc = { AUTH_MODE: "Oidc", AUTH_OIDC_AUTHORITY: "https://issuer.test", AUTH_OIDC_AUDIENCE: "api" };
+    assert.equal(load({ ...oidc, FirstAdmin__Email: email, FIRST_ADMIN_OIDC_SUBJECT: "auth0|owner" }).oidcSubject, "auth0|owner");
+  });
+});
+
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
   it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
     const id = newUuid();

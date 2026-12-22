@@ -44,8 +44,8 @@ impl RegisterUserHandler {
         Self::handle_with_role(db, clock, cmd, Role::Customer).await
     }
 
-    /// Registers an account with a given role. Only the development seeder calls this; it is not
-    /// reachable over HTTP.
+    /// Registers an account with a given role. Only the development seeder and the first administrator
+    /// use this; it is not reachable over HTTP.
     pub(crate) async fn handle_with_role(
         db: &UsersDb,
         clock: &Clock,

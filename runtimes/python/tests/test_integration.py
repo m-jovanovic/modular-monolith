@@ -126,6 +126,24 @@ def _dispatched_event_count(shipment_id: str) -> int:
     return int(row[0]) if row else 0
 
 
+def _admin_ids() -> list[UUID]:
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        return [row[0] for row in conn.execute("SELECT user_id FROM users.user_roles WHERE role_name = 'Admin'")]
+
+
+def _replace_admins(user_ids: list[UUID]) -> None:
+    """Makes these users the only administrators. The tests share a database, so a test that needs one without
+    an administrator puts the earlier ones back."""
+    import psycopg
+
+    with psycopg.connect(TEST_DB_URL) as conn:
+        conn.execute("DELETE FROM users.user_roles WHERE role_name = 'Admin'")
+        for user_id in user_ids:
+            conn.execute("INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, 'Admin')", (user_id,))
+
+
 class StartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_migration_closes_pool_and_exporter(self) -> None:
         from modular_monolith.api import main
@@ -1763,9 +1781,169 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 tok3 = _sign_oidc({"oid": sub3, "iss": authority, "aud": "modular-monolith-web", "exp": exp})
                 r3 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok3}"})
                 self.assertEqual(401, r3.status_code)
+
+            # The configured first administrator is promoted on their next request, but only while there is no
+            # other one, and is provisioned even when auto-provisioning is off.
+            def _token(sub: str) -> dict[str, str]:
+                claims = {"sub": sub, "email": f"{sub}@corp.io", "name": "First Owner"}
+                registered = {"iss": authority, "aud": "modular-monolith-web", "exp": int(time.time()) + 600}
+                return {"Authorization": f"Bearer {_sign_oidc({**claims, **registered})}"}
+
+            def _list_users_as_first_admin(sub: str) -> int:
+                first_admin_settings = dataclasses.replace(
+                    oidc_settings, oidc_auto_provision_users=False, first_admin_oidc_subject=sub
+                )
+                with TestClient(create_app(first_admin_settings)) as client:
+                    for other in (f"{sub}-else", sub.upper()):
+                        self.assertEqual(401, client.get("/api/users/me", headers=_token(other)).status_code)
+                    return client.get("/api/users", headers=_token(sub)).status_code
+
+            unknown = f"oidc-owner-{uuid4().hex[:8]}"
+            admins = _admin_ids()
+            self.addCleanup(_replace_admins, admins)
+            # sub1 is a customer already. Nobody is promoted, or provisioned, while an administrator exists.
+            self.assertEqual(403, _list_users_as_first_admin(sub1))
+            self.assertEqual(401, _list_users_as_first_admin(unknown))
+            self.assertEqual(admins, _admin_ids())
+            for sub in (sub1, unknown):
+                with self.subTest(sub):
+                    _replace_admins([])
+                    self.assertEqual(200, _list_users_as_first_admin(sub))
+                    self.assertEqual(1, len(_admin_ids()))
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class FirstAdministratorTests(unittest.TestCase):
+    """A new installation without demo data gets its first administrator from the configuration."""
+
+    PASSWORD = "Owner!Passw0rd"
+
+    def setUp(self) -> None:
+        # Creates the schemas when this class runs first.
+        with self._start():
+            pass
+        self.addCleanup(_replace_admins, _admin_ids())
+        _replace_admins([])
+        self.suffix = uuid4().hex[:8]
+
+    def _start(self, email: str | None = None, password: str | None = None) -> Any:
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.api.main import create_app
+
+        settings = dataclasses.replace(
+            _make_settings(seed_demo_data=False), first_admin_email=email, first_admin_password=password
+        )
+        return TestClient(create_app(settings))
+
+    def _register(self, client: Any, email: str, password: str) -> UUID:
+        body = {"email": email, "password": password, "firstName": "Ada", "lastName": "Lovelace"}
+        response = client.post("/api/users/register", json=body)
+        self.assertEqual(201, response.status_code)
+        return UUID(response.json()["userId"])
+
+    def _assert_refused(self, email: str, password: str, reason: str) -> None:
+        with self.assertLogs("modular_monolith.users", "ERROR") as logs, self._start(email, password) as client:
+            self.assertEqual(200, client.get("/health").status_code)
+        self.assertEqual(1, len(logs.output))
+        self.assertIn("The first administrator was not created", logs.output[0])
+        self.assertIn(reason, logs.output[0])
+        self.assertNotIn(password, logs.output[0])
+        self.assertNotIn(email, logs.output[0])
+        self.assertEqual([], _admin_ids())
+
+    def _set_active(self, user_id: UUID, active: bool) -> None:
+        import psycopg
+
+        with psycopg.connect(TEST_DB_URL) as conn:
+            conn.execute("UPDATE users.users SET is_active = %s WHERE id = %s", (active, user_id))
+
+    def test_nothing_configured_or_a_refused_account_leaves_no_administrator_and_the_host_starts(self) -> None:
+        squatter = f"squatter-{self.suffix}@example.com"
+        with self._start() as client:
+            user_id = self._register(client, squatter, "Squatter!Passw0rd")
+        self.assertEqual([], _admin_ids())
+
+        self._assert_refused(squatter, self.PASSWORD, "Users.FirstAdminEmailTaken")
+        self._set_active(user_id, False)
+        self._assert_refused(squatter, "Squatter!Passw0rd", "Users.FirstAdminEmailTaken")
+        self._assert_refused(f"owner-{self.suffix}@example.com", "short", "Password.MinLength")
+
+    def test_the_operators_own_account_is_promoted_and_then_the_setting_does_nothing(self) -> None:
+        email = f"ada-{self.suffix}@example.com"
+        with self._start() as client:
+            user_id = self._register(client, email, self.PASSWORD)
+
+        with self._start(f" {email.upper()} ", self.PASSWORD) as client:
+            login = client.post("/api/users/login", json={"email": email, "password": self.PASSWORD})
+        self.assertEqual(["Admin"], login.json()["roles"])
+        self.assertEqual([user_id], _admin_ids())
+
+        other = f"other-{self.suffix}@example.com"
+        with self.assertNoLogs("modular_monolith.users", "INFO"), self._start(other, self.PASSWORD) as client:
+            login = client.post("/api/users/login", json={"email": other, "password": self.PASSWORD})
+        self.assertEqual("Users.InvalidCredentials", login.json()["title"])
+        self.assertEqual([user_id], _admin_ids())
+
+    def test_the_account_is_created_and_can_use_an_administrators_endpoint(self) -> None:
+        email = f"owner-{self.suffix}@example.com"
+        with self._start(email, self.PASSWORD) as client:
+            login = client.post("/api/users/login", json={"email": email, "password": self.PASSWORD}).json()
+            headers = {"Authorization": f"Bearer {login['accessToken']}"}
+            self.assertEqual(200, client.get("/api/users", headers=headers).status_code)
+            # The registration event reaches the other modules like any other registration.
+            customer = _poll_until(lambda: _customer_projection(login["userId"]))
+        self.assertEqual((email, "First", "Administrator"), customer[:3])
+        self.assertEqual([UUID(login["userId"])], _admin_ids())
+
+    def test_processes_starting_at_once_end_with_one_administrator_and_no_refusal(self) -> None:
+        from modular_monolith.common.auth import Argon2idPasswordHasher
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.users.database.users_db import UsersDb
+        from modular_monolith.modules.users.domain import UserRegisteredDomainEvent
+        from modular_monolith.modules.users.features.create_first_admin import (
+            CreateFirstAdminCommand,
+            CreateFirstAdminCommandHandler,
+        )
+        from modular_monolith.modules.users.features.register_user import RegisterUserCommandHandler
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        async def _process(command: CreateFirstAdminCommand, all_checked: asyncio.Barrier) -> Any:
+            """One worker process: its own pool, and its first check runs before any process has written."""
+            async with create_async_pool(TEST_DB_URL, 2) as pool:
+                db = UsersDb(pool)
+                db.on(UserRegisteredDomainEvent, "Test", _published)
+                hasher, admin_exists, checks = Argon2idPasswordHasher(), db.admin_exists, itertools.count()
+
+                async def _checked_at_once() -> bool:
+                    exists = await admin_exists()
+                    if next(checks) == 0:
+                        await all_checked.wait()
+                    return exists
+
+                with patch.object(db, "admin_exists", _checked_at_once):
+                    register = RegisterUserCommandHandler(hasher, system_clock, db)
+                    return await CreateFirstAdminCommandHandler(hasher, register, db).handle(command)
+
+        async def _start_at_once(email: str) -> list[Any]:
+            command, all_checked = CreateFirstAdminCommand(email, self.PASSWORD), asyncio.Barrier(3)
+            return await asyncio.gather(*(_process(command, all_checked) for _ in range(3)))
+
+        registered = f"registered-{self.suffix}@example.com"
+        with self._start() as client:
+            self._register(client, registered, self.PASSWORD)
+        for case, email in (("created", f"new-{self.suffix}@example.com"), ("promoted", registered)):
+            with self.subTest(case):
+                _replace_admins([])
+                results = asyncio.run(_start_at_once(email))
+                self.assertEqual([False, False, True], sorted(r.value for r in results))
+                self.assertEqual(1, len(_admin_ids()))
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)

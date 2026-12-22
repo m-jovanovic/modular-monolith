@@ -11,7 +11,7 @@ import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
 import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables } from "../common/database.js";
-import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../common/auth/jwt.js";
+import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString, readSubject } from "../common/auth/jwt.js";
 import { InMemoryCacheService } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
 import { effectiveOutboxWorkers, type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
@@ -196,6 +196,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     });
   }
 
+  if (!config.isOidcMode && config.firstAdmin.email !== "") {
+    await usersModule.ensureFirstAdmin(config.firstAdmin.email, config.firstAdmin.password);
+  }
+
   const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
@@ -312,7 +316,12 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
     const permissions = await resolvePrincipalPermissions({
       identityId,
-      provision: config.oidc.autoProvisionUsers ? external : null,
+      external,
+      autoProvision: config.oidc.autoProvisionUsers,
+      isFirstAdminSubject:
+        external !== null &&
+        config.firstAdmin.oidcSubject !== "" &&
+        readSubject(verifiedClaims, config.oidc.identityClaimType) === config.firstAdmin.oidcSubject,
       // A role change in another cluster worker cannot evict this process's cache.
       cacheService: config.workers === 1 ? cacheService : null,
       permissionService: usersModule.permissionService,
@@ -369,14 +378,19 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
 async function resolvePrincipalPermissions(params: {
   identityId: string;
-  provision: ExternalIdentityInfo | null;
+  external: ExternalIdentityInfo | null;
+  autoProvision: boolean;
+  isFirstAdminSubject: boolean;
   cacheService: InMemoryCacheService | null;
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
   const load = async (): Promise<PermissionsResponse | null> => {
     let result = await params.permissionService.getUserPermissions(params.identityId);
-    if (result.isFailure && params.provision) {
-      result = await params.permissionService.getOrProvisionExternalUser(params.provision);
+    // The configured first administrator is provisioned even without auto-provisioning, and promoted if already
+    // known. With an administrator in place that subject is an ordinary one.
+    const firstAdmin = params.isFirstAdminSubject && !(await params.permissionService.adminExists());
+    if (params.external && (firstAdmin || (result.isFailure && params.autoProvision))) {
+      result = await params.permissionService.getOrProvisionExternalUser({ ...params.external, firstAdmin });
     }
     return result.isFailure ? null : result.value;
   };

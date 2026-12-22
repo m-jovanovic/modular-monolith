@@ -26,6 +26,19 @@ internal sealed class UsersDb(DbSession session, ModuleOutbox<UsersDbContext> ou
             new { email },
             cancellationToken);
 
+    /// <summary>Tells whether any active user has the Admin role.</summary>
+    public async Task<bool> AdminExistsAsync(CancellationToken cancellationToken) =>
+        await session.ExecuteScalarAsync<bool>(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM users.user_roles ur
+                JOIN users.users u ON u.id = ur.user_id
+                WHERE ur.role_name = @RoleName AND u.is_active)
+            """,
+            new { RoleName = Role.Admin.Name },
+            cancellationToken);
+
     public async Task InsertAsync(User user, CancellationToken cancellationToken)
     {
         await session.ExecuteAsync(

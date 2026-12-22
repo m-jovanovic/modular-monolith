@@ -162,6 +162,12 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 		}
 	}
 
+	if cfg.FirstAdminEmail != "" && strings.EqualFold(cfg.AuthMode, "LocalJwt") {
+		if err := usersMod.EnsureFirstAdmin(ctx, cfg.FirstAdminEmail, cfg.FirstAdminPassword); err != nil {
+			return nil, err
+		}
+	}
+
 	router := web.NewRouter()
 	trustedProxies, err := web.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {

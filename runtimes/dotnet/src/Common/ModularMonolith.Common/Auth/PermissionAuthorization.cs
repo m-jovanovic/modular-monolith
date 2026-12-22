@@ -87,9 +87,11 @@ internal sealed class PermissionAuthorizationPolicyProvider(IOptions<Authorizati
 internal sealed class CustomClaimsTransformation(
     IServiceScopeFactory scopeFactory,
     IMemoryCache memoryCache,
-    IOptions<AuthenticationSettings> authSettings) : IClaimsTransformation
+    IOptions<AuthenticationSettings> authSettings,
+    IOptions<FirstAdminOptions> firstAdminOptions) : IClaimsTransformation
 {
     private readonly AuthenticationSettings _auth = authSettings.Value;
+    private readonly string _firstAdminSubject = firstAdminOptions.Value.OidcSubject.Trim();
 
     public async Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
     {
@@ -129,13 +131,20 @@ internal sealed class CustomClaimsTransformation(
 
             Result<PermissionsResponse> result = await permissionService.GetUserPermissionsAsync(identityId);
 
-            // Just-In-Time (JIT) local user provisioning for plug-and-play external OIDC Identity Providers
-            if (result.IsFailure && _auth.IsOidcMode && _auth.Oidc.AutoProvisionUsers)
+            // Just-In-Time (JIT) local user provisioning for plug-and-play external OIDC Identity Providers.
+            // The configured first administrator is provisioned even without it, and promoted if already known.
+            // With an administrator in place that subject is an ordinary one.
+            bool isFirstAdmin = _auth.IsOidcMode &&
+                _firstAdminSubject.Length > 0 &&
+                string.Equals(principal.FindSubject(_auth.Oidc.IdentityClaimType), _firstAdminSubject, StringComparison.Ordinal) &&
+                !await permissionService.AdminExistsAsync();
+            if (_auth.IsOidcMode && (isFirstAdmin || (result.IsFailure && _auth.Oidc.AutoProvisionUsers)))
             {
                 ExternalIdentityInfo? externalIdentity = principal.TryExtractExternalIdentity(_auth.Oidc);
                 if (externalIdentity is not null)
                 {
-                    result = await permissionService.GetOrProvisionExternalUserAsync(externalIdentity);
+                    result = await permissionService.GetOrProvisionExternalUserAsync(
+                        externalIdentity with { FirstAdmin = isFirstAdmin });
                 }
             }
 

@@ -8,6 +8,7 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Clock, Validator
 from modular_monolith.modules.users.database.users_db import EMAIL_INDEX, IDENTITY_ID_INDEX, UsersDb
 from modular_monolith.modules.users.domain import Role, User, UserErrors
+from modular_monolith.modules.users.features.create_first_admin import promote_to_admin
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,8 @@ class ProvisionExternalUserCommand:
     email: str
     first_name: str
     last_name: str
+    # Set only while there is no administrator: provisions the user as Admin, or promotes a known one.
+    first_admin: bool = False
 
 
 class ProvisionExternalUserCommandHandler:
@@ -42,6 +45,8 @@ class ProvisionExternalUserCommandHandler:
 
         by_identity = await self._db.get_user_by_identity_id(command.identity_id.strip())
         if by_identity is not None:
+            if command.first_admin:
+                await promote_to_admin(self._db, by_identity.id)
             return Result.success(by_identity.id)
 
         normalized_email = command.email.strip().lower()
@@ -57,7 +62,7 @@ class ProvisionExternalUserCommandHandler:
             email=normalized_email,
             first_name=command.first_name,
             last_name=command.last_name,
-            initial_role=Role.CUSTOMER,
+            initial_role=Role.ADMIN if command.first_admin else Role.CUSTOMER,
             created_at_utc=self._clock(),
         )
         if created.is_failure:

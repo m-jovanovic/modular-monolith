@@ -43,7 +43,7 @@ func (h *RegisterUserHandler) Handle(ctx context.Context, cmd RegisterUserComman
 	return h.HandleWithRole(ctx, cmd, usersdomain.RoleCustomer)
 }
 
-// HandleWithRole registers an account with a chosen role. Only the demo seeder calls it.
+// HandleWithRole registers an account with a chosen role. Only the demo seeder and the first administrator use it.
 func (h *RegisterUserHandler) HandleWithRole(ctx context.Context, cmd RegisterUserCommand, role usersdomain.Role) (domain.Result[uuid.UUID], error) {
 	v := domain.NewValidator()
 	v.NotEmpty("Email", cmd.Email).MaxLength("Email", cmd.Email, 256).Format("Email", validateEmailBasic(cmd.Email))

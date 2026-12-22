@@ -151,6 +151,21 @@ impl UsersDb {
             .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
     }
 
+    /// Whether any active user has the `Admin` role.
+    pub async fn admin_exists(&self) -> AppResult<bool> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                SELECT 1
+                FROM users.user_roles r
+                JOIN users.users u ON u.id = r.user_id
+                WHERE r.role_name = $1 AND u.is_active)"#,
+        )
+        .bind(Role::Admin.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))
+    }
+
     pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
         if let Some(shared) = try_active_module_tx("users") {
             let mut guard = shared.tx.lock().await;

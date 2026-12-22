@@ -107,6 +107,15 @@ public final class UsersDb {
                 email);
         return Boolean.TRUE.equals(exists);
     }
+    /** Tells whether any active user has the Admin role. */
+    public boolean adminExists() {
+        Boolean exists = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM users.user_roles r JOIN users.users u ON u.id = r.user_id "
+                        + "WHERE r.role_name = ? AND u.is_active)",
+                Boolean.class,
+                Role.ADMIN.name());
+        return Boolean.TRUE.equals(exists);
+    }
     public void insert(User user) {
         jdbc.update(
                 "INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

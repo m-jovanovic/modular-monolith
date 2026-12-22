@@ -41,6 +41,8 @@ pub struct ExternalIdentityInfo {
     pub email: String,
     pub first_name: String,
     pub last_name: String,
+    /// Asks for the `Admin` role while there is no administrator.
+    pub first_admin: bool,
 }
 
 pub fn external_identity_key(issuer: &str, subject: &str) -> String {
@@ -229,6 +231,8 @@ pub struct AuthConfig {
     pub oidc_metadata_address: Option<String>,
     pub oidc_require_https_metadata: bool,
     pub oidc_auto_provision_users: bool,
+    /// The token subject that becomes the first administrator (`FirstAdmin__OidcSubject`).
+    pub first_admin_oidc_subject: Option<String>,
     pub jwt_issuer: String,
     pub jwt_audience: String,
     pub jwt_secret_key: String,
@@ -589,6 +593,7 @@ mod tests {
             oidc_metadata_address: None,
             oidc_require_https_metadata: true,
             oidc_auto_provision_users: true,
+            first_admin_oidc_subject: None,
             jwt_issuer: "modular-monolith-api".into(),
             jwt_audience: "modular-monolith-web".into(),
             jwt_secret_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-test"

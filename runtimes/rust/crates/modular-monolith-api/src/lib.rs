@@ -194,6 +194,13 @@ pub async fn build_app_with_span_sink(
         seed::seed_demo_workspace(&users, &catalog, &runtime.diagnostics, &outboxes).await;
     }
 
+    if let (Some(email), Some(password)) = (&config.first_admin_email, &config.first_admin_password)
+    {
+        if !config.auth_config.is_oidc_mode() {
+            users.ensure_first_admin(email, password).await;
+        }
+    }
+
     let mut modules = vec![
         CatalogModule::schema_descriptor(),
         InventoryModule::schema_descriptor(),

@@ -55,6 +55,9 @@ services:
       ConnectionStrings__Database: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-modular_monolith};Username=${POSTGRES_USER:-modular_monolith};Password=${POSTGRES_PASSWORD:-modular_monolith_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: ${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: ${DATABASE_SEED_DEMO_DATA:-false}
+      FirstAdmin__Email: ${FIRST_ADMIN_EMAIL:-}
+      FirstAdmin__Password: ${FIRST_ADMIN_PASSWORD:-}
+      FirstAdmin__OidcSubject: ${FIRST_ADMIN_OIDC_SUBJECT:-}
       Authentication__Mode: ${AUTH_MODE:-LocalJwt}
       Authentication__Oidc__Authority: ${AUTH_OIDC_AUTHORITY:-}
       Authentication__Oidc__Audience: ${AUTH_OIDC_AUDIENCE:-}

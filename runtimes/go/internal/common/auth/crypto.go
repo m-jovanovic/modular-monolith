@@ -118,6 +118,7 @@ type JWTManager struct {
 	oidcAudience        string
 	oidcMetadataAddress string
 	oidcRequireHttps    bool
+	firstAdminSubject   string
 
 	oidcMu       sync.Mutex
 	oidcVerifier *oidc.IDTokenVerifier
@@ -134,6 +135,7 @@ func NewJWTManager(cfg common.Config) *JWTManager {
 		oidcAudience:        strings.TrimSpace(cfg.OidcAudience),
 		oidcMetadataAddress: strings.TrimSpace(cfg.OidcMetadataAddress),
 		oidcRequireHttps:    cfg.OidcRequireHttpsMetadata,
+		firstAdminSubject:   cfg.FirstAdminOidcSubject,
 	}
 }
 
@@ -337,5 +339,6 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (TokenClaims, error) {
 		IsOIDC:     true,
 		FirstName:  firstName,
 		LastName:   lastName,
+		FirstAdmin: m.firstAdminSubject != "" && sub == m.firstAdminSubject,
 	}, nil
 }

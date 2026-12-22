@@ -80,7 +80,12 @@ public final class RequestAuthenticator {
         Result<IPermissionService.PermissionsResponse> result =
                 permissionService.getUserPermissions(claims.identityId());
 
-        if (result.isFailure() && config.isOidcMode() && config.oidcAutoProvisionUsers()) {
+        // The configured first administrator is provisioned even without auto-provisioning, and promoted if
+        // already known. With an administrator in place that subject is an ordinary one.
+        boolean firstAdmin = config.isOidcMode()
+                && claims.subject().equals(config.firstAdminOidcSubject())
+                && !permissionService.adminExists();
+        if (firstAdmin || result.isFailure() && config.isOidcMode() && config.oidcAutoProvisionUsers()) {
             String firstName = claims.givenName();
             String lastName = claims.familyName();
             if (firstName == null || firstName.isBlank()) {
@@ -106,7 +111,8 @@ public final class RequestAuthenticator {
                     claims.identityId(),
                     claims.email().toLowerCase(Locale.ROOT),
                     firstName.trim(),
-                    lastName.trim()));
+                    lastName.trim(),
+                    firstAdmin));
         }
 
         if (result.isFailure()) {
