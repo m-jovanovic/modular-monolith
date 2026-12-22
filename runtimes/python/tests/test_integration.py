@@ -2336,6 +2336,12 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
                 (user_id, email, str(user_id)),
             )
         self.addAsyncCleanup(self._delete_user, pool, user_id)
+        async with pool.connection() as conn:
+            role = await conn.execute(
+                "INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, 'Customer') RETURNING xmin",
+                (user_id,),
+            )
+            original_role = await role.fetchone()
 
         class _Rollback(Exception):
             pass
@@ -2355,6 +2361,8 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
                     (str(user_id),),
                 )
                 stamped.extend(tuple(row.values()) for row in await cur.fetchall())
+                role = await scope.conn.execute("SELECT xmin FROM users.user_roles WHERE user_id = %s", (user_id,))
+                self.assertEqual(original_role, await role.fetchone(), "Profile edits must leave roles untouched")
                 raise _Rollback
 
         # Another transaction holds the user's row, as a concurrent profile update would.
