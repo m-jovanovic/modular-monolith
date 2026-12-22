@@ -139,7 +139,8 @@ function fieldMatches(kind: BodyField & string, value: unknown): boolean {
   const plain = value instanceof JsonNumber ? value.value : value;
   switch (kind) {
     case "string":
-      return typeof plain === "string";
+      // PostgreSQL text cannot store NUL. Lone surrogates would silently change during UTF-8 encoding.
+      return typeof plain === "string" && !/[\0\uD800-\uDFFF]/u.test(plain);
     case "number":
     case "number?":
       return typeof plain === "number";

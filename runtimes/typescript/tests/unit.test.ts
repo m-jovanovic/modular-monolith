@@ -855,6 +855,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(normalizedBody["extra"], undefined);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":2147483647}' })).status, 200);
     assert.equal((await app.request("/parse", { method: "POST", body: '{"a":-2147483648}' })).status, 200);
+    assert.equal((await app.request("/parse", { method: "POST", body: '{"name":"\\ud83d\\udce6"}' })).status, 200);
     for (const body of [
       '{"a":1.5}',
       '{"a":2147483648}',
@@ -863,6 +864,9 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       '{"a":null}',
       '{"price":"ten"}',
       '{"name":5}',
+      '{"name":"a\\u0000b"}',
+      '{"name":"\\ud83d"}',
+      '{"name":"\\udce6"}',
       '{"flag":null}',
       '{"id":"not-a-uuid"}',
       '{"items":[null]}',
