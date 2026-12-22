@@ -84,7 +84,8 @@ export class Money {
     }
     const text = String(amount).trim();
     const match = MONEY_TEXT.exec(text);
-    if (match) {
+    // Guard unbounded exponents only. Aggregate totals can exceed a single money column.
+    if (match && Math.abs(Number(match[4] ?? "0")) > 40) {
       // Count significant digits before the cents boundary. A long mantissa can offset a large exponent.
       const fraction = match[3] ?? "";
       const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");

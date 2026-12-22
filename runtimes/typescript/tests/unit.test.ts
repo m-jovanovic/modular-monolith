@@ -2362,6 +2362,7 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of("12.3450000000000001").toString(), "12.35");
     assert.equal(Money.of("12.345").toString(), "12.34");
     assert.equal(Money.of("90071992547409.93").toString(), "90071992547409.93");
+    assert.equal(Money.of("20000000000000000.34").toString(), "20000000000000000.34");
     assert.equal(JSON.stringify({ price: Money.of("90071992547409.93") }), '{"price":90071992547409.93}');
     assert.equal(Money.of("0.005").isPositive, false);
     assert.equal(Money.of("9999999999999999.99").exceedsMoneyColumn, false);
