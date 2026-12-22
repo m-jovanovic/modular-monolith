@@ -382,7 +382,8 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
+# Where Traefik v3 sends each module's routes. Changing one is the last step of moving a module out:
+# read docs/service-extraction-gateway.md first.
 ${upstreams}
 
 ${authBlock}
@@ -738,7 +739,7 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 - **Strict Bounded Context Isolation** enforced on every build via \`${runtimeDescriptor.guardrail}\`
 - **PostgreSQL 18 Schema-per-Module** (\`0\` tables in \`public\`, static SQL \`<schema>.<table>\` scanner)
 ${eventBusBullet}
-- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — extract any hot module by flipping one \`*_UPSTREAM\` env var)
+- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — one route per module, so client URLs stay the same if a module later moves into its own service: [what that takes](docs/service-extraction-gateway.md))
 - **Grafana OpenTelemetry Stack (\`grafana/otel-lgtm\`)** on \`http://localhost:3001\` (Tempo distributed traces, Loki logs, Prometheus metrics) + pre-wired **Grafana MCP (\`.mcp.json\`)**
 - **Universal AI Agent Support** out of the box (\`AGENTS.md\`, \`CLAUDE.md\`, \`.mcp.json\`, and \`.agents/skills/\`)
 
