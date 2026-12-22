@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -15,6 +16,7 @@ type Cache struct {
 	mu         sync.Mutex
 	items      map[string]cacheEntry
 	generation uint64
+	nextSweep  time.Time
 }
 
 func NewCache() *Cache {
@@ -40,9 +42,15 @@ func (c *Cache) SetIfCurrent(key string, val UserPermissions, ttl time.Duration,
 	if generation != c.generation {
 		return
 	}
+	now := time.Now()
+	// Reclaim entries for callers who never return, without a background worker or a scan per miss.
+	if !now.Before(c.nextSweep) {
+		maps.DeleteFunc(c.items, func(_ string, entry cacheEntry) bool { return !now.Before(entry.expiresAt) })
+		c.nextSweep = now.Add(time.Minute)
+	}
 	c.items[key] = cacheEntry{
 		val:       val,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: now.Add(ttl),
 	}
 }
 

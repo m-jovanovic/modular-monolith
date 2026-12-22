@@ -6,11 +6,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
+
+func TestPermissionCacheSweepsExpiredIdentities(t *testing.T) {
+	cache := NewCache()
+	cache.SetIfCurrent("former", UserPermissions{}, -time.Minute, 0)
+	cache.SetIfCurrent("active", UserPermissions{}, time.Minute, 0)
+	cache.nextSweep = time.Time{}
+	cache.SetIfCurrent("new", UserPermissions{}, time.Minute, 0)
+	if _, retained := cache.items["former"]; retained || len(cache.items) != 2 {
+		t.Fatalf("expected only current permissions, got %v", cache.items)
+	}
+}
 
 type stubVerifier struct {
 	claims TokenClaims
