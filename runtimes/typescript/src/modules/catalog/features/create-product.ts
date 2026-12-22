@@ -28,6 +28,7 @@ export function validateCreateProduct(cmd: CreateProductCommand): readonly Domai
   v.rule("UnitPrice", "GreaterThan", cmd.unitPrice.isPositive, "'UnitPrice' must be greater than 0.");
   v.rule("UnitPrice", "LessThanOrEqual", !cmd.unitPrice.exceedsMoneyColumn, "'UnitPrice' must be less than or equal to 9999999999999999.99.");
   v.notEmpty("Currency", cmd.currency).length("Currency", cmd.currency, 3);
+  v.length("Currency", cmd.currency.trim().toUpperCase(), 3);
   v.greaterThan("WeightGrams", cmd.weightGrams, 0);
   return v.errors;
 }

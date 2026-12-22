@@ -31,6 +31,8 @@ import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse
 import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
+import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
+import { validateDispatchShipment } from "../src/modules/shipments/features/dispatch-shipment.js";
 import { isEmailConflict } from "../src/modules/users/database/users-db.js";
 import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/database/catalog-db.js";
 import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
@@ -2103,6 +2105,20 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
 });
 
 describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
+  it("checks column lengths after Unicode case conversion", () => {
+    const product = validateCreateProduct({
+      categoryId: newUuid(), sku: "ABC", name: "Product", description: "", unitPrice: Money.of(1),
+      weightGrams: 1, publishImmediately: false, currency: "ßxx",
+    });
+    assert.deepEqual(product.map((e) => e.code), ["Currency.Length"]);
+    const shipment = validateDispatchShipment({ shipmentId: newUuid(), carrier: "DHL", trackingCode: "ß".repeat(41) });
+    assert.deepEqual(shipment.map((e) => e.code), ["TrackingCode.MaxLength"]);
+    const account = validateRegisterUser({
+      email: `${"İ".repeat(130)}@example.com`, password: "Password1!", firstName: "A", lastName: "B",
+    });
+    assert.deepEqual(account.map((e) => e.code), ["Email.MaxLength"]);
+  });
+
   it("checks an email in linear time and rejects one over 256 characters before scanning it", () => {
     for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
       assert.equal(isValidEmail(valid), true, valid);

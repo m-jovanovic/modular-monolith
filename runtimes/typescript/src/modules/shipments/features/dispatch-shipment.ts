@@ -19,6 +19,7 @@ export function validateDispatchShipment(cmd: DispatchShipmentCommand): readonly
   v.notEmptyUuid("ShipmentId", cmd.shipmentId);
   v.notEmpty("Carrier", cmd.carrier).maxLength("Carrier", cmd.carrier, 80);
   v.maxLength("TrackingCode", cmd.trackingCode, 80);
+  v.maxLength("TrackingCode", cmd.trackingCode?.trim().toUpperCase(), 80);
   return v.errors;
 }
 
