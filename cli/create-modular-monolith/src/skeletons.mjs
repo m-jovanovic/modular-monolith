@@ -184,12 +184,6 @@ function applyRustSkeleton(e) {
   e.remove("crates/modular-monolith-api/tests");
 
   e.edit("crates/modules/src/lib.rs", (s) => s.dropLines(new RegExp(`^pub mod (?:${MOD_ALT});`), "commerce modules", 4));
-  e.edit("crates/architecture-tests/src/lib.rs", (s) =>
-    s.replace(
-      'const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];',
-      'const MODULES: &[&str] = &["users"];',
-    ),
-  );
 
   e.edit("crates/modular-monolith-api/src/lib.rs", (s) =>
     s
@@ -233,12 +227,6 @@ function applyGoSkeleton(e) {
     e.remove(`cmd/modular-monolith-api/${suite}`);
   }
 
-  e.edit("tests/architecture/architecture_test.go", (s) =>
-    s.replace(
-      'var allModules = []string{"users", "catalog", "inventory", "orders", "shipments"}',
-      'var allModules = []string{"users"}',
-    ),
-  );
   e.edit("tests/unit/domain_invariants_test.go", (s) =>
     pruneCommerceTests(s, /^func Test\w*\(t \*testing\.T\) \{$/)
       .replace('"Admin", "CatalogManager", "WarehouseOperator", "Customer"', '"Admin", "Customer"')
@@ -301,19 +289,6 @@ function applyTypeScriptSkeleton(e) {
       .dropBlocks(/^\s*if \(!existingCats\./, { what: "the demo catalog seed" }),
   );
 
-  e.edit("tests/architecture.test.ts", (s) =>
-    s
-      .dropLines(new RegExp(`from "\\.\\./src/modules/(?:${MOD_ALT})/`), "commerce schema imports", 4)
-      .dropLines(new RegExp(`folder: "(?:${MOD_ALT})"`), "commerce module descriptors", 4)
-      .dropBlocks(/^\s*assert\.ok\($/, {
-        when: (b) => b.includes("catalog-public-api.ts"),
-        what: "the catalog public API assertion",
-      })
-      .replace(/all 5 /g, "all ", "'all 5' test names")
-      .replace("contractFiles.length >= 6", "contractFiles.length >= MODULES.length")
-      .replace("assert.equal(seen.size, 5)", "assert.equal(seen.size, MODULES.length)"),
-  );
-
   e.edit("tests/unit.test.ts", (s) =>
     dropUnusedTsImports(
       pruneCommerceTests(s, /^\s*(?:it|describe)\(/).dropLines(/CatalogManager|WarehouseOperator/, "commerce role assertions", 0),
@@ -334,12 +309,6 @@ function applyPythonSkeleton(e) {
   for (const mod of COMMERCE_MODULES) e.remove(`modular_monolith/modules/${mod}`);
   e.remove("tests/test_integration.py");
 
-  e.edit("tests/test_architecture.py", (s) =>
-    s.replace(
-      'EXPECTED_MODULES: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
-      'EXPECTED_MODULES: tuple[str, ...] = ("users",)',
-    ),
-  );
   e.edit("tests/test_unit.py", (s) =>
     dropUnusedPythonImports(dropEmptyPythonClasses(
       pruneCommerceTests(s, /^ {4}(?:async )?def test_\w+\(/, { python: true }).dropLines(
@@ -435,17 +404,7 @@ function applyJavaSkeleton(e) {
   );
 
   e.edit(`${test}/architecture/ArchitectureAndSchemaTests.java`, (s) =>
-    s
-      .replace(
-        /private static final Map<String, String> MODULE_SCHEMAS = Map\.of\([\s\S]*?\);/,
-        'private static final Map<String, String> MODULE_SCHEMAS = Map.of("users", "users");',
-        "the module schema map",
-      )
-      .replace(
-        /@ValueSource\(strings = \{"users", "catalog", "inventory", "orders", "shipments"\}\)/g,
-        '@ValueSource(strings = {"users"})',
-        "the per-module test sources",
-      ),
+    s.replace(/,\s*"catalog\.outbox_messages"/, "", "the catalog outbox the host reads after the demo seed"),
   );
   e.edit(`${test}/unit/DomainAndEventBusTests.java`, (s) =>
     pruneCommerceTests(s, /^ {4}void \w+\(\)(?: throws [\w, ]+)? \{$/),
