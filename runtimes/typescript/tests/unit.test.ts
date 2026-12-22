@@ -671,6 +671,16 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
+  it("does not restore old permissions if the role changes during a cache miss", async () => {
+    const cache = new InMemoryCacheService();
+    const key = "auth:permissions:buyer";
+    const oldLookup = cache.getOrLoad(key, 60_000, async () => "admin");
+    cache.remove(key);
+    await oldLookup;
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => "buyer"), "buyer");
+    assert.equal(await cache.getOrLoad(key, 60_000, async () => assert.fail("cache miss")), "buyer");
+  });
+
   it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
     const cache = new InMemoryCacheService();
     assert.equal(cache.get("missing"), undefined);

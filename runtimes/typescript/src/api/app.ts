@@ -373,25 +373,16 @@ async function resolvePrincipalPermissions(params: {
   permissionService: IPermissionService;
 }): Promise<PermissionsResponse | null> {
   const cacheKey = `auth:permissions:${params.identityId}`;
-  const cached = params.cacheService.get<PermissionsResponse>(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  let result = await params.permissionService.getUserPermissions(params.identityId);
-  if (result.isFailure && params.config.isOidcMode && params.config.oidc.autoProvisionUsers) {
-    const ext = extractExternalIdentity(params.verifiedClaims, params.config.oidc);
-    if (ext) {
-      result = await params.permissionService.getOrProvisionExternalUser(ext);
+  return params.cacheService.getOrLoad(cacheKey, PERMISSION_CACHE_TTL_MS, async () => {
+    let result = await params.permissionService.getUserPermissions(params.identityId);
+    if (result.isFailure && params.config.isOidcMode && params.config.oidc.autoProvisionUsers) {
+      const ext = extractExternalIdentity(params.verifiedClaims, params.config.oidc);
+      if (ext) {
+        result = await params.permissionService.getOrProvisionExternalUser(ext);
+      }
     }
-  }
-
-  if (result.isFailure) {
-    return null;
-  }
-
-  params.cacheService.set(cacheKey, result.value, PERMISSION_CACHE_TTL_MS);
-  return result.value;
+    return result.isFailure ? null : result.value;
+  });
 }
 
 async function seedDemoWorkspace(params: {
