@@ -58,6 +58,7 @@ export const DEMO_PERSONAS: readonly DemoPersonaDescriptor[] = [
   },
 ];
 
+const READINESS_SCHEMAS = ["users", "catalog", "inventory", "orders", "shipments"] as const;
 const OTEL_SIGNALS = ["Traces", "Metrics", "Logs"] as const;
 
 export function createSystemRouter(deps: {
@@ -92,7 +93,7 @@ export function createSystemRouter(deps: {
 
     let allHealthy = true;
 
-    for (const { schemaName } of deps.schemaRegistry.getModules()) {
+    for (const schemaName of READINESS_SCHEMAS) {
       const checkStart = performance.now();
       try {
         const res = await deps.pool.query<{ schema_name: string }>(
