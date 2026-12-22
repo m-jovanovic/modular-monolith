@@ -21,17 +21,16 @@ public final class OrdersInboxRegistrar {
         inbox.subscribe(subscriptions, "orders.user-profile-updated",
                 new UserProfileUpdatedIntegrationEventHandler(facade::updateCustomerProfile));
         inbox.subscribe(subscriptions, "orders.order-stock-reserved",
-                new OrderStockReservedIntegrationEventHandler(cmd -> facade.confirmStock(cmd.orderId())));
+                new OrderStockReservedIntegrationEventHandler(facade::confirmStock));
         inbox.subscribe(subscriptions, "orders.order-stock-rejected",
-                new OrderStockRejectedIntegrationEventHandler(cmd -> facade.rejectStock(cmd.orderId(), cmd.reason())));
+                new OrderStockRejectedIntegrationEventHandler(facade::rejectStock));
         inbox.subscribe(subscriptions, "orders.shipment-dispatched",
-                new ShipmentDispatchedIntegrationEventHandler(cmd ->
-                        facade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode())));
+                new ShipmentDispatchedIntegrationEventHandler(facade::markShipped));
         inbox.subscribe(subscriptions, "orders.shipment-delivered",
-                new ShipmentDeliveredIntegrationEventHandler(cmd -> facade.markDelivered(cmd.orderId())));
+                new ShipmentDeliveredIntegrationEventHandler(facade::markDelivered));
         inbox.subscribe(subscriptions, "orders.shipment-fulfilment-started",
-                new ShipmentFulfilmentStartedIntegrationEventHandler(cmd -> facade.markFulfilmentStarted(cmd.orderId())));
+                new ShipmentFulfilmentStartedIntegrationEventHandler(facade::markFulfilmentStarted));
         inbox.subscribe(subscriptions, "orders.order-cancellation-accepted",
-                new OrderCancellationAcceptedIntegrationEventHandler(cmd -> facade.confirmCancellation(cmd.orderId())));
+                new OrderCancellationAcceptedIntegrationEventHandler(facade::confirmCancellation));
     }
 }

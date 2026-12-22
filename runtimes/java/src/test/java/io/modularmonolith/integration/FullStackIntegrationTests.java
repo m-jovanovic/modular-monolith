@@ -47,6 +47,8 @@ import io.modularmonolith.modules.orders.OrdersModule;
 import io.modularmonolith.modules.orders.database.OrderRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
+import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommand;
+import io.modularmonolith.modules.orders.features.MarkOrderShipped.MarkOrderShippedCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
 import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
@@ -1411,15 +1413,15 @@ class FullStackIntegrationTests {
         assertEquals("Confirmed", jdbcTemplate.queryForMap(orderSql, orderId).get("status"));
 
         // The two shipment events reach Orders swapped: delivered first, dispatched second.
-        assertTrue(ordersFacade.markDelivered(orderId).isSuccess());
+        assertTrue(ordersFacade.markDelivered(new MarkOrderDeliveredCommand(orderId)).isSuccess());
         Map<String, Object> delivered = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", delivered.get("status"));
         assertNull(delivered.get("carrier"));
         assertNull(delivered.get("tracking_code"));
 
-        assertTrue(ordersFacade.markShipped(orderId, "DHL Express", "DHL-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "DHL Express", "DHL-SWAP")).isSuccess());
         // A redelivered dispatch with other values changes nothing.
-        assertTrue(ordersFacade.markShipped(orderId, "FedEx", "FDX-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "FedEx", "FDX-SWAP")).isSuccess());
         Map<String, Object> shipped = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", shipped.get("status"));
         assertEquals("DHL Express", shipped.get("carrier"));

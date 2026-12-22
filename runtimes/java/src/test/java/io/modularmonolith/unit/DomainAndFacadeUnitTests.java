@@ -347,8 +347,8 @@ class DomainAndFacadeUnitTests {
         when(ordFacade.upsertCustomer(any())).thenReturn(fail);
         when(ordFacade.updateCustomerProfile(any())).thenReturn(fail);
         when(ordFacade.confirmStock(any())).thenReturn(fail);
-        when(ordFacade.rejectStock(any(), anyString())).thenReturn(fail);
-        when(ordFacade.markShipped(any(), anyString(), anyString())).thenReturn(fail);
+        when(ordFacade.rejectStock(any())).thenReturn(fail);
+        when(ordFacade.markShipped(any())).thenReturn(fail);
         when(ordFacade.markDelivered(any())).thenReturn(fail);
 
         assertThrows(AppException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
@@ -358,18 +358,18 @@ class DomainAndFacadeUnitTests {
                 .handle(new io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
         assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(
-                        cmd -> ordFacade.confirmStock(cmd.orderId()))
+                        ordFacade::confirmStock)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new OrderStockRejectedIntegrationEventHandler(
-                        cmd -> ordFacade.rejectStock(cmd.orderId(), cmd.reason()))
+                        ordFacade::rejectStock)
                 .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "short")));
-        assertThrows(AppException.class, () -> new io.modularmonolith.modules.orders.features.MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
-                        cmd -> ordFacade.markShipped(cmd.orderId(), cmd.carrier(), cmd.trackingCode()))
+        assertThrows(AppException.class, () -> new MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
+                        ordFacade::markShipped)
                 .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
         assertThrows(AppException.class, () -> new ShipmentDeliveredIntegrationEventHandler(
-                        cmd -> ordFacade.markDelivered(cmd.orderId()))
+                        ordFacade::markDelivered)
                 .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
