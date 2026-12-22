@@ -58,6 +58,7 @@ import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentRow;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
+import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommand;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
@@ -935,7 +936,7 @@ class FullStackIntegrationTests {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
         assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
-        assertTrue(shipmentsFacade.cancelByOrder(orderId, "ORD-TEST").isSuccess());
+        assertTrue(shipmentsFacade.cancelByOrder(new CancelShipmentByOrderCommand(orderId, "ORD-TEST")).isSuccess());
         assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
         assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",

@@ -391,14 +391,14 @@ class DomainAndFacadeUnitTests {
         // Shipments handlers failure paths
         ShipmentsModule shpFacade = mock(ShipmentsModule.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
-        when(shpFacade.cancelByOrder(any(), any())).thenReturn(fail);
+        when(shpFacade.cancelByOrder(any())).thenReturn(fail);
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
-                        cmd -> shpFacade.cancelByOrder(cmd.orderId(), cmd.orderNumber()))
+                shpFacade::cancelByOrder)
                 .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
         // Verify unused helper references compile cleanly
