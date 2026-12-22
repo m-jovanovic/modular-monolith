@@ -371,7 +371,8 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
+# Where Traefik v3 sends each module's routes. Changing one is the last step of moving a module out:
+# read docs/service-extraction-gateway.md first.
 ${upstreamNames(mode).map((name) => `${name}=http://api:8080`).join("\n")}
 
 ${authBlock}
