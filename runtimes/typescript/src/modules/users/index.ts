@@ -130,6 +130,7 @@ export function registerUsersModule(deps: {
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Users",
     schemaName: USERS_SCHEMA,
     contextName: "UsersDbContext",
     signal: wakeupSignal,

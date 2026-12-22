@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using Xunit;
 
@@ -191,15 +192,27 @@ public sealed class InMemoryEventBusTests
             Assert.Equal("alpha.flaky", deadLetter.SubscriptionName);
             Assert.Equal(2, deadLetter.Attempts);
 
-            // Now replay the dead-lettered message (FlakyThrowRemaining is now 0, so replay succeeds!)
-            bool replayed = await diagnostics.ReplayDeadLetterAsync(deadLetter.Id);
-            Assert.True(replayed);
+            // A replay that uses up its attempts again reports the handler's error and keeps the dead letter and its id.
+            state.FlakyThrowRemaining = 2;
+            Result failedReplay = await diagnostics.ReplayDeadLetterAsync(deadLetter.Id);
+            Assert.Equal(
+                Error.Conflict("EventBus.ReplayFailed", $"The handler failed again: {deadLetter.ErrorMessage}"),
+                failedReplay.Error);
+            Assert.Equal(deadLetter.Id, Assert.Single(diagnostics.GetDeadLetters()).Id);
+
+            // FlakyThrowRemaining is 0 again, so this replay succeeds.
+            Assert.True((await diagnostics.ReplayDeadLetterAsync(deadLetter.Id)).IsSuccess);
 
             Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(5)));
 
             Assert.Equal(["critical-event"], state.FlakyRecoveredMessages.ToArray());
             Assert.Single(state.AlphaConsumerOneMessages);
             Assert.Empty(diagnostics.GetDeadLetters());
+
+            // The in-memory transport has no broker dead-letter queue, so there is never anything to move back.
+            Assert.Equal(0, (await diagnostics.RedriveAsync("alpha.flaky")).ValueOrThrow);
+            Assert.Equal(ErrorType.NotFound, (await diagnostics.RedriveAsync("nobody.listens")).Error.Type);
+            Assert.All((await diagnostics.GetSnapshotAsync()).Subscriptions, s => Assert.Equal(0, s.DeadLetterQueueMessages));
         }
         finally
         {
@@ -363,7 +376,7 @@ public sealed class InMemoryEventBusTests
         {
             EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
             Assert.Equal("in-memory", diagnostics.TransportName);
-            Assert.False(await diagnostics.ReplayDeadLetterAsync(Guid.NewGuid()));
+            Assert.Equal(ErrorType.NotFound, (await diagnostics.ReplayDeadLetterAsync(Guid.NewGuid())).Error.Type);
         }
         finally
         {

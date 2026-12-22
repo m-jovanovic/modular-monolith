@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common.Domain;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
@@ -40,6 +41,8 @@ public sealed class RabbitMqEventBus(
     public string TransportName => "rabbitmq";
 
     private string DeadLetterExchange => $"{_options.Exchange}.dead-letter";
+
+    private static string DeadLetterQueue(string subscriptionName) => $"{subscriptionName}.dead-letter";
 
     public async Task PublishAsync<TIntegrationEvent>(
         TIntegrationEvent integrationEvent,
@@ -82,22 +85,61 @@ public sealed class RabbitMqEventBus(
         }
     }
 
-    public async ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default)
-    {
-        int unacked = _unacked.GetValueOrDefault(subscriptionName);
-        if (_topologyChannel is not { IsOpen: true } channel)
-        {
-            return unacked;
-        }
+    public async ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        _unacked.GetValueOrDefault(subscriptionName) + await GetQueueDepthAsync(subscriptionName, cancellationToken);
 
-        await _topologyLock.WaitAsync(cancellationToken);
+    public ValueTask<int> GetDeadLetterCountAsync(string subscriptionName, CancellationToken cancellationToken = default) =>
+        GetQueueDepthAsync(DeadLetterQueue(subscriptionName), cancellationToken);
+
+    /// <summary>
+    /// Publishes each dead letter to the subscription's own queue (not to its topic, which would reach every
+    /// subscriber) and acks it once the broker has the copy. If anything fails in between, the message is still in
+    /// the dead-letter queue; at worst it is delivered twice, which the inbox ignores.
+    /// </summary>
+    public async Task<Result<int>> RedriveAsync(string subscriptionName, CancellationToken cancellationToken = default)
+    {
+        int moved = 0;
         try
         {
-            return unacked + (int)await channel.MessageCountAsync(subscriptionName, cancellationToken);
+            if (_connection is not { IsOpen: true } connection)
+            {
+                throw new InvalidOperationException("RabbitMQ is not connected.");
+            }
+
+            // Disposing the channel returns a message that was read but not acked to the dead-letter queue.
+            await using IChannel channel = await CreateConfirmingChannelAsync(connection, cancellationToken);
+            string deadLetterQueue = DeadLetterQueue(subscriptionName);
+            QueueDeclareOk source = await channel.QueueDeclarePassiveAsync(deadLetterQueue, cancellationToken);
+
+            // A copy published to a missing queue would be confirmed and lost.
+            await channel.QueueDeclarePassiveAsync(subscriptionName, cancellationToken);
+
+            // Only what is there now: a message that fails again comes back to this queue.
+            while (moved < source.MessageCount &&
+                   await channel.BasicGetAsync(deadLetterQueue, autoAck: false, cancellationToken) is { } message)
+            {
+                await channel.BasicPublishAsync(
+                    exchange: string.Empty,
+                    routingKey: subscriptionName,
+                    mandatory: false,
+                    CopyProperties(message.BasicProperties),
+                    message.Body,
+                    cancellationToken);
+                await channel.BasicAckAsync(message.DeliveryTag, multiple: false, cancellationToken);
+                moved++;
+            }
+
+            return moved;
         }
-        finally
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _topologyLock.Release();
+            logger.LogError(
+                ex,
+                "Redriving the dead letters of {SubscriptionName} failed after {Moved} message(s).",
+                subscriptionName,
+                moved);
+            return Error.Unavailable(
+                "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.");
         }
     }
 
@@ -219,6 +261,50 @@ public sealed class RabbitMqEventBus(
         return default;
     }
 
+    /// <summary>What a publish sets, without the <c>x-death</c> headers the broker added to the dead letter.</summary>
+    private static BasicProperties CopyProperties(IReadOnlyBasicProperties source)
+    {
+        BasicProperties properties = new()
+        {
+            MessageId = source.MessageId,
+            Type = source.Type,
+            ContentType = source.ContentType,
+            DeliveryMode = DeliveryModes.Persistent,
+            Timestamp = source.Timestamp,
+            Headers = new Dictionary<string, object?>()
+        };
+        if (source.Headers?.TryGetValue("traceparent", out object? traceParent) == true)
+        {
+            properties.Headers["traceparent"] = traceParent;
+        }
+
+        return properties;
+    }
+
+    /// <summary>The queue's ready messages, or 0 while the broker is unreachable.</summary>
+    private async ValueTask<int> GetQueueDepthAsync(string queue, CancellationToken cancellationToken)
+    {
+        if (_topologyChannel is not { IsOpen: true } channel)
+        {
+            return 0;
+        }
+
+        await _topologyLock.WaitAsync(cancellationToken);
+        try
+        {
+            return (int)await channel.MessageCountAsync(queue, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "Could not read the depth of RabbitMQ queue {Queue}.", queue);
+            return 0;
+        }
+        finally
+        {
+            _topologyLock.Release();
+        }
+    }
+
     /// <summary>
     /// A channel carries one publish at a time, and a publish waits for the broker's confirm. So that concurrent
     /// publishers (the outbox workers) do not queue behind each other, each takes an idle channel, or opens one:
@@ -236,10 +322,14 @@ public sealed class RabbitMqEventBus(
             await idle.DisposeAsync();
         }
 
-        return await _connection!.CreateChannelAsync(
+        return await CreateConfirmingChannelAsync(_connection!, cancellationToken);
+    }
+
+    /// <summary>A channel on which a publish completes only once the broker has confirmed it.</summary>
+    private static Task<IChannel> CreateConfirmingChannelAsync(IConnection connection, CancellationToken cancellationToken) =>
+        connection.CreateChannelAsync(
             new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
             cancellationToken);
-    }
 
     private async Task EnsureConnectedAsync(CancellationToken cancellationToken)
     {
@@ -283,7 +373,7 @@ public sealed class RabbitMqEventBus(
 
         foreach (EventBusSubscription subscription in subscriptions.All)
         {
-            string deadLetterQueue = $"{subscription.Name}.dead-letter";
+            string deadLetterQueue = DeadLetterQueue(subscription.Name);
             await channel.QueueDeclareAsync(deadLetterQueue, durable: true, exclusive: false, autoDelete: false, cancellationToken: cancellationToken);
             await channel.QueueBindAsync(deadLetterQueue, DeadLetterExchange, subscription.Name, cancellationToken: cancellationToken);
 

@@ -2,10 +2,14 @@ package io.modularmonolith.unit;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
+import com.rabbitmq.client.GetResponse;
 import com.rabbitmq.client.MessageProperties;
+import io.modularmonolith.api.SystemEndpoints;
+import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.eventbus.DeadLetterItem;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
@@ -16,12 +20,15 @@ import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.RabbitMqEventBus;
 import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -29,12 +36,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * The RabbitMQ transport against a real broker ({@code APP_TEST_RABBITMQ_URL}; {@code verify.sh} and CI start one).
@@ -304,6 +317,118 @@ class RabbitMqEventBusTests {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void redriveMovesDeadLettersBackToTheSubscriptionThatFailedOnly() throws Exception {
+        String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
+        String exchange = prefix + "-events";
+        String failing = prefix + ".fails";
+        String deadLetterQueue = failing + ".dead-letter";
+        AtomicBoolean fixed = new AtomicBoolean();
+        List<UUID> delivered = new CopyOnWriteArrayList<>();
+        List<UUID> recovered = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, prefix + ".ok", "OkHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> delivered.add(event.id())));
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, failing, "FailingHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> {
+                    if (!fixed.get()) {
+                        throw new IllegalStateException("fails until it is fixed");
+                    }
+                    recovered.add(event.id());
+                }));
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 1, 1));
+        RabbitMqEventBus bus = new RabbitMqEventBus(
+                new RabbitMqOptions(BROKER_URL, exchange, 4), subscriptions, dispatcher,
+                OutboxSerializer.createObjectMapper());
+        EventBusDiagnostics diagnostics = new EventBusDiagnostics(bus, subscriptions, dispatcher);
+        RabbitProbeIntegrationEvent event = new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "order-42");
+
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setUri(BROKER_URL);
+        if (factory.getVirtualHost().isEmpty()) {
+            factory.setVirtualHost("/");
+        }
+        quietly(SubscriptionDispatcher.class, () -> {
+            try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+                    Channel channel = connection.createChannel()) {
+                bus.start();
+                bus.publish(event);
+                awaitMessageCount(channel, deadLetterQueue, 1);
+                AMQP.BasicProperties original = peek(channel, deadLetterQueue);
+                awaitMessageCount(channel, deadLetterQueue, 1);
+                assertEquals(1, diagnostics.snapshot().subscriptions().stream()
+                        .filter(s -> s.subscriptionName().equals(failing))
+                        .findFirst().orElseThrow().deadLetterQueueMessages());
+
+                // It moves once although it fails again, and comes back unchanged.
+                assertEquals(OptionalInt.of(1), diagnostics.redrive(failing));
+                awaitDeadLettered(diagnostics, failing, 2);
+                awaitMessageCount(channel, deadLetterQueue, 1);
+                AMQP.BasicProperties again = peek(channel, deadLetterQueue);
+                awaitMessageCount(channel, deadLetterQueue, 1);
+                assertEquals(event.id().toString(), again.getMessageId());
+                assertEquals(original.getType(), again.getType());
+                assertEquals(original.getContentType(), again.getContentType());
+                assertEquals(2, again.getDeliveryMode());
+                assertEquals(original.getHeaders().get("traceparent").toString(),
+                        again.getHeaders().get("traceparent").toString());
+
+                fixed.set(true);
+                assertEquals(OptionalInt.of(1), diagnostics.redrive(failing));
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (recovered.isEmpty() && System.nanoTime() < deadline) {
+                    Thread.sleep(20);
+                }
+                assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(10)));
+                assertEquals(List.of(event.id()), recovered);
+                assertEquals(List.of(event.id()), delivered, "other subscriptions get no second copy");
+                assertTrue(diagnostics.deadLetters().isEmpty());
+                assertEquals(0, bus.deadLetterCount(failing));
+                assertEquals(OptionalInt.of(0), diagnostics.redrive(failing));
+
+                // Without the subscription's queue a copy would be lost, so the dead letter stays where it is.
+                channel.basicPublish(exchange + ".dead-letter", failing, MessageProperties.PERSISTENT_BASIC,
+                        "{}".getBytes(StandardCharsets.UTF_8));
+                awaitMessageCount(channel, deadLetterQueue, 1);
+                channel.queueDelete(failing);
+                assertThrows(IllegalStateException.class, () -> diagnostics.redrive(failing));
+                assertEquals(1, bus.deadLetterCount(failing));
+
+                bus.close();
+                channel.queueDelete(prefix + ".ok");
+                channel.queueDelete(prefix + ".ok.dead-letter");
+                channel.queueDelete(deadLetterQueue);
+                channel.exchangeDelete(exchange);
+                channel.exchangeDelete(exchange + ".dead-letter");
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            } finally {
+                bus.close();
+            }
+        });
+    }
+
+    /** Reads the first message's properties and puts it back. */
+    private static AMQP.BasicProperties peek(Channel channel, String queue) throws Exception {
+        GetResponse message = channel.basicGet(queue, false);
+        channel.basicNack(message.getEnvelope().getDeliveryTag(), false, true);
+        return message.getProps();
+    }
+
+    private static void awaitDeadLettered(EventBusDiagnostics diagnostics, String subscription, long expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        long count;
+        do {
+            Thread.sleep(20);
+            count = diagnostics.snapshot().subscriptions().stream()
+                    .filter(s -> s.subscriptionName().equals(subscription))
+                    .findFirst().orElseThrow().deadLetteredCount();
+        } while (count < expected && System.nanoTime() < deadline);
+        assertEquals(expected, count);
+    }
+
+    @Test
     void unreachableBrokerKeepsRetryingInTheBackgroundUntilClosed() {
         EventBusSubscriptions subscriptions = new EventBusSubscriptions();
         subscriptions.subscribe(RabbitProbeIntegrationEvent.class, "offline.probe", "OfflineHandler",
@@ -314,7 +439,23 @@ class RabbitMqEventBusTests {
                 OutboxSerializer.createObjectMapper());
         quietly(RabbitMqEventBus.class, () -> {
             bus.start();
+            SystemEndpoints system = new SystemEndpoints(
+                    new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")), mock(JdbcTemplate.class),
+                    List.of(), new EventBusDiagnostics(bus, subscriptions, dispatcher),
+                    new OutboxDiagnostics(List.of()), mock(RequestMappingHandlerMapping.class));
+            quietly(SystemEndpoints.class, () -> {
+                ResponseEntity<Object> response = system.redrive("offline.probe");
+                assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+                assertEquals(Map.of(
+                        "type", "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+                        "title", "General.ServiceUnavailable",
+                        "status", 503,
+                        "detail", "The message broker is unavailable."
+                                + " Messages that were not moved are still in the dead-letter queue."),
+                        response.getBody());
+            });
             assertEquals(0, bus.pendingCount("offline.probe"));
+            assertEquals(0, bus.deadLetterCount("offline.probe"));
             bus.close();
         });
         assertThrows(IllegalStateException.class,

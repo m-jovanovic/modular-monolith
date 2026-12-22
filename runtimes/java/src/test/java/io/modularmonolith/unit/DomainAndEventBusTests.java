@@ -2,6 +2,7 @@ package io.modularmonolith.unit;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import io.modularmonolith.api.SystemEndpoints;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
@@ -16,6 +17,7 @@ import io.modularmonolith.common.eventbus.IIntegrationEvent;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.telemetry.TraceContext;
 import io.modularmonolith.modules.catalog.domain.products.Product;
@@ -44,6 +46,10 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 class DomainAndEventBusTests {
     private static final Instant NOW = Instant.parse("2026-12-03T12:00:00Z");
@@ -287,7 +294,28 @@ class DomainAndEventBusTests {
             assertEquals("alpha.flaky", dl.subscriptionName());
             assertEquals(2, dl.attempts());
 
-            assertTrue(diagnostics.replayDeadLetter(dl.id()));
+            // A replay that fails again reports the handler's error and keeps the dead letter and its id.
+            SystemEndpoints system = new SystemEndpoints(
+                    new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")), mock(JdbcTemplate.class),
+                    List.of(), diagnostics, new OutboxDiagnostics(List.of()), mock(RequestMappingHandlerMapping.class));
+            flakyRemaining.set(2);
+            ResponseEntity<Object> failedReplay = system.replay(dl.id().toString());
+            assertEquals(HttpStatus.CONFLICT, failedReplay.getStatusCode());
+            assertEquals(Map.of(
+                    "type", "https://tools.ietf.org/html/rfc7231#section-6.5.8",
+                    "title", "EventBus.ReplayFailed",
+                    "status", 409,
+                    "detail", "The handler failed again: Simulated transient failure"), failedReplay.getBody());
+            assertEquals(List.of(dl.id()), diagnostics.deadLetters().stream().map(DeadLetterItem::id).toList());
+            assertEquals(HttpStatus.NOT_FOUND, system.replay(UUID.randomUUID().toString()).getStatusCode());
+
+            // The in-memory bus has no broker dead-letter queue, so there is nothing to redrive.
+            assertEquals(Map.of("moved", 0), system.redrive("alpha.flaky").getBody());
+            assertEquals(HttpStatus.NOT_FOUND, system.redrive("nobody.listens").getStatusCode());
+            assertTrue(snap.subscriptions().stream().allMatch(s -> s.deadLetterQueueMessages() == 0));
+
+            flakyRemaining.set(0);
+            assertEquals(HttpStatus.NO_CONTENT, system.replay(dl.id().toString()).getStatusCode());
             assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(5)));
 
             assertEquals(List.of("order-42"), alphaRecovered);

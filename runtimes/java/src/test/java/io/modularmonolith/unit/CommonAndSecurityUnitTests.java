@@ -824,6 +824,7 @@ class CommonAndSecurityUnitTests {
         assertTrue(registry.collect(1).isEmpty());
         registry.add(Metrics.OUTBOX_DISPATCHED, 2, Map.of("context", "orders"));
         registry.add(Metrics.OUTBOX_DISPATCHED, 1, Map.of("context", "orders"));
+        registry.add(Metrics.OUTBOX_PARKED, 1, Map.of("context", "orders"));
         registry.add(Metrics.EVENT_BUS_PUBLISHED, 1, Map.of("topic", "t"));
         registry.add(Metrics.EVENT_BUS_DELIVERED, 1, Map.of());
         registry.record(Metrics.HTTP_SERVER_REQUEST_DURATION, 0.005, Map.of("http.route", "/api/users/me"));
@@ -867,6 +868,7 @@ class CommonAndSecurityUnitTests {
         assertEquals("3", byName.get(Metrics.OUTBOX_DISPATCHED).at("/sum/dataPoints/0/asInt").asString());
         assertTrue(byName.get(Metrics.OUTBOX_DISPATCHED).at("/sum/isMonotonic").asBoolean());
         assertEquals("{message}", byName.get(Metrics.OUTBOX_DISPATCHED).get("unit").asString());
+        assertEquals("{message}", byName.get(Metrics.OUTBOX_PARKED).get("unit").asString());
         assertEquals("{event}", byName.get(Metrics.EVENT_BUS_PUBLISHED).get("unit").asString());
         assertEquals("{delivery}", byName.get(Metrics.EVENT_BUS_DELIVERED).get("unit").asString());
         tools.jackson.databind.JsonNode point = byName.get(Metrics.HTTP_SERVER_REQUEST_DURATION).at("/histogram/dataPoints/0");
@@ -911,7 +913,8 @@ class CommonAndSecurityUnitTests {
         try (InMemoryEventBus emptyBus = new InMemoryEventBus(emptyRegistry, emptyDispatcher, 32)) {
             emptyBus.start();
             emptyBus.start(); // idempotent
-            assertFalse(new EventBusDiagnostics(emptyBus, emptyRegistry, emptyDispatcher).replayDeadLetter(UUID.randomUUID()));
+            assertTrue(new EventBusDiagnostics(emptyBus, emptyRegistry, emptyDispatcher)
+                    .replayDeadLetter(UUID.randomUUID()).isEmpty());
             assertThrows(IllegalStateException.class, () -> emptyRegistry.subscribe(
                     SampleIntegrationEvent.class, "late.sub", "H", new IIntegrationEventHandler<>() {
                         @Override

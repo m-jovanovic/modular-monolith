@@ -85,6 +85,16 @@ export class InMemoryEventBus implements IEventBus {
     return this.channels?.get(subscriptionName)?.pendingCount ?? 0;
   }
 
+  /** Zero: a failed event stays in the publisher's outbox. */
+  public async deadLetterCount(): Promise<number> {
+    return 0;
+  }
+
+  /** Has nothing to move, see `deadLetterCount`. */
+  public async redrive(): Promise<number> {
+    return 0;
+  }
+
   private async consume(sub: EventBusSubscription, channel: BoundedAsyncChannel<Envelope>): Promise<void> {
     const running = new Set<Promise<void>>();
     for await (const envelope of channel) {

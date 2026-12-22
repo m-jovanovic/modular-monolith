@@ -127,12 +127,24 @@ func TestInMemoryBusIsolatesAFailingSubscriberDeadLettersAndReplays(t *testing.T
 		t.Fatalf("expected one stable dead letter, got %+v then %+v", first, again)
 	}
 
-	if diagnostics.ReplayDeadLetter(ctx, uuid.New()) {
-		t.Fatal("replaying an unknown id must report false")
+	if found, err := diagnostics.ReplayDeadLetter(ctx, uuid.New()); found || err != nil {
+		t.Fatalf("replaying an unknown id must report false, got %v (%v)", found, err)
+	}
+	if found, err := diagnostics.ReplayDeadLetter(ctx, again[0].ID); !found || err == nil || err.Error() != again[0].ErrorMessage {
+		t.Fatalf("a replay that fails again must report the handler's error, got %v (%v)", found, err)
+	}
+	if left := diagnostics.DeadLetters(); len(left) != 1 || left[0].ID != again[0].ID {
+		t.Fatalf("a failed replay must keep the dead letter and its id, got %+v", left)
 	}
 	failing.Store(false)
-	if !diagnostics.ReplayDeadLetter(ctx, again[0].ID) {
-		t.Fatal("expected the replay to find the dead letter")
+	if found, err := diagnostics.ReplayDeadLetter(ctx, again[0].ID); !found || err != nil {
+		t.Fatalf("expected the replay to succeed, got %v (%v)", found, err)
+	}
+	if moved, found, err := diagnostics.Redrive(ctx, again[0].SubscriptionName); moved != 0 || !found || err != nil {
+		t.Fatalf("the in-memory bus has nothing to redrive, got %d %v (%v)", moved, found, err)
+	}
+	if _, found, _ := diagnostics.Redrive(ctx, "nobody.listens"); found {
+		t.Fatal("an unknown subscription must not be found")
 	}
 	if len(diagnostics.DeadLetters()) != 0 {
 		t.Fatal("a successful replay must clear the dead letter")
@@ -248,6 +260,9 @@ func TestRabbitMQBusWithoutBrokerFailsPublishAndReportsLocalPending(t *testing.T
 	if pending := bus.PendingCount(ctx, "unknown"); pending != 0 {
 		t.Fatalf("pending for an unknown subscription = %d, want 0", pending)
 	}
+	if _, err := bus.Redrive(ctx, "offline.ok"); !errors.Is(err, eventbus.ErrNotConnected) {
+		t.Fatalf("redriving without a broker must fail, got %v", err)
+	}
 }
 
 // RabbitMQ round trip: needs a broker, e.g. APP_TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672/.
@@ -262,12 +277,18 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 	subs := eventbus.NewSubscriptions()
 	delivered := make(chan uuid.UUID, 4)
+	recovered := make(chan uuid.UUID, 4)
+	var fixed atomic.Bool
 	eventbus.Subscribe(subs, prefix+".ok", "OkHandler", func(_ context.Context, evt stockReserved) error {
 		delivered <- evt.ID
 		return nil
 	})
-	eventbus.Subscribe(subs, prefix+".fails", "FailingHandler", func(context.Context, stockReserved) error {
-		return errors.New("always fails")
+	eventbus.Subscribe(subs, prefix+".fails", "FailingHandler", func(_ context.Context, evt stockReserved) error {
+		if !fixed.Load() {
+			return errors.New("fails until it is fixed")
+		}
+		recovered <- evt.ID
+		return nil
 	})
 
 	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
@@ -307,6 +328,40 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 		t.Fatalf("expected one dead letter for the failing subscription, got %+v", dl)
 	}
 
+	// Redriving moves the message once even though it fails again, and only to the subscription that failed.
+	redrive := func() {
+		t.Helper()
+		if moved, found, err := diagnostics.Redrive(ctx, prefix+".fails"); moved != 1 || !found || err != nil {
+			t.Fatalf("expected one message to move, got %d %v (%v)", moved, found, err)
+		}
+	}
+	waitForDeadLetters := func(want int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); bus.DeadLetterCount(ctx, prefix+".fails") != want; {
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d messages in the dead-letter queue", want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitForDeadLetters(1)
+	redrive()
+	waitForDeadLetters(0)
+	waitForDeadLetters(1)
+	fixed.Store(true)
+	redrive()
+	select {
+	case id := <-recovered:
+		if id != evt.ID {
+			t.Fatalf("recovered the wrong event: %s", id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the redriven message was never handled")
+	}
+	if !diagnostics.WaitForIdle(ctx, 10*time.Second) || len(diagnostics.DeadLetters()) != 0 || len(delivered) != 0 {
+		t.Fatalf("expected no dead letters and no second delivery elsewhere, got %+v and %d", diagnostics.DeadLetters(), len(delivered))
+	}
+
 	// A body that is not the event's JSON never reaches a handler: the broker dead-letters it.
 	conn, err := amqp.Dial(url)
 	if err != nil {
@@ -325,6 +380,33 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	waitForQueueDepth(t, ch, prefix+".ok.dead-letter", 1)
 	if len(delivered) != 0 {
 		t.Fatal("the unreadable message reached the handler")
+	}
+
+	// A redrive that stops halfway leaves the message in the dead-letter queue.
+	gone, stop := context.WithCancel(ctx)
+	stop()
+	if moved, err := bus.Redrive(gone, prefix+".ok"); moved != 0 || err == nil {
+		t.Fatalf("expected a cancelled redrive to fail, moved %d (%v)", moved, err)
+	}
+	waitForQueueDepth(t, ch, prefix+".ok.dead-letter", 1)
+
+	// Without its queue to go back to, a dead letter stays where it is; a copy would be lost.
+	orphans := prefix + ".orphan.dead-letter"
+	if _, err := bus.Redrive(ctx, prefix+".orphan"); err == nil {
+		t.Fatal("expected a missing dead-letter queue to be reported")
+	}
+	if _, err := ch.QueueDeclare(orphans, true, false, false, false, nil); err != nil {
+		t.Fatalf("declare %s: %v", orphans, err)
+	}
+	defer func() { _, _ = ch.QueueDelete(orphans, false, false, false) }()
+	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{Body: []byte("{}")}); err != nil {
+		t.Fatalf("publish an orphan: %v", err)
+	}
+	if moved, err := bus.Redrive(ctx, prefix+".orphan"); moved != 0 || err == nil {
+		t.Fatalf("expected a missing queue to be reported, moved %d (%v)", moved, err)
+	}
+	if q, err := ch.QueueDeclarePassive(orphans, true, false, false, false, nil); err != nil || q.Messages != 1 {
+		t.Fatalf("the orphan must still be there: %+v (%v)", q, err)
 	}
 	if err := bus.Publish(ctx, nil); err == nil {
 		t.Fatal("expected a nil event to be rejected")

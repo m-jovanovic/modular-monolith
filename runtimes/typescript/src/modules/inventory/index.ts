@@ -111,6 +111,7 @@ export function registerInventoryModule(deps: {
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Inventory",
     schemaName: INVENTORY_SCHEMA,
     contextName: "InventoryDbContext",
     signal: wakeupSignal,

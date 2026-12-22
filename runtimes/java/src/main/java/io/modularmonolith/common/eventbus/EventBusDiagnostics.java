@@ -1,9 +1,12 @@
 package io.modularmonolith.common.eventbus;
 
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions.Subscription;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 
 /** Read model over the dispatcher and the selected transport, for the system endpoints and tests. */
@@ -32,7 +35,8 @@ public final class EventBusDiagnostics {
                         eventBus.pendingCount(s.name()),
                         s.delivered(),
                         s.retried(),
-                        s.deadLettered()))
+                        s.deadLettered(),
+                        eventBus.deadLetterCount(s.name())))
                 .sorted(Comparator.comparing(TopicSubscriptionTelemetry::topicName)
                         .thenComparing(TopicSubscriptionTelemetry::subscriptionName))
                 .toList();
@@ -50,8 +54,19 @@ public final class EventBusDiagnostics {
         return dispatcher.deadLetters();
     }
 
-    public boolean replayDeadLetter(UUID deadLetterId) {
+    /**
+     * Runs a dead letter's handler again in this process. Empty when no dead letter has that id; a failure when
+     * the handler used up its attempts again.
+     */
+    public Optional<Result<Void>> replayDeadLetter(UUID deadLetterId) {
         return dispatcher.replay(deadLetterId, eventBus.transportName());
+    }
+
+    /** Moves a subscription's broker dead letters back to its queue. Empty when no subscription has that name. */
+    public OptionalInt redrive(String subscriptionName) {
+        return subscriptions.byName(subscriptionName) == null
+                ? OptionalInt.empty()
+                : OptionalInt.of(eventBus.redrive(subscriptionName));
     }
 
     public boolean waitForIdle(Duration timeout) {

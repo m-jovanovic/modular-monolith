@@ -81,6 +81,14 @@ class InMemoryEventBus:
         queue = (self._queues or {}).get(subscription_name)
         return queue.qsize() if queue is not None else 0
 
+    async def dead_letter_count(self, subscription_name: str) -> int:
+        """Zero: a failed event stays in the publisher's outbox."""
+        return 0
+
+    async def redrive(self, subscription_name: str) -> int:
+        """Nothing to move, see `dead_letter_count`."""
+        return 0
+
     async def _consume(self, sub: Subscription, queue: asyncio.Queue[_Envelope]) -> None:
         while True:
             envelope = await queue.get()

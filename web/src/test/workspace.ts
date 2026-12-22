@@ -54,7 +54,7 @@ export const ADMIN_SESSION: AuthSession = {
   firstName: 'Elena',
   lastName: 'Vance',
   roles: ['Admin'],
-  permissions: ['catalog:modify','inventory:read','inventory:modify','orders:read','orders:create','shipments:read','shipments:manage','system:read']
+  permissions: ['catalog:modify','inventory:read','inventory:modify','orders:read','orders:create','shipments:read','shipments:manage','system:read','system:manage']
 };
 
 const WAREHOUSE_SESSION: AuthSession = {
@@ -500,10 +500,10 @@ const ARCHITECTURE: ArchitectureSnapshot = {
         pendingMessages: 0,
         deliveredCount: 18,
         retriedCount: 0,
-        deadLetteredCount: 0
+        deadLetteredCount: 0,
+        deadLetterQueueMessages: 0
       }
-    ],
-    deadLetters: []
+    ]
   }
 };
 
@@ -552,6 +552,8 @@ export function installFetchMock(override?: RouteOverride) {
 
     if (url === '/api/system/demo-personas') return jsonResponse(DEMO_PERSONAS);
     if (url === '/api/system/architecture') return jsonResponse(ARCHITECTURE);
+    if (url === '/api/system/event-bus/dead-letters') return jsonResponse([]);
+    if (url === '/api/system/outbox/failed') return jsonResponse([]);
     if (url === '/ready') return jsonResponse(READINESS);
 
     if (url === '/api/users/login' && method === 'POST') {

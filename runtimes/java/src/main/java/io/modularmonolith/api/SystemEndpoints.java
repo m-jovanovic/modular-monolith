@@ -3,15 +3,23 @@ package io.modularmonolith.api;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.RegisteredModuleSchema;
 import io.modularmonolith.common.auth.RequirePermission;
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.DeadLetterItem;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.outbox.FailedOutboxMessage;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
+import io.modularmonolith.common.web.ApiResults;
+import io.modularmonolith.common.web.GlobalRestExceptionHandler;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.TreeMap;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,9 +30,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-/** Health, readiness, architecture, event-bus dead letters, demo personas and the generated OpenAPI document. */
+/** Health, readiness, architecture, failed messages, demo personas and the generated OpenAPI document. */
 @RestController
 public class SystemEndpoints {
+    private static final Logger LOG = LoggerFactory.getLogger(SystemEndpoints.class);
     private static final List<String> REQUIRED_SCHEMAS = List.of("users", "catalog", "inventory", "orders", "shipments");
     private static final List<String> OTEL_SIGNALS = List.of("Traces", "Metrics", "Logs");
 
@@ -38,6 +47,7 @@ public class SystemEndpoints {
     private final JdbcTemplate jdbcTemplate;
     private final List<RegisteredModuleSchema> schemas;
     private final EventBusDiagnostics diagnostics;
+    private final OutboxDiagnostics outboxes;
     private final RequestMappingHandlerMapping mappings;
 
     public SystemEndpoints(
@@ -45,11 +55,13 @@ public class SystemEndpoints {
             JdbcTemplate jdbcTemplate,
             List<RegisteredModuleSchema> schemas,
             EventBusDiagnostics diagnostics,
+            OutboxDiagnostics outboxes,
             @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings) {
         this.config = config;
         this.jdbcTemplate = jdbcTemplate;
         this.schemas = schemas;
         this.diagnostics = diagnostics;
+        this.outboxes = outboxes;
         this.mappings = mappings;
     }
 
@@ -124,7 +136,7 @@ public class SystemEndpoints {
 
     @PostMapping("/api/system/event-bus/dead-letters/{id}/replay")
     @RequirePermission("system:manage")
-    public ResponseEntity<Void> replay(@PathVariable String id) {
+    public ResponseEntity<Object> replay(@PathVariable String id) {
         // An id that is not a GUID cannot name a dead letter, so it is simply not found.
         UUID deadLetterId;
         try {
@@ -133,8 +145,38 @@ public class SystemEndpoints {
             return ResponseEntity.notFound().build();
         }
         return diagnostics.replayDeadLetter(deadLetterId)
+                .map(ApiResults::noContent)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/api/system/event-bus/subscriptions/{name}/redrive")
+    @RequirePermission("system:manage")
+    public ResponseEntity<Object> redrive(@PathVariable String name) {
+        OptionalInt moved;
+        try {
+            moved = diagnostics.redrive(name);
+        } catch (IllegalStateException ex) {
+            LOG.error("Redriving the dead letters of {} failed.", name, ex);
+            return ApiResults.serviceUnavailable("The message broker is unavailable."
+                    + " Messages that were not moved are still in the dead-letter queue.");
+        }
+        return moved.isPresent()
+                ? ApiResults.ok(Result.success(Map.of("moved", moved.getAsInt())))
+                : GlobalRestExceptionHandler.routingProblem(HttpStatus.NOT_FOUND);
+    }
+
+    @GetMapping("/api/system/outbox/failed")
+    @RequirePermission("system:read")
+    public List<FailedOutboxMessage> failedOutboxMessages() {
+        return outboxes.failedMessages();
+    }
+
+    @PostMapping("/api/system/outbox/{module}/{id}/retry")
+    @RequirePermission("system:manage")
+    public ResponseEntity<Object> retryOutboxMessage(@PathVariable String module, @PathVariable UUID id) {
+        return outboxes.retry(module, id)
                 ? ResponseEntity.noContent().build()
-                : ResponseEntity.notFound().build();
+                : GlobalRestExceptionHandler.routingProblem(HttpStatus.NOT_FOUND);
     }
 
     /** Always mapped: an empty list tells the console there is nothing to offer. */

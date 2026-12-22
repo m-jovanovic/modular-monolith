@@ -190,8 +190,8 @@ func (w *faultWorkload) call(method, path, token string, body any) []byte {
 		w.app.Handler.ServeHTTP(rec, req)
 	}
 	text := rec.Body.String()
-	// The dead-letter list is the operators' view of handler failures, so it shows their messages by design.
-	operatorView := strings.HasPrefix(path, "/api/system/event-bus/dead-letters")
+	// These lists are the operators' view of failures, so they show the messages by design.
+	operatorView := strings.HasPrefix(path, "/api/system/event-bus/dead-letters") || path == "/api/system/outbox/failed"
 	if !operatorView && (strings.Contains(text, injectedFault) || strings.Contains(text, "_unavailable") || strings.Contains(text, "SQLSTATE")) {
 		w.t.Fatalf("[%s] %s %s leaked the database error: %s", w.step, method, path, text)
 	}
@@ -345,11 +345,14 @@ func (w *faultWorkload) run(step string) {
 		"/api/users", "/api/users/me", "/api/catalog/categories", "/api/catalog/products?pageSize=5",
 		"/api/catalog/products/" + w.productID, "/api/inventory/stock", "/api/inventory/stock/" + w.productID,
 		"/api/inventory/movements?limit=5", "/api/inventory/purchase-orders", "/api/orders", "/api/orders/overview",
-		"/api/shipments", "/api/system/event-bus/dead-letters", "/ready",
+		"/api/shipments", "/api/system/event-bus/dead-letters", "/api/system/outbox/failed", "/ready",
 		"/api/users?page=2&pageSize=1", "/api/inventory/stock?page=2&pageSize=1", "/api/inventory/purchase-orders?page=2&pageSize=1",
 		"/api/shipments?page=2&pageSize=1",
 	} {
 		w.call(http.MethodGet, path, w.admin, nil)
+	}
+	if !w.strict { // a healthy database answers 404 for an unknown message
+		w.call(http.MethodPost, "/api/system/outbox/Users/"+uuid.NewString()+"/retry", w.admin, nil)
 	}
 	if shippedOrderID != "" {
 		w.call(http.MethodGet, "/api/orders/"+shippedOrderID, w.buyer, nil)
