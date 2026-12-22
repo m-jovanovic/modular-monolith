@@ -77,11 +77,7 @@ export class ReserveOrderStockCommandHandler {
       }
 
       const utcNow = this.deps.clock();
-      const distinctProductIds = Array.from(
-        new Set(command.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-
-      const lockedItems = await tx.getByProductIdsForUpdate(distinctProductIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(command.lines.map((line) => line.productId));
 
       const shortages: string[] = [];
       for (const line of command.lines) {

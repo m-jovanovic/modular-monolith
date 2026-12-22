@@ -29,10 +29,7 @@ export class CommitDispatchedStockCommandHandler {
       const wasReleased = reservation.status === "Released";
 
       const utcNow = this.deps.clock();
-      const productIds = Array.from(
-        new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
       if (!reservation.markCommitted(utcNow)) {
         return Result.ok();

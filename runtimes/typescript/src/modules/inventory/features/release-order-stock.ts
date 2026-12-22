@@ -28,10 +28,7 @@ export class ReleaseOrderStockCommandHandler {
       }
 
       const utcNow = this.deps.clock();
-      const productIds = Array.from(
-        new Set(reservation.lines.map((l) => l.productId.toLowerCase())),
-      ).sort();
-      const lockedItems = await tx.getByProductIdsForUpdate(productIds);
+      const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
       if (!reservation.markReleased(utcNow)) {
         return Result.ok();
