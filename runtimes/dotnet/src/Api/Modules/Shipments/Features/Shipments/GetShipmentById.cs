@@ -66,7 +66,8 @@ internal sealed class GetShipmentByIdQueryHandler(NpgsqlDataSource dataSource)
             si.product_name AS ProductName,
             si.quantity AS Quantity
         FROM shipments.shipment_items si
-        WHERE si.shipment_id = @ShipmentId
+        JOIN shipments.shipments s ON s.id = si.shipment_id
+        {where}
         ORDER BY si.sku ASC;
         """;
 }

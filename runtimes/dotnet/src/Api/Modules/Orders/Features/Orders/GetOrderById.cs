@@ -144,7 +144,8 @@ internal sealed class GetOrderByIdQueryHandler(NpgsqlDataSource dataSource)
             oi.unit_price AS UnitPrice,
             oi.line_total AS LineTotal
         FROM orders.order_items oi
-        WHERE oi.order_id = @OrderId
+        JOIN orders.orders o ON o.id = oi.order_id
+        {where}
         ORDER BY oi.sku ASC;
         """;
 }

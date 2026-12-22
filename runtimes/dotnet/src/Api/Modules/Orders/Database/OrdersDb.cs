@@ -56,7 +56,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
             new { customer.Id, customer.Email, customer.FirstName, customer.LastName, customer.CreatedAtUtc, customer.ProfileUpdatedAtUtc },
             cancellationToken);
 
-    public Task<Order?> GetForUpdateAsync(Guid orderId, CancellationToken cancellationToken) =>
+    public Task<Order?> GetForUpdateAsync(Guid orderId, CancellationToken cancellationToken, Guid? customerId = null) =>
         session.QuerySingleOrDefaultAsync<Order>(
             """
             SELECT id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
@@ -64,41 +64,10 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
                    rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
                    created_at_utc, updated_at_utc
             FROM orders.orders
-            WHERE id = @orderId
+            WHERE id = @orderId AND (@customerId::uuid IS NULL OR customer_id = @customerId)
             FOR UPDATE
             """,
-            new { orderId },
-            cancellationToken);
-
-    /// <summary>
-    /// Loads the order with a row lock, cancels it and writes it back, as every other runtime does: a cancellation
-    /// and a saga event for the same order run one after the other, and the one that runs second sees the first
-    /// one's outcome (a cancelled order, or picking started), never a concurrency conflict.
-    /// </summary>
-    public Task<Result> CancelAsync(
-        Guid orderId,
-        Guid? customerId,
-        string reason,
-        DateTime utcNow,
-        CancellationToken cancellationToken) =>
-        session.InTransactionAsync(
-            async () =>
-            {
-                Order? order = await GetForUpdateAsync(orderId, cancellationToken);
-                if (order is null || (customerId.HasValue && order.CustomerId != customerId))
-                {
-                    return Result.Failure(OrderErrors.NotFound(orderId));
-                }
-
-                Result result = order.Cancel(reason, utcNow);
-                if (result.IsFailure)
-                {
-                    return result;
-                }
-
-                await UpdateAsync(order, cancellationToken);
-                return Result.Success();
-            },
+            new { orderId, customerId },
             cancellationToken);
 
     public async Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
