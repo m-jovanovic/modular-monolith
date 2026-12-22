@@ -2046,14 +2046,21 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     };
     let oidc_jwt = sign_oidc(&oidc_claims);
 
-    let me_jit = client
-        .get(format!("{base}/api/users/me"))
-        .bearer_auth(&oidc_jwt)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(me_jit.status(), StatusCode::OK);
-    let me_jit_json: Value = me_jit.json().await.unwrap();
+    let first_sign_in = || async {
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&oidc_jwt)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (me_jit_json, concurrent) = tokio::join!(first_sign_in(), first_sign_in());
+    assert_eq!(me_jit_json, concurrent);
     assert_eq!(me_jit_json["email"], ext_email);
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
