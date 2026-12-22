@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Features.Categories;
@@ -18,6 +19,25 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task ConcurrentFirstSignIns_ResolveOneAccountWithoutLinkingByEmail()
+    {
+        string key = Guid.NewGuid().ToString("N");
+        ExternalIdentityInfo identity = new($"example|{key}", $"{key}@example.test", "First", "Login");
+        Guid[] ids = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+            IPermissionService permissions = scope.ServiceProvider.GetRequiredService<IPermissionService>();
+            return (await permissions.GetOrProvisionExternalUserAsync(identity)).ValueOrThrow.UserId;
+        }));
+        Assert.Single(ids.Distinct());
+
+        await using AsyncServiceScope other = factory.Services.CreateAsyncScope();
+        IPermissionService service = other.ServiceProvider.GetRequiredService<IPermissionService>();
+        var conflict = await service.GetOrProvisionExternalUserAsync(identity with { IdentityId = $"other|{key}" });
+        Assert.Equal("Users.EmailAlreadyInUse", conflict.Error.Code);
+    }
+
     [Fact]
     public async Task Readiness_RejectsAMissingSchemaOnAReachableDatabase()
     {

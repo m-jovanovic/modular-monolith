@@ -1,21 +1,17 @@
-using System.Data.Common;
-using Dapper;
-using Npgsql;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 
 namespace ModularMonolith.Modules.Users.Features.Users;
 
 public sealed record GetUserPermissionsQuery(string IdentityId);
 
-internal sealed class GetUserPermissionsQueryHandler(NpgsqlDataSource dataSource)
+internal sealed class GetUserPermissionsQueryHandler(DbSession session)
 {
     public async Task<Result<PermissionsResponse>> Handle(
         GetUserPermissionsQuery query,
         CancellationToken cancellationToken = default)
     {
-        await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
-
         const string sql =
             """
             SELECT DISTINCT
@@ -27,7 +23,7 @@ internal sealed class GetUserPermissionsQueryHandler(NpgsqlDataSource dataSource
             WHERE u.identity_id = @IdentityId AND u.is_active = TRUE
             """;
 
-        List<UserPermissionRow> rows = (await connection.QueryAsync<UserPermissionRow>(sql, query)).AsList();
+        List<UserPermissionRow> rows = await session.QueryAsync<UserPermissionRow>(sql, query, cancellationToken);
 
         if (rows.Count == 0)
         {
