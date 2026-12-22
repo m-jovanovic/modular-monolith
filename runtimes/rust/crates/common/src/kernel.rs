@@ -134,7 +134,10 @@ impl Validator {
         let trimmed = value.trim();
         let valid = match trimmed.split_once('@') {
             Some((local, domain)) => {
-                !local.is_empty() && !domain.is_empty() && !trimmed.contains(char::is_whitespace)
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && !trimmed.contains(char::is_whitespace)
             }
             None => false,
         };
@@ -195,9 +198,10 @@ mod tests {
         bad_v.not_nil_uuid(Uuid::nil(), "Id");
         bad_v.email("missing-at", "Email1");
         bad_v.email("bad @example.com", "Email2");
+        bad_v.email("bad@@example.com", "Email3");
         let err = bad_v.finish().expect_err("validation fails");
         assert_eq!(err.error_type, ErrorType::Validation);
-        assert_eq!(err.validation_errors.len(), 6);
+        assert_eq!(err.validation_errors.len(), 7);
 
         // Only the first failing rule of a field is reported.
         let mut first_wins = Validator::new();
